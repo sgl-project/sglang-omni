@@ -8,3 +8,6 @@
 {"to":"helper","msg":{"id":"c3","method":"mic.watch","params":{"on":true,"hosts":["CptHost","aomhost"]}}}
 {"to":"app","msg":{"id":"c3","result":{"apps":[{"pid":758,"bundleId":"us.zoom.xos"}],"hosts":[]}}}
 {"to":"app","msg":{"method":"mic.changed","params":{"apps":[{"pid":758,"bundleId":"us.zoom.xos"}],"hosts":[{"pid":37502,"name":"aomhost","app":758}]}}}
+{"to":"helper","msg":{"id":"c4","method":"mic.watch","params":{"on":true,"slides":["com.apple.iWork.Keynote"]}}}
+{"to":"app","msg":{"id":"c4","result":{"apps":[]}}}
+{"to":"app","msg":{"method":"mic.changed","params":{"apps":[],"playing":[{"pid":912,"bundleId":"com.google.Chrome.helper"}],"presenting":"com.apple.iWork.Keynote"}}}

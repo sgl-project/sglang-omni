@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import json
 from dataclasses import replace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -1331,3 +1332,56 @@ async def test_partial_audio_does_not_complete_failed_or_closed_unit(end: str) -
             await adapter.close()
         else:
             pass
+
+
+def test_deployment_sampling_reads_checkpoint_generation_config_when_enabled(
+    tmp_path,
+) -> None:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "generation_config.json").write_text(
+        json.dumps({"do_sample": True, "temperature": 0.6, "top_k": 20, "top_p": 0.95})
+    )
+
+    def params_for(config: MiniCPMODuplexPipelineConfig) -> dict[str, object]:
+        adapter = build_realtime_deployment(Mock(), config).adapter_factory()
+        return adapter.request_builder({"sglang": {}}).params
+
+    off = params_for(MiniCPMODuplexPipelineConfig(model_path=str(model_dir)))
+    assert off["temperature"] == 0.7
+    assert off["top_p"] == 0.8
+    assert off["greedy"] is False
+
+    on = params_for(
+        MiniCPMODuplexPipelineConfig(
+            model_path=str(model_dir), sampling_from_generation_config=True
+        )
+    )
+    assert on["temperature"] == 0.6
+    assert on["top_p"] == 0.95
+    assert on["top_k"] == 20
+    assert on["greedy"] is False
+    assert on["listen_prob_scale"] == 1.0
+
+    explicit = params_for(
+        MiniCPMODuplexPipelineConfig(
+            model_path=str(model_dir),
+            sampling_from_generation_config=True,
+            sampling=MiniCPMODuplexSampling(temperature=0.2),
+        )
+    )
+    assert explicit["temperature"] == 0.2
+    assert explicit["top_p"] == 0.95
+
+    session = build_realtime_deployment(
+        Mock(),
+        MiniCPMODuplexPipelineConfig(
+            model_path=str(model_dir), sampling_from_generation_config=True
+        ),
+    ).adapter_factory()
+    assert (
+        session.request_builder({"sglang": {"sampling": {"temperature": 0.3}}}).params[
+            "temperature"
+        ]
+        == 0.3
+    )

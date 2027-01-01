@@ -23,11 +23,15 @@ def require_cuda(min_devices: int = 1) -> None:
         pytest.skip(f"requires {min_devices} visible CUDA devices")
 
 
-def require_device_streams() -> torch.device:
+def require_device_streams(
+    device_types: frozenset[str] | None = None,
+) -> torch.device:
     """This host's accelerator, skipping when it has no streams or graphs."""
     device = torch.device(current_platform.device_type)
     if not supports_device_streams(device):
         pytest.skip(f"{device.type} has no device streams")
+    elif device_types is not None and device.type not in device_types:
+        pytest.skip(f"{device.type} is not in {sorted(device_types)}")
     else:
         pass
     try:
@@ -35,6 +39,14 @@ def require_device_streams() -> torch.device:
     except RuntimeError as exc:
         pytest.skip(f"{device.type} cannot initialize in this session: {exc}")
     return torch.device(device.type, index)
+
+
+def assert_replay_matches_eager(
+    replayed: torch.Tensor, eager: torch.Tensor, device: torch.device
+) -> None:
+    """Bit for bit, except on XPU, where two eager decodes already differ by rounding."""
+    atol = 1e-5 * float(eager.abs().max()) if device.type == "xpu" else 0.0
+    torch.testing.assert_close(replayed, eager, atol=atol, rtol=0.0)
 
 
 def fake_gcn_arch_name(

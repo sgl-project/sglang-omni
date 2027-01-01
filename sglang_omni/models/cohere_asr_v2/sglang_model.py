@@ -19,12 +19,10 @@ from sglang.srt.utils import async_h2d
 from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
+from sglang_omni.model_runner.decode_attention_metadata import DecodeAttentionMetadata
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2Config,
     CohereAsrV2DecoderConfig,
-)
-from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
-    CohereAsrV2DecodeAttentionMetadata,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import (
     CohereAsrV2Encoder,
@@ -242,7 +240,7 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         self.end_layer = 2 * config.decoder_config.num_hidden_layers
         # Set by the engine builder once SGLang's own graphs are captured.
         self.encoder_graph_runner: CohereAsrV2EncoderCudaGraphRunner | None = None
-        self.decode_attention_metadata: CohereAsrV2DecodeAttentionMetadata | None = None
+        self.decode_attention_metadata: DecodeAttentionMetadata | None = None
         # Set by the engine builder when audio items carry waveforms, not mel features.
         self.mel_frontend: CohereAsrV2MelFrontend | None = None
         self.resampler: CohereAsrV2Resampler | None = None

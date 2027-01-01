@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stable-address CUDA weight residency shared by serial pipelines."""
+"""Stable-address device weight residency shared by serial pipelines."""
 
 from __future__ import annotations
 
 import logging
 import os
 import time
+from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Literal
@@ -24,12 +25,21 @@ from sglang_omni.scheduling.weight_cache import RuntimeWeights, StagingRing
 
 logger = logging.getLogger(__name__)
 BYTES_PER_GIB = 1024.0**3
+OFFLOAD_DEVICE_TYPES = frozenset({"cuda", "xpu"})
 
 
 def offload_environment(environment: dict[str, str]) -> dict[str, str]:
-    """Install the allocator hook before a CUDA worker imports torch."""
+    """Install the allocator hook before a worker imports torch.
+
+    XPU hooks the allocator in-process, so only CUDA needs a preload library.
+    """
     package = find_spec("torch_memory_saver")
-    if package is None or package.origin is None or torch.version.cuda is None:
+    if torch.version.cuda is None and torch.version.xpu is not None:
+        if package is None:
+            raise RuntimeError("XPU offload requires torch_memory_saver built for XPU")
+        else:
+            return dict(environment)
+    elif package is None or package.origin is None or torch.version.cuda is None:
         raise RuntimeError("CUDA offload requires torch_memory_saver==0.0.10")
     else:
         pass
@@ -61,17 +71,53 @@ def offload_environment(environment: dict[str, str]) -> dict[str, str]:
     return {**environment, "LD_PRELOAD": preload}
 
 
+def require_offload_memory_saver(device: torch.device, label: str) -> None:
+    """Fail unless this device's allocator hook can pause tagged regions."""
+    if device.type not in OFFLOAD_DEVICE_TYPES:
+        raise ValueError(f"{label} serial offload requires CUDA or XPU, got {device}")
+    elif torch_memory_saver is None:
+        raise RuntimeError(
+            f"{label} {device.type.upper()} offload requires torch_memory_saver"
+        )
+    elif device.type == "cuda" and version("torch_memory_saver") != "0.0.10":
+        raise RuntimeError(f"{label} CUDA offload requires torch_memory_saver==0.0.10")
+    elif device.type == "xpu":
+        try:
+            torch_memory_saver.hook_mode = "torch"
+        except AttributeError:
+            # note (siju): SGLang's memory saver adapter already initialized it in this mode.
+            pass
+    else:
+        pass
+
+
+def device_fingerprint(device: torch.device) -> str:
+    """Name the hardware a folded-weight cache was produced on."""
+    if device.type == "cuda":
+        return str(torch.cuda.get_device_capability(device))
+    else:
+        return torch.get_device_module(device).get_device_name(device)
+
+
+def synchronize_device(device: torch.device) -> None:
+    if device.type in OFFLOAD_DEVICE_TYPES:
+        torch.get_device_module(device).synchronize(device)
+    else:
+        pass
+
+
 def gpu_memory_note(device: torch.device) -> str:
     """Report allocator and device occupancy, including memory outside torch."""
-    if device.type != "cuda":
+    if device.type not in OFFLOAD_DEVICE_TYPES:
         return "cpu"
     else:
         pass
-    free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+    device_module = torch.get_device_module(device)
+    free_bytes, total_bytes = device_module.mem_get_info(device)
     return (
         f"free={free_bytes / BYTES_PER_GIB:.2f}/{total_bytes / BYTES_PER_GIB:.2f}GiB "
-        f"torch_allocated={torch.cuda.memory_allocated(device) / BYTES_PER_GIB:.2f}GiB "
-        f"torch_reserved={torch.cuda.memory_reserved(device) / BYTES_PER_GIB:.2f}GiB"
+        f"torch_allocated={device_module.memory_allocated(device) / BYTES_PER_GIB:.2f}GiB "
+        f"torch_reserved={device_module.memory_reserved(device) / BYTES_PER_GIB:.2f}GiB"
     )
 
 
@@ -101,14 +147,19 @@ class StageResidency:
         self.label: str = label
         self.tags: tuple[str, ...] = tags
         self.staging_ring: StagingRing | None = staging_ring
-        if self.device.type == "cuda" and (not tags or staging_ring is None):
+        if self.device.type in OFFLOAD_DEVICE_TYPES and (
+            not tags or staging_ring is None
+        ):
             raise ValueError(
-                "CUDA residency requires managed allocation tags and a staging ring"
+                f"{self.device.type.upper()} residency requires managed allocation "
+                "tags and a staging ring"
             )
         else:
             pass
-        if self.device.type == "cuda" and torch_memory_saver is None:
-            raise RuntimeError("CUDA stage offload requires torch_memory_saver==0.0.10")
+        if self.device.type in OFFLOAD_DEVICE_TYPES and torch_memory_saver is None:
+            raise RuntimeError(
+                f"{self.device.type.upper()} stage offload requires torch_memory_saver"
+            )
         else:
             pass
         self.weights: RuntimeWeights = RuntimeWeights(
@@ -136,10 +187,7 @@ class StageResidency:
         else:
             pass
         started_at_seconds = time.perf_counter()
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
-        else:
-            pass
+        synchronize_device(self.device)
         for tag in self.tags:
             assert torch_memory_saver is not None
             torch_memory_saver.pause(tag=tag)
@@ -161,10 +209,7 @@ class StageResidency:
             assert torch_memory_saver is not None
             torch_memory_saver.resume(tag=tag)
         self.weights.restore(self.staging_ring)
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
-        else:
-            pass
+        synchronize_device(self.device)
         self.is_resident = True
         logger.info(
             f"Stage residency {self.label} -> gpu "

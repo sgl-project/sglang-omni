@@ -35,6 +35,10 @@ TEACHER_NORMALIZATION_EPSILON = 1e-7
 TEACHER_FRAME_STACK = 2
 # Each codec frame averages the teacher frames under a centered window this many codec frames wide.
 SEMANTIC_WINDOW_RATIO = 2.0
+# Zero-padding teacher frames kept one for one after a lane's own frames; they cover the attention's 8 right distances and the last codec frame's window.
+PADDING_GUARD_FRAMES = 16
+# The rest of a lane's zero padding runs as every this many frames of it.
+PADDING_STRIDE = 4
 TEACHER_POSITION_EMBEDDINGS_TYPE = "relative_key"
 # The conformer's half-step feed-forward residuals.
 FEED_FORWARD_RESIDUAL_SCALE = 0.5
@@ -50,6 +54,11 @@ CONVOLUTION_BLOCK_FRAMES = 64
 # note (zhaochenyang20): with 64-frame blocks, 64 channels and 8 warps ran a layer's GLU and depthwise convolution in 9.0 us against 9.4 us for 4 warps, 9.8-11.2 us for 32 channels and 10.1-33.5 us for 128 (999-frame lane, CUDA graph replay, one H100).
 CONVOLUTION_BLOCK_CHANNELS = 64
 CONVOLUTION_WARPS = 8
+
+
+def ceil_divide(numerators: torch.Tensor, denominator: int) -> torch.Tensor:
+    """The integer quotients rounded up."""
+    return -(-numerators // denominator)
 
 
 class W2vBertSemanticFeatures(nn.Module):
@@ -112,13 +121,13 @@ class W2vBertSemanticFeatures(nn.Module):
                 requires_grad=False,
             )
             del attention.linear_q, attention.linear_k, attention.linear_v
-        # A plain attribute, not a buffer: the teacher audio is resampled on the CPU with the float64-derived kernel the codec was trained with.
+        # A plain attribute, not a buffer: the float64-derived float32 kernel the codec was trained with stays on the CPU; sinc_resample copies its phases to a CUDA waveform's device.
         self.teacher_resample_kernel: torch.Tensor = torchaudio_transforms.Resample(
             input_sample_rate_hz, TEACHER_SAMPLE_RATE_HZ
         ).kernel
 
     def teacher_waveform(self, waveform: torch.Tensor) -> torch.Tensor:
-        """The (1, samples) CPU waveform resampled to the teacher's 16 kHz on the CPU."""
+        """The (1, samples) waveform resampled to the teacher's 16 kHz on its device."""
         rate_divisor = math.gcd(self.input_sample_rate_hz, TEACHER_SAMPLE_RATE_HZ)
         return sinc_resample(
             waveform,
@@ -128,30 +137,29 @@ class W2vBertSemanticFeatures(nn.Module):
         )
 
     def filterbank_features(self, teacher_waveform: torch.Tensor) -> torch.Tensor:
-        """(1, teacher frames, 160) float32 features of a (1, samples) 16 kHz waveform, on the waveform's device.
+        """(B, teacher frames, 160) float32 features of a (B, samples) 16 kHz waveform, on the waveform's device; each row is normalized over its own frames.
 
         A lane always holds an even number of filterbank frames, so no stacked frame needs padding or masking.
         """
-        assert teacher_waveform.shape[0] == 1, teacher_waveform.shape
         # note (zhaochenyang20): float64 throughout; TF32 on CUDA moved quiet mel bins of SeedTTS EN references by up to 4.5 after normalization.
-        analysis_frames = (teacher_waveform[0].double() * INT16_FULL_SCALE).unfold(
-            0, TEACHER_WINDOW_SAMPLES, TEACHER_HOP_SAMPLES
+        analysis_frames = (teacher_waveform.double() * INT16_FULL_SCALE).unfold(
+            1, TEACHER_WINDOW_SAMPLES, TEACHER_HOP_SAMPLES
         )
-        analysis_frames = analysis_frames - analysis_frames.mean(1, keepdim=True)
+        analysis_frames = analysis_frames - analysis_frames.mean(2, keepdim=True)
         analysis_frames = torch.cat(
             [
-                analysis_frames[:, :1] * (1 - TEACHER_PREEMPHASIS_COEFFICIENT),
-                analysis_frames[:, 1:]
-                - TEACHER_PREEMPHASIS_COEFFICIENT * analysis_frames[:, :-1],
+                analysis_frames[..., :1] * (1 - TEACHER_PREEMPHASIS_COEFFICIENT),
+                analysis_frames[..., 1:]
+                - TEACHER_PREEMPHASIS_COEFFICIENT * analysis_frames[..., :-1],
             ],
-            dim=1,
+            dim=2,
         )
         # The extractor stores the spectrum as complex64 before it squares the magnitude in float64.
         real_spectrum, imaginary_spectrum = (
             (analysis_frames @ self.windowed_fourier_basis)
             .float()
             .double()
-            .chunk(2, dim=1)
+            .chunk(2, dim=2)
         )
         power_spectrum = real_spectrum**2 + imaginary_spectrum**2
         log_mel_energies = (
@@ -160,17 +168,28 @@ class W2vBertSemanticFeatures(nn.Module):
             .log()
             .float()
         )
-        normalized_log_mel = (log_mel_energies - log_mel_energies.mean(0)) / torch.sqrt(
-            log_mel_energies.var(0, correction=1) + TEACHER_NORMALIZATION_EPSILON
+        normalized_log_mel = (
+            log_mel_energies - log_mel_energies.mean(1, keepdim=True)
+        ) / torch.sqrt(
+            log_mel_energies.var(1, keepdim=True, correction=1)
+            + TEACHER_NORMALIZATION_EPSILON
         )
         return normalized_log_mel.reshape(
-            1, -1, normalized_log_mel.shape[1] * TEACHER_FRAME_STACK
+            normalized_log_mel.shape[0],
+            -1,
+            normalized_log_mel.shape[2] * TEACHER_FRAME_STACK,
         )
 
-    def teacher_states(self, input_features: torch.Tensor) -> torch.Tensor:
-        """(batch, teacher frames, hidden) float32 last hidden states of (batch, teacher frames, 160) bfloat16 features.
+    def teacher_states(
+        self,
+        input_features: torch.Tensor,
+        weighted_starts: torch.Tensor,
+        attended_frame_counts: torch.Tensor,
+        weighted_log_counts: torch.Tensor,
+    ) -> torch.Tensor:
+        """(batch, teacher frames, hidden) float32 last hidden states of (batch, teacher frames, 160) bfloat16 features. Each row attends its first attended_frame_counts frames; those from its weighted_starts on lie PADDING_STRIDE lane frames apart and each count exp(weighted_log_counts) times.
 
-        The teacher's bf16 autocast pass with every lane frame attended: norms in float32, projections and convolutions in bfloat16, and a residual stream that is bfloat16 in the first layer and float32 after its final norm. Non-CUDA features run the attention and the gated convolution in torch ops.
+        The teacher's bf16 autocast pass: norms in float32, projections and convolutions in bfloat16, and a residual stream that is bfloat16 in the first layer and float32 after its final norm. Non-CUDA features run the attention and the gated convolution in torch ops.
         """
         # note (zhaochenyang20): fused norms, attention and depthwise convolution took one lane's semantic features from 9.6 ms to 3.1 ms of CUDA graph replay on one H100.
         projection = self.teacher.feature_projection
@@ -214,6 +233,10 @@ class W2vBertSemanticFeatures(nn.Module):
                     attention_output.stride(0),
                     attention_output.stride(1),
                     attention.scaling,
+                    PADDING_STRIDE,
+                    weighted_starts,
+                    attended_frame_counts,
+                    weighted_log_counts,
                     HEAD_COUNT=attention.num_heads,
                     HEAD_SIZE=attention.head_size,
                     LEFT_DISTANCES=attention.left_max_position_embeddings,
@@ -231,18 +254,29 @@ class W2vBertSemanticFeatures(nn.Module):
                     batch_size, frame_count, 3, attention.num_heads, attention.head_size
                 ).permute(2, 0, 3, 1, 4)
                 positions = torch.arange(frame_count, device=normalized_states.device)
-                distance_indices = (positions[None, :] - positions[:, None]).clamp(
+                lane_positions = positions + (
+                    positions - weighted_starts[:, None]
+                ).clamp(min=0) * (PADDING_STRIDE - 1)
+                distance_indices = (
+                    lane_positions[:, None, None, :] - lane_positions[:, None, :, None]
+                ).clamp(
                     -attention.left_max_position_embeddings,
                     attention.right_max_position_embeddings,
                 ) + attention.left_max_position_embeddings
+                key_log_weights = torch.where(
+                    positions >= weighted_starts[:, None],
+                    weighted_log_counts[:, None],
+                    0.0,
+                ).masked_fill(positions >= attended_frame_counts[:, None], -math.inf)
                 position_bias = (
                     (query @ attention.distance_embedding.weight.T)
                     .float()
-                    .gather(-1, distance_indices.expand(*query.shape[:2], -1, -1))
+                    .gather(-1, distance_indices.expand(-1, query.shape[1], -1, -1))
                 )
                 probabilities = (
                     (query.float() @ key.float().transpose(-1, -2) + position_bias)
                     * attention.scaling
+                    + key_log_weights[:, None, None, :]
                 ).softmax(dim=-1)
                 attention_output = (
                     (probabilities.to(value.dtype) @ value)
@@ -326,19 +360,49 @@ class W2vBertSemanticFeatures(nn.Module):
         return hidden_states
 
     @torch.inference_mode()
-    def forward(self, teacher_waveform: torch.Tensor, frame_count: int) -> torch.Tensor:
-        """Map a (1, samples) 16 kHz device waveform to (1, hidden, frame_count) float32 features.
+    def forward(
+        self,
+        teacher_waveform: torch.Tensor,
+        frame_count: int,
+        output_frame_count: int,
+        audio_frame_counts: torch.Tensor,
+    ) -> torch.Tensor:
+        """Map (B, samples) 16 kHz device waveforms of frame_count codec frames, each silent from its audio_frame_counts (B,) on, to the (B, hidden, output_frame_count) float32 features of the frames before output_frame_count, which no row's audio passes.
 
         Each codec frame box-averages the teacher states under a centered window; its edges fall on fractional teacher frames, so boundary frames count in proportion to their overlap, via prefix sums.
         """
         filterbank_features = self.filterbank_features(teacher_waveform)
         device = filterbank_features.device
         input_features = filterbank_features.to(torch.bfloat16)
-        teacher_hidden_states = self.teacher_states(input_features).transpose(1, 2)
+        lane_teacher_frames = input_features.shape[1]
+        ratio = lane_teacher_frames / frame_count
+        # Every attended padding frame past the guard has nearly the same states, so a few of them, each counted several times by the attention, stand for all of them. Each row's own audio places them, so its codes do not depend on the rows beside it.
+        weighted_starts = (
+            ceil_divide(audio_frame_counts * lane_teacher_frames, frame_count)
+            + PADDING_GUARD_FRAMES
+        ).clamp(max=lane_teacher_frames)
+        padding_frame_counts = lane_teacher_frames - weighted_starts
+        weighted_frame_counts = ceil_divide(padding_frame_counts, PADDING_STRIDE)
+        # The attended frames of a row whose audio fills the output, the most of any row.
+        longest_weighted_start = min(
+            math.ceil(output_frame_count * ratio) + PADDING_GUARD_FRAMES,
+            lane_teacher_frames,
+        )
+        longest_frame_count = longest_weighted_start + math.ceil(
+            (lane_teacher_frames - longest_weighted_start) / PADDING_STRIDE
+        )
+        teacher_hidden_states = self.teacher_states(
+            input_features[:, :longest_frame_count].contiguous(),
+            weighted_starts,
+            weighted_starts + weighted_frame_counts,
+            (
+                padding_frame_counts.clamp(min=1) / weighted_frame_counts.clamp(min=1)
+            ).log(),
+        )
+        teacher_hidden_states = teacher_hidden_states.transpose(1, 2)
         teacher_frame_count = teacher_hidden_states.shape[-1]
-        ratio = teacher_frame_count / frame_count
         centers = (
-            torch.arange(frame_count, device=device, dtype=torch.float32) + 0.5
+            torch.arange(output_frame_count, device=device, dtype=torch.float32) + 0.5
         ) * ratio
         half_width = 0.5 * SEMANTIC_WINDOW_RATIO * ratio
         window_bounds = torch.stack([centers - half_width, centers + half_width]).clamp(

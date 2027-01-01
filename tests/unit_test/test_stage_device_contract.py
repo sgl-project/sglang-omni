@@ -20,6 +20,9 @@ from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.models.fish_realtime.config import FishRealtimePipelineConfig
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.registry import resolve_variant
+from sglang_omni.models.sophon_realtime.cascade import (
+    SophonRealtimeCascadePipelineConfig,
+)
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.utils.imports import import_string
 
@@ -49,6 +52,7 @@ def pipeline_config(config_cls: type[PipelineConfig]) -> PipelineConfig:
     profiles = {
         FishRealtimePipelineConfig: "examples/fish_realtime/session.yaml",
         Qwen3OmniSessionPipelineConfig: "examples/qwen3_omni/session_h200.yaml",
+        SophonRealtimeCascadePipelineConfig: "examples/sophon_realtime/realtime_4b_flash.yaml",
         StreamingCascadePipelineConfig: "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml",
     }
     if config_cls in profiles:

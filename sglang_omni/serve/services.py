@@ -158,6 +158,40 @@ class ServiceProcesses:
                 raise ValueError(f"service {service.name!r}: {error}") from error
         else:
             pass
+        if "ZE_AFFINITY_MASK" in service.env:
+            pinned_mask = service.env["ZE_AFFINITY_MASK"]
+            caller_mask = os.environ.get("ZE_AFFINITY_MASK") or ""
+            pinned_entries = [entry.strip() for entry in pinned_mask.split(",")]
+            caller_entries = [
+                entry.strip() for entry in caller_mask.split(",") if entry.strip()
+            ]
+            # note (siju-samuel): Level Zero exposes every card for an empty mask and crashes on a malformed one.
+            if not all(
+                entry.isascii() and entry.isdecimal() for entry in pinned_entries
+            ):
+                raise ValueError(
+                    f"service {service.name!r}: ZE_AFFINITY_MASK={pinned_mask!r} must list XPU indexes, such as 0 or 0,1"
+                )
+            elif not all(
+                entry.isascii() and entry.isdecimal() for entry in caller_entries
+            ):
+                raise ValueError(
+                    f"service {service.name!r}: the caller's ZE_AFFINITY_MASK={caller_mask!r} must list whole XPUs to place a service among them"
+                )
+            else:
+                pass
+            # note (siju-samuel): Level Zero numbers the cards a mask exposes in ascending order, whatever order the mask lists them in.
+            caller_cards = sorted({int(entry) for entry in caller_entries})
+            try:
+                environment["ZE_AFFINITY_MASK"] = narrow_visible_devices(
+                    ",".join(str(card) for card in caller_cards),
+                    [int(entry) for entry in pinned_entries],
+                    "ZE_AFFINITY_MASK",
+                )
+            except ValueError as error:
+                raise ValueError(f"service {service.name!r}: {error}") from error
+        else:
+            pass
         return environment
 
     def startup_dependencies(self) -> list[list[int]]:
@@ -249,8 +283,13 @@ class ServiceProcesses:
         else:
             pass
         environment = self.service_environment(service)
+        visibility_variable = (
+            "ZE_AFFINITY_MASK"
+            if "ZE_AFFINITY_MASK" in service.env
+            else "CUDA_VISIBLE_DEVICES"
+        )
         logger.info(
-            f"starting service {service.name!r} with CUDA_VISIBLE_DEVICES={environment.get('CUDA_VISIBLE_DEVICES', 'unset')}: {' '.join(service.command)}"
+            f"starting service {service.name!r} with {visibility_variable}={environment.get(visibility_variable, 'unset')}: {' '.join(service.command)}"
         )
         process = subprocess.Popen(
             service.command,

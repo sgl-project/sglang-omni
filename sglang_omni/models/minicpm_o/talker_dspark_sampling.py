@@ -23,7 +23,10 @@ from sglang_omni.sampling.speculative_noise import (
     seeded_exponential_noise,
     seeded_verify_noise,
 )
-from sglang_omni.speculative.dspark_sampling import verify_draft_block
+from sglang_omni.speculative.dspark_sampling import (
+    draw_draft_tokens,
+    verify_draft_block,
+)
 
 PROPOSAL_LOG_PROBABILITY_GAP = 3.0
 
@@ -204,12 +207,9 @@ def sample_draft_block(
             PROPOSAL_LOG_PROBABILITY_GAP * state.temperatures.unsqueeze(1)
         )
         step_logits = step_logits.masked_fill(step_logits < cutoff, float("-inf"))
-        sampled = torch.argmax(
-            step_logits / state.temperatures.unsqueeze(1)
-            - torch.log(exponential_noise[:, step]),
-            dim=1,
+        next_tokens = draw_draft_tokens(
+            step_logits, state.temperatures, state.greedy, exponential_noise[:, step]
         )
-        next_tokens = torch.where(state.greedy, step_logits.argmax(dim=1), sampled)
         draft_tokens.append(next_tokens)
         shaped_logits.append(step_logits)
         history = torch.cat([history, next_tokens.unsqueeze(1)], dim=1)

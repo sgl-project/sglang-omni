@@ -1,0 +1,13 @@
+{
+  "name": "key-recorder-refused",
+  "kind": "key-recorder",
+  "key_recorder": {
+    "id": "note/0",
+    "label": "笔记",
+    "text": "已被 转录 使用",
+    "listening": true,
+    "refused": true,
+    "press": 1,
+    "still": true
+  }
+}

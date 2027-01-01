@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The chat service for Inkling-2-Mini, from a venv of its own.
 #
-# SGLang 1.0.0, the release sglang-omni pins, has no Inkling-2-Mini model code,
-# so the chat service runs from an SGLang commit that adds it. That commit lives
-# in a venv apart from the one sglang-omni runs in, so no other model runs on it.
+# The chat service runs from the SGLang commit that adds Inkling-2-Mini. That
+# commit lives in a venv apart from the one sglang-omni runs in, so no other
+# model runs on it.
 #
 # Usage:
 #   examples/streaming_cascade/inkling_chat_service.sh install
@@ -28,6 +28,18 @@ MARKER="${INKLING_VENV}/.sglang-commit"
 install() {
   if [[ -f "${MARKER}" && "$(cat "${MARKER}")" == "${SGLANG_COMMIT}" ]]; then
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
+
+    if PYTHONPATH="${REPO_ROOT}" FLASHINFER_DISABLE_JIT=1 "${INKLING_PYTHON}" - <<'PY'
+import sglang  # noqa: F401
+
+from flashinfer.sampling import get_sampling_module
+
+get_sampling_module()
+PY
+    then
+      echo "Compatible FlashInfer sampling AOT is already available"
+      return 0
+    fi
   else
     rm -rf "${INKLING_VENV}"
     echo "Building the Inkling venv at ${INKLING_VENV} with SGLang ${SGLANG_COMMIT}"
@@ -74,6 +86,8 @@ PY
 
   # Load DSpark's sampling module here so any JIT fallback runs during installation.
   PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
+import sglang  # noqa: F401
+
 from flashinfer.sampling import get_sampling_module
 
 get_sampling_module()

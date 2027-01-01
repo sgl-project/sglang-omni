@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Form</title>
+<link rel="stylesheet" href="office.css">
+<style>
+  form { width: 760px; margin: 28px auto 48px; padding: 26px 36px 28px; background: #fff; border: 1px solid #dfe3e9; border-radius: 14px; }
+  h1 { margin: 0; font-size: 24px; }
+  .about { margin: 4px 0 18px; color: #5b6577; }
+  #trouble { margin: 0 0 18px; padding: 10px 14px; border: 1px solid #efb4ae; border-radius: 8px; background: #fdf0ef; color: #a3271b; }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 28px; }
+  .field { position: relative; min-width: 0; }
+  .field.wide { grid-column: 1 / 3; }
+  .label { display: block; margin-bottom: 5px; font-weight: 600; }
+  .label i { color: #5b6577; font-style: normal; font-weight: 400; }
+  .field > input, .field > select, .field > textarea, .field > .date { display: block; width: 100%; height: 42px; padding: 8px 12px; border: 1px solid #c0c6d1; border-radius: 8px; background: #fff; text-align: left; }
+  .field > textarea { height: 84px; resize: none; }
+  .field > .date.blank { color: #7a8497; }
+  .bad > input, .bad > select, .bad > textarea, .bad > .date { border-color: #c8372a; }
+  .error { margin: 4px 0 0; color: #b42a1d; font-size: 14px; }
+  .choices { display: flex; gap: 28px; padding: 6px 0; }
+  .choices label, .tick { display: flex; align-items: center; gap: 9px; }
+  .choices input, .tick input { width: 18px; height: 18px; margin: 0; }
+  .calendar { top: 74px; left: 0; width: 320px; padding: 12px 16px 14px; }
+  .calendar.above { top: auto; bottom: calc(100% - 24px); }
+  .month { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-weight: 600; }
+  .month button { padding: 0 12px; font-size: 20px; }
+  .days { display: grid; grid-template: 28px repeat(6, 34px) / repeat(7, 1fr); text-align: center; }
+  .days span { color: #7a8497; font-size: 13px; line-height: 28px; }
+  .days button { height: 34px; padding: 0; border: 0; }
+  .days button[aria-pressed=true] { background: #2563c9; color: #fff; }
+  .end { display: flex; align-items: center; gap: 18px; margin-top: 24px; }
+  .end button { padding: 9px 24px; }
+  #receipt { color: #1a7344; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="head"><span class="app"></span></div>
+<form novalidate autocomplete="off">
+  <h1></h1>
+  <p class="about"></p>
+  <p id="trouble" role="alert" hidden></p>
+  <div class="fields"></div>
+  <div class="end"><button class="main"></button><span id="receipt" role="status"></span></div>
+</form>
+<script src="form.js"></script>
+</body>
+</html>

@@ -73,3 +73,22 @@ func TestHighlightSpans(t *testing.T) {
 		})
 	}
 }
+
+// TestFixCase: whole Latin words equal to a word but for case take its
+// case; words that only contain one, and everything else, stay.
+func TestFixCase(t *testing.T) {
+	words := []string{"GitHub", "POST", "iOS", "pull request", "Post"}
+	for _, c := range []struct{ in, want string }{
+		{"把 post 和 put 发到 github", "把 POST 和 put 发到 GitHub"},
+		{"posted to IOS, a Pull  Request", "posted to iOS, a pull request"},
+		{"poster 和 githubs 不变", "poster 和 githubs 不变"},
+		{"", ""},
+	} {
+		if got := FixCase(c.in, words); got != c.want {
+			t.Errorf("%q: %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := FixCase("post", nil); got != "post" {
+		t.Errorf("no words: %q", got)
+	}
+}

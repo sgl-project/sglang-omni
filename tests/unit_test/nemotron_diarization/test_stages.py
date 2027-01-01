@@ -31,7 +31,11 @@ def cuda_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         platforms,
         "current_platform",
-        SimpleNamespace(device_type="cuda", supports_torchaudio_resample=lambda: True),
+        SimpleNamespace(
+            device_type="cuda",
+            is_cpu=lambda: False,
+            supports_torchaudio_resample=lambda: True,
+        ),
     )
     monkeypatch.setattr(
         torch.cuda,
@@ -171,6 +175,18 @@ def test_unsupported_deployments_fail_before_loading(
         load_diarization_model(
             "missing/repository.nemo", device=torch.device("xpu"), profile="offline"
         )
+    with monkeypatch.context() as cpu_host:
+        cpu_platform = SimpleNamespace(device_type="cpu", is_cpu=lambda: False)
+        cpu_host.setattr(platforms, "current_platform", cpu_platform)
+        with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
+            load_diarization_model(
+                "missing/repository.nemo", device=torch.device("cpu"), profile="offline"
+            )
+        cpu_platform.is_cpu = lambda: True
+        with pytest.raises(FileNotFoundError):
+            load_diarization_model(
+                "missing/repository.nemo", device=torch.device("cpu"), profile="offline"
+            )
     monkeypatch.setattr(stages, "load_diarization_model", load)
     for concurrency in [0, True]:
         with pytest.raises(ValueError, match="max_concurrency must be a positive"):

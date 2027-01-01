@@ -56,7 +56,7 @@ func TestMeetingDetectWaitsForTheGuide(t *testing.T) {
 		t.Fatal("the card came over the setup guide")
 	}
 	a.closeOnboarding()
-	if !a.ask.view.Visible || a.ask.view.App != "Zoom" {
+	if !a.ask.view.Visible || a.ask.view.Detail != "Zoom is using your microphone" {
 		t.Fatalf("after the guide: %+v", a.ask.view)
 	}
 }
@@ -65,11 +65,11 @@ func TestMeetingDetectWaitsForTheGuide(t *testing.T) {
 func TestMeetingAskFollowsLanguage(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	micUsers(t, a, "com.tencent.meeting")
-	if got := a.meetingAskViewNow(); got.Title != "Meeting detected" || got.App != "Tencent Meeting" {
+	if got := a.meetingAskViewNow(); got.Title != "Record this meeting?" || got.Detail != "Tencent Meeting is using your microphone" {
 		t.Fatalf("in English: %+v", got)
 	}
 	i18n.SetLocale("zh-Hans")
-	if got := a.meetingAskViewNow(); got.Title != "检测到会议" || got.App != "腾讯会议" || got.StartLabel != "开始记录" || len(got.Menu) != 4 || got.Menu[0].Label != "2 分钟后再提醒" || got.Menu[2].ID != meetingAskDisable || got.Menu[2].Label != "不再提醒" {
+	if got := a.meetingAskViewNow(); got.Title != "要录制这场会议吗？" || got.Detail != "腾讯会议正在使用你的麦克风" || len(got.Menu) != 3 || got.Menu[1].ID != meetingAskDisable || got.Menu[1].Label != "不再询问" {
 		t.Fatalf("in Chinese: %+v", got)
 	}
 }
@@ -153,21 +153,6 @@ func TestMeetingDetectHoldsBeforeAsking(t *testing.T) {
 	}
 }
 
-// "Ask again in 2 minutes" asks nothing when Voxt recorded the meeting
-// meanwhile.
-func TestMeetingAskLaterAfterRecording(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	timers := detectClock(t, a)
-	micUsers(t, a, "us.zoom.xos")
-	a.chooseMeetingAskMenu(meetingAskSnooze)
-	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording}) // started from the menu bar
-	a.meetingChanged(meeting.Snapshot{})                                        // and ended
-	timers.advance(meetingAskLater)
-	if a.ask.view.Visible {
-		t.Fatalf("asked again about a meeting Voxt recorded: %+v", a.ask.view)
-	}
-}
-
 // A helper that refuses mic.watch is not watched, and the log says so; a
 // change of the setting asks it again.
 func TestMeetingDetectWatchRefused(t *testing.T) {
@@ -198,66 +183,47 @@ func TestMeetingDetectWatchRefused(t *testing.T) {
 	}
 }
 
-// Voxt's meeting hears no sound for meetingQuietAsk: the card asks whether
-// it is over, once per quiet stretch, also for a meeting started by hand
-// with no meeting app, and never ends it by itself.
-func TestMeetingEndedAsks(t *testing.T) {
+// Voxt's meeting hears no sound for meetingQuietAsk: its card asks whether
+// it is over, also for a meeting started by hand with detection off, and
+// never ends it by itself. Kept, it asks after as long again.
+func TestMeetingQuietAsks(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	detectClock(t, a)
-	quiet := func(d time.Duration) {
+	a.setMeetingDetect(false)
+	quiet := func(d time.Duration) string {
 		a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording, Quiet: d})
+		if q := a.meetOvView.Question; q != nil {
+			return q.Title
+		}
+		return ""
 	}
-	quiet(0) // started by hand
-	quiet(meetingQuietAsk - time.Second)
-	if a.ask.view.Visible {
-		t.Fatalf("asked before %v without sound: %+v", meetingQuietAsk, a.ask.view)
+	const over = "Meeting over?"
+	for _, step := range []struct {
+		quiet time.Duration
+		want  string
+	}{{0, ""}, {meetingQuietAsk - time.Second, ""}, {meetingQuietAsk, over}, {time.Hour, over}, {0, ""}, {meetingQuietAsk, over}} {
+		if got := quiet(step.quiet); got != step.want || !a.meetingActive() {
+			t.Fatalf("quiet for %v: asks %q, want %q", step.quiet, got, step.want)
+		}
 	}
-	quiet(meetingQuietAsk)
-	view := a.ask.view
-	if !view.Visible || !view.End || view.Title != "Meeting ended?" || view.App != "Nobody spoke for 5 minutes" || view.StartLabel != "End recording" || len(view.Menu) != 0 {
-		t.Fatalf("five quiet minutes: %+v", view)
+	a.answerMeetingCard(meetingAskQuiet, false)
+	for _, step := range []struct {
+		quiet time.Duration
+		want  string
+	}{{meetingQuietAsk + time.Second, ""}, {2*meetingQuietAsk - time.Second, ""}, {2 * meetingQuietAsk, over}} {
+		if got := quiet(step.quiet); got != step.want {
+			t.Fatalf("kept, quiet for %v: asks %q, want %q", step.quiet, got, step.want)
+		}
 	}
-	quiet(time.Hour)
-	if !a.ask.view.Visible || !a.meetingActive() {
-		t.Fatalf("an hour without an answer: card %+v, meeting active %v", a.ask.view, a.meetingActive())
-	}
-
-	quiet(0) // a sound: the meeting goes on
-	if a.ask.view.Visible {
-		t.Fatal("the card stayed after a sound")
-	}
-	quiet(meetingQuietAsk)
-	if !a.ask.view.Visible || !a.ask.view.End {
-		t.Fatalf("quiet again: %+v", a.ask.view)
-	}
-	a.dismissMeetingAsk()
-	quiet(time.Hour)
-	if a.ask.view.Visible {
-		t.Fatal("asked again in the quiet stretch whose card was closed")
-	}
-	quiet(0)
-	quiet(meetingQuietAsk)
-	if !a.ask.view.Visible {
+	a.answerMeetingCard(meetingAskQuiet, false)
+	if quiet(0); quiet(meetingQuietAsk) != over {
 		t.Fatal("not asked about the quiet after a sound")
 	}
-
-	// Its button ends the recording (here: a meeting the manager does not
-	// know, so the end is refused and says so).
-	b, _, _ := newTestApp(t)
-	detectClock(t, b)
-	b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording, Quiet: meetingQuietAsk})
-	b.startDetectedMeeting()
-	if b.ask.view.Visible || len(b.toasts) != 1 || !strings.Contains(b.toasts[0], "end the meeting") {
-		t.Fatalf("End recording: card %+v, toasts %q", b.ask.view, b.toasts)
-	}
-
-	// Detect meetings off: nothing asks.
-	c, _, _ := newTestApp(t)
-	detectClock(t, c)
-	c.setMeetingDetect(false)
-	c.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording, Quiet: time.Hour})
-	if c.ask.view.Visible {
-		t.Fatalf("detection off: %+v", c.ask.view)
+	// Ended there, the question goes.
+	for _, end := range []meeting.State{meeting.StateFinishing, meeting.StateAsking} {
+		a.meetingChanged(meeting.Snapshot{ID: "m1", State: end, Quiet: time.Hour})
+		if a.meetOvUI.question != "" {
+			t.Fatalf("%s: still asks %q", end, a.meetOvUI.question)
+		}
 	}
 }
 
@@ -292,38 +258,12 @@ func TestMeetingDetectedInArc(t *testing.T) {
 		t.Fatalf("app enhancement off, trees still asked of %v", listed)
 	}
 	micUsers(t, a, arc+".helper")
-	if !a.ask.view.Visible || a.ask.view.App != "Google Meet" || !slices.Equal(listed, []string{arc}) {
+	if !a.ask.view.Visible || a.ask.view.Detail != "Google Meet is using your microphone" || !slices.Equal(listed, []string{arc}) {
 		t.Fatalf("a Meet in Arc: card %+v, trees asked of %v", a.ask.view, listed)
 	}
 	micUsers(t, a)
 	if len(listed) != 0 || a.ask.view.Visible {
 		t.Fatalf("Arc stopped recording: trees asked of %v, card %+v", listed, a.ask.view)
-	}
-}
-
-// Voxt's meeting ended there (its final pass runs, or it asks whether to
-// keep it): quiet then asks nothing, and a card that asked whether it
-// ended goes.
-func TestMeetingEndedNotAskedOnceVoxtEnds(t *testing.T) {
-	for _, end := range []meeting.State{meeting.StateFinishing, meeting.StateAsking} {
-		a, _, _ := newTestApp(t)
-		detectClock(t, a)
-		a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording})
-		a.meetingChanged(meeting.Snapshot{ID: "m1", State: end, Quiet: time.Hour})
-		if a.ask.view.Visible {
-			t.Fatalf("%s: asked whether the meeting ended: %+v", end, a.ask.view)
-		}
-
-		b, _, _ := newTestApp(t)
-		detectClock(t, b)
-		b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording, Quiet: meetingQuietAsk})
-		if !b.ask.view.Visible || !b.ask.view.End {
-			t.Fatalf("%s: five quiet minutes: %+v", end, b.ask.view)
-		}
-		b.meetingChanged(meeting.Snapshot{ID: "m1", State: end, Quiet: meetingQuietAsk})
-		if b.ask.view.Visible {
-			t.Fatalf("%s: the card stayed after Voxt's meeting ended: %+v", end, b.ask.view)
-		}
 	}
 }
 
@@ -340,7 +280,7 @@ func TestMeetingDetectWaitsForTheLastMeeting(t *testing.T) {
 			t.Fatalf("%s: card %+v", end, a.ask.view)
 		}
 		a.meetingChanged(meeting.Snapshot{}) // filed
-		if view := a.ask.view; !view.Visible || view.End || view.App != "Zoom" {
+		if view := a.ask.view; !view.Visible || view.Detail != "Zoom is using your microphone" {
 			t.Fatalf("%s, then filed: %+v", end, view)
 		}
 	}

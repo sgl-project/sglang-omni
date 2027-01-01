@@ -84,13 +84,13 @@ enum Browser {
         var searched = false
     }
 
-    private static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success else { return nil }
         return v
     }
 
-    private static func element(_ v: CFTypeRef?) -> AXUIElement? {
+    static func element(_ v: CFTypeRef?) -> AXUIElement? {
         guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return (v as! AXUIElement)
     }
@@ -98,8 +98,10 @@ enum Browser {
     private static func role(_ e: AXUIElement) -> String { attribute(e, kAXRoleAttribute) as? String ?? "" }
 
     /// A web area's address.
-    private static func webURL(_ e: AXUIElement) -> String? {
-        let v = attribute(e, kAXURLAttribute)
+    private static func webURL(_ e: AXUIElement) -> String? { address(attribute(e, kAXURLAttribute)) }
+
+    /// What AXURL holds.
+    static func address(_ v: CFTypeRef?) -> String? {
         if let u = v as? URL { return u.absoluteString }
         if let s = v as? String, !s.isEmpty { return s }
         return nil

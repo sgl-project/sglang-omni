@@ -2,6 +2,7 @@
 // One process per meeting. Voxt pipes the verified ONNX bytes followed by
 // length-prefixed 16 kHz mono PCM16 groups. Only the caller gets the vectors.
 #include "common/campplus.h"
+#include "mlx/memory.h"
 
 #include <cmath>
 #include <cstdint>
@@ -16,12 +17,16 @@ int main() {
   }
   try {
     mx::set_default_device(mx::Device::cpu);
+    // Different group lengths otherwise retain many sizes of idle buffers.
+    mx::set_cache_limit(64 * 1024 * 1024);
     std::string model(28281164, '\0');
     if (!std::cin.read(model.data(), model.size())) {
       return 1;
     }
     omni_common::CamPlusEncoder encoder(
         omni_common::SpeakerCamPlusWeights(model));
+    // The parsed tensors own their data. Drop the serialized ONNX copy.
+    std::string().swap(model);
     while (std::cin.peek() != EOF) {
       uint32_t n = 0;
       if (!std::cin.read(reinterpret_cast<char *>(&n), sizeof(n)) ||

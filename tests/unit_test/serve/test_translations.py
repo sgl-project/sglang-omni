@@ -127,7 +127,10 @@ def test_whisper_translation_sets_translate_task_and_preserves_language() -> Non
     assert request.extra_params["language"] == "fr"
 
 
-def test_translation_rejects_beam_search() -> None:
+@pytest.mark.parametrize(
+    "parameter,value", [("beam_width", "5"), ("return_word_timestamps", "true")]
+)
+def test_translation_rejects_beam_search(parameter: str, value: str) -> None:
     app, backend = translation_client()
 
     async def post() -> httpx.Response:
@@ -136,14 +139,14 @@ def test_translation_rejects_beam_search() -> None:
         ) as client:
             return await client.post(
                 "/v1/audio/translations",
-                data={"model": WHISPER_MODEL, "language": "fr", "beam_width": "5"},
+                data={"model": WHISPER_MODEL, "language": "fr", parameter: value},
                 files={"file": ("sample.wav", b"RIFF", "audio/wav")},
             )
 
     response = asyncio.run(post())
 
     assert response.status_code == 400
-    assert response.json()["error"]["param"] == "beam_width"
+    assert response.json()["error"]["param"] == parameter
     assert backend.requests == []
 
 

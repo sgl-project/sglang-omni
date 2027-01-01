@@ -75,6 +75,9 @@ private:
   double AcceptedEndMs() const;
   double PaddingMs() const;
   void EmitFrame(const Frame &frame);
+  // The {"media_time"} of the input unit a frame answers. A unit counts as full
+  // until the input ends, because its audio goes out before that is known.
+  nlohmann::json FrameMediaTime(const Frame &frame) const;
   void FinishResponse(const std::string &status, const std::string &reason);
   void SendEvent(const char *type,
                  const nlohmann::json &fields = nlohmann::json::object());

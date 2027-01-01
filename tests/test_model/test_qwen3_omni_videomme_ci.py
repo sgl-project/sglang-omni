@@ -89,7 +89,7 @@ def test_videomme_accuracy_and_speed(
         router_guard.assert_served,
         min_total_requests=total,
     )
-    if omni_ci_model.name == "minicpmo":
+    if omni_ci_model.is_minicpmo:
         checks.check(
             summary.get("failed", 0) == 0,
             f"Video-MME had {summary.get('failed', 0)} failed requests",

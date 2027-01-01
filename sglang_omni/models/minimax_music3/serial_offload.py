@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from importlib.metadata import version
 from typing import Literal, Protocol
 
 import torch
@@ -19,7 +18,10 @@ except ModuleNotFoundError as failure:
     else:
         torch_memory_saver = None
 
-from sglang_omni.scheduling.stage_residency import StageResidency
+from sglang_omni.scheduling.stage_residency import (
+    StageResidency,
+    require_offload_memory_saver,
+)
 from sglang_omni.scheduling.weight_cache import StagingRing
 
 logger = logging.getLogger(__name__)
@@ -64,17 +66,12 @@ class SerialOffloadCoordinator:
                 raise RuntimeError("MiniMax Music 3 serial offload is already enabled")
             else:
                 pass
-            if device.type == "cuda":
-                if version("torch_memory_saver") != "0.0.10":
-                    raise RuntimeError(
-                        "Music3 CUDA offload requires torch_memory_saver==0.0.10"
-                    )
-                else:
-                    pass
+            if device.type == "cpu":
+                tags = ()
+            else:
+                require_offload_memory_saver(device, "Music3")
                 self.staging_ring = StagingRing(device)
                 tags = ("weights", "music3_audio")
-            else:
-                tags = ()
             self.ar_residency = StageResidency(
                 {"ar": model},
                 device,

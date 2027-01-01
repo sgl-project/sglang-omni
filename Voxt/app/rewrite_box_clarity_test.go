@@ -6,22 +6,21 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-const rewriteBoxTipText = "Speak or type what to do. Paste or drop images to go with it."
-
+// TestRewriteBoxSubtitle: while it listens, the voice preview under the
+// composer's field says so and its bottom edge moves with the voice; the line under the header is only for an error.
 func TestRewriteBoxSubtitle(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		selection string
 		want      string
 	}{
-		{name: "selected text", selection: "source text", want: "Listening… say how to change the selected text"},
-		{name: "no selection", want: "Listening… say what to write"},
+		{name: "selected text", selection: "source text", want: "Ask Voxt…"},
+		{name: "no selection", want: "Ask Voxt…"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a, _, _ := newTestApp(t)
@@ -29,8 +28,11 @@ func TestRewriteBoxSubtitle(t *testing.T) {
 			snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: test.selection})
 			tt := hudTester(a.boxView, boxWinW, boxWinH)
 			frames(tt)
-			if !hasExact(tt, test.want) {
-				t.Fatalf("subtitle is missing from %q", firstTexts(tt))
+			if v := a.boxViewState(); v.EditorPlaceholder != test.want || v.Subtitle != "" {
+				t.Fatalf("placeholder %q, subtitle %q", v.EditorPlaceholder, v.Subtitle)
+			}
+			if !has(tt, "Listening") {
+				t.Fatalf("no voice preview in %q", firstTexts(tt))
 			}
 			if !has(tt, "Input level") {
 				t.Fatalf("the recording level is missing from %q", firstTexts(tt))
@@ -51,12 +53,13 @@ func TestRewriteBoxFooterAndPlaceholder(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, focusText: true, session: "v1"}
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording})
-	if got := a.boxViewState().EditorPlaceholder; got != "Or type here" {
+	if got := a.boxViewState().EditorPlaceholder; got != "Ask Voxt…" {
 		t.Errorf("placeholder %q", got)
 	}
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	for _, unwanted := range []string{"Type or paste more text, or drop images", "Say the instruction, then Enter sends", "paste or drop up to 4 images", "Enter", "Esc"} {
+	// Esc is in ×'s tooltip, not a hint in the foot.
+	for _, unwanted := range []string{"Type or paste more text, or drop images", "Say the instruction, then Enter sends", "paste or drop up to 4 images", "Enter"} {
 		if has(tt, unwanted) {
 			t.Errorf("old hint %q remains in %q", unwanted, firstTexts(tt))
 		}
@@ -78,7 +81,7 @@ func TestRewriteBoxSurfaceMatchesAnswer(t *testing.T) {
 	tt.SetDark(false)
 	frames(tt)
 	got := tt.Image().RGBAAt(boxWinW/2, layout.Pad+2)
-	want := tok(overlayTheme(answer.Palette, answer.DarkFace)).OverlayFace.Alpha(answer.Alpha)
+	want := voiceFaceFill(overlayTheme(answer.Palette, answer.DarkFace), answer.Alpha) // as the answer card's
 	want.R = uint8(float32(want.R)*float32(want.A)/255 + 0.5)
 	want.G = uint8(float32(want.G)*float32(want.A)/255 + 0.5)
 	want.B = uint8(float32(want.B)*float32(want.A)/255 + 0.5)
@@ -94,7 +97,7 @@ func TestRewriteBoxSurfaceMatchesAnswer(t *testing.T) {
 		return native
 	}
 	defer func() { newBoxNativeWindow = previous }()
-	newBoxWindow(a.boxViewState, a.boxActions(), &rewriteBoxLocalUI{}, floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
+	newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &rewriteBoxLocalUI{} }, a.boxActions, floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
 	shared := floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil)
 	if options.Frameless != shared.Frameless || options.Transparent != shared.Transparent || options.DisableShadow != shared.DisableShadow || options.AlwaysOnTop != shared.AlwaysOnTop || options.SkipTaskbar != shared.SkipTaskbar {
 		t.Fatalf("box options differ from the answer window: %+v", options)
@@ -121,59 +124,6 @@ func TestRewriteBoxSyncsAnswerVibrancy(t *testing.T) {
 	if native.style != want {
 		t.Fatalf("box vibrancy %+v, answer vibrancy %+v", native.style, want)
 	}
-}
-
-func openRewriteBoxForTipTest(t *testing.T, dir string) *sessionApp {
-	t.Helper()
-	chat := &fakeChat{text: "unused"}
-	set, models, _ := fileSetup(t, "make it shorter", chat)
-	a := newSessionAppIn(t, dir, "", set, models)
-	target := proto.App{PID: 42}
-	a.postQueue(func() {
-		a.openBox(target, session.StartRequest{Kind: store.KindRewrite, Target: target})
-	})
-	a.pump("the Rewrite box", func() bool { return a.box.open && a.sess.State == session.Recording })
-	return a
-}
-
-func TestRewriteBoxTipFirstThreeOpensPersist(t *testing.T) {
-	dir := t.TempDir()
-	for _, test := range []struct {
-		name string
-		want bool
-	}{
-		{name: "first open", want: true},
-		{name: "second open", want: true},
-		{name: "third open", want: true},
-		{name: "fourth open", want: false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			a := openRewriteBoxForTipTest(t, dir)
-			tt := hudTester(a.boxView, boxWinW, boxWinH)
-			if got := has(tt, rewriteBoxTipText); got != test.want {
-				t.Fatalf("tip visible %v, want %v (texts %q)", got, test.want, firstTexts(tt))
-			}
-		})
-	}
-}
-
-func TestRewriteBoxTipGotItPersists(t *testing.T) {
-	dir := t.TempDir()
-	t.Run("dismiss", func(t *testing.T) {
-		a := openRewriteBoxForTipTest(t, dir)
-		tt := hudTester(a.boxView, boxWinW, boxWinH)
-		click(t, tt, "Got it")
-		if has(tt, rewriteBoxTipText) {
-			t.Fatal("Got it did not dismiss the tip")
-		}
-	})
-	t.Run("after restart", func(t *testing.T) {
-		a := openRewriteBoxForTipTest(t, dir)
-		tt := hudTester(a.boxView, boxWinW, boxWinH)
-		if has(tt, rewriteBoxTipText) {
-			t.Fatal("the dismissed tip returned after a restart")
-		}
-	})
 }
 
 func TestAnswerCardDropsUnsentBoxImages(t *testing.T) {

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Haru-122B-A10B-Preview as a full-duplex voice model on two H200s. The bfloat16 checkpoint is 247 GB, so the backbone runs with tensor parallelism over two 141 GB GPUs; each rank also holds the codec, the MeanFlow head and the audio projectors.
+config_cls: HaruPipelineConfig
+model_path: higurashi-ai/Haru-122B-A10B-Preview
+
+stages:
+  haru:
+    gpu: [0, 1]
+    tp_size: 2
+    # Each rank's weights take about 116 GB of a 141 GB H200; 0.92 gives the KV pool about 798,000 tokens and leaves 9.3 GB per rank after CUDA graph capture.
+    engine:
+      mem_fraction_static: 0.92

@@ -170,10 +170,10 @@ async def wait_for_cuda_event(
                 await asyncio.shield(wait_future)
             except asyncio.CancelledError as exc:
                 cancelled = cancelled or exc
-        if cancelled is None:
+        if cancelled is None or cancelled is interruption:
             raise
         else:
-            raise cancelled
+            raise cancelled from None
     return submit_ns, result
 
 

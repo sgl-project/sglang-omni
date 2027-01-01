@@ -32,6 +32,7 @@ from sglang_omni.models.zonos2.streaming_contract import (
     DEFAULT_ZONOS2_PRODUCER_FIRST_FLUSH_ROWS,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -214,6 +215,17 @@ def test_zonos2_engine_builder_disables_chunked_prefill() -> None:
     assert resolution_result(server_args, "chunked_prefill_size") == 0
 
 
+def test_an_operator_fp8_override_is_refused_where_experts_cannot_use_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An FP8 override on XPU would quantize expert weights that the checkpoint never fills."""
+    monkeypatch.setattr(eb, "current_platform", XPUOmniPlatform())
+    with pytest.raises(ValueError, match="fp8 is not supported on xpu"):
+        Zonos2EngineBuilder().adjust_overrides(
+            {"cuda_graph_max_bs": 16, "quantization": "fp8"}
+        )
+
+
 def test_zonos2_engine_builder_declares_model_arch_override() -> None:
     assert Zonos2EngineBuilder.model_arch_override == "Zonos2SGLangModel"
     assert Zonos2EngineBuilder.model_arch_override == Zonos2SGLangModel.__name__
@@ -308,7 +320,7 @@ def test_zonos2_bf16_experts_keep_the_stage_default_where_no_floor_is_measured(
 def test_zonos2_fp8_experts_leave_the_stage_default_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(eb, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(eb, "current_platform", CUDAOmniPlatform())
     builder = Zonos2EngineBuilder(fp8=True)
 
     defaults = builder.generation_defaults(dtype="bfloat16")
@@ -317,7 +329,10 @@ def test_zonos2_fp8_experts_leave_the_stage_default_alone(
     assert defaults["mem_fraction_static"] == ZONOS2_DEFAULT_MEM_FRACTION_STATIC
 
 
-def test_zonos2_engine_builder_keeps_power_of_two_cuda_graph_buckets() -> None:
+def test_zonos2_engine_builder_keeps_power_of_two_cuda_graph_buckets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(eb, "current_platform", CUDAOmniPlatform())
     overrides = {"cuda_graph_max_bs": 16}
     Zonos2EngineBuilder(cuda_graph_max_bs=16).adjust_overrides(overrides)
     assert overrides["cuda_graph_bs"] == [1, 2, 4, 8, 16]

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mail</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  body { padding: 64px 0 0 208px; }
+  header { position: fixed; z-index: 10; top: 0; left: 0; right: 0; display: flex; align-items: center; height: 64px; padding: 0 24px; background: #fff; border-bottom: 1px solid var(--line); }
+  header b { width: 184px; font-size: 21px; }
+  header input[type=text] { width: 520px; margin-right: auto; background: #f3f5f8; }
+  nav { position: fixed; top: 64px; left: 0; bottom: 0; width: 208px; padding: 16px 12px; border-right: 1px solid var(--line); }
+  nav button { display: flex; justify-content: space-between; width: 100%; margin-bottom: 2px; border: 0; background: none; }
+  nav button.primary { justify-content: center; margin-bottom: 14px; padding: 11px; background: var(--accent); }
+  nav button.current { background: var(--soft); font-weight: 600; }
+  nav h2 { margin: 20px 14px 6px; font-size: 13px; color: var(--muted); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  #toolbar { position: sticky; z-index: 5; top: 64px; display: flex; align-items: center; gap: 8px; height: 54px; padding: 0 20px; background: #fff; border-bottom: 1px solid var(--line); }
+  #toolbar .holder { position: relative; }
+  #toolbar .menu { top: calc(100% + 6px); left: 0; }
+  .row { display: flex; align-items: center; height: 46px; padding-right: 20px; border-bottom: 1px solid #eef0f3; cursor: pointer; white-space: nowrap; }
+  .row:hover { background: #f8f9fb; }
+  .row.selected { background: var(--soft); }
+  .row.unread { font-weight: 600; }
+  .row label { display: grid; place-items: center; width: 56px; height: 46px; cursor: pointer; }
+  .row .margin { width: 24px; }
+  .row .who { width: 170px; overflow: hidden; text-overflow: ellipsis; }
+  .row .line { overflow: hidden; text-overflow: ellipsis; }
+  .row .line span { font-weight: 400; }
+  .row time { width: 84px; text-align: right; font-weight: 400; font-size: 13px; }
+  .tag { display: inline-block; margin-right: 6px; padding: 1px 9px; border-radius: 9px; border: 1px solid #d3d8e0; font-size: 12px; font-weight: 600; background: #fff; }
+  .nothing { padding: 80px; text-align: center; }
+  article { max-width: 860px; padding: 24px 32px 60px; }
+  article h1 { margin: 0 0 18px; font-size: 23px; font-weight: 600; }
+  .sender { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .file { display: inline-block; margin-top: 8px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; }
+  .written { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .actions { display: flex; gap: 10px; margin-top: 28px; }
+  #compose { position: fixed; z-index: 15; right: 24px; bottom: 0; display: flex; flex-direction: column; gap: 10px; width: 600px; padding: 0 18px 16px; border: 1px solid #c9ced8; border-bottom: 0; border-radius: 12px 12px 0 0; background: #fff; box-shadow: 0 6px 30px rgb(16 24 40 / 22%); }
+  #compose .head { display: flex; align-items: center; justify-content: space-between; margin: 0 -18px; padding: 6px 8px 6px 18px; border-radius: 12px 12px 0 0; background: #eef1f6; }
+  #compose .line { display: flex; align-items: center; gap: 10px; }
+  #compose .line > span { flex: none; width: 56px; color: var(--muted); }
+  #compose .picker { flex: 1; }
+  #compose textarea { height: 200px; resize: none; }
+  #compose .quote { padding: 8px 14px; border-left: 3px solid var(--line); color: var(--muted); font-size: 13px; }
+  #compose .actions { margin-top: 0; }
+  #compose .actions :last-child { margin-left: auto; }
+</style>
+</head>
+<body>
+<header><b id="brand"></b><input type="text" id="search" autocomplete="off"><span id="me"></span></header>
+<nav id="nav"></nav>
+<main><div id="toolbar"></div><div id="view"></div></main>
+<section id="compose" hidden></section>
+<p id="toast" role="status" hidden></p>
+<script src="common.js"></script>
+<script src="mail_data.js"></script>
+<script src="mail.js"></script>
+</body>
+</html>

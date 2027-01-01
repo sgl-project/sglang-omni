@@ -36,8 +36,8 @@ func TestTasksFileObservation(t *testing.T) {
 	if err != nil || string(b) != "V2" || len(item.files) != 0 || item.reports() || !hasExact(tt, claim) || has(tt, "Undo file changes…") {
 		t.Fatal("reply changed the file, the diff or the answer")
 	}
-	if !hasExact(tt, noDiffNote) || hasExact(tt, "Result ready") {
-		t.Fatal("missing independent folder observation")
+	if !item.noDiff || hasExact(tt, noDiffNote) || hasExact(tt, "Result ready") {
+		t.Fatal("empty comparison must stay internal")
 	}
 	readCard := func() taskViewState {
 		data, err := json.Marshal(item.saved(time.Now()))
@@ -50,8 +50,8 @@ func TestTasksFileObservation(t *testing.T) {
 		}
 		return buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(saved.item(), time.Now()))
 	}
-	if v := readCard(); v.Note != noDiffNote || v.Give != claim || taskRowLine(v) != noDiffNote+" · "+claim {
-		t.Fatal("observation lost on reload or in the collapsed row")
+	if v := readCard(); v.Note != "" || v.Status != "Model reply" || v.Give != claim || taskRowLine(v) != claim {
+		t.Fatal("unexpected note or missing reply on reload")
 	}
 	a.talkToTask(item.id)
 	send(t, a, tt, "Try again")
@@ -66,7 +66,7 @@ func TestTasksFileObservation(t *testing.T) {
 	v := readCard()
 	b, err = os.ReadFile(filepath.Join(dir, "a.txt"))
 	t.Logf("retry reply=%q disk=%q files=%q note=%q", item.snap.Result, b, filesOf(item), v.Note)
-	if err != nil || string(b) != "V4" || filesOf(item) != "changed a.txt" || v.Note == noDiffNote || !item.reports() || len(v.Turns) != 1 || !hasExact(tt, noDiffNote) {
+	if err != nil || string(b) != "V4" || filesOf(item) != "changed a.txt" || v.Note == noDiffNote || !item.reports() || len(v.Turns) != 1 || v.Turns[0].Give != claim || hasExact(tt, noDiffNote) {
 		t.Fatal("mixed observations across turns")
 	}
 }
@@ -116,7 +116,7 @@ func TestTasksFileObservationLimits(t *testing.T) {
 			frames(tt)
 			v := buildTaskViewState(i18n.CurrentTranslator(), a.taskInput(item, time.Now()))
 			want := kind == "read only" || kind == "failed edit"
-			if (v.Note == noDiffNote) != want || v.Problem != nil || v.Tone != toneWait || v.Give != item.snap.Result {
+			if item.noDiff != want || v.Note != "" || v.Problem != nil || v.Tone != toneWait || v.Give != item.snap.Result {
 				t.Fatalf("note=%q tone=%q", v.Note, v.Tone)
 			}
 			if kind == "unrelated file" && (filesOf(item) != "new other.txt" || !a.canInsertTask(item)) {
@@ -141,7 +141,7 @@ func TestTasksRefusedWriteObservation(t *testing.T) {
 			})
 			answer(a, item, "Cancelled.")
 			tt = openListedTask(t, a, tt, item)
-			if !hasExact(tt, "Cancelled.") || hasExact(tt, noDiffNote) != (tool == "mixed") {
+			if !hasExact(tt, "Cancelled.") || hasExact(tt, noDiffNote) || item.noDiff != (tool == "mixed") {
 				t.Fatal(tt.Texts())
 			}
 		})

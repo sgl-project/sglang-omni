@@ -8,7 +8,7 @@ import traceback
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from itertools import accumulate
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 import torch
 from torch.nn.utils.rnn import pad_sequence
@@ -66,9 +66,10 @@ def autocast_if_supported(
     dtype: torch.dtype | None,
 ) -> Iterator[None]:
     if codec_autocast_enabled(device, dtype):
+        assert dtype is not None
         with torch.autocast(
             device_type=device.type,
-            dtype=cast(torch.dtype, dtype),
+            dtype=dtype,
         ):
             yield
     else:

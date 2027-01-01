@@ -14,6 +14,13 @@ from sglang_omni.platforms import current_platform
 # configured one replaces it and null returns to native's fraction.
 XPU_REASONER_GPU_MEMORY_FRACTION = 0.80
 
+# Native sizes the KV pool from free host memory on CPU, so hold one request at the full context instead, 36 GiB.
+CPU_REASONER_MAX_TOTAL_TOKENS = 262144
+
+CPU_GENERATION_WORKER_PLUGINS = {
+    "omni_cosmos3_cpu": "sglang_omni.models.cosmos3.native_cpu_plugin:register"
+}
+
 
 class Cosmos3PipelineConfig(NativeGenerationPipelineConfig):
     architecture: ClassVar[str] = "Cosmos3ForConditionalGeneration"
@@ -29,6 +36,12 @@ class Cosmos3PipelineConfig(NativeGenerationPipelineConfig):
             and current_platform.is_xpu()
         ):
             reasoner.gpu_memory_fraction = XPU_REASONER_GPU_MEMORY_FRACTION
+        elif (
+            reasoner is not None
+            and "stages" not in self.model_fields_set
+            and current_platform.is_cpu()
+        ):
+            reasoner.engine.max_total_tokens = CPU_REASONER_MAX_TOTAL_TOKENS
         else:
             pass
         super().model_post_init(__context)
@@ -40,6 +53,8 @@ class Cosmos3PipelineConfig(NativeGenerationPipelineConfig):
             # runs out of device memory. A card that holds the DiT resident
             # clears the selection with a null in the same config entry.
             return {"server_args_overrides": {"layerwise_offload_components": ["dit"]}}
+        elif stage_name == "generation" and current_platform.is_cpu():
+            return {"worker_plugins": CPU_GENERATION_WORKER_PLUGINS}
         else:
             return super().stage_factory_kwargs(stage_name)
 

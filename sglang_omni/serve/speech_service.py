@@ -94,6 +94,11 @@ class TTSParams(RequiredTTSParams, total=False):
     token_count: int
     duration_tokens: int
     seed: int
+    cfg_value: float
+    inference_timesteps: int
+    min_len: int
+    streaming_prefix_len: int
+    reference_mode: str
     prepend_silence: bool
     condition_buckets: dict[str, int | None]
     condition_values: dict[str, float | None]
@@ -837,6 +842,14 @@ class SpeechRequestValidator:
         )
         payload = batch.model_dump(exclude={"items"}, exclude_none=True)
         item_payload = item.model_dump(exclude_none=True)
+        if (
+            "ref_audio" in payload or payload.get("references")
+        ) and self.batch_item_sets_voice(item_payload):
+            # note (xinlij): a clip and its transcript are one unit. Merged field by field, an item's clip kept the default clip's transcript, and an item's uploaded voice lost to the default clip.
+            for field in ("ref_audio", "ref_text", "references"):
+                payload.pop(field, None)
+        else:
+            pass
         payload.update(item_payload)
         self.validate_raw_payload(payload)
         if item_payload.get("stream"):
@@ -860,6 +873,26 @@ class SpeechRequestValidator:
                 validation_error_message(exc),
                 param=validation_error_param(exc, prefix=f"items.{index}"),
             ) from exc
+
+    def batch_item_sets_voice(self, item_payload: Mapping[str, object]) -> bool:
+        """Whether a batch item brings its own reference or names an uploaded voice; where the model accepts only uploaded names, an unknown name counts too, so the item reports it."""
+        if "ref_audio" in item_payload or item_payload.get("references"):
+            return True
+        elif self.voice_store is None or not self.supports_uploaded_voice_references:
+            return False
+        else:
+            pass
+        voice = item_payload.get("voice")
+        if not isinstance(voice, str) or voice.lower() in ("", "default"):
+            return False
+        elif self.requires_uploaded_voice_for_named_voice:
+            return True
+        else:
+            name = voice.strip().lower()
+            return any(
+                name == uploaded.lower()
+                for uploaded in self.voice_store.uploaded_voice_names()
+            )
 
     def validate_batch_defaults(self, batch: CreateSpeechBatchRequest) -> None:
         response_format = normalize_response_format(batch.response_format)
@@ -988,7 +1021,11 @@ class SpeechRequestValidator:
             "initial_codec_chunk_frames",
             "token_count",
             "duration_tokens",
+            "inference_timesteps",
+            "min_len",
+            "streaming_prefix_len",
             "seed",
+            "top_k",
         ):
             if field_name in payload and payload[field_name] is not None:
                 value = payload[field_name]
@@ -996,20 +1033,18 @@ class SpeechRequestValidator:
                     raise bad_request(
                         f"{field_name} must be an integer", param=field_name
                     )
+                elif not -(2**63) <= value < 2**64:
+                    raise bad_request(
+                        f"{field_name} is outside the MessagePack integer range",
+                        param=field_name,
+                    )
                 else:
                     pass
             else:
                 pass
-        if "top_k" in payload and payload["top_k"] is not None:
-            value = payload["top_k"]
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise bad_request("top_k must be an integer", param="top_k")
-            else:
-                pass
-        else:
-            pass
         for field_name in (
             "speed",
+            "cfg_value",
             "temperature",
             "top_p",
             "epsilon_cutoff",
@@ -1248,6 +1283,26 @@ def build_tts_params(
         pass
     if request.seed is not None:
         tts_params["seed"] = request.seed
+    else:
+        pass
+    if request.cfg_value is not None:
+        tts_params["cfg_value"] = request.cfg_value
+    else:
+        pass
+    if request.inference_timesteps is not None:
+        tts_params["inference_timesteps"] = request.inference_timesteps
+    else:
+        pass
+    if request.min_len is not None:
+        tts_params["min_len"] = request.min_len
+    else:
+        pass
+    if request.reference_mode is not None:
+        tts_params["reference_mode"] = request.reference_mode
+    else:
+        pass
+    if request.streaming_prefix_len is not None:
+        tts_params["streaming_prefix_len"] = request.streaming_prefix_len
     else:
         pass
     if request.prepend_silence is not None:

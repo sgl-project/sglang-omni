@@ -21,8 +21,9 @@ WeightMap WhisperConvMlxLayout(WeightMap weights, const std::string &prefix);
 // with a residual, under prefix + ".layers.N". With rotary_query_key the
 // queries and keys get rotary positions over the first half of each head in
 // adjacent pairs (ARK-ASR); MOSS adds its learned positions before the layers
-// and passes false. key_mask, when set, is the keys each row attends to,
-// boolean [batch, 1, 1, length], for windows padded to one length.
+// and passes false. key_mask, when set, is [batch, 1, 1, length]: the keys
+// each row attends to, boolean, for windows padded to one length, or what to
+// add to each key's scores.
 mlx::core::array WhisperEncoderLayer(
     const Checkpoint &checkpoint, const mlx::core::array &x,
     const std::string &layer_prefix, int head_count, bool rotary_query_key,

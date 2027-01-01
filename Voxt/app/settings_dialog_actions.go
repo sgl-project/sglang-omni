@@ -2,6 +2,7 @@ package main
 
 type settingsDialogActions interface {
 	settingsGeneralActions
+	settingsTasksActions
 	modelsActions
 	remoteActions
 	onboardingActions
@@ -9,8 +10,13 @@ type settingsDialogActions interface {
 	settingsAudioActions
 	settingsOverlayActions
 	settingsShortcutsActions
+	featureActions
+	labActions
 	settingsExperimentalActions
-	settingsTasksActions
+	appEnhancementActions
+	notesActions
+	settingsMeetingActions
+	settingsSGLiveActions
 	settingsAppearanceActions
 	settingsPrivacyActions
 	settingsStorageActions

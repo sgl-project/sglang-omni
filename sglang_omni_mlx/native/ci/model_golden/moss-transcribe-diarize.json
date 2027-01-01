@@ -5,7 +5,14 @@
  "request": {
   "stop_at_end_of_text": true,
   "stop_on_token_loop": true,
+  "independent_chunks": true,
   "prompt": "Transcribe the audio as plain text without timestamps or speaker labels."
+ },
+ "long_audio": {
+  "over_seconds": 30,
+  "request": {
+   "prompt": "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
+  }
  },
  "language_by_clip_language": {
   "en": null,
@@ -25,11 +32,6 @@
  },
  "devices": {
   "Apple M5 Pro": {
-   "metrics": {
-    "wer_en": 0.01833,
-    "cer_zh": 0.05925,
-    "mer_mixed": 0.14739
-   },
    "clips": {
     "0000_en_short": {
      "text": "Socrates begins the timaeus with a summary of the republic.",

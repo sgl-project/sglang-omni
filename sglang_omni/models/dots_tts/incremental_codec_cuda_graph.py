@@ -13,13 +13,17 @@ from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
 
 from sglang_omni.models.dots_tts.codec_state_arena import CodecStateArena
 from sglang_omni.models.dots_tts.incremental_codec import DotsIncrementalDecoder
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 
 logger = logging.getLogger(__name__)
+
+GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu"})
 
 
 @dataclass
 class DecoderGraph:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     frames: torch.Tensor
     state: torch.Tensor
     audio: torch.Tensor
@@ -96,17 +100,20 @@ class IncrementalCodecRunner:
     def capture(self, max_batch_size: int) -> None:
         weight = self.decoder.decoder.conv_pre.weight
         device = weight.device
+        device_module = torch.get_device_module(device)
+        graph_backend = current_platform.get_device_graph_backend(device)
+        assert graph_backend is not None, f"{device} has no graph backend"
         # note (0xtoward): TF32 rounds full windows and short convolutions differently on Hopper.
         with (
-            torch.cuda.device(device),
+            device_module.device(device),
             torch.backends.cudnn.flags(enabled=True, allow_tf32=False),
         ):
             start = time.perf_counter()
-            before = torch.cuda.mem_get_info(device)[0]
-            stream = torch.cuda.Stream(device=device)
-            stream.wait_stream(torch.cuda.current_stream(device))
-            pool = torch.cuda.graph_pool_handle()
-            with freeze_gc(enable_cudagraph_gc=False), torch.cuda.stream(stream):
+            before = device_module.mem_get_info(device)[0]
+            stream = device_module.Stream(device=device)
+            stream.wait_stream(device_module.current_stream(device))
+            pool = graph_backend.graph_pool_handle()
+            with freeze_gc(enable_cudagraph_gc=False), device_module.stream(stream):
                 for batch, width, cold in self.capture_shapes(max_batch_size):
                     frames = weight.new_zeros(batch, self.decoder.channels, width)
                     if cold:
@@ -121,19 +128,15 @@ class IncrementalCodecRunner:
                         graphs = self.warm_graphs
                     for _ in range(2):
                         decode(frames, state)
-                    graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(
-                        graph,
-                        pool=pool,
-                        stream=stream,
-                        capture_error_mode="thread_local",
-                    ):
+                    with graph_backend.capture(
+                        pool=pool, stream=stream, thread_local_errors=True
+                    ) as graph:
                         audio, updated = decode(frames, state)
                     graphs[batch, width] = DecoderGraph(
                         graph, frames, state, audio, updated
                     )
             stream.synchronize()
-            after = torch.cuda.mem_get_info(device)[0]
+            after = device_module.mem_get_info(device)[0]
             logger.info(
                 f"dots.tts incremental AudioVAE captured cold={sorted(self.cold_graphs)} warm={sorted(self.warm_graphs)} "
                 f"for {self.chunk_size} frames in {time.perf_counter() - start:.2f} s, "

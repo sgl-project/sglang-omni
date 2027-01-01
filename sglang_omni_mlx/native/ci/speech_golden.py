@@ -46,7 +46,6 @@ class SpeechOutputs(TypedDict):
 
 
 class DeviceOutputs(TypedDict):
-    metrics: dict[str, float]
     clips: dict[str, SpeechOutputs]
 
 

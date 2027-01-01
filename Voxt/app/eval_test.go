@@ -152,14 +152,14 @@ func pct(v float64) string { return fmt.Sprintf("%.1f%%", 100*v) }
 
 func ms(d time.Duration) string { return fmt.Sprintf("%d ms", d.Milliseconds()) }
 
-// median of ds (0 for none).
+// median of ds, the mean of the middle two for an even number (0 for none).
 func median(ds []time.Duration) time.Duration {
 	if len(ds) == 0 {
 		return 0
 	}
 	s := slices.Clone(ds)
 	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
-	return s[len(s)/2]
+	return (s[(len(s)-1)/2] + s[len(s)/2]) / 2
 }
 
 func maxOf(ds []time.Duration) time.Duration {

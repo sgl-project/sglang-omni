@@ -3,18 +3,15 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import torch
-from haru.audio import decode_audio, prepare_reference
-from haru.models.loaders import load_tokenizer
-from haru.models.vibevoice_codec import open_stream
-from haru.prompt import Prompt, build_prompt
-from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
@@ -22,6 +19,7 @@ from sglang.srt.model_executor.forward_batch_info import (
     ForwardMode,
 )
 from sglang.srt.sampling.sampling_params import SamplingParams
+from tokenizers import Tokenizer
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.base import ModelRunner
@@ -29,12 +27,18 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.models.haru.codec_stream import open_stream
 from sglang_omni.models.haru.config import HaruSampling
+from sglang_omni.models.haru.prompt import Prompt, build_prompt
+from sglang_omni.models.haru.sampling import DryState, StreamDetokenizer, sample_token
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from sglang_omni.serve.realtime.types import MS_PER_SECOND
 
@@ -75,8 +79,110 @@ class HaruRequestData(SGLangARRequestData):
     frame: TimedChunk | None = None
 
 
+def sample_text(logits: torch.Tensor, states: list[HaruSessionState]) -> torch.Tensor:
+    first = states[0].sampling
+    k = first.top_k
+    if len(states) > 1 and all(state.sampling.temperature == 0 for state in states):
+        return logits.argmax(dim=-1)
+    elif (
+        len(states) > 1
+        and 0 < k < logits.shape[-1]
+        and first.temperature > 0
+        and all(
+            state.sampling.temperature == first.temperature
+            and state.sampling.top_k == k
+            and state.sampling.top_p == 1.0
+            for state in states
+        )
+    ):
+        values, indices = torch.topk(logits / first.temperature, k, dim=-1)
+        probabilities = torch.softmax(values, dim=-1)
+        # Note (BBuf): Keep the same multinomial draw on each conversation's generator before drawing its audio noise.
+        choices = torch.stack(
+            [
+                torch.multinomial(row, 1, generator=state.generator)
+                for row, state in zip(probabilities, states, strict=True)
+            ]
+        )
+        return indices.gather(-1, choices)[:, 0]
+    else:
+        return torch.cat(
+            [
+                sample_token(
+                    row[None],
+                    state.sampling.temperature,
+                    state.sampling.top_k,
+                    state.sampling.top_p,
+                    state.generator,
+                )
+                for row, state in zip(logits, states, strict=True)
+            ]
+        )
+
+
+@dataclass
+class AudioHeadGraph:
+    graph: ReplayableGraph
+    hidden: torch.Tensor
+    noise: torch.Tensor
+    guidance: torch.Tensor
+    latents: torch.Tensor
+
+    def replay(
+        self, hidden: torch.Tensor, noise: torch.Tensor, guidance: torch.Tensor
+    ) -> torch.Tensor:
+        self.hidden.copy_(hidden)
+        self.noise.copy_(noise)
+        self.guidance.copy_(guidance)
+        self.graph.replay()
+        # Note (BBuf): Each conversation keeps its latent until its own next frame.
+        return self.latents.clone()
+
+
 class HaruModelRunner(ModelRunner):
     model: HaruSGLangModel
+    audio_head_graphs: dict[int, AudioHeadGraph] | None = None
+
+    @torch.no_grad()
+    def capture_audio_head(self, max_sessions: int) -> None:
+        model = self.model
+        device = model.device
+        backend = current_platform.get_device_graph_backend(device)
+        if device.type != "cuda" or backend is None:
+            return
+        else:
+            pass
+        graphs = {}
+        # Note (BBuf): The synchronous scheduler replays one batch at a time. Use exact sizes so a different GEMM shape cannot change the feedback latents.
+        hidden = torch.zeros(
+            (max_sessions, model.config.lm.hidden_size),
+            device=device,
+            dtype=model.dtype,
+        )
+        noise = torch.zeros(
+            (max_sessions, model.config.latent_dim), device=device, dtype=model.dtype
+        )
+        guidance = torch.ones(max_sessions, device=device, dtype=torch.float32)
+        with batch_capture(backend, device=device) as capture:
+            for size in range(max_sessions, 0, -1):
+                inputs = hidden[:size], noise[:size], guidance[:size]
+                model.head.sample(*inputs)
+                with capture.capture() as graph:
+                    latents = model.unscale_latents(model.head.sample(*inputs))
+                graphs[size] = AudioHeadGraph(graph, *inputs, latents)
+        self.audio_head_graphs = graphs
+
+    def sample_audio(
+        self, hidden: torch.Tensor, noise: torch.Tensor, guidance: torch.Tensor
+    ) -> torch.Tensor:
+        if self.audio_head_graphs and hidden.shape[0] in self.audio_head_graphs:
+            return self.audio_head_graphs[hidden.shape[0]].replay(
+                hidden, noise, guidance
+            )
+        else:
+            return self.model.unscale_latents(
+                self.model.head.sample(hidden, noise, guidance)
+            )
 
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]
@@ -186,54 +292,44 @@ class HaruModelRunner(ModelRunner):
         config = model.config
         frame_duration_ms = config.frame_samples * MS_PER_SECOND / config.sample_rate
         stream_ids = [config.pad_token_id, config.eop_token_id]
-        banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
+        banned_token_ids = sorted(set(stream_ids) | ({config.lm.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
         logits_rows = logits_rows.float()
-        tokens = []
-        noise = []
-        for state, logits, stream_logits in zip(
-            states,
-            logits_rows,
-            hidden_rows.float() @ model.stream_weight.T,
-            strict=True,
-        ):
+        stream_logits = hidden_rows.float() @ model.stream_weight.T
+        logits_rows[:, config.pad_token_id] = stream_logits[:, 0]
+        logits_rows[:, config.eop_token_id] = stream_logits[:, 1]
+        for state, logits in zip(states, logits_rows, strict=True):
             sampling = state.sampling
+            # Note (BBuf): The stream ids are exempt from the DRY penalty.
             if state.dry_state is not None:
                 state.dry_state.apply(logits)
             else:
                 pass
-            logits[stream_ids] = stream_logits
-            logits[config.eop_token_id] += sampling.eop_bias
+            if sampling.eop_bias:
+                logits[config.eop_token_id] += sampling.eop_bias
+            else:
+                pass
             if state.previous_token is None and sampling.speak_first:
                 logits[banned_token_ids] = -torch.inf
             else:
                 pass
-            tokens.append(
-                sample_token(
-                    logits.unsqueeze(0),
-                    sampling.temperature,
-                    sampling.top_k,
-                    sampling.top_p,
-                    state.generator,
-                )
+        tokens = sample_text(logits_rows, states)
+        noise = [
+            torch.randn(
+                (1, config.latent_dim),
+                device=hidden_rows.device,
+                dtype=model.dtype,
+                generator=state.generator,
             )
-            noise.append(
-                torch.randn(
-                    (1, config.latent_dim),
-                    device=hidden_rows.device,
-                    dtype=model.dtype,
-                    generator=state.generator,
-                )
-            )
-        latents = model.unscale_latents(
-            model.head.sample(
-                hidden_rows,
-                torch.cat(noise),
-                torch.tensor(
-                    [state.sampling.guidance_scale for state in states],
-                    device=hidden_rows.device,
-                ),
-            )
+            for state in states
+        ]
+        latents = self.sample_audio(
+            hidden_rows,
+            torch.cat(noise),
+            torch.tensor(
+                [state.sampling.guidance_scale for state in states],
+                device=hidden_rows.device,
+            ),
         )
         audio = torch.cat(
             [
@@ -249,12 +345,17 @@ class HaruModelRunner(ModelRunner):
             .numpy()
             .astype("<i2", copy=False)
         )
-        for request, state, token, latent, pcm in zip(
-            requests, states, tokens, latents, pcm_rows, strict=True
+        for request, state, token, token_id, latent, pcm in zip(
+            requests,
+            states,
+            tokens.split(1),
+            tokens.tolist(),
+            latents,
+            pcm_rows,
+            strict=True,
         ):
             state.previous_token = token
             state.previous_latent = latent[None]
-            token_id = int(token)
             if state.dry_state is not None:
                 state.dry_state.update(token_id)
             else:
@@ -270,7 +371,7 @@ class HaruModelRunner(ModelRunner):
                 },
             )
             state.frame_index += 1
-        result.next_token_ids = torch.cat(tokens)
+        result.next_token_ids = tokens
 
 
 class HaruSessionAdapter(ARSessionAdapter):
@@ -282,11 +383,15 @@ class HaruSessionAdapter(ARSessionAdapter):
         context_length: int,
         codec_backend: Literal["torch", "triton", "auto"],
         max_sessions: int,
+        reference_cache_bytes: int,
     ) -> None:
         self.model = runner.model
-        self.tokenizer = load_tokenizer(model_path)
+        self.tokenizer = Tokenizer.from_file(f"{model_path}/tokenizer.json")
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
+        self.reference_cache: StageOutputCache[tuple[torch.Tensor, int | None]] = (
+            StageOutputCache(max_bytes=reference_cache_bytes)
+        )
         # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
         self.codec_streams: list[CodecStream] = [
             open_stream(self.model.codec, backend=codec_backend)
@@ -326,29 +431,20 @@ class HaruSessionAdapter(ARSessionAdapter):
         else:
             generator.manual_seed(sampling.seed)
         silent_ids = {config.pad_token_id, config.eop_token_id}
-        banned_token_ids = silent_ids | ({config.eos_token_id} - {None})
+        banned_token_ids = silent_ids | ({config.lm.eos_token_id} - {None})
         device_module = torch.get_device_module(self.model.device)
 
         @torch.no_grad()
         def prepare_prompt() -> tuple[Prompt, torch.cuda.Event | None]:
-            reference = (
-                torch.from_numpy(
-                    prepare_reference(
-                        decode_audio(reference_wav, config.sample_rate),
-                        sample_rate=config.sample_rate,
-                    )
-                )
-                if reference_wav is not None
-                else None
-            )
             prompt = build_prompt(
                 config,
                 self.model.codec,
                 self.tokenizer,
                 instructions,
-                reference,
+                reference_wav,
                 sampling.speak_first,
                 generator,
+                self.reference_cache,
             )
             # Note (Junnan Li): This thread only enqueues the work that fills the prompt, and the scheduler's stream waits for this event before it reads the prompt.
             return (
@@ -363,7 +459,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             codec=self.codec_streams.pop(),
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
-            dry_state=DryState(DryConfig(), banned_token_ids) if sampling.dry else None,
+            dry_state=DryState(banned_token_ids) if sampling.dry else None,
         )
 
     def close(self, session_identity: SessionIdentity) -> None:
@@ -444,9 +540,9 @@ class HaruSessionAdapter(ARSessionAdapter):
         native_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
-            vocab_size=int(config.lm["vocab_size"]),
+            vocab_size=config.lm.vocab_size,
         )
         return HaruRequestData(
             req=native_request,

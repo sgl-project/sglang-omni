@@ -1,3 +1,4 @@
+import importlib
 import os
 from collections.abc import Iterable, Mapping
 
@@ -22,7 +23,10 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
-from sglang_omni.utils.hf import is_index_translate_omni
+from sglang_omni.utils.hf import (
+    is_index_translate_omni,
+    try_resolve_arch_from_glm_tts_layout,
+)
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -36,6 +40,11 @@ def resolve_config_cls_for_model_path(model_path: str):
         revision = pinned or None
     else:
         pass
+    glm_tts_arch = try_resolve_arch_from_glm_tts_layout(repo_id)
+    if glm_tts_arch is not None:
+        return PIPELINE_CONFIG_REGISTRY.get_config(glm_tts_arch)
+    else:
+        pass
     dense_arch = try_resolve_ming3_dense_tts(repo_id, revision=revision)
     if dense_arch is not None:
         return PIPELINE_CONFIG_REGISTRY.get_config(dense_arch)
@@ -43,6 +52,11 @@ def resolve_config_cls_for_model_path(model_path: str):
         pass
     hf_kwargs = {"revision": revision} if revision else {}
     hf_config = None
+    try:
+        # note (panxyz123): SGLang registers its HF config classes with AutoConfig when this module is imported. Import it only here: SGLang is not installed on every platform, and a config file launch never reads the architecture.
+        importlib.import_module("sglang.srt.configs")
+    except ImportError:
+        pass
     try:
         # Checkpoints with custom code fall through to the config.json readers below, so transformers never prompts.
         hf_config = AutoConfig.from_pretrained(
@@ -191,8 +205,6 @@ class ConfigManager:
     @staticmethod
     def from_model_path(model_path: str, variant: str | None = None) -> "ConfigManager":
         """Load config from model path, optionally selecting a variant."""
-        import importlib
-
         config_cls = resolve_config_cls_for_model_path(model_path)
 
         if variant:

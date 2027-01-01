@@ -58,6 +58,18 @@ func objectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector
     return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
 }
 
+func inputBufferCount(_ device: AudioObjectID) -> Int? {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                             mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr else { return nil }
+    guard size > 0 else { return 0 }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return nil }
+    return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self)).count
+}
+
 private func inputChannelCount(_ device: AudioObjectID) -> Int {
     var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
                                              mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
@@ -119,6 +131,13 @@ func findDevice(uid: String) -> AudioObjectID? {
 
 func deviceName(_ id: AudioObjectID) -> String {
     stringProperty(id, kAudioObjectPropertyName) ?? stringProperty(id, kAudioDevicePropertyDeviceUID) ?? "input \(id)"
+}
+
+func deviceTransport(_ id: AudioObjectID) -> String? {
+    guard id != 0 else { return nil }
+    var transport = UInt32(0)
+    guard property(id, kAudioDevicePropertyTransportType, &transport) else { return nil }
+    return transportName(transport)
 }
 
 func isAlive(_ id: AudioObjectID) -> Bool {

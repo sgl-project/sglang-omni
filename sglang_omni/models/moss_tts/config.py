@@ -15,6 +15,7 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 
 _PKG = "sglang_omni.models.moss_tts"
@@ -128,7 +129,7 @@ def stages(*, colocated: bool) -> list[StageConfig]:
                         range(1, COLOCATED_PREFILL_CUDA_GRAPH_MAX_TOKENS + 1)
                     ),
                 )
-                if colocated
+                if colocated and not current_platform.is_cpu()
                 else EngineArgs()
             ),
             gpu_memory_fraction=(

@@ -1,0 +1,11 @@
+< {"type": "ready", "screen": "client"}
+> {"pid":1,"screen":true,"type":"hello"}
+> {"app":"Slack","id":"r1","text":"开始听写，今天天气不错","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "开始听写，今天天气不错", "partial": false}
+< {"request": "r1", "type": "dictation", "on": true, "typing": true}
+< {"request": "r1", "type": "action_started", "action_id": 7, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}}
+< {"request": "r1", "type": "call", "call_id": "c1", "name": "act", "arguments": {"action": "type", "text": "今天天气不错"}}
+> {"call_id":"c1","output":{"message":"The user's text field or its selection changed.","result":"view_changed"},"type":"call_result"}
+< {"request": "r1", "type": "action", "action_id": 7, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}, "t": 1798036059.894658, "model_ms": 0.0, "exec_ms": 1.344099990092218, "prompt_tokens": null, "status": "failed", "message": "The user's text field or its selection changed.", "summary": {"speech_end_to_first_action_ms": {"n": 3, "p50": 1.0, "p90": 1.0}, "action_interval_ms": null, "interrupt_to_stop_ms": {"n": 2, "p50": 0.2, "p90": 0.2}, "asr_ms": null, "route_ms": null, "model_ms": {"n": 3, "p50": 0.0, "p90": 0.0}, "prompt_tokens": null, "cached_tokens": null, "context_characters": null, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "error", "message": "Error: The user's text field or its selection changed.", "code": "screen", "terminal": true}
+< {"type": "ended", "request": "r1"}

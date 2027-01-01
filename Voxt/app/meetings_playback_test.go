@@ -64,7 +64,7 @@ func TestMeetingAudioProbeWaitsForLoadAndPage(t *testing.T) {
 	if detail.audioProbing {
 		t.Fatal("watch continued off page")
 	}
-	a.navigate("/meetings")
+	a.pageShown(meetingPath(id))
 	a.prepareMeetingsPage()
 	if !detail.audioProbing {
 		t.Fatal("watch did not restart on return")

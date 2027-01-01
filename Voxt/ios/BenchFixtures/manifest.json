@@ -1,0 +1,74 @@
+{
+  "schema": "kotobench-fixtures/1",
+  "sample_rate_hz": 16000,
+  "channels": 1,
+  "bit_depth": 16,
+  "utterances": [
+    {
+      "id": "u1_short_zh",
+      "category": "short_zh",
+      "lang": "zh",
+      "file": "u1_short_zh.wav",
+      "audio_duration_ms": 1592,
+      "bytes": 50988,
+      "reference": "我们用 Omni。",
+      "must_contain": [
+        "Omni"
+      ]
+    },
+    {
+      "id": "u2_short_en",
+      "category": "short_en",
+      "lang": "en",
+      "file": "u2_short_en.wav",
+      "audio_duration_ms": 3856,
+      "bytes": 123426,
+      "reference": "Let's ship the release on Thursday morning.",
+      "must_contain": [
+        "Thursday"
+      ]
+    },
+    {
+      "id": "u3_code_switch",
+      "category": "code_switch_zh_en",
+      "lang": "zh",
+      "file": "u3_code_switch.wav",
+      "audio_duration_ms": 8646,
+      "bytes": 276708,
+      "reference": "我们的服务用 Kubernetes 部署，CPU 占用太高了，需要 scale out。",
+      "must_contain": [
+        "Kubernetes",
+        "CPU",
+        "scale out"
+      ]
+    },
+    {
+      "id": "u4_long_zh",
+      "category": "long_zh",
+      "lang": "zh",
+      "file": "u4_long_zh.wav",
+      "audio_duration_ms": 16853,
+      "bytes": 539326,
+      "reference": "我们下周三下午三点开个会，讨论一下预算。今天的天气很好，我们下午去公园散步，晚上一起吃饭吧。",
+      "must_contain": [
+        "下周三",
+        "预算",
+        "公园"
+      ]
+    },
+    {
+      "id": "u5_multi_speaker",
+      "category": "multi_speaker_switch",
+      "lang": "zh",
+      "file": "u5_multi_speaker.wav",
+      "audio_duration_ms": 19122,
+      "bytes": 611958,
+      "reference": "我们下周三下午三点开个会，讨论一下预算。帮我订一张明天去杭州的机票，上午的航班。",
+      "must_contain": [
+        "下周三",
+        "杭州",
+        "航班"
+      ]
+    }
+  ]
+}

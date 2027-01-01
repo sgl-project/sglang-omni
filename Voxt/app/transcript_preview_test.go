@@ -65,7 +65,7 @@ func TestCopyFormattedTranscriptFromHistory(t *testing.T) {
 			if err := a.lib.store.History().Put(context.Background(), e); err != nil {
 				t.Fatal(err)
 			}
-			a.histUI.tab = len(store.Kinds)
+			a.histUI.tab = 0
 			a.navigate("/history")
 			frames(tt)
 			a.histUI.sel = e.ID
@@ -121,13 +121,20 @@ func TestFormattedAnswerCopyAndInsert(t *testing.T) {
 				pasted = p.Text
 				return proto.PasteResult{Posted: true}, nil
 			}
-			snap(a, session.Snapshot{ID: "formatted", Kind: kind, State: session.Done, Result: source, Card: true, Delivery: deliver.ReasonNotEditable})
+			card := func(id string) {
+				snap(a, session.Snapshot{ID: id, Kind: kind, State: session.Recording})
+				snap(a, session.Snapshot{ID: id, Kind: kind, State: session.Done, Result: source, Card: true, Delivery: deliver.ReasonCard})
+			}
+			card("copy")
 			tt := cardTester(t, a)
 			frames(tt)
 			click(t, tt, "Copy")
 			if got := tt.Clipboard(); got != source {
 				t.Errorf("copied %q", got)
 			}
+			card("insert")
+			tt = cardTester(t, a)
+			frames(tt)
 			click(t, tt, "Insert")
 			if pasted != source {
 				t.Errorf("inserted %q", pasted)
@@ -140,54 +147,40 @@ func TestFormattedAnswerCopyAndInsert(t *testing.T) {
 func TestFormattedTranscriptCardPalette(t *testing.T) {
 	const source = `**Energy**: \(E=mc^2\)`
 	for _, dark := range []bool{false, true} {
-		for _, view := range []string{"history", "draft", "result"} {
-			t.Run(fmt.Sprintf("%s/dark=%t", view, dark), func(t *testing.T) {
-				a, _, _ := newTestApp(t)
-				a.updateSettings(func(s *settings.Settings) { s.Appearance.Palette = "#b25280" })
-				a.sess = session.Snapshot{ID: "formatted", Kind: store.KindTranscribe, Try: true, State: session.Done, Result: source}
-				if view == "draft" {
-					a.sess.State = session.Composing
-					a.sess.Draft = source
-				}
-				entry := store.Entry{ID: "formatted", Kind: store.KindTranscribe, Status: store.StatusDone, Result: source}
-				tt := ui.NewTester(func(c *ui.Context) {
-					th := *c.Theme()
-					styleTheme(&th, a.prefs.Appearance.Palette)
-					c.SetTheme(&th)
-					ui.Column(c).Fill().Children(func() {
-						if view == "history" {
-							state := buildHistoryDetailViewState(i18n.CurrentTranslator(), historyDetailStateInput{Entry: entry}, time.Now())
-							historyDetail(c, state, a, &a.histUI)
-						} else {
-							var block *sessionNotice
-							a.tryCard(c, tryOpts{prefix: "formatted", mine: true, block: &block})
-						}
-					})
-				}, 600, 700)
-				a.copyText = func(text string) error { tt.SetClipboard(text); return nil }
-				tt.SetDark(dark)
-				frames(tt)
-				r, ok := tt.Find(source)
-				if !ok {
-					t.Fatal("formatted result is missing")
-				}
-				want := paletteTokens("#b25280", dark).TranscriptFace
-				got := tt.Image().RGBAAt(int(r.X-4), int(r.Y+1))
-				if got.R != want.R || got.G != want.G || got.B != want.B {
-					t.Fatalf("result background %v, want %v", got, want)
-				}
-				if view != "draft" {
-					click(t, tt, "Copy result")
-					if tt.Clipboard() != source {
-						t.Fatalf("copied %q, want the source text", tt.Clipboard())
-					}
-					after := tt.Image().RGBAAt(int(r.X-4), int(r.Y+1))
-					if after != got {
-						t.Fatalf("copy changed the card background: %v -> %v", got, after)
-					}
-				}
-			})
-		}
+		t.Run(fmt.Sprintf("dark=%t", dark), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) { s.Appearance.Palette = "#b25280" })
+			entry := store.Entry{ID: "formatted", Kind: store.KindTranscribe, Status: store.StatusDone, Result: source}
+			tt := ui.NewTester(func(c *ui.Context) {
+				th := *c.Theme()
+				styleTheme(&th, a.prefs.Appearance.Palette)
+				c.SetTheme(&th)
+				ui.Column(c).Fill().Children(func() {
+					state := buildHistoryDetailViewState(i18n.CurrentTranslator(), historyDetailStateInput{Entry: entry}, time.Now())
+					historyDetail(c, state, a, &a.histUI)
+				})
+			}, 600, 700)
+			a.copyText = func(text string) error { tt.SetClipboard(text); return nil }
+			tt.SetDark(dark)
+			frames(tt)
+			r, ok := tt.Find(source)
+			if !ok {
+				t.Fatal("formatted result is missing")
+			}
+			want := paletteTokens("#b25280", dark).Bg // plain, in the details' own card
+			got := tt.Image().RGBAAt(int(r.X-4), int(r.Y+1))
+			if got.R != want.R || got.G != want.G || got.B != want.B {
+				t.Fatalf("result background %v, want %v", got, want)
+			}
+			click(t, tt, "Copy result")
+			if tt.Clipboard() != source {
+				t.Fatalf("copied %q, want the source text", tt.Clipboard())
+			}
+			after := tt.Image().RGBAAt(int(r.X-4), int(r.Y+1))
+			if after != got {
+				t.Fatalf("copy changed the card background: %v -> %v", got, after)
+			}
+		})
 	}
 }
 

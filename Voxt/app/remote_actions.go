@@ -4,15 +4,14 @@ package main
 type remoteCardsActions interface {
 	openRemoteProvider(kind, id string)
 	testRemoteProvider(kind, id string)
+	setRemoteSpeechStreaming(id string, on bool)
 	openModelAssignment(kind, id string)
 	addCustomProvider()
 }
 
-type remoteWaitActions interface {
-	chooseLLMWait(value string)
-	setLLMSwitch(on bool)
+type fallbackActions interface {
 	moveLLM(id string, by int)
-	selectFeatureFallback(id string)
+	setLLMAsked(id string, on bool)
 }
 
 type remoteDialogActions interface {
@@ -29,10 +28,9 @@ type remoteDialogActions interface {
 
 type remotePageActions interface {
 	remoteCardsActions
-	remoteWaitActions
+	fallbackActions
 	openOnboarding()
 	dismissOnboardingBack()
-	openLLMDebug()
 }
 
 type remoteActions interface {
@@ -50,6 +48,5 @@ type llmDebugActions interface {
 // remoteLocalUI points at the independent widgets' state; the dialog's
 // controller owns the surrounding saved setup and async operations.
 type remoteLocalUI struct {
-	wait   *llmWaitLocalUI
 	dialog *providerDialogLocalUI
 }

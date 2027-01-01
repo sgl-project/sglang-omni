@@ -6,6 +6,8 @@ from functools import cache
 
 import torch
 
+TRITON_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+
 
 @dataclass(frozen=True)
 class CacheRows:
@@ -23,13 +25,13 @@ def supports_cached_attention(
     max_query_tokens: int,
 ) -> bool:
     if (
-        device.type != "cuda"
-        or not torch.cuda.is_available()
+        device.type not in TRITON_DEVICE_TYPES
+        or not torch.get_device_module(device).is_available()
         or torch.version.hip is not None
         or dtype not in (torch.float16, torch.bfloat16)
         or any(head_dim not in (16, 32, 64, 128) for head_dim in head_dims)
         or not 0 < max_query_tokens <= 32
-        or torch.cuda.get_device_capability(device)[0] < 8
+        or (device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8)
     ):
         return False
     else:
@@ -199,8 +201,8 @@ def cached_block_attention(
         assert indices.device == query.device
     assert cache_rows.slots.dtype == cache_rows.starts.dtype == torch.long
     assert cache_rows.live_mask.dtype == torch.bool
-    if not query.is_cuda:
-        raise ValueError("Cached acoustic attention requires CUDA")
+    if query.device.type not in TRITON_DEVICE_TYPES:
+        raise ValueError("Cached acoustic attention requires CUDA or XPU")
     else:
         pass
     output = query.new_empty(batch, query_tokens, heads, head_dim)

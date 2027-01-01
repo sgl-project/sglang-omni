@@ -100,7 +100,8 @@ func Resolve(def string) (string, error) {
 }
 
 // ResolveWithLibraryKeys returns the requested keys only after a successful swap.
-func ResolveWithLibraryKeys(def string) (string, *LibraryKeys, error) {
+// hasKey, when given, reports whether this device still has a key for an account.
+func ResolveWithLibraryKeys(def string, hasKey ...func(account string) bool) (string, *LibraryKeys, error) {
 	var rs PendingReset
 	if readJSON(filepath.Join(def, ResetFile), &rs) {
 		eraseEverything(def, rs)
@@ -118,7 +119,11 @@ func ResolveWithLibraryKeys(def string) (string, *LibraryKeys, error) {
 		dir = loc.Dir
 	}
 	if _, err := os.Stat(filepath.Join(dir, ImportFile)); err == nil {
-		return dir, finishImport(context.Background(), dir), nil
+		var keyCheck func(account string) bool
+		if len(hasKey) > 0 {
+			keyCheck = hasKey[0]
+		}
+		return dir, finishImport(context.Background(), dir, keyCheck), nil
 	}
 	return dir, nil, nil
 }

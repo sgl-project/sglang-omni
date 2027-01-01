@@ -845,6 +845,7 @@ def test_voxtral_generation_graph_policy_after_bootstrap(
     )
 
     monkeypatch.setattr(current_platform, "device_type", device, raising=False)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(current_platform, "is_xpu", lambda: device == "xpu")
     scheduler = stages.create_generation_executor(
         "model",

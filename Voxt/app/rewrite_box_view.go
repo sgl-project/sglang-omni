@@ -22,24 +22,37 @@ type boxBitmap = ui.Bitmap
 
 // rewriteBoxLocalUI owns widget state that is not part of the box's content.
 type rewriteBoxLocalUI struct {
-	text          string
-	segmentText   map[int]*string
-	paste         *boxPasteUI
-	pasteFocusID  int
-	pasteCaret    int
-	expandedText  map[string]bool
-	previewImage  int
-	addOpen       bool
+	text         string
+	segmentText  map[int]*string
+	paste        *boxPasteUI
+	pasteFocusID int
+	pasteCaret   int
+	expandedText map[string]bool
+	previewImage int
+	addOpen      bool
+	moreOpen     bool // the header's ⋯
+	// fit is what the last paint measured of the face (boxFitMeasure).
+	fit           boxFitMeasure
+	face          sheetFace
 	resizing      bool // a resize handle is held
+	dropping      bool // files are dragged over the window
+	previewFile   int  // the file whose text shows (boxTextSegment.ID)
+	addedScroll   ui.ScrollState
+	copiedScroll  ui.ScrollState
 	editorID      int
 	editorStart   int
 	editorEnd     int
 	editorActive  bool
+	typing        bool // a text field has the keyboard in this frame
 	inputScroll   ui.ScrollState
 	turnScroll    ui.ScrollState
 	turnsKey      string
+	turnStreaming bool
 	textScroll    ui.ScrollState
 	previewScroll ui.ScrollState
+	previewList   ui.ListState
+	fieldScroll   ui.ScrollState // the composer's text
+	heardScroll   ui.ScrollState // the voice preview's
 }
 
 type boxPasteUI struct {
@@ -52,10 +65,7 @@ type boxPasteUI struct {
 	end      int
 }
 
-var decodeBoxBitmap = ui.DecodeBitmap
-
-// boxThumb is a thumbnail's size in the box.
-const boxThumb = 72
+var decodeBoxBitmap, newBoxBitmap = ui.DecodeBitmap, ui.NewBitmap
 
 type boxDropWindow interface {
 	boxWindow
@@ -68,20 +78,37 @@ var newBoxNativeWindow = func(options mygo.WindowOptions) boxDropWindow { return
 // newBoxWindow creates the input box's window: an ordinary one, above
 // every window until it takes the front (cardFront), or a panel with
 // options.Panel (boxPanel).
-func newBoxWindow(state func() rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI, options mygo.WindowOptions) boxWindow {
-	options.Content = hudContent(func(context *ui.Context) { rewriteBoxView(context, state(), actions, local) })
+func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions func() rewriteBoxActions, options mygo.WindowOptions) boxWindow {
+	options.Content = hudContent(boxWindowContent(view, actions))
 	options.Vibrancy = mygo.VibrancyHUD
 	options.NonActivating = false // it takes typing; an ordinary window: a click brings VoxtNew in front
 	options.DisableClose = true
 	window := newBoxNativeWindow(options)
-	window.OnFileDrop(func(event *mygo.FileDropEvent) { actions.drop(event.Paths) })
-	window.OnMove(actions.moved)
+	// Only what no element takes: a drop on an open menu. The action is read
+	// per draw so a kept window follows the current tab.
+	window.OnFileDrop(func(event *mygo.FileDropEvent) { actions().addFiles(event.Paths) })
+	window.OnMove(func() { actions().moved() })
 	return window
+}
+
+// boxWindowContent builds actions per draw so their slot guard covers only
+// switches made during that draw, not later switches in a kept window.
+func boxWindowContent(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions func() rewriteBoxActions) func(*ui.Context) {
+	return func(context *ui.Context) {
+		state, local := view()
+		act := actions()
+		scaledCardView(state.scale, func(context *ui.Context) {
+			rewriteBoxView(context, state, act, local)
+			if act.drawn != nil {
+				act.drawn()
+			}
+		})(context)
+	}
 }
 
 // rewriteBoxView draws the input box from its state, actions and local text.
 func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
-	context.SetTheme(overlayTheme(state.Palette, state.DarkFace))
+	context.SetTheme(sessionCardTheme(state.Palette, state.CardTint, state.DarkFace, state.BlackFace, true))
 	defer context.Root().Background(ui.Transparent)
 	hadPaste := local.paste != nil
 	applyBoxPaste(local, state)
@@ -89,54 +116,82 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 		local.text = state.Text
 	}
 	root := ui.Column(context).Fill().Padding(layout.Pad)
+	local.dropping = root.FileDragOver()
+	if files := root.DroppedFiles(); len(files) > 0 {
+		actions.addFiles(files)
+	}
 	if context.Shortcut(0, ui.KeyEscape) {
-		if local.addOpen {
-			local.addOpen = false
+		if card := actions.cardLocal().Card; card != nil && card.sessionAddOpen {
+			card.sessionAddOpen = false
+		} else if local.addOpen || local.moreOpen {
+			local.addOpen, local.moreOpen = false, false
+		} else if boxPreviewing(state, local) {
+			local.previewImage, local.previewFile = 0, 0
 		} else {
 			actions.escape()
 		}
 	}
+	if state.TakeClipboard && actions.takeClipboard != nil {
+		actions.takeClipboard(context.Services())
+	}
+	local.fit.begin()
+	local.fit.least = boxLeast(context, state)
+	local.typing = false
+	var moving bool
 	root.Children(func() {
-		faceStyle(context, ui.Column(context.Key("box-face")).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().Children(func() {
-			// The header is the same in every turn: what it is, the
-			// answer's Insert and Copy (dimmed until there is one), Close.
-			// Speaking and sending live in the composer at the foot.
-			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
-				cardMark(context, icons.VoxtAnswer, i18n.T("Rewrite"), 1)
-				cardTitle(context, i18n.T("Rewrite")).SingleLine()
-				ui.Box(context).Grow(1).MinWidth(0)
-				if card := state.Card; card != nil && !card.Failed && card.CanCopy {
-					cardInsertCopy(context, card, actions.card)
+		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			if !moving { // an animated intermediate height is not the content's height
+				local.fit.end(r, actions.fit)
+			}
+		}).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
+		_, moving = paperFace(context, face, &local.face, "ask", state.FaceWidth, state.FaceHeight, false, local.resizing, state.Motion)
+		face.Children(func() {
+			// The header is the same in every turn: the mode
+			// chip and name, then the room, Try again after a failed send,
+			// the ⋯ (boxMore) and the
+			// card's one × (Escape in its tooltip). Speaking, sending,
+			// stopping and the answer's way out live in the composer at the
+			// foot (boxLastSlot).
+			ui.Row(context).KeepFocus().Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
+				boxModeIcon(context, state.CanSwitch, actions.switchMode)
+				if len(state.Sessions) != 0 {
+					cardTitle(context, "Voxt").SingleLine()
 				} else {
-					cardIconButton(context.Key("box-insert-off"), i18n.T("Insert"), "", icons.Pen, false)
-					cardIconButton(context.Key("box-copy-off"), i18n.T("Copy"), "", icons.Copy, false)
+					cardTitle(context, i18n.T("Rewrite")).SingleLine()
 				}
-				if cardIconButton(context.Key("box-close"), i18n.T("Close"), "", icons.Close, true) {
+				ui.Box(context).Grow(1).MinWidth(0)
+				// A failed send: Try again, as an icon, its reason in
+				// the line under the header.
+				if state.CanRetry && voiceIconButton(context.Key("box-retry"), i18n.T("Try again"), "", icons.Refresh, true) {
+					actions.send()
+				}
+				boxMore(context, state, actions, local)
+				if voiceIconButton(context.Key("box-close"), i18n.T("Close"), withKeys(i18n.T("Close"), "Esc"), icons.Close, true) {
 					actions.close()
 				}
 			})
-			if !sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card) {
-				ui.Box(context).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule(context))
+			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card, nil) // no rule under the header
+			// Switching a chip can replace the editor during this draw.
+			if !actions.current() {
+				return
 			}
 
 			if state.Subtitle != "" {
 				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
 					if state.SubtitleError {
-						ui.Icon(context, icons.DangerCircle.Linear).Size(12, 12).TextColor(tok(context.Theme()).Danger).Shrink(0)
+						ui.Icon(context, icons.DangerTriangle.Linear).Size(12, 12).TextColor(tok(context.Theme()).Warning).Shrink(0)
 					}
-					cardNote(context, state.Subtitle).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(state.Subtitle)
-				})
-			}
-			if state.ShowTip && len(state.Thumbnails) == 0 { // a picture needs the room
-				ui.Row(context.Key("box-tip")).Shrink(0).Padding(6, 8, 6, 8).Gap(8).Radius(6).Background(ovInk(context, 0.06)).AlignItems(ui.Center).Children(func() {
-					cardNote(context, i18n.T("Speak or type what to do. Paste or drop images to go with it.")).Grow(1).MinWidth(0)
-					if cardPrimary(context.Key("box-got-it"), i18n.T("Got it"), "", true) {
-						actions.dismissTip()
+					note := cardNote(context, state.Subtitle).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(state.Subtitle)
+					if state.SubtitleError {
+						note.MaxLines(3) // a service's own reason runs long
+					}
+					if state.NoticeActionLabel != "" && cardCapsule(context.Key("box-notice"), state.NoticeActionLabel, true) {
+						actions.card.noticeAction(state.NoticeAction)
 					}
 				})
 			}
-
-			if boxFullImagePreview(context, state, local) {
+			if boxPreviewing(state, local) && !local.dropping {
+				boxPreview(context, state, local)
 				return
 			}
 
@@ -144,24 +199,74 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// them: the card is the same one from the shortcut on (wall 122).
 			if state.Card != nil {
 				boxConversation(context, state, actions, local)
+				if boxAnswered(state) && !boxWriting(state) && !state.Recording {
+					// Close under the answer it copies, its icon in line with the text.
+					inset := float32(layout.CardBtn-layout.CardBtnIcon) / 2
+					ui.Row(context).KeepFocus().Height(layout.CardBtn).Shrink(0).Margin(-14, 0, 0, -inset).Children(func() {
+						card := state.Card
+						icon := icons.Copy
+						if card.Copied {
+							icon = icons.CopyCheck
+						}
+						if voiceIconButton(context.Key("box-copy"), cardCopyLabel(card), card.CopyTooltip, icon, true) {
+							actions.card.copyAnswer()
+						}
+						if card.CanInsert && !card.ReadOnly {
+							label := i18n.T("Insert")
+							if card.Replace {
+								label = i18n.T("Replace")
+							}
+							if voiceIconButton(context.Key("box-insert"), label, label, icons.Import, true) {
+								actions.card.insertAnswer()
+							}
+						}
+					})
+				}
 			}
 
-			// The text box stays at the card's foot: the list above it takes
-			// the room left, empty before the first answer.
-			inputs := ui.Scroll(context.Key("box-input-scroll")).MinHeight(0).MinWidth(0).TrackScroll(&local.inputScroll)
-			if !state.Conversation {
-				inputs.Grow(1)
+			// The empty room is over what goes into the next turn: Copy and
+			// Insert stay under the answer, the quotes at the composer.
+			ui.Box(context).Grow(1).MinHeight(0).Margin(-8, 0, 0, 0). // no second gap
+											Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.spare = r.H })
+
+			// The text box stays at the card's foot. The quotes over it are as
+			// high as they are, so that a full composer cannot push them out.
+			quotesLeast := float32(0)
+			if boxQuoteCount(state) > 0 {
+				quotesLeast = layout.CardBtn
 			}
+			inputs := ui.Scroll(context.Key("box-input-scroll")).MinHeight(quotesLeast).MinWidth(0).TrackScroll(&local.inputScroll).
+				DrawOver(func(_ *ui.Painter, r ui.Rect) { local.fit.inputs.shown = r.H })
 			inputs.Children(func() {
-				ui.Column(context).MinWidth(0).Gap(8).Children(func() {
-					// The text selected when the shortcut fired: the input, as the
-					// model gets it first.
-					if state.Selection != "" {
-						boxSelectionBlockView(context, state.SelectionBlock, state.ReadingFont, local, actions.removeSelection)
+				ui.Column(context).MinWidth(0).Gap(8).Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.inputs.held = r.H }).Children(func() {
+					// The quotes: the text selected when the shortcut
+					// fired, as the model gets it first, and the pasted texts;
+					// one alone shows two lines, several a line each, past
+					// boxQuotesShown folded.
+					quotes := boxQuoteCount(state)
+					one, shown, folded := quotes == 1, 0, 0
+					quote := func(key string, segment boxTextSegment, appName string, removeLabel string, remove func()) {
+						if shown == boxQuotesShown && !local.expandedText["quotes"] {
+							folded++
+							return
+						}
+						shown++
+						boxQuoteView(context, key, segment, state.ReadingFont, one, float32(state.FaceWidth), appName, local, removeLabel, remove)
 					}
+					if state.Selection != "" {
+						quote("selection", state.SelectionBlock, state.SelectionAppName, i18n.T("Remove selected text"), actions.removeSelection)
+					}
+					defer func() {
+						if folded > 0 {
+							boxQuotesMore(context, folded, local)
+						}
+					}()
 					for index, segment := range state.TextSegments {
+						if segment.File {
+							continue
+						}
 						if segment.Pasted {
-							boxTextBlockView(context, "segment-"+strconv.Itoa(segment.ID), segment, state.ReadingFont, local, func() { actions.removeText(index) })
+							quote("segment-"+strconv.Itoa(segment.ID), segment, "", i18n.T("Remove pasted text"), func() { actions.removeText(index) })
 							continue
 						}
 						if local.segmentText == nil {
@@ -181,87 +286,37 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				})
 			})
 
-			// The pictures stay reachable while earlier text inputs scroll.
-			if len(state.Thumbnails) > 0 {
-				ui.Row(context).Shrink(0).Gap(8).AlignItems(ui.Start).Children(func() {
-					for index, bitmap := range state.Thumbnails {
-						info := boxImageInfo{Source: i18n.T("Image")}
-						if index < len(state.ImageInfo) {
-							info = state.ImageInfo[index]
-						}
-						var remove func()
-						remove = actions.removeAutoImage
-						if index < state.ManualImages {
-							remove = func() { actions.remove(index) }
-						}
-						boxThumbView(context.Key(index), bitmap, info, remove, func() { local.previewImage = index + 1 })
-					}
-				})
-			}
+			// What the clipboard brought stays reachable while earlier text
+			// inputs scroll.
+			boxAdded(context, state, actions, local, true)
 
-			if state.Limit {
-				ui.Text(context, i18n.T("At most %d images", boxMaxImages)).FontSize(12).TextColor(tok(context.Theme()).Danger).Shrink(0)
-			}
-
-			// The trailing text box stays visible while earlier inputs scroll.
-			boxTextEditor(context, -1, &local.text, state, actions, local)
-
-			// The voice line carries actual speech, not another hint.
-			if state.VoiceLine != "" {
-				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(context, icons.VoxtTranscribe.Bold).Size(14, 14).TextColor(ovText2(context)).Shrink(0).Label(i18n.T("The spoken instruction"))
-					readingFont(cardNote(context, state.VoiceLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…"), state.ReadingFont)
-				})
-			}
-
-			ui.Row(context.Key("box-footer")).Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
-				add := dropButton(context.Key("box-add"), icons.Add, i18n.T("Add"))
-				if add.Clicked() {
-					local.addOpen = !local.addOpen
-				}
-				ui.Popover(context, add, &local.addOpen, func() {
-					ui.Column(context).MinWidth(180).Children(func() {
-						if menuRow(context.Key("box-choose-images"), i18n.T("Choose images…"), "", false, false) {
-							local.addOpen = false
-							actions.chooseImages()
-						}
-						if menuRow(context.Key("box-choose-file"), i18n.T("Choose file…"), "", false, false) {
-							local.addOpen = false
-							actions.chooseFile()
-						}
-						if menuRow(context.Key("box-paste-clipboard"), i18n.T("Paste clipboard"), "", false, false) {
-							local.addOpen = false
-							services := context.Services()
-							if !actions.paste(services) {
-								index, start, end := boxClipboardEditor(actions.viewState(), local)
-								actions.pasteClipboard(services, index, start, end)
-								local.text = actions.viewState().Text
-							}
-						}
-					})
-				})
-				if cardMicrophone(context, &state.cardVoiceState, "", i18n.T("Stop and send")) {
-					if state.Recording {
-						actions.textChanged(local.text)
-						actions.send()
-					} else {
-						actions.speak()
-					}
-				}
-				ui.Box(context).Grow(1).MinWidth(0)
-				tip := i18n.T("Send")
-				if state.EnterSends {
-					tip = i18n.T("Send (Enter)")
-				}
-				if cardPrimary(context.Key("box-send"), i18n.T("Send"), tip, state.CanSend) {
-					actions.textChanged(local.text)
-					actions.send()
-				}
-			})
-			cardResizeEdges(context, actions.resize, actions.endResize, &local.resizing)
+			// The trailing text box stays visible while earlier inputs
+			// scroll: the composer, one field for speaking and typing.
+			boxComposer(context, state, actions, local)
+			cardResizeEdges(context, cardEdgesAll, actions.resize, actions.endResize, &local.resizing)
 		})
 	})
-	actions.textChanged(local.text)
+	if actions.current() {
+		actions.textChanged(local.text)
+		boxSendKeys(context, state, actions, local)
+	}
+}
+
+// boxMenuOpen says whether a menu of the card is open, which Return is not for.
+func boxMenuOpen(actions rewriteBoxActions, local *rewriteBoxLocalUI) bool {
+	card := actions.cardLocal().Card
+	return local.addOpen || local.moreOpen || card != nil && card.sessionAddOpen
+}
+
+// boxSendKeys are the text field's keys that send, while the keyboard is in
+// the card and not in a text field. A button reached with Tab takes its own.
+func boxSendKeys(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
+	if local.typing || boxMenuOpen(actions, local) {
+		return
+	}
+	if state.EnterSends && context.Shortcut(0, ui.KeyEnter) || context.Shortcut(ui.Cmd, ui.KeyEnter) || context.Shortcut(ui.Ctrl, ui.KeyEnter) {
+		actions.send()
+	}
 }
 
 // The task card labels the microphone. The Rewrite box keeps its compact icon.
@@ -271,17 +326,10 @@ func cardMicrophone(c *ui.Context, voice *cardVoiceState, start, stop string) bo
 		cardWave(c, voice.Levels[:], voice.Wave, true, voice.Heard, voice.Motion, voice.Phase)
 		return clicked
 	}
-	tip := start
-	if tip == "" {
-		tip = i18n.T("Speak")
-	}
-	if voice.SpeakKeys != "" {
-		tip += " (" + voice.SpeakKeys + ")"
-	}
 	if start != "" {
-		return cardCapsuleWithIcon(c.Key("box-mic"), start, tip, voice.CanSpeak, &icons.VoxtTranscribe)
+		return cardCapsuleWithIcon(c.Key("box-mic"), start, voice.CanSpeak, &icons.VoxtTranscribe)
 	}
-	return cardIconButton(c.Key("box-mic"), i18n.T("Speak"), tip, icons.VoxtTranscribe, voice.CanSpeak)
+	return cardIconButton(c.Key("box-mic"), i18n.T("Speak"), withKeys(i18n.T("Speak"), voice.SpeakKeys), icons.VoxtTranscribe, voice.CanSpeak)
 }
 
 func boxClipboardEditor(state rewriteBoxViewState, local *rewriteBoxLocalUI) (index, start, end int) {
@@ -338,9 +386,15 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 		Placeholder(state.EditorPlaceholder).
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
-		// The same panel as the selected text above it: a field to type
-		// in, not a loose line of grey text.
-		textArea.Lines(2, 6).Padding(6, 8, 6, 8).Radius(6).Background(ovInk(context, 0.06))
+		// The composer's field (boxComposer draws its face).
+		least, most := boxTextHeight(context, state)
+		lines := boxTextLines(state)
+		if state.Sized && state.Card == nil && !boxHasAdded(state) { // the empty room may show more of the text
+			lines = max(lines, int(float32(state.FaceHeight)*boxTextShare/least))
+			most = float32(lines) * least
+		}
+		textArea.Lines(2, lines).Padding(0, boxBarRoom, 0, 8).TrackScroll(&local.fieldScroll)
+		boxScroll(textArea, tok(context.Theme()), &local.fieldScroll, least, most, &local.fit.cut[1])
 	}
 	changed := func() {
 		if index == -1 {
@@ -351,9 +405,11 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	textArea.OnTextKey(func(key ui.TextKey) bool {
 		switch {
-		case key.Key == ui.KeyEnter && key.Mods == 0 && state.EnterSends:
-			changed()
-			actions.send()
+		case key.Key == ui.KeyEnter && (key.Mods == ui.Cmd || key.Mods == ui.Ctrl || key.Mods == 0 && state.EnterSends):
+			if !boxMenuOpen(actions, local) {
+				changed()
+				actions.send()
+			}
 			return true
 		case key.Key == ui.KeyV && key.Mods == ui.Cmd:
 			return actions.paste(context.Services())
@@ -366,6 +422,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	start, end := textArea.TextSelection()
 	if textArea.Focused() {
+		local.typing = true
 		local.editorID, local.editorStart, local.editorEnd = editorID, start, end
 		local.editorActive = true
 	}
@@ -393,10 +450,6 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 			}
 			start, end = local.pasteCaret, local.pasteCaret
 		}
-		if len(paste) > boxMaxTextBytes {
-			actions.pasteText(index, paste, start, end)
-			return true
-		}
 		if !actions.pasteText(index, paste, start, end) {
 			return false
 		}
@@ -418,59 +471,35 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	changed()
 }
 
-// boxThumbView is one picture's thumbnail, with a full-size preview
-// (which names its source and pixel size) on click and a remove
-// button over the corner.
-func boxThumbView(context *ui.Context, bitmap *ui.Bitmap, info boxImageInfo, remove func(), preview func()) {
-	label := i18n.T("Remove this image")
-	ui.Column(context).Width(boxThumb + 12).Shrink(0).Gap(3).Children(func() {
-		ui.Box(context).Width(boxThumb).Height(boxThumb).Shrink(0).Children(func() {
-			previewLabel := i18n.T("Preview %s", info.Source)
-			if ui.ButtonBase(context.Key("preview")).Width(boxThumb).Height(boxThumb).Radius(6).Label(previewLabel).Tooltip(previewLabel).Children(func() {
-				if bitmap != nil {
-					ui.Image(context, bitmap).Width(boxThumb).Height(boxThumb).Fit(ui.Cover).Radius(6)
-				} else {
-					ui.Box(context).Width(boxThumb).Height(boxThumb).Radius(6).Background(ovInk(context, 0.1))
-				}
-			}).Clicked() {
-				preview()
-			}
-			if remove != nil {
-				if ui.ButtonBase(context.Key("rm")).Absolute().Top(-4).Right(-4).Size(16, 16).Radius(8).Center().
-					Background(ui.RGBA(0, 0, 0, 0.85)).Border(1, ui.RGBA(255, 255, 255, 0.24)).Label(label).Tooltip(label).
-					Children(func() {
-						ui.Icon(context, icons.Close.Linear).Size(9, 9).TextColor(ui.RGBA(255, 255, 255, 0.94))
-					}).Clicked() {
-					remove()
-				}
-			}
-		})
-	})
-}
-
 // boxConversation draws the answer card's blocks (the conversation, the
 // answer being written) in the Rewrite card, scrolling under its fixed
 // height.
 func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	card, count := state.Card, sessionCardBlockCount(state.Card)
-	if key := card.ID + "/" + strconv.Itoa(count); key != local.turnsKey || (card.Writing || count > 0 && sessionCardBlockAt(card, count-1).Live) && local.turnScroll.Y >= local.turnScroll.MaxY-2 {
+	// The last chunk can arrive with Done. Follow it only when the
+	// reader was already at the bottom during streaming.
+	streaming := card.Writing || count > 0 && sessionCardBlockAt(card, count-1).Live
+	follow := (streaming || local.turnStreaming) && local.turnScroll.Y >= local.turnScroll.MaxY-2
+	local.turnStreaming = streaming
+	if key := card.ID + "/" + strconv.Itoa(count); key != local.turnsKey || follow {
 		local.turnsKey, local.turnScroll.Y = key, math.MaxFloat32 // the newest turn is in view
 	}
 	overlayLocal := actions.cardLocal()
-	// MyGo draws a scroll bar only under the pointer, so a long answer here
-	// (a translation followed up in this card, wall 176) looked cut off:
-	// the turns show a thumb where MyGo's goes, as the answer card's body
-	// does (#4930). It is painted after layout, which set MaxY this frame.
-	thumbColor := context.Theme().Scrollbar
-	ui.Scroll(context.Key("box-turns")).Grow(1).MinHeight(0).MinWidth(0).TrackScroll(&local.turnScroll).DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if top, height, ok := cardScrollThumb(r.H, local.turnScroll.Y, local.turnScroll.MaxY); ok {
-			const width = 6 // MyGo's default scroll bar width
-			p.Fill(ui.Rect{X: r.X + r.W - 3 - width, Y: r.Y + top, W: width, H: height}, thumbColor, width/2)
-		}
-	}).Children(func() {
-		ui.Column(context).Padding(0, layout.CardInset, 0, 0).Children(func() {
+	overlayLocal.Card.selection = ""
+	turns := ui.Scroll(context.Key("box-turns")).MinHeight(0).MinWidth(0).TrackScroll(&local.turnScroll)
+	turns.MinHeight(layout.CardBtn).Shrink(boxGivesFirst * boxGivesFirst) // the answer scrolls before the composer gives way
+	cardFade(context, turns, state.Alpha, func(r ui.Rect) float32 {
+		local.fit.turns.shown = r.H
+		return local.turnScroll.MaxY - local.turnScroll.Y
+	})
+	turns.Children(func() {
+		ui.Column(context).Padding(0, layout.CardInset, 0, 0).Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.turns.held = min(r.H, state.TurnsMax) }).Children(func() {
 			for index := range count {
-				cardBlockView(context.Key(index), state.CardSessionID, card, sessionCardBlockAt(card, index), index, state.CardWidth, state.ReadingFont, actions.card, overlayLocal, actions.cardMeasured)
+				if block := sessionCardBlockAt(card, index); boxWaiting(block) {
+					boxGlow(context.Key(index), state.Motion, state.Phase)
+					continue
+				}
+				cardBlockView(context.Key(index), state.CardSessionID, card, sessionCardBlockAt(card, index), index, state.CardWidth, state.ReadingFont, state.Motion, actions.card, overlayLocal, actions.cardMeasured)
 			}
 		})
 	})

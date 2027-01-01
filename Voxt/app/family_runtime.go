@@ -143,7 +143,13 @@ func (t familyText) Paste(ctx context.Context, p proto.PasteParams) (proto.Paste
 		finish()
 		return res, err
 	}
-	// The delivery context ends at the reply, before the restore.
+	t.finishRestored(finish)
+	return res, nil
+}
+
+// finishRestored ends a paste once the clipboard is back: the delivery
+// context ends at the reply, before the restore.
+func (t familyText) finishRestored(finish func()) {
 	go func() {
 		defer finish()
 		wait, cancel := context.WithTimeout(context.Background(), session.DefaultDeliverTimeout)
@@ -152,5 +158,4 @@ func (t familyText) Paste(ctx context.Context, p proto.PasteParams) (proto.Paste
 			log.Printf("family: waiting for clipboard restore: %v", err)
 		}
 	}()
-	return res, nil
 }

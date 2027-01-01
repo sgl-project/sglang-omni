@@ -12,7 +12,9 @@ from sglang.srt.layers.sampler import sampling_from_probs_torch
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.runtime_context import get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -53,6 +55,8 @@ class FunCosyVoice3ModelRunner(ModelRunner):
     model: FunCosyVoice3SGLangModel
     # The DSpark worker verifies against this runner's own sampler, penalty included.
     speculative_repetition_penalty_owner = "draft_worker"
+    # The worker keeps every request's sampling state on the device.
+    supports_speculative_async_decode: bool = True
 
     def __init__(
         self,
@@ -135,11 +139,11 @@ class FunCosyVoice3ModelRunner(ModelRunner):
     def apply_repetition_penalty(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
     ) -> None:
-        """Leave repetition-penalty ownership to SGLang's forward snapshot.
+        """Leave the repetition penalty to SGLang's sampling stages.
 
-        SGLangExecutionBridge copies SamplingBatchInfo with the
-        accumulated scaling penalties before this runner samples. Applying the
-        host-side incremental helper as well would penalize each token twice.
+        They count each request's tokens and scale its logits when this runner
+        samples. Applying the host-side incremental helper as well would penalize
+        each token twice.
         """
         del logits_output, requests
 
@@ -170,7 +174,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         self.apply_codec_suppress_tokens(logits_output, requests)
         self.install_sampling_seeds(forward_batch, requests)
         sampling_info = forward_batch.sampling_info
-        installed_seeds = sampling_info.sampling_seed
+        installed_seeds = sampling_info.sampling_seeds
         rng_context: AbstractContextManager[None] = nullcontext()
         if installed_seeds is not None:
             # Note (yexiaodong): MPS cannot represent the sampler's float64
@@ -190,7 +194,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                 devices=[device_index],
                 device_type="mps",
             )
-            sampling_info.sampling_seed = None
+            sampling_info.sampling_seeds = None
         else:
             pass
 
@@ -219,7 +223,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                     requests,
                 )
         finally:
-            sampling_info.sampling_seed = installed_seeds
+            sampling_info.sampling_seeds = installed_seeds
         if wants_rollout_logprob:
             next_token_logprobs = logits_output.next_token_logprobs
             if next_token_logprobs is None:
@@ -275,7 +279,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         token_ids = next_token_ids.reshape(-1)
         token_id = int(token_ids[0].item())
 
-        if not sampling_info.is_all_greedy and token_id < VOCAB_SIZE:
+        if not sampling_info.facts.all_greedy and token_id < VOCAB_SIZE:
             if token_id in recent[-COSYVOICE3_RAS_WINDOW_SIZE:]:
                 probs = logits_output.next_token_logits
                 if probs is None or probs.ndim != 2:
@@ -299,6 +303,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                     next_token_ids = next_token_ids.clone()
                     next_token_ids[0] = fallback.to(dtype=next_token_ids.dtype)
                     token_id = int(fallback[0].item())
+                    self.penalize_replaced_token(request.data.req, token_id)
                 else:
                     pass
                 if (
@@ -374,6 +379,27 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                 pass
             self.append_speech_code(sched_req, token_id)
 
+    def after_speculative_step(
+        self,
+        batch: ScheduleBatch,
+        *,
+        is_prefill: bool,
+        num_draft_tokens: int,
+        verify_layout: RaggedVerifyLayout | None = None,
+    ) -> None:
+        # DFlash rebuilds the host lengths from committed KV counts before the next decode.
+        if (
+            not is_prefill
+            and not get_schedule().launches_before_result
+            and batch.forward_mode.is_decode()
+            and current_platform.is_cuda()
+            and not self.tp_worker.model_runner.attn_backend.needs_cpu_seq_lens
+        ):
+            batch.seq_lens_cpu = None
+            batch.seq_lens_sum = None
+        else:
+            pass
+
     def on_speculative_tokens(
         self, scheduler_request: SchedulerRequest, token_ids: list[int]
     ) -> None:
@@ -383,13 +409,6 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                 self.append_speech_code(scheduler_request, token_id)
             else:
                 pass
-
-    def append_speech_code(
-        self, scheduler_request: SchedulerRequest, token_id: int
-    ) -> None:
-        token = torch.tensor([token_id], dtype=torch.long)
-        scheduler_request.data.output_codes.append(token)
-        self.queue_or_emit_code_chunk(scheduler_request, token)
 
     def redraw_repeated_tokens(
         self,
@@ -432,7 +451,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
             probs = result.logits_output.next_token_logits
         sampled_ids = result.next_token_ids.reshape(-1)
         row_index = torch.tensor(rows, device=probs.device)
-        sampling_seeds = forward_batch.sampling_info.sampling_seed
+        sampling_seeds = forward_batch.sampling_info.sampling_seeds
         # note (ratish): float64, as the first seeded draw feeds the compiled
         # multinomial_with_seed, so a seeded redraw reuses that graph, not a new one.
         row_probs = probs[row_index].to(torch.float64)
@@ -455,23 +474,27 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         ).to(redrawn_ids.dtype)
         result.next_token_ids = redrawn_ids.view_as(result.next_token_ids)
         self.stage_token_ids(result, redrawn_ids)
-        return self.resolve_host_token_ids(result).tolist()
+        redrawn_token_ids = self.resolve_host_token_ids(result).tolist()
+        for row in rows:
+            self.penalize_replaced_token(requests[row].data.req, redrawn_token_ids[row])
+        return redrawn_token_ids
 
-    def queue_or_emit_code_chunk(
+    def append_speech_code(
         self,
         sched_req: SchedulerRequest,
-        token: torch.Tensor,
+        token_id: int,
     ) -> None:
         data: CosyVoice3SGLangRequestData = sched_req.data
+        data.output_codes.append(token_id)
         if self.outbox is None or data.stream_metadata is None:
             return
         else:
             pass
-        if not accept_cosyvoice3_stream_token(data, token):
+        if not accept_cosyvoice3_stream_token(data, token_id):
             return
         else:
             pass
-        data.stream_code_buffer.append(token)
+        data.stream_code_buffer.append(token_id)
         data.stream_code_seen += 1
         if int(data.stream_code_next_flush) <= 0:
             # note (guozhihao-224): first flush is hop+lookahead. Prompt hop
@@ -499,7 +522,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
             return
         else:
             pass
-        payload = pending[0] if len(pending) == 1 else torch.cat(pending, dim=0)
+        payload = torch.tensor(pending, dtype=torch.long)
         pending.clear()
         if not force:
             data.stream_code_next_flush = (

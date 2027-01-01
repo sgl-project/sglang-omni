@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 // Config says how a Session runs dsh.
@@ -41,12 +42,18 @@ type Config struct {
 	BackupDir string
 	// ID is the Snapshot.ID of an earlier Session to go on with, in the
 	// same Home and Dir; "" starts a new conversation.
-	ID string
+	ID          string
+	PriorTokens int // reported usage saved with this conversation
 
 	// Approve: dsh writes in Dir only and asks for the rest (Ask.Step).
-	// Without it dsh may do whatever the user's account can, and asks for
-	// nothing.
-	Approve bool
+	// Without Approve dsh can write outside Dir. Both settings keep the
+	// Mac private file guards and require approval for outside reads.
+	Approve       bool
+	BrowserLabels map[string]string
+	Computer      bool // Offer the optional macOS accessibility tool.
+	// Account is "chrome" if pages that need the user's account open in their
+	// own Chrome, and anything else for a browser of Voxt's.
+	Account string
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string
@@ -77,19 +84,25 @@ func (s State) Busy() bool { return s == Working || s == Asking || s == Stopping
 type Reason string
 
 const (
-	ReasonInstall Reason = "install" // there is no runtime to start
-	ReasonKey     Reason = "key"     // DeepSeek did not accept the key, or there is none
-	ReasonBalance Reason = "balance" // the account has no balance left
-	ReasonNetwork Reason = "network" // DeepSeek was not reached
-	ReasonBackup  Reason = "backup"  // the task folder could not be backed up
-	ReasonVersion Reason = "version" // refused an edit because the original could not be saved
-	ReasonStop    Reason = "stop"    // some processes may still be running
-	ReasonBusy    Reason = "busy"    // DeepSeek cannot answer now
-	ReasonLength  Reason = "length"  // an answer reached its length limit: what is done stays
+	ReasonInstall  Reason = "install"  // there is no runtime to start
+	ReasonKey      Reason = "key"      // DeepSeek did not accept the key, or there is none
+	ReasonBalance  Reason = "balance"  // the account has no balance left
+	ReasonNetwork  Reason = "network"  // DeepSeek was not reached
+	ReasonBackup   Reason = "backup"   // the task folder could not be backed up
+	ReasonPath     Reason = "path"     // refused an ambiguous file target
+	ReasonVersion  Reason = "version"  // refused an edit because the original could not be saved
+	ReasonFollowUp Reason = "followup" // the runtime may have accepted the words
+	ReasonStop     Reason = "stop"     // some processes may still be running
+	ReasonBusy     Reason = "busy"     // DeepSeek cannot answer now
+	ReasonBudget   Reason = "budget"   // a turn hit the model usage guard
+	ReasonRepeated Reason = "repeated" // repeated unchanged tool results
+	ReasonRefused  Reason = "refused"  // the user refused maxRefusals steps
+	ReasonLength   Reason = "length"   // an answer reached its length limit: what is done stays
 )
 
 // Snapshot describes the work since the Session was last at rest.
-// ID, HasVersions, Agents and Tokens span the whole conversation.
+// ID, HasVersions, Agents and Tokens span the whole conversation. ID is
+// "" until dsh took its first request: before that it can resume nothing.
 type Snapshot struct {
 	State  State
 	Reason Reason
@@ -99,7 +112,9 @@ type Snapshot struct {
 	HasVersions bool
 	Backup      *foldersnap.Archive `json:"-"`
 
-	Agents []string // the IDs of its subagents' conversations, and of theirs
+	// Agents are the IDs of its subagents' conversations, and of theirs, and
+	// of one that never got to be this task's.
+	Agents []string
 	Words  []string // what the user said, the first words first
 	Said   []Said   // what dsh said, in order
 	// Result holds the final answer of a completed turn.
@@ -113,10 +128,12 @@ type Snapshot struct {
 	// StoppedProcesses is true only after confirming exit of processes we stopped this turn.
 	StoppedProcesses bool
 	// Retrying: a request to the model failed and is being tried again.
-	Retrying bool
-	Tokens   int // of the whole Session
-	Started  time.Time
-	Ended    time.Time // zero while it is busy
+	Retrying        bool
+	Tokens          int // sum of reported assistant usage across the conversation
+	TurnTokens      int // since the last request from rest
+	TurnAgentTokens int // included in TurnTokens
+	Started         time.Time
+	Ended           time.Time // zero while it is busy
 }
 
 // CompletedTodos counts plan items, never tool calls or files touched.
@@ -147,14 +164,32 @@ type Todo struct {
 
 // Step is one use of a tool.
 type Step struct {
-	ID      string
-	Tool    string // dsh's name for it, such as "bash"
-	Detail  string // its main argument on one line, shortened: a label only
-	Input   string // all of its arguments, as JSON
-	Done    bool
-	Failed  bool
-	Denied  bool `json:",omitempty"` // the user refused this call, even before its result arrives
-	Started time.Time
+	sessionID string // the originating session, including a helper
+	ID        string
+	Tool      string // dsh's name for it, such as "bash"
+	Detail    string // its main argument on one line, shortened: a label only
+	Input     string // all of its arguments, as JSON
+	Done      bool
+	Failed    bool
+	Passive   bool `json:",omitempty"` // read/open, retained when history drops Input
+	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
+	Started   time.Time
+	Account   string `json:"-"` // the host whose sign-in it uses, once Voxt has seen what it does
+}
+
+// NeedsReview guards both automatic continuation and the Resume button.
+// A click can take effect before its reply arrives. Older checkpoints
+// without action metadata cannot prove that a screen step was passive.
+func (s Snapshot) NeedsReview() bool {
+	if s.Reason == ReasonFollowUp {
+		return true
+	}
+	for _, step := range s.Steps {
+		if (step.Tool == "voxt_browser" || step.Tool == "voxt_computer") && !step.Passive {
+			return true
+		}
+	}
+	return false
 }
 
 // Ask is what dsh waits for, however long it takes: the user's permission
@@ -166,6 +201,21 @@ type Ask struct {
 	// shortened.
 	Step      Step
 	Questions []Question
+
+	Matched bool          `json:"-"` // verified tool and top-level session
+	Facts   trust.Facts   `json:"-"` // Step is "" where the app keeps its own rules: documents and commands
+	Verdict trust.Verdict `json:"-"` // whether an answer can hold for the turn
+
+	// What the plugin saw of the step, checked against its arguments.
+	Op      string      `json:"-"` // "open", "read", "click", "fill", "sign_in", "mail_send" or "app"
+	Origin  string      `json:"-"`
+	Account string      `json:"-"` // the browser profile: "" is signed out, "once:..." a sign-in in Voxt's window, "chrome:..." the user's Chrome
+	Control string      `json:"-"` // the label of the control as the page shows it
+	Stage   string      `json:"-"` // of a sign-in: "ask", "done" once the window is open, "again" if it was not done yet
+	Mail    *MailReview `json:"-"`
+
+	MailRead        bool   `json:"-"` // an Apple Mail accessibility read
+	ComputerConsent string `json:",omitempty"`
 }
 
 // Question is one thing dsh asks.

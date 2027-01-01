@@ -128,6 +128,33 @@ import Testing
         #expect(other.state == .failed(.microphoneDenied))
     }
 
+    /// APP-04: when a call or another app holds the microphone, the session says so instead of a raw OSStatus.
+    @Test func aMicrophoneTakenByAnotherAppSaysSo() async {
+        for code in [561_017_449, 560_557_684] {
+            let h = Harness()
+            h.recorder.startError = NSError(domain: NSOSStatusErrorDomain, code: code)
+            let session = h.session(.transcribe)
+            await session.start()
+            #expect(session.state == .failed(.microphoneInUse))
+        }
+        let h = Harness()
+        h.recorder.startError = NSError(domain: NSOSStatusErrorDomain, code: -50)
+        let session = h.session(.transcribe)
+        await session.start()
+        #expect(session.state == .failed(.microphoneUnavailable), "AU2: any other error asks for a retry; the system's words go to diagnostics")
+    }
+
+    /// H3: during a call the system often fails the microphone with a generic error, or loses it with none; that is the
+    /// call holding it, not a retry case.
+    @Test func aCallInProgressIsTheReasonTheMicrophoneFails() {
+        let generic = NSError(domain: NSOSStatusErrorDomain, code: -50)
+        #expect(VoiceSession.microphoneTaken(generic, inCall: true))
+        #expect(!VoiceSession.microphoneTaken(generic, inCall: false))
+        #expect(VoiceSession.microphoneTaken(nil, inCall: true))
+        #expect(!VoiceSession.microphoneTaken(nil, inCall: false))
+        #expect(VoiceSession.microphoneTaken(NSError(domain: NSOSStatusErrorDomain, code: 561_017_449), inCall: false))
+    }
+
     @Test func aSlowStartIgnoresASecondTapAndHonoursACancel() async {
         let h = Harness()
         h.recorder.holds = true
@@ -263,17 +290,20 @@ import Testing
         await sess1.settled()
         #expect(h1.speech.inputs.first?.language == "zh")
 
-        // Remote Whisper passes nil to auto-detect when otherLanguages is non-empty.
+        // Remote Whisper passes nil to auto-detect when otherLanguages is non-empty,
+        // while still forwarding full ordered languageHints for multilingual providers like Soniox.
         let h2 = Harness()
         var s2 = AppSettings()
         s2.speech.engine = .remote
         s2.general.mainLanguage = "zh"
-        s2.general.otherLanguages = ["en"]
+        s2.general.otherLanguages = ["yue", "en", "ja"]
         let sess2 = h2.session(.transcribe, settings: s2)
         await sess2.start()
         sess2.stop()
         await sess2.settled()
         #expect(h2.speech.inputs.first?.language == nil)
+        #expect(h2.speech.inputs.first?.languageHints == ["zh", "yue", "en", "ja"])
+        #expect(h2.speech.inputs.first?.prompt?.contains("粤语") == true)
     }
 
     @Test func cancelDropsTheRecordingOrTheRequest() async {
@@ -295,5 +325,19 @@ import Testing
             await Task.yield()
         }
         #expect(session.state == .idle && h.history.entries().isEmpty)
+    }
+
+    @Test func historyEntryRecordsActualRecordingDurationExcludingPostStopProcessingWait() async throws {
+        let h = Harness()
+        // Recording is 2.0 seconds long; wall-clock elapsed during test is < 0.05s.
+        h.recorder.seconds = 2.0
+        let session = h.session(.transcribe)
+        await session.start()
+        session.stop()
+        await session.settled()
+
+        let entry = try #require(h.history.entries().first)
+        // Must reflect the actual 2.0s audio duration, NOT elapsed wall clock (which included processing wait)!
+        #expect(abs(entry.seconds - 2.0) < 0.05)
     }
 }

@@ -174,40 +174,11 @@ func (a *app) chooseSoundPair(start, stop string) {
 	a.previewSoundPair(start, stop)
 }
 
-func cueForEvent(eventID string) (cue, bool) {
-	switch eventID {
-	case recordStartEvent.ID:
-		return startCue, true
-	case recordStopEvent.ID:
-		return stopCue, true
-	}
-	return noCue, false
-}
-
-func (a *app) chooseSystemSound(eventID, choice string) {
-	c, ok := cueForEvent(eventID)
-	if !ok {
-		return
-	}
-	event := cueEvent(c)
-	a.chooseSound(event, choice)
-	a.previewSound(event, choice, event.ID)
-}
-
-func (a *app) tryCueSound(eventID string) {
-	c, ok := cueForEvent(eventID)
-	if ok {
-		a.trySound(c)
-	}
-}
-
-// soundVolumes are the volumes offered, loudest first (None turns the
-// sounds off).
-var soundVolumes = []int{100, 75, 50, 25}
-
 func (a *app) setSoundVolume(volume int) {
 	a.updateSettings(func(s *settings.Settings) { s.Audio.SetSoundVolume(volume) })
-	a.previewSound(recordStartEvent, a.soundPrefs().Choice(recordStartEvent), "")
+	if volume > 0 {
+		a.previewSound(recordStartEvent, a.soundPrefs().Choice(recordStartEvent), "")
+	}
 }
 
 func (a *app) soundsSettingsModel(playing string, remaining time.Duration) settingsSoundsViewState {
@@ -217,3 +188,6 @@ func (a *app) soundsSettingsModel(playing string, remaining time.Duration) setti
 		Previewing: a.sounds.previewing, Playing: playing, Remaining: remaining,
 	})
 }
+
+// soundVolumes are Volume's choices, in percent: Quiet, Medium, Loud.
+var soundVolumes = []int{40, settings.DefaultSoundVolume, 100}

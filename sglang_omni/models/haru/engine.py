@@ -11,7 +11,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
-from haru.config import HaruConfig
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
@@ -26,6 +25,7 @@ from sglang_omni.models.haru.config import (
     INPUT_FRAME_SAMPLES,
     SAMPLE_RATE_HZ,
 )
+from sglang_omni.models.haru.model_config import HaruConfig
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.platforms import current_platform
@@ -54,10 +54,12 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         *,
         max_sessions: int,
         codec_backend: Literal["torch", "triton", "auto"],
+        reference_cache_bytes: int,
         tp_rank: int = 0,
         tp_size: int = 1,
         nccl_port: int | None = None,
     ) -> None:
+        self.reference_cache_bytes = reference_cache_bytes
         self.max_sessions: int = max_sessions
         self.codec_backend: Literal["torch", "triton", "auto"] = codec_backend
         self.tp_rank: int = tp_rank
@@ -70,7 +72,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     def resolve_checkpoint(self, model_path: str) -> str:
         self.source_directory = Path(super().resolve_checkpoint(model_path)).resolve()
         haru_config = json.loads((self.source_directory / "config.json").read_text())
-        audio_config = HaruConfig.from_dict(haru_config)
+        audio_config = HaruConfig.model_validate(haru_config)
         if (
             audio_config.sample_rate != SAMPLE_RATE_HZ
             or audio_config.frame_samples != INPUT_FRAME_SAMPLES
@@ -198,6 +200,10 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         output_proc: SGLangOutputProcessor,
     ) -> HaruModelRunner:
         self.runner = HaruModelRunner(model_worker, output_proc)
+        if not resolved_view(model_worker.server_args).disable_cuda_graph:
+            self.runner.capture_audio_head(self.max_sessions)
+        else:
+            pass
         return self.runner
 
     def extra_scheduler_kwargs(self) -> dict[str, HaruSessionAdapter]:
@@ -207,6 +213,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             context_length=self.context_length,
             codec_backend=self.codec_backend,
             max_sessions=self.max_sessions,
+            reference_cache_bytes=self.reference_cache_bytes,
         )
         return {"session_adapter": self.session_adapter}
 
@@ -224,12 +231,14 @@ def create_executor(
     nccl_port: int | None = None,
     dtype: str = "bfloat16",
     max_sessions: int = 1,
+    reference_cache_bytes: int,
     codec_backend: Literal["torch", "triton", "auto"] = "auto",
     server_args_overrides: Mapping[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[SGLangARRequestData]:
     builder = HaruEngineBuilder(
         max_sessions=max_sessions,
+        reference_cache_bytes=reference_cache_bytes,
         codec_backend=codec_backend,
         tp_rank=tp_rank,
         tp_size=tp_size,

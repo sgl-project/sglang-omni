@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Team chat</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  html { --accent: #6a4fc3; --soft: #efeafb; }
+  body { padding-left: 248px; }
+  body.threaded { padding-right: 380px; }
+  nav { position: fixed; top: 0; left: 0; bottom: 0; width: 248px; padding: 18px 12px; color: #e9e4f6; background: #33294f; }
+  nav > b { display: block; padding: 0 12px 10px; font-size: 20px; }
+  nav h2 { margin: 20px 12px 6px; font-size: 13px; color: #b5abd2; }
+  nav button { display: block; width: 100%; margin-bottom: 2px; border: 0; text-align: left; background: none; }
+  nav button:hover { background: #453a66; }
+  nav button.current { color: #fff; background: var(--accent); }
+  main { display: flex; flex-direction: column; min-height: 100vh; }
+  #name { position: sticky; z-index: 5; top: 0; padding: 0 28px; background: #fff; border-bottom: 1px solid var(--line); font-size: 18px; font-weight: 600; line-height: 58px; }
+  #messages { flex: 1; padding: 6px 28px 14px; }
+  .message { position: relative; display: flex; gap: 12px; padding: 10px 0; }
+  .message time { margin-left: 8px; font-size: 13px; }
+  .message p { margin: 1px 0 0; }
+  .message .tools { display: flex; align-items: flex-start; gap: 2px; }
+  .message .tools button { padding: 4px 9px; color: var(--muted); font-size: 14px; }
+  .message .menu { z-index: 8; top: 40px; right: 0; }
+  .message .menu.row { display: flex; }
+  .message .menu.row button { padding: 8px 11px; }
+  .message.near-end .menu { top: auto; bottom: 34px; }
+  .below { display: flex; gap: 8px; margin-top: 6px; }
+  .below button { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 14px; font-size: 13px; }
+  .below button.mine { border-color: var(--accent); background: var(--soft); }
+  form { display: flex; gap: 10px; }
+  .message form { margin-top: 6px; }
+  #write { position: sticky; z-index: 5; bottom: 0; padding: 12px 28px 18px; background: #fff; border-top: 1px solid var(--line); }
+  #thread { position: fixed; z-index: 10; top: 0; right: 0; bottom: 0; width: 380px; padding: 0 20px 20px; overflow-y: auto; background: #fff; border-left: 1px solid var(--line); }
+  #thread .head { display: flex; align-items: center; justify-content: space-between; height: 58px; font-size: 17px; }
+  #original { border-bottom: 1px solid var(--line); }
+  #answer { flex-wrap: wrap; margin-top: 12px; }
+  #answer input[type=text] { flex: 1; }
+  #answer label { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 14px; }
+  svg { display: block; width: 20px; height: 20px; }
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main>
+  <div id="name"></div>
+  <div id="messages"></div>
+  <form id="write"><input type="text" id="text" autocomplete="off"><button class="primary" id="send"></button></form>
+</main>
+<aside id="thread" hidden>
+  <div class="head"><b id="heading"></b><button type="button" class="plain" id="shut">×</button></div>
+  <div id="original"></div>
+  <div id="replies"></div>
+  <form id="answer"><input type="text" id="answerText" autocomplete="off"><button class="primary" id="answerSend"></button><label><input type="checkbox" id="also"><span id="alsoLabel"></span></label></form>
+</aside>
+<p id="toast" role="status" hidden></p>
+<script src="common.js"></script>
+<script src="chat_data.js"></script>
+<script src="chat.js"></script>
+</body>
+</html>

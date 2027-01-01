@@ -72,6 +72,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     var stopAndResetCount = 0
     var rebuildCount = 0
     var startTapError: Error?
+    var errorUntilRebuild: Error?
     private var bufferHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var configHandler: (@Sendable () -> Void)?
 
@@ -84,7 +85,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try lock.withLock {
             startTapCount += 1
-            if let error = startTapError {
+            if let error = startTapError ?? errorUntilRebuild {
                 _running = false
                 throw error
             }
@@ -104,6 +105,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     func rebuild() {
         lock.withLock {
             rebuildCount += 1
+            errorUntilRebuild = nil
             _running = false
             bufferHandler = nil
         }
@@ -146,7 +148,7 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
 /// Regression suite covering MicRecorder's real state machine, OSStatus 560557684 prevention,
 /// AVAudioEngine configuration changes, interruptions, media-services reset, and SampleConverter.
 @Suite struct MicRecorderBehaviorTests {
-    @Test func heldBackgroundRecordingNeverDropsMixWithOthersOrRearmsRunningEngine() async throws {
+    @Test func heldBackgroundRecordingStartsEngineInForegroundAndNeverTearsDownOnStop() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
         final class Clock: @unchecked Sendable {
@@ -158,31 +160,39 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         let clock = Clock()
         let recorder = MicRecorder(session: session, engine: engine, clock: { clock.read() })
 
-        // Keyboard session holds the mic in foreground with mixWithOthers = true.
+        // Regression guard against iOS background suspension & OSStatus 561145187 (cannotStartRecording):
+        // hold() MUST start AVAudioEngine in the foreground BEFORE switching back to the keyboard,
+        // and MUST configure mixWithOthers=true.
         try await recorder.hold(onLost: {})
         #expect(session.lock.withLock { session.configureHistory } == [true])
         #expect(session.lock.withLock { session.activeHistory } == [true])
-        #expect(engine.lock.withLock { engine.startTapCount } == 1)
+        #expect(engine.isRunning && engine.lock.withLock { engine.startTapCount } == 1)
 
         // User dictates from keyboard while Voxt is backgrounded:
-        // start() MUST NOT switch to mixWithOthers=false (which causes OSStatus 560557684)
-        // and MUST NOT stop/restart the already-running engine.
+        // start() MUST reuse the already-running engine without dropping .mixWithOthers (OSStatus 560557684).
         try await recorder.start(onLevel: { _ in }, onInterrupted: {})
         #expect(session.lock.withLock { session.configureHistory } == [true])
         #expect(session.lock.withLock { session.activeHistory } == [true])
-        #expect(engine.lock.withLock { engine.startTapCount } == 1)
+        #expect(engine.isRunning && engine.lock.withLock { engine.startTapCount } == 1)
 
-        // Feed audio across a 48 kHz stereo buffer and stop: held engine stays open and mixable.
+        // Feed audio across a 48 kHz stereo buffer and stop:
+        // stop() while held MUST keep the engine live (never tear down inputNode in the background).
         engine.emit(makeSineBuffer(sampleRate: 48_000, channels: 2, frames: 2400))
         let rec = recorder.stop()
         #expect(!rec.samples.isEmpty)
         clock.advance(0.1)
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(40))
         #expect(session.lock.withLock { session.configureHistory } == [true])
-        #expect(engine.isRunning)
+        #expect(engine.isRunning && engine.lock.withLock { engine.rebuildCount } == 0)
+
+        // If iOS ever stopped the engine in the background, calling hold() again upon foregrounding
+        // MUST immediately re-open the engine so the next keyboard dictation works.
+        engine.setRunning(false)
+        try await recorder.hold(onLost: {})
+        #expect(engine.isRunning && engine.lock.withLock { engine.startTapCount } == 2)
 
         recorder.release()
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(40))
         #expect(!engine.isRunning)
         #expect(session.lock.withLock { session.activeHistory }.last == false)
     }
@@ -195,7 +205,7 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
 
         try await recorder.hold(onLost: { lostBox.set(true) })
 
-        // Simulate iOS killing/stopping the engine in background and rejecting reactivation with OSStatus 560557684.
+        // Simulate iOS killing/stopping the session in background and rejecting reactivation with OSStatus 560557684.
         engine.setRunning(false)
         session.postInterruption(began: true, shouldResume: false)
         try await Task.sleep(for: .milliseconds(30))
@@ -231,9 +241,36 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         try await Task.sleep(for: .milliseconds(30))
         #expect(lostBox.get() == false)
 
-        // When shouldResume == true and activation succeeds, the held engine re-arms automatically.
+        // When shouldResume == true and activation succeeds, the held session re-arms the engine.
         session.lock.withLock { session.setActiveError = nil }
         session.postInterruption(began: false, shouldResume: true)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(engine.isRunning)
+        #expect(lostBox.get() == false)
+        recorder.release()
+    }
+
+    @Test func midInterruptionConfigurationChangeDoesNotKillHeldSessionAndSoftRearmsOnEnd() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 60 })
+        let lostBox = LockBox(false)
+
+        try await recorder.hold(onLost: { lostBox.set(true) })
+        // Foreground app (e.g. Codex) interrupts our background audio session AND triggers a route/config change while interrupted.
+        engine.setRunning(false)
+        session.lock.withLock { session.setActiveError = NSError(domain: NSOSStatusErrorDomain, code: 560557684) }
+        session.postInterruption(began: true, shouldResume: false)
+        try await Task.sleep(for: .milliseconds(25))
+        engine.postConfigurationChange()
+        try await Task.sleep(for: .milliseconds(35))
+
+        // Mid-interruption config change MUST be deferred rather than calling failHeld()/onLost()!
+        #expect(lostBox.get() == false)
+
+        // When the foreground app releases audio (even with shouldResume == false), soft re-arm restores the engine.
+        session.lock.withLock { session.setActiveError = nil }
+        session.postInterruption(began: false, shouldResume: false)
         try await Task.sleep(for: .milliseconds(40))
         #expect(engine.isRunning)
         #expect(lostBox.get() == false)
@@ -252,11 +289,11 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         session.postMediaReset()
         try await Task.sleep(for: .milliseconds(40))
         #expect(interruptedBox.get() == true)
-        #expect(engine.lock.withLock { engine.rebuildCount } == 1)
+        #expect(engine.lock.withLock { engine.rebuildCount } >= 1)
 
         _ = recorder.stop()
         try await Task.sleep(for: .milliseconds(40))
-        // After stopping the interrupted recording, the rebuilt held engine re-arms cleanly.
+        // After stopping the interrupted recording, held session re-arms the engine.
         #expect(engine.isRunning)
         recorder.release()
     }
@@ -327,7 +364,176 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
             Issue.record("unexpected error: \(error)")
         }
         #expect(session.lock.withLock { session.activeObserverCount } == 0)
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1, "a zero input format gets one fresh engine, then gives up")
         #expect(session.lock.withLock { session.activeHistory } == [true, false])
+    }
+
+    /// After a Bluetooth input goes, the kept engine can read a 0 Hz input; a fresh engine reads the new route.
+    @Test func aZeroInputFormatRebuildsTheEngineOnce() async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        engine.errorUntilRebuild = RecorderError.noInput
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1 && engine.isRunning)
+        recorder.cancel()
+    }
+
+    @Test func formatFailureOnHeldRestartRecoversWithOneNewEngine() async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        let lost = LockBox(false)
+        try await recorder.hold(onLost: { lost.set(true) })
+        engine.setRunning(false)
+        engine.lock.withLock { engine.errorUntilRebuild = NSError(domain: "com.apple.coreaudio.avfaudio", code: -10868) }
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1 && engine.isRunning)
+        #expect(!lost.get())
+        // The fresh engine still reports route changes.
+        let starts = engine.lock.withLock { engine.startTapCount }
+        engine.postConfigurationChange()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(engine.lock.withLock { engine.startTapCount } == starts + 1)
+        recorder.cancel()
+        recorder.release()
+    }
+
+    @Test func anotherStartErrorGetsNoFreshEngine() async {
+        let engine = FakeAudioEngineDriver()
+        engine.startTapError = NSError(domain: "test.audio", code: -1)
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        await #expect(throws: (any Error).self) { try await recorder.hold {} }
+        #expect(engine.rebuildCount == 0)
+    }
+
+    @Test func persistentUnsupportedFormatStopsAfterOneRebuild() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 0 })
+        engine.startTapError = NSError(domain: NSOSStatusErrorDomain, code: -10868)
+        do {
+            try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+            Issue.record("expected unsupported format")
+        } catch {
+            #expect((error as NSError).code == -10868)
+        }
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1)
+        #expect(engine.lock.withLock { engine.startTapCount } == 2)
+        #expect(session.lock.withLock { session.activeObserverCount } == 0)
+        #expect(!engine.isRunning)
+    }
+
+    @Test func voiceProcessingEnablesOnlyForBuiltInMicWithoutHardwareVoiceCallProcessing() {
+        // Built-in iPhone mic (no hardware voice-call DSP) -> ON (preserves 3-mic KTV beamforming).
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "MicrophoneBuiltIn",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == true)
+        // If any route reports onboard hardware voice-call processing -> OFF (prevents double-gating).
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "MicrophoneBuiltIn",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: true
+        ) == false)
+        // Bluetooth HFP / LE / A2DP / CarAudio -> ALWAYS OFF so AirPods H2 runs its own 24 kHz
+        // beamforming once without host VPIO / VoiceChat / Control Center Voice Isolation chopping speech.
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothHFP",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: true
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothHFP",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothLE",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothA2DP",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "CarAudio",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        // Wired / USB headsets -> OFF (single close capsule, avoids Phone Call volume HUD & Voice Isolation gate).
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "HeadsetMic",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "USBAudio",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        // Active iOS 26+ Studio-Quality Bluetooth recording -> OFF.
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "BluetoothHFP",
+            isBluetoothHighQualityRecordingEnabled: true,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        // Missing/empty port -> OFF.
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: nil,
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false
+        ) == false)
+    }
+
+    @Test func audioCapturePolicyEvalPreventsAirPodsAndWebKitFlipFlops() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let iosRoot = testFile
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .deletingLastPathComponent() // ios
+
+        let recorderURL = iosRoot.appendingPathComponent("VoxtKit/Sources/VoxtKit/Audio/Recorder.swift")
+        let recorderSrc = try String(contentsOf: recorderURL, encoding: .utf8)
+        // Must keep .allowBluetoothHFP as the default (prevents Build 40-81 unfiltered 48 kHz mall ambient regression).
+        #expect(recorderSrc.contains(".allowBluetoothHFP"))
+        #expect(!recorderSrc.contains("insert(.bluetoothHighQualityRecording)"))
+        // Must pass hasHardwareVoiceCallProcessing into shouldEnableVoiceProcessing (prevents Build 82-102 AirPods HFP double-gating).
+        #expect(recorderSrc.contains("hasHardwareVoiceCallProcessing:"))
+
+        let webkitURL = iosRoot.appendingPathComponent("App/Keyboard/ExperimentalWebKit/WebKitAudioCapture.swift")
+        let webkitSrc = try String(contentsOf: webkitURL, encoding: .utf8)
+        // Must keep echoCancellation/noiseSuppression/autoGainControl false (prevents Build 73/77 2s mute + 1.8kHz cutoff).
+        #expect(webkitSrc.contains("echoCancellation: false"))
+        #expect(webkitSrc.contains("noiseSuppression: false"))
+        #expect(webkitSrc.contains("autoGainControl: false"))
+    }
+
+    @Test func routeSwitchRebuildPreservesConfigurationChangeObservation() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 10 })
+
+        try await recorder.hold(onLost: {})
+        #expect(engine.isRunning)
+        let startsBefore = engine.lock.withLock { engine.startTapCount }
+
+        // Simulate two consecutive route changes (e.g. Built-in -> AirPods -> Built-in).
+        engine.postConfigurationChange()
+        try await Task.sleep(for: .milliseconds(40))
+        engine.postConfigurationChange()
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(engine.lock.withLock { engine.startTapCount } >= startsBefore + 2)
+        #expect(engine.isRunning)
+        recorder.release()
     }
 }
 

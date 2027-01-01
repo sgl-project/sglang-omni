@@ -129,9 +129,12 @@ class RedAEVocoderColdGraphRunner:
             return
         else:
             pass
+        skipped_detail = (
+            f" (skipped: {sorted(self.failed_keys)})" if self.failed_keys else ""
+        )
         logger.info(
             f"FireRedTTS3 vocoder cold CUDA graphs captured: {sorted(self.graphs)}"
-            + (f" (skipped: {sorted(self.failed_keys)})" if self.failed_keys else "")
+            f"{skipped_detail}"
         )
 
     def capture(

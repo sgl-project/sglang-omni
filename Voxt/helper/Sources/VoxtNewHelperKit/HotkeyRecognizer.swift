@@ -318,9 +318,9 @@ public struct HotkeyRecognizer: Sendable {
     private var keyLongFired: [Press: Binding] = [:]
     private var keyDoubleArm: (key: Press, until: Double)?
 
-    /// Sets the config. Changing only the timings or "active" keeps a
-    /// chord in progress (Go flips active as a session starts, while the
-    /// key that started it may still be down).
+    /// Sets the config. If bindings change, only long presses that already
+    /// fired for unchanged bindings retain their release state. Starting
+    /// a recording can add Return while the shortcut is still down.
     /// Applies c, unless c is older than the configuration in effect
     /// (its generation is smaller): requests land out of order, and the
     /// last state the app sent must win, not the last to arrive.
@@ -329,7 +329,17 @@ public struct HotkeyRecognizer: Sendable {
         if c.generation < config.generation { return false }
         let same = c.bindings == config.bindings
         config = c
-        if !same { reset() }
+        if !same {
+            let heldChord = longPressFired.flatMap { c.bindings.contains($0) ? $0 : nil }
+            let heldChordStart = heldChord == nil ? nil : chordStart
+            let heldKeys = keyLongFired.filter { c.bindings.contains($0.value) }
+            let heldKeyDownAt = keyDownAt.filter { heldKeys[$0.key] != nil }
+            reset()
+            longPressFired = heldChord
+            chordStart = heldChordStart
+            keyLongFired = heldKeys
+            keyDownAt = heldKeyDownAt
+        }
         return true
     }
 

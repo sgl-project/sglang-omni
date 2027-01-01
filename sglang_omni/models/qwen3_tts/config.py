@@ -55,6 +55,10 @@ class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
     initial_cuda_graph: bool
     followup_cuda_graph: bool
     async_decode: bool
+    mixed_prefill_decode: bool
+    shares_vocoder_process: bool
+    prefill_coalesce_requests: int
+    prefill_coalesce_wait_ms: float
     max_in_flight: int | None
     codec_state_slots: int | None
     shares_engine_speech_tokenizer: bool
@@ -147,6 +151,12 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             kwargs["load_frontend"] = True
         else:
             pass
+        if stage_name == "tts_engine":
+            kwargs["shares_vocoder_process"] = stage_process_name(
+                self.stage_named(stage_name)
+            ) == stage_process_name(self.stage_named("vocoder"))
+        else:
+            pass
         if stage_name == "vocoder":
             engine_stage = self.stage_named("tts_engine")
             logical_process_plan, _ = compile_logical_processes(self)
@@ -192,8 +202,10 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
         else:
             pass
         if stage_name == "tts_engine":
+            # note (XXXXRT666): a running row that joins a prefill is computed in another graph, whose rounding depends on the batch, so the engine decodes step by step.
             return {
                 **kwargs,
+                "async_decode": False,
                 "server_args_overrides": {"enable_deterministic_inference": True},
             }
         else:

@@ -12,6 +12,10 @@ import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from transformers import PretrainedConfig
 
+from sglang_omni.models.minicpm_o.components.audio_encoder_cuda_graph import (
+    MiniCPMOAudioEncoderCudaGraphRunner,
+    mel_frame_buckets,
+)
 from sglang_omni.models.minicpm_o.components.whisper_encoder import (
     AudioEncoderState,
     MiniCPMWhisperEncoder,
@@ -179,6 +183,7 @@ class MiniCPMOAudioEncoder(nn.Module):
         # note (MayDomine): stride-2 convolution yields 50 frames per second.
         self.chunk_num_frame = int(float(config.audio_chunk_length) * 50)
         self.chunk_mask_cache: tuple[int, torch.Tensor] | None = None
+        self.graph_runner: MiniCPMOAudioEncoderCudaGraphRunner | None = None
 
     def cached_chunk_mask(self, size: int) -> torch.Tensor:
         if self.chunk_mask_cache is None or self.chunk_mask_cache[0] != size:
@@ -215,6 +220,38 @@ class MiniCPMOAudioEncoder(nn.Module):
         # note (wenyao): a short trailing segment contributes zero pooled tokens.
         validate_audio_feature_lengths(lens_cpu, self.audio_pool_step)
 
+        audio_embeds = None
+        if self.graph_runner is not None:
+            audio_embeds = self.graph_runner.run(
+                wavforms, lens, original_mel_frame_counts
+            )
+        else:
+            pass
+        if audio_embeds is None:
+            max_seq_len = (wavforms.shape[-1] - 1) // 2 + 1
+            audio_embeds = self.encode_padded(
+                wavforms,
+                lens,
+                original_mel_frame_counts,
+                self.cached_chunk_mask(max_seq_len),
+            )
+        else:
+            pass
+
+        # note (MayDomine): host-side lengths avoid per-sample device synchronization.
+        pooled_lens = feature_lens_after_pooling(lens_cpu, self.audio_pool_step)
+        pool_range = torch.arange(audio_embeds.shape[1], device=self.device)
+        keep = pool_range[None, :] < pooled_lens.to(self.device)[:, None]
+        return {"audio_embeds": audio_embeds[keep]}
+
+    def encode_padded(
+        self,
+        wavforms: torch.Tensor,
+        lens: torch.Tensor,
+        original_mel_frame_counts: torch.Tensor | None,
+        chunk_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Pooled embeddings [rows, pooled, hidden] for a padded batch, with no host synchronization so it can be captured."""
         _, _, max_mel_seq_len = wavforms.shape
         max_seq_len = (max_mel_seq_len - 1) // 2 + 1
 
@@ -228,7 +265,7 @@ class MiniCPMOAudioEncoder(nn.Module):
         seq_range = torch.arange(max_seq_len, device=self.device)
         lens_after_conv = feature_lens_after_conv(lens)
         valid = seq_range[None, :] < lens_after_conv[:, None]
-        allowed = self.cached_chunk_mask(max_seq_len)[None, :, :] & valid[:, None, :]
+        allowed = chunk_mask[None, :, :] & valid[:, None, :]
         attn_mask = torch.where(allowed, 0.0, MASK_MIN).to(self.dtype)
         attn_mask = attn_mask.unsqueeze(1)
 
@@ -241,13 +278,36 @@ class MiniCPMOAudioEncoder(nn.Module):
 
         audio_embeds = audio_embeds.transpose(1, 2)
         audio_embeds = self.audio_avg_pooler(audio_embeds)
-        audio_embeds = audio_embeds.transpose(1, 2)
+        return audio_embeds.transpose(1, 2)
 
-        # note (MayDomine): host-side lengths avoid per-sample device synchronization.
-        pooled_lens = feature_lens_after_pooling(lens_cpu, self.audio_pool_step)
-        pool_range = torch.arange(audio_embeds.shape[1], device=self.device)
-        keep = pool_range[None, :] < pooled_lens.to(self.device)[:, None]
-        return {"audio_embeds": audio_embeds[keep]}
+    def enable_cuda_graphs(
+        self, *, max_batch_size: int, max_batch_mel_frames: int | None
+    ) -> None:
+        """Capture the offline forward per (rows, mel frames) bucket at startup; shapes outside the buckets stay eager."""
+        max_mel_frames = (
+            self.apm.embed_positions.num_embeddings * self.apm.conv2.stride[0]
+        )
+        # note (Jiaxuan Huang): a graph reads its mask by address, so each frame bucket keeps its own mask rather than the one-slot cache.
+        chunk_masks = {
+            sequence_length: chunked_causal_mask(
+                sequence_length, self.chunk_num_frame, self.device
+            )
+            for sequence_length in (
+                (frames - 1) // 2 + 1 for frames in mel_frame_buckets(max_mel_frames)
+            )
+        }
+        runner = MiniCPMOAudioEncoderCudaGraphRunner(
+            self.encode_padded,
+            chunk_masks,
+            device=self.device,
+            dtype=self.dtype,
+            num_mel_bins=self.apm.config.num_mel_bins,
+            max_batch_size=max_batch_size,
+            max_mel_frames=max_mel_frames,
+            max_batch_mel_frames=max_batch_mel_frames,
+        )
+        runner.capture_all()
+        self.graph_runner = runner
 
     @torch.no_grad()
     def forward_streaming_batch(

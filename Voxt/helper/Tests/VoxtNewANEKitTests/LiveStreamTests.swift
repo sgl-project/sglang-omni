@@ -195,7 +195,33 @@ final class FakeDiarStep: DiarStep {
     }
 }
 
+/// A step that autoreleases an object on every call, as Core ML does with its outputs.
+final class AutoreleasingDiarStep: DiarStep {
+    let length = Diarization.window
+    let fake = FakeDiarStep()
+    weak var last: NSObject?
+    var calls = 0
+
+    func logits(_ frames: [[Float]]) throws -> [[Float]] {
+        let o = NSObject()
+        last = o
+        calls += 1
+        _ = Unmanaged.passRetained(o).autorelease()
+        return try fake.logits(frames)
+    }
+}
+
 final class MeetingSpeakersTests: XCTestCase {
+    /// The helper's main loop never drains a pool of its own, so a step must not leave its outputs behind.
+    func testADiarizationStepFreesItsOutputs() throws {
+        let step = AutoreleasingDiarStep()
+        let d = Diarization(step: step, embedder: [Float](repeating: 0, count: 512 * 1024), silence: [Float](repeating: 0, count: 512))
+        try d.append(silence(5))
+        try d.finish()
+        XCTAssertGreaterThan(step.calls, 0)
+        XCTAssertNil(step.last, "the step's output is still in memory")
+    }
+
     func stereo(_ mic: [Float]) -> Data {
         Data(mic.flatMap { v -> [UInt8] in
             let i = Int16(v * 32767)

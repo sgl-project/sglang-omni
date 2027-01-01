@@ -21,8 +21,9 @@
 // clipboard keeps the text, the auto key is not pressed and the caller
 // shows the card (ReasonUnconfirmed; ReasonSecureInput when another app
 // had secure event input on, which may keep posted keys away). An element
-// that tells nothing (no value nor selection, a web area) is trusted as
-// before.
+// that tells nothing (no value nor selection, a web area) is trusted when
+// its app took the text from the clipboard; when none did, there was no
+// cursor, and the paste counts as unchanged.
 //
 // Policy is here, the mechanics in the helper: the restore delay, the
 // keys after the paste, whether the clipboard keeps the text and how
@@ -80,6 +81,18 @@ const (
 	// ReasonSecureInput: as ReasonUnconfirmed, while another app had
 	// secure event input on (Result.Paste.SecureInput).
 	ReasonSecureInput Reason = "secureInput"
+	// ReasonSystemPrompt: macOS asks the user something in a system dialog
+	// (Request.YieldToPrompt).
+	ReasonSystemPrompt Reason = "systemPrompt"
+	// ReasonReplace: the result replaces text selected in an editable
+	// field when the session started; the card shows it first, and its
+	// Replace puts it in (#5577: a selection is never overwritten
+	// unasked). The session sets it, not Insert.
+	ReasonReplace Reason = "replace"
+	// ReasonSelectionChanged: a replace found the selection gone from
+	// where it was (Request.Over): nothing is typed; the card copies the
+	// text instead.
+	ReasonSelectionChanged Reason = "selectionChanged"
 )
 
 // DefaultVerifyMS is how long a paste's check waits for the focused
@@ -97,6 +110,9 @@ type Request struct {
 	// user switched to another editor while the task ran.
 	TargetOnly bool
 	TaskField  string // Original field and selection, required for a task insert.
+	// YieldToPrompt, with TargetOnly, inserts nothing while macOS asks the user
+	// for a permission, a password or the keychain.
+	YieldToPrompt bool
 	// Press are keys posted after the paste (app enhancement's auto
 	// key), PressDelayMS after it (0: the helper's 120). They are the
 	// start app's group's: pressed only when the text goes into Target.
@@ -117,11 +133,16 @@ type Request struct {
 	// Replace: the text replaces a selection made in Target. It goes
 	// only there, and only into an element Accessibility calls editable
 	// (text selected on a web page must not be "replaced" by a paste
-	// that goes nowhere).
+	// that goes nowhere). Over, when known, is where the selection was:
+	// the focused element must still have it there.
 	Replace bool
+	Over    *proto.TextRange
 	// VerifyMS checks the paste for up to that long (DefaultVerifyMS;
 	// 0: no check).
 	VerifyMS int
+	// Pasting (nil: none) is called right before the paste into an element
+	// that is sure to take text or, a web page's, trusted to.
+	Pasting func()
 	// Stop (nil: none) ends the insert before the paste: the focused
 	// element is read under it, and once it is done nothing is pasted
 	// (Result.Err is its error). A paste already sent is finished and
@@ -242,13 +263,16 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	if r.Stop != nil && r.Stop.Err() != nil {
 		return failed(res, r.Stop.Err())
 	}
+	if r.Pasting != nil && (res.Focus.Editable || res.Focus.Role == "AXWebArea") {
+		r.Pasting()
+	}
 	press := r.Press
 	if res.Moved(r.Target) {
 		press = nil // the start app's auto key, not this app's
 	}
 	p, err := io.Paste(ctx, proto.PasteParams{
 		Text: r.Text, KeepClipboard: r.KeepClipboard, RestoreDelayMS: r.RestoreDelayMS,
-		TargetPID: res.To.PID, TargetOnly: r.TargetOnly, TaskField: r.TaskField,
+		TargetPID: res.To.PID, TargetOnly: r.TargetOnly, TaskField: r.TaskField, YieldToPrompt: r.YieldToPrompt,
 		Press: press, PressDelayMS: r.PressDelayMS, VerifyMS: r.VerifyMS,
 	})
 	if err != nil {
@@ -257,13 +281,16 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	res.Paste = p
 	if !p.Posted {
 		res.Reason = ReasonNotFront
+		if p.SystemPrompt {
+			res.Reason = ReasonSystemPrompt
+		}
 		if p.Front != nil {
 			res.Front = *p.Front
 		}
 		return res
 	}
 	if p.Check == proto.CheckUnchanged {
-		if p.Field != nil && p.Field.Role == "AXWebArea" && p.SecureInput == nil {
+		if p.Field != nil && p.Field.Role == "AXWebArea" && p.SecureInput == nil && !p.Kept {
 			// A web page container often does not update AXValue after ⌘V; trust the paste.
 			res.Inserted = true
 			return res
@@ -309,6 +336,8 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 	inTarget := r.Target.PID != 0 && focus.PID == r.Target.PID
 	var why Reason
 	switch {
+	case r.YieldToPrompt && focus.SystemPrompt:
+		why = ReasonSystemPrompt
 	case (self || requireTarget) && !inTarget:
 		why = ReasonNotFront
 	case Secure(focus):
@@ -316,8 +345,11 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 	case r.Replace, self:
 		// A selection to replace, or VoxtNew's own window (the session
 		// started there): only an element Accessibility calls editable.
-		if !focus.Editable {
+		switch {
+		case !focus.Editable:
 			why = ReasonNotEditable
+		case r.Replace && r.Over != nil && (focus.Selection == nil || *focus.Selection != *r.Over):
+			why = ReasonSelectionChanged
 		}
 	case inTarget:
 		if !r.AnyEditable && !Writable(focus) {

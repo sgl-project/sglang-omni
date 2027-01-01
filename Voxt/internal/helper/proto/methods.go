@@ -28,6 +28,7 @@ const (
 
 	MethodHotkeyConfigure    = "hotkey.configure"    // request: the bindings the event tap watches (replaces all)
 	MethodHotkeyStatus       = "hotkey.status"       // request: the tap's state and counters
+	MethodHotkeyPause        = "hotkey.pause"        // request: nothing fires while a shortcut is recorded
 	MethodHotkeyRecord       = "hotkey.record"       // request: one chord through a short-lived event tap
 	MethodHotkeyCancelRecord = "hotkey.cancelRecord" // request: cancel hotkey.record
 
@@ -46,6 +47,11 @@ const (
 	MethodBrowserURL = "browser.url" // request: the front tab's URL of a browser (Accessibility only)
 
 	MethodScreenWindow   = "screen.window"   // request: a JPEG of an app's front window (Screen Recording)
+	MethodScreenLook     = "screen.look"     // request: the display in front as a JPEG, and the controls of the window in front
+	MethodScreenWatch    = "screen.watch"    // request: tell the user's own input (screen.userInput) while on
+	MethodScreenFollow   = "screen.follow"   // request: note what a process that posts events holds down; ending it releases that
+	MethodScreenTarget   = "screen.target"   // request: what an action on a control of the newest look would press
+	MethodScreenAct      = "screen.act"      // request, job: press what screen.target found
 	MethodClipboardImage = "clipboard.image" // request: the picture on the clipboard as a JPEG
 
 	MethodOutputWatch   = "output.watch"   // request: the default output and its mute; output.changed while on
@@ -69,6 +75,7 @@ const (
 	MethodAppActivated     = "app.activated"     // another app came to the front
 	MethodOutputChanged    = "output.changed"    // the default output device or its mute changed (output.watch on)
 	MethodOutputReleased   = "output.released"   // the helper gave its claims back on its own (sleep)
+	MethodScreenUserInput  = "screen.userInput"  // the user clicked, typed or scrolled (screen.watch on; once per watch)
 	MethodMicChanged       = "mic.changed"       // the apps recording from an input changed (mic.watch on)
 	MethodSpeechStarted    = "speech.started"    // a speech.recognize job's recognizer runs
 	MethodSpeechPartial    = "speech.partial"    // the text a speech.recognize job heard so far
@@ -143,6 +150,8 @@ func ParamsFor(method string) any {
 		return new(SystemParams)
 	case MethodHotkeyConfigure:
 		return new(HotkeyConfigureParams)
+	case MethodHotkeyPause:
+		return new(HotkeyPauseParams)
 	case MethodHotkeyRecord:
 		return new(HotkeyRecordParams)
 	case MethodHotkeyCancelRecord, MethodTextWaitForRestore:
@@ -163,6 +172,18 @@ func ParamsFor(method string) any {
 		return new(AppIconsParams)
 	case MethodScreenWindow:
 		return new(ScreenWindowParams)
+	case MethodScreenLook:
+		return new(ScreenLookParams)
+	case MethodScreenWatch:
+		return new(ScreenWatchParams)
+	case MethodScreenFollow:
+		return new(ScreenFollowParams)
+	case MethodScreenTarget:
+		return new(ScreenTargetParams)
+	case MethodScreenAct:
+		return new(ScreenActParams)
+	case MethodScreenUserInput:
+		return new(Empty)
 	case MethodClipboardImage:
 		return new(ClipboardImageParams)
 	case MethodOutputWatch:
@@ -214,7 +235,7 @@ func ResultFor(method string) any {
 	switch method {
 	case MethodHello:
 		return new(HelloResult)
-	case MethodShutdown, MethodAppConfigure, MethodSpeechAudio:
+	case MethodShutdown, MethodAppConfigure, MethodSpeechAudio, MethodScreenWatch:
 		return new(Empty)
 	case MethodJobCancel:
 		return new(CancelResult)
@@ -230,7 +251,7 @@ func ResultFor(method string) any {
 		return new(HotkeyStatus)
 	case MethodHotkeyRecord:
 		return new(HotkeyRecordResult)
-	case MethodHotkeyCancelRecord, MethodTextWaitForRestore:
+	case MethodHotkeyPause, MethodHotkeyCancelRecord, MethodTextWaitForRestore:
 		return new(Empty)
 	case MethodAppFrontmost:
 		return new(App)
@@ -250,6 +271,14 @@ func ResultFor(method string) any {
 		return new(AppIconsResult)
 	case MethodScreenWindow:
 		return new(ScreenWindowResult)
+	case MethodScreenLook:
+		return new(ScreenLookResult)
+	case MethodScreenTarget:
+		return new(ScreenTargetResult)
+	case MethodScreenFollow:
+		return new(ScreenFollowResult)
+	case MethodScreenAct:
+		return new(ScreenActResult)
 	case MethodClipboardImage:
 		return new(ClipboardImageResult)
 	case MethodOutputWatch:
@@ -277,21 +306,21 @@ var (
 		MethodHello, MethodShutdown, MethodJobCancel,
 		MethodPermissionsStatus, MethodPermissionsRequest,
 		MethodCaptureDevices, MethodCaptureStart, MethodCaptureStop, MethodCaptureSystem,
-		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyRecord, MethodHotkeyCancelRecord,
+		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyPause, MethodHotkeyRecord, MethodHotkeyCancelRecord,
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
 		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextWaitForRestore, MethodTextRead,
-		MethodBrowserURL, MethodScreenWindow, MethodClipboardImage,
+		MethodBrowserURL, MethodScreenWindow, MethodScreenLook, MethodScreenWatch, MethodScreenFollow, MethodScreenTarget, MethodScreenAct, MethodClipboardImage,
 		MethodOutputWatch, MethodOutputMute, MethodOutputRelease, MethodOutputRecover, MethodOutputPlaying,
 		MethodSpeechRecognize, MethodSpeechAudio, MethodMicWatch,
 	}
 	Notifications = []string{
 		MethodCaptureStarted, MethodCaptureLevel, MethodCapturePCM, MethodCaptureRestarted,
 		MethodHotkeyEvent, MethodHotkeyState, MethodAppActivated, MethodOutputChanged, MethodOutputReleased,
-		MethodSpeechStarted, MethodSpeechPartial, MethodMicChanged, MethodLog,
+		MethodSpeechStarted, MethodSpeechPartial, MethodScreenUserInput, MethodMicChanged, MethodLog,
 	}
 )
 
 // IsJob reports whether method is a long-running, cancellable job.
 func IsJob(method string) bool {
-	return method == MethodCaptureStart || method == MethodCaptureSystem || method == MethodSpeechRecognize
+	return method == MethodCaptureStart || method == MethodCaptureSystem || method == MethodSpeechRecognize || method == MethodScreenAct
 }

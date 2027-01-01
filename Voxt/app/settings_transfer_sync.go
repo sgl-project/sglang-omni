@@ -267,7 +267,7 @@ func (a *app) performSync(draft transferDraft, automatic bool) {
 			maps.Copy(x.mappings, draft.options.MapApps)
 			x.config.Mappings = maps.Clone(x.mappings)
 			x.clearDraft()
-			x.last = i18n.T("Last sync · %s", time.Now().Format("2006-01-02 15:04:05"))
+			x.last = i18n.T("Last sync: %s", time.Now().Format("2006-01-02 15:04:05"))
 			x.message(i18n.T("Sync complete."), nil)
 			if report.Pending > 0 {
 				x.warning = true

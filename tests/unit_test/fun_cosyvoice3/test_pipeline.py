@@ -139,12 +139,54 @@ def fun_cosyvoice3_engine_process_spec(prepared_runtime, config):
     return engine_process_spec
 
 
+@pytest.mark.parametrize("cuda", [False, True])
+def test_cosyvoice_graph_input_defaults_are_cuda_only(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: cuda)
+    monkeypatch.setattr(config_module.current_platform, "is_npu", lambda: False)
+    config = FunCosyVoice3PipelineConfig(model_path="model")
+    engine = config.resolved_stage_env_defaults("tts_engine")
+    vocoder = config.resolved_stage_env_defaults("vocoder")
+    for key in (
+        "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH",
+        "SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE",
+        "SGLANG_OPT_DSV41_DSPARK_MID_FOLD",
+        "SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS",
+    ):
+        assert engine.get(key) == ("1" if cuda else None)
+        assert key not in vocoder
+
+
+def test_cosyvoice_graph_input_defaults_respect_spawn_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(config_module.current_platform, "is_npu", lambda: False)
+    fill = "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+    skip = "SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS"
+    monkeypatch.delenv(fill, raising=False)
+    monkeypatch.delenv(skip, raising=False)
+    config = ConfigManager(
+        FunCosyVoice3PipelineConfig(model_path="model", env_defaults={fill: "0"})
+    ).merge_config([(f"vocoder.env.{skip}", "0")])
+    prepared_runtime = prepare_pipeline_runtime(config)
+    try:
+        spec = fun_cosyvoice3_engine_process_spec(prepared_runtime, config)
+        with patched_spawn_env(spec):
+            assert os.environ[fill] == os.environ[skip] == "0"
+    finally:
+        prepared_runtime.runtime_dir.close()
+
+
 def test_fun_cosyvoice3_engine_process_spawns_with_per_stream_queues(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("PER_STREAM_QUEUE", raising=False)
     monkeypatch.setattr(
-        config_module, "current_platform", SimpleNamespace(is_npu=lambda: True)
+        config_module,
+        "current_platform",
+        SimpleNamespace(is_npu=lambda: True, is_cuda=lambda: False),
     )
     config = FunCosyVoice3PipelineConfig(model_path="model")
     prepared_runtime = prepare_pipeline_runtime(config)
@@ -164,7 +206,9 @@ def test_a_written_per_stream_queue_survives_the_spawn_merge(
     """A written value must win over the engine default for the whole worker."""
     monkeypatch.delenv("PER_STREAM_QUEUE", raising=False)
     monkeypatch.setattr(
-        config_module, "current_platform", SimpleNamespace(is_npu=lambda: True)
+        config_module,
+        "current_platform",
+        SimpleNamespace(is_npu=lambda: True, is_cuda=lambda: False),
     )
     config = ConfigManager(
         FunCosyVoice3PipelineConfig(model_path="model")
@@ -206,10 +250,8 @@ def test_fun_cosyvoice3_config_and_registry_contract() -> None:
 
     vocoder = next(stage for stage in config.stages if stage.name == "vocoder")
     assert vocoder.factory.dtype == "bfloat16"
-    # max_batch_size / max_batch_wait_ms are declared fields on FactoryArgs, so
-    # they are validated eagerly rather than passing through as extras.
     assert vocoder.factory.max_batch_size == 16
-    assert vocoder.factory.max_batch_wait_ms == 30
+    assert vocoder.factory.max_batch_wait_ms is None
     assert vocoder.factory.model_extra == {
         "flow_batch_admission_frames": 8000,
         "flow_merge_max_gap_frames": 384,
@@ -257,6 +299,37 @@ def test_fun_cosyvoice3_dit_compile_default_yields_to_tensorrt(
     )
 
     assert kwargs["enable_dit_torch_compile"] is expected_compile
+
+
+@pytest.mark.parametrize(
+    ("is_cuda", "overrides", "vocoder_only", "wait_ms"),
+    [
+        (True, {}, True, 2),
+        (False, {}, False, 30),
+        (True, {"vocoder.factory.load_vocoder_only": False}, False, 2),
+        (True, {"vocoder.factory.max_batch_wait_ms": 0}, True, 0),
+    ],
+)
+def test_vocoder_platform_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    overrides: dict[str, bool | int],
+    vocoder_only: bool,
+    wait_ms: int,
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: is_cuda)
+    config = ConfigManager(
+        FunCosyVoice3PipelineConfig(model_path="model")
+    ).merge_config(overrides)
+    stage = config.stage_named("vocoder")
+    kwargs = apply_typed_stage_kwargs(
+        create_vocoder_executor,
+        resolve_stage_factory_kwargs(stage, config),
+        resolve_stage_typed_kwargs(stage),
+        stage_name="vocoder",
+    )
+    assert kwargs["load_vocoder_only"] is vocoder_only
+    assert kwargs["max_batch_wait_ms"] == wait_ms
 
 
 def test_fun_cosyvoice3_rejects_explicit_tensorrt_and_dit_compile() -> None:

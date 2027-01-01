@@ -202,9 +202,12 @@ func TestLivePiecesOff(t *testing.T) {
 // are corrected as the piece comes, another meeting's are not, and the
 // final pass's speculation skips the lines asked.
 func TestFeedCorrection(t *testing.T) {
-	m, _, chat := correctFixture(t)
+	m, repo, chat := correctFixture(t)
 	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
 	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 4} }
+	if err := repo.SetMeetingContext(context.Background(), "m", "Roadmap review with Priya"); err != nil {
+		t.Fatal(err)
+	}
 	o := m.startCorrectOverlap("m")
 	m.cfg.correctOverlap = o
 	m.feedCorrection("m", []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}})
@@ -212,6 +215,9 @@ func TestFeedCorrection(t *testing.T) {
 	fixed := o.take()
 	if len(fixed) != 3 || fixed["Box one"] != "Voxt one" || fixed["Box three"] != "Voxt three" {
 		t.Fatalf("corrected while recording: %v, want the piece's three lines", fixed)
+	}
+	if sys := chat.reqs[0].Messages[0].Content; !strings.Contains(sys, "A Voxt product meeting\n\nRoadmap review with Priya") {
+		t.Errorf("the correction while recording lacks the meeting's own context:\n%s", sys)
 	}
 	o.speculate(m.cfg, []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}, {Text: "Box four"}})
 	o.take()

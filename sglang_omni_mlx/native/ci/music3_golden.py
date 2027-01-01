@@ -32,7 +32,6 @@ class AudioDigest(TypedDict):
 
 
 class DeviceOutputs(TypedDict):
-    metrics: dict[str, float]
     clips: dict[str, AudioDigest]
 
 
@@ -188,7 +187,6 @@ def check(
                 {
                     "model": golden["model"],
                     "device": device,
-                    "metrics": {},
                     "clips": waveforms,
                 },
                 ensure_ascii=False,
@@ -204,7 +202,7 @@ def check(
         f"Generated {len(waveforms)} music cases in resident and offload modes.",
     ]
     if write_path is not None and not failures:
-        golden["devices"][device] = {"metrics": {}, "clips": waveforms}
+        golden["devices"][device] = {"clips": waveforms}
         write_path.write_text(json.dumps(golden, ensure_ascii=False, indent=1) + "\n")
         summary_lines.append(f"Recorded waveforms in {write_path}.")
     elif device not in golden["devices"]:

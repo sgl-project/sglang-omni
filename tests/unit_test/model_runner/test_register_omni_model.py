@@ -31,9 +31,11 @@ def test_register_omni_model_skips_unimportable(monkeypatch):
         ming_registration_mod, "register_ming_model_registry", fail_ming_model_registry
     )
 
-    runner_mod.SGLModelRunner.register_omni_model(object())
+    runner_mod.register_omni_model()
 
     assert "MossTTSDelaySGLangModel" in registry.models
+    assert "VoxCPMSGLangModel" in registry.models
+    assert "VoxCPM2SGLangModel" in registry.models
     assert "HiggsMultimodalQwen3ForConditionalGeneration" not in registry.models
 
 
@@ -53,7 +55,7 @@ def test_register_omni_model_raises_on_sglang_import_error(monkeypatch):
     monkeypatch.setattr(importlib, "import_module", fake_import)
 
     with pytest.raises(ImportError, match="add_prefix"):
-        runner_mod.SGLModelRunner.register_omni_model(object())
+        runner_mod.register_omni_model()
 
 
 def test_register_omni_model_raises_on_sglang_import_error_in_ming_registration(
@@ -76,4 +78,4 @@ def test_register_omni_model_raises_on_sglang_import_error_in_ming_registration(
     )
 
     with pytest.raises(ModuleNotFoundError, match="hf_transformers"):
-        runner_mod.SGLModelRunner.register_omni_model(object())
+        runner_mod.register_omni_model()

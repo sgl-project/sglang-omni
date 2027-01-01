@@ -135,6 +135,7 @@ def apply_stage_factory_updates(
     group; server_arg_updates merge into its engine block.
     """
     from sglang_omni.config.schema import EngineArgs
+    from sglang_omni.platforms.cpu_numa_memory import MEM_FRACTION_STATIC_SET_ENV
 
     for stage in config.stages:
         if stage.name != stage_name:
@@ -150,6 +151,11 @@ def apply_stage_factory_updates(
             data.update(server_arg_updates)
             engine_cls = type(engine) if engine is not None else EngineArgs
             stage.engine = engine_cls(**data)
+            # Marks the fraction as the user's, so CPU KV sizing keeps it instead of sharing the NUMA node.
+            if "mem_fraction_static" in server_arg_updates:
+                stage.env[MEM_FRACTION_STATIC_SET_ENV] = "1"
+            else:
+                pass
         return
     raise ValueError(
         f"Stage {stage_name!r} not found in config {type(config).__name__}"

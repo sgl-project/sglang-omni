@@ -20,4 +20,8 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 		flags=(-Xswiftc -F"$frameworks" -Xlinker -F"$frameworks" -Xlinker -rpath -Xlinker "$frameworks")
 	[ -d "$clt/SDKs/MacOSX26.sdk" ] && export SDKROOT="$clt/SDKs/MacOSX26.sdk"
 fi
-swift test --build-system native ${flags[@]+"${flags[@]}"} "$@"
+# Includes the local models (VoxtLocal). Set VOXT_LOCAL=0 to test the default package.
+export VOXT_LOCAL="${VOXT_LOCAL:-1}"
+# One test at a time: they share the main thread, and on a slow machine the
+# others can hold it past a test's time limit.
+swift test --no-parallel --build-system native ${flags[@]+"${flags[@]}"} "$@"

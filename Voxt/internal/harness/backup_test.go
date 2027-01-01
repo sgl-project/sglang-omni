@@ -1,3 +1,5 @@
+//go:build !windows
+
 package harness
 
 import (
@@ -106,7 +108,7 @@ func TestFileVersions(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(s.cfg.Dir, path), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SayWithBackup("version "+path, "", zips); err != nil {
+		if err := s.SayWithBackup("version "+path, "", zips, ""); err != nil {
 			t.Fatal(err)
 		}
 		n := until(t, s, "version", rested)
@@ -232,6 +234,17 @@ func TestApprovedPathCannotRedirectBackup(t *testing.T) {
 			if (err == nil) != want {
 				t.Errorf("confined=%t %s: %v", confined, dir, err)
 			}
+		}
+	}
+}
+
+func TestUnclearEditPathRejectedBeforeApproval(t *testing.T) {
+	for _, path := range []string{"notes.txt", "/tmp/../notes.txt"} {
+		s := fake(t, func(c *Config) { c.Approve = true })
+		say(t, s, "permit "+path)
+		n := until(t, s, "path rejection", func(n Snapshot) bool { return rested(n) || n.State == Asking })
+		if n.State != Failed || n.Reason != ReasonPath || len(n.Asks) != 0 || n.HasVersions || len(n.Said) != 1 || n.Said[0].Text != "rejected" {
+			t.Fatalf("%s: %+v", path, n)
 		}
 	}
 }

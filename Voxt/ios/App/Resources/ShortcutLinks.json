@@ -1,0 +1,25 @@
+{
+  "bundleIdentifier": "dev.hehehai.voxtnew.ios",
+  "links": {
+    "daily_digest": {
+      "zh-Hans": "",
+      "en": ""
+    },
+    "meeting_focus_autopilot": {
+      "zh-Hans": "",
+      "en": ""
+    },
+    "morning_memory_brief": {
+      "zh-Hans": "",
+      "en": ""
+    },
+    "weekly_mcp_rollup": {
+      "zh-Hans": "",
+      "en": ""
+    },
+    "voice_to_custom_mcp": {
+      "zh-Hans": "",
+      "en": ""
+    }
+  }
+}

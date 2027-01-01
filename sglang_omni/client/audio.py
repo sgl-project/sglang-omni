@@ -573,9 +573,11 @@ def encode_audio(
                 sample_rate=encoded_sample_rate,
                 duration_seconds=encoder_duration_seconds,
             )
-        except ImportError:
+        except ImportError as exc:
             if not allow_format_fallback:
-                raise ValueError(f"pydub is required to encode response_format={fmt!r}")
+                raise ValueError(
+                    f"pydub is required to encode response_format={fmt!r}"
+                ) from exc
             else:
                 pass
             logger.warning(
@@ -624,11 +626,11 @@ def encode_audio(
                 sample_rate=sample_rate,
                 duration_seconds=duration_seconds,
             )
-        except ImportError:
+        except ImportError as exc:
             if not allow_format_fallback:
                 raise ValueError(
                     "soundfile is required to encode response_format='flac'"
-                )
+                ) from exc
             else:
                 pass
             logger.warning(

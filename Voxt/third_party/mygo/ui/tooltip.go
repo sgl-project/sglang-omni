@@ -11,6 +11,10 @@ const (
 	// once, as the pointer moves along a toolbar: Base UI's.
 	tooltipDelay = 600 * time.Millisecond
 	tooltipWarm  = 400 * time.Millisecond
+	// tooltipFade is how long Tooltip's tip takes to fade in, rising
+	// tooltipRise DIPs.
+	tooltipFade = 180 * time.Millisecond
+	tooltipRise = 4
 )
 
 // tooltips is which element's tip shows, which the frame decides once
@@ -77,7 +81,7 @@ func tooltipBase(c *context, anchor *node, fn func(tip *node)) (*node, bool) {
 	}
 	var tip *node
 	coreOverlay(c, func() {
-		tip = coreBox(c).Absolute().PassThrough().Role(RoleTooltip)
+		tip = coreBox(c).Key(anchor.id).Absolute().PassThrough().Role(RoleTooltip)
 		fn(tip)
 		if tip.attach == 0 {
 			tip.AttachTo(anchor, AnchorTop, AnchorBottom)
@@ -106,9 +110,18 @@ func (e *node) Tooltip(s string) *node {
 	tooltipBase(c, e, func(tip *node) {
 		tip.MaxWidth(t.Space(80)).Padding(t.Space(1.25), t.Space(2)).Radius(t.Space(1.25)).
 			Background(fill).TextColor(text).FontSize(t.FontSize - 1)
-		tip.Shadow(0, 2, 8, 0, RGBA(0, 0, 0, 0.2))
+		if t.Panel.A > 0 {
+			tip.Border(0.5, t.PanelBorder).Shadow(0, 4, 14, 0, t.PanelShadow)
+		} else {
+			tip.Shadow(0, 2, 8, 0, RGBA(0, 0, 0, 0.2))
+		}
 		tip.Children(func() { coreText(c, s) })
 		tip.AttachTo(e, AnchorTop, AnchorBottom).Margin(0, 0, t.Space(1.5), 0)
+		if tip.hasState() && tip.st.born == c.rt.frame {
+			tip.Jump("tip", 0)
+		}
+		in := tip.AnimateTo("tip", 1, Animation{Duration: tooltipFade, Ease: EaseOut})
+		tip.Opacity(in).Transform(Translation(0, (1-in)*tooltipRise))
 	})
 	return e
 }

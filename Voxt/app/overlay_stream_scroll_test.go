@@ -17,8 +17,8 @@ import (
 // frame that first draws it, and the card grows to it a turn of the main
 // loop later. Every frame, while the card still has room to grow, its
 // body neither scrolls (under the pointer its scroll bar flashed, and
-// following the end the text jumped a line up and back) nor has text
-// past its bottom: the card grew before the text got there.
+// following the end the text jumped a line up and back) nor has more than
+// the line that just came past its bottom: the card grows to that one.
 func TestStreamedAnswerNoScrollWhileGrowing(t *testing.T) {
 	for _, c := range []struct{ name, line string }{
 		{"en", "The meeting moves to Thursday at three, and the room is the big one upstairs. "},
@@ -73,7 +73,7 @@ func streamUnderPointer(t *testing.T, answer string) {
 			scrolled++
 			t.Logf("at %d runes the %d pt body scrolled (%.0f of %.0f pt)", len(cardTextForTest(card)), body, st.Y, st.MaxY)
 		}
-		if h, exact := cardTextHeight(a, &card); exact && h > body {
+		if h, exact := cardTextHeight(a, &card); exact && h > body+layout.CardLongLine {
 			past++
 			t.Logf("at %d runes the text, %d pt, ran past the %d pt body", len(cardTextForTest(card)), h, body)
 		}

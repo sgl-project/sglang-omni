@@ -62,6 +62,18 @@ func TestExpand(t *testing.T) {
 	if got := Expand("вот мой адрес.", ru); got != "вот ADDRESS." {
 		t.Errorf("a Cyrillic trigger as words: %q", got)
 	}
+	// A trigger in both scripts is held to whole words only at its Latin end.
+	mixed := []Snippet{{ID: "m", Trigger: "我的LinkedIn", Text: "LINK"}, {ID: "e", Trigger: "email地址", Text: "ADDRESS"}}
+	for _, tc := range []struct{ text, want string }{
+		{"发给Tom我的LinkedIn链接", "发给Tom LINK 链接"},
+		{"发到email地址Tom会看", "发到 ADDRESS Tom会看"},
+		{"我的LinkedIns", "我的LinkedIns"},
+		{"Gemail地址", "Gemail地址"},
+	} {
+		if got := Expand(tc.text, mixed); got != tc.want {
+			t.Errorf("Expand(%q) = %q; want %q", tc.text, got, tc.want)
+		}
+	}
 }
 
 func TestCheck(t *testing.T) {
@@ -279,6 +291,11 @@ func TestPlace(t *testing.T) {
 		{"I am my name, hi", "I am 高睿临, hi"},
 		{"最后加签名档谢谢", "最后加高睿临 Ruilin\n谢谢"},
 		{"メールに送って", "zhao@example.comに送って"},
+		// A Latin word beside the trigger does not run into the address.
+		{"发给Tom我的邮箱", "发给Tom zhao@example.com"},
+		{"我的邮箱Tom知道", "zhao@example.com Tom知道"},
+		{"トムのiPhoneメールです", "トムのiPhone zhao@example.comです"},
+		{"关注@我的邮箱", "关注@zhao@example.com"},
 	} {
 		if got := Expand(tc.text, saved); got != tc.want {
 			t.Errorf("Expand(%q) = %q; want %q", tc.text, got, tc.want)
@@ -290,5 +307,30 @@ func TestPlace(t *testing.T) {
 	}
 	if got := Alone("  zhao@example.com \n"); got != "zhao@example.com" {
 		t.Errorf("Alone = %q", got)
+	}
+}
+
+// A trigger with a full stop or another mark inside was saved and never
+// found, not even when it was dictated as it is written.
+func TestTriggerWithAMarkInside(t *testing.T) {
+	for _, c := range []struct{ trigger, text, want string }{
+		{"Dr. Lee's address", "Dr. Lee's address.", "X."},
+		{"Dr. Lee's address", "Send it to Dr. Lee's address, please.", "Send it to X, please."},
+		{"Dr Lee's address", "Send it to Dr. Lee's address.", "Send it to X."},
+		{"Dr. Lee's address", "Send it to Dr Lee's address.", "Send it to X."},
+		{"U.S. office", "Call the U.S. office.", "Call the X."},
+		{"Acme Inc. address", "Write to the Acme Inc. address.", "Write to the X."},
+		{"您好！欢迎语", "先发您好！欢迎语，再说别的", "先发 X，再说别的"},
+		// Two sentences are still no trigger written as one.
+		{"Lee's email", "It is Dr. Lee's. Email me.", "It is Dr. Lee's. Email me."},
+		{"my email", "Is it my? Email me.", "Is it my? Email me."},
+	} {
+		snippets := []Snippet{{ID: "1", Trigger: c.trigger, Text: "X"}}
+		if got := Expand(c.text, snippets); got != c.want {
+			t.Errorf("Expand(%q) with %q = %q, want %q", c.text, c.trigger, got, c.want)
+		}
+		if _, ok := Whole(c.trigger, snippets); !ok {
+			t.Errorf("Whole(%q) is not its snippet", c.trigger)
+		}
 	}
 }

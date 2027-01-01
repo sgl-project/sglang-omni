@@ -9,11 +9,13 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -95,11 +97,6 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			a.box.ui.previewImage = 1
 			snap(a, session.Snapshot{ID: "shot-box", Kind: store.KindRewrite, State: session.Recording, Partial: "make it more formal"})
 		}},
-		{"box-first-open-tip", func() {
-			a.box.showTip = true
-			a.box.session = "shot-box"
-			snap(a, session.Snapshot{ID: "shot-box", Kind: store.KindRewrite, State: session.Recording})
-		}},
 		{"box-add-menu", func() {
 			a.box.session = "shot-box"
 			a.box.ui.addOpen = true
@@ -107,10 +104,9 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		}},
 		{"box-add-menu-crowded", func() {
 			for range 3 {
-				a.boxAddFileText("first\nsecond\nthird\nfourth", "notes.txt")
+				addBoxFile(a, "first\nsecond\nthird\nfourth", "notes.txt")
 			}
-			a.box.limit = true
-			a.box.err = "This file is too large: huge.pdf"
+			a.box.err = "This file type is not supported: a.xlsx"
 			a.box.ui.addOpen = true
 		}},
 		{"box-limit-error", func() {
@@ -118,7 +114,6 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			a.box.images = [][]byte{{1}, {2}, {3}, {4}}
 			a.box.instruction = "make it more formal"
 			a.box.selection = "hey, the release slips to thursday, sorry!"
-			a.box.limit = true
 			a.box.err = "The language model failed: bad request (400)"
 		}},
 	}
@@ -127,13 +122,7 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		if st.setup != nil {
 			st.setup()
 		}
-		tt := hudTester(func(c *ui.Context) {
-			ui.Box(c).Absolute().Fill().Background(desk)
-			ui.Box(c).Absolute().Fill().Children(func() { a.boxView(c) })
-		}, boxWinW, boxWinH)
-		tt.SetDark(dark)
-		tt.SetScale(2)
-		frames(tt)
+		tt := boxShotTester(a, desk, dark)
 		f, err := os.Create(filepath.Join(out, "overlay-"+st.name+"-"+suffix+".png"))
 		if err != nil {
 			t.Fatal(err)
@@ -142,4 +131,25 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		f.Close()
 	}
 	a.box = rewriteBox{}
+}
+
+// boxShotTester draws a's Rewrite card on desk, then again as high as its
+// content asked for (boxFit), as the window is.
+func boxShotTester(a *app, desk ui.Color, dark bool) *ui.Tester {
+	view := func(c *ui.Context) {
+		ui.Box(c).Absolute().Fill().Background(desk)
+		ui.Box(c).Absolute().Fill().Children(func() { a.boxView(c) })
+	}
+	draw := func(h int) *ui.Tester {
+		tt := hudTester(view, boxWinW, h)
+		tt.SetDark(dark)
+		tt.SetScale(2)
+		frames(tt)
+		return tt
+	}
+	tt := draw(boxWinH)
+	if h := a.box.ui.fit.posted; h > 0 {
+		tt = draw(int(math.Ceil(float64(h))) + 2*layout.Pad)
+	}
+	return tt
 }

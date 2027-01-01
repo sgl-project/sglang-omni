@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sglive-executor-profile"
+version = "0.1.0"
+description = "Opt-in CUDA timing for a dedicated SGLive benchmark server"
+requires-python = ">=3.10"
+
+[project.entry-points."sglang.srt.plugins"]
+sglive_executor_profile = "sglive_profile:register"
+
+[tool.setuptools]
+py-modules = ["sglive_profile"]

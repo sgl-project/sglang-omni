@@ -14,9 +14,11 @@ from pathlib import Path
 from sglang.kernels.ops.mamba.triton_ops import (
     initialize_mamba_selective_state_update_backend,
 )
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 from torch import nn
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -57,6 +59,7 @@ from sglang_omni.models.nemotron_transcribe.speech_transformer import (
     SpeechTransformerEncoder,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -65,6 +68,12 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
+
+if current_platform.is_cpu():
+    from sglang_omni.kernels.cpu_mamba2 import CPUMamba2Backend
+else:
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -196,9 +205,38 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
     ) -> NemotronTranscribeModelRunner:
         return NemotronTranscribeModelRunner(model_worker, output_proc)
 
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        if current_platform.is_cpu():
+            # SGLang 1.0.0 ships no CPU kernels for the Mamba2 layers.
+            model_runner = model_worker.model_runner
+            mamba_backend = CPUMamba2Backend(model_runner)
+            model_runner.attn_backend.linear_attn_backend = mamba_backend
+            model_runner.attn_backend.attn_backend_list[1] = mamba_backend
+        else:
+            pass
+
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         algorithm = overrides.get("speculative_algorithm")
         if algorithm is None:
+            if (
+                current_platform.is_cpu()
+                and overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                # The CPU KV pool is otherwise sized from host RAM.
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * self.context_length
+                )
+            else:
+                pass
             return
         elif not isinstance(algorithm, str) or algorithm.upper() not in MTP_ALGORITHMS:
             raise ValueError(
@@ -284,6 +322,33 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
         else:
             pass
         return options
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if not current_platform.is_cpu():
+            pass
+        elif not cpu_has_amx_support():
+            raise ValueError(
+                "Nemotron Transcribe on CPU requires an Intel Xeon with AMX: SGLang's CPU convolution reads weights that only AMX loading packs."
+            )
+        elif resolved_view(server_args).dtype != "bfloat16":
+            raise ValueError(
+                "Nemotron Transcribe on CPU requires dtype=bfloat16 because SGLang's CPU convolution kernels take no other dtype."
+            )
+        elif self.tp_size > 1:
+            raise ValueError(
+                f"Nemotron Transcribe on CPU serves one rank; set tp_size 1, not {self.tp_size}."
+            )
+        elif server_args.speculative_algorithm is not None:
+            raise ValueError(
+                "Nemotron Transcribe on CPU cannot verify the MTP draft; leave speculative_algorithm unset."
+            )
+        elif server_args.enable_mixed_chunk:
+            raise ValueError(
+                "Nemotron Transcribe on CPU does not support mixed prefill and decode batches; leave enable_mixed_chunk off."
+            )
+        else:
+            pass
+        super().validate_before_infrastructure(server_args)
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         if server_args.enable_torch_compile:

@@ -55,6 +55,17 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyImageSendingKeys(t *testing.T) {
+	for _, data := range []string{
+		`{"version":1,"privacy":{"sendWindow":true,"sendClipboardImage":true}}`,
+		`{"version":8,"privacy":{"sendWindow":true,"sendClipboardImage":true}}`,
+	} {
+		if _, err := Migrate([]byte(data)); err != nil {
+			t.Errorf("legacy image-sending keys %s: %v", data, err)
+		}
+	}
+}
+
 func TestMeetingCorrectionStyleDocument(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4,"features":{"meeting":{"prompt":"Summary style"}}}`))
 	if err != nil || s.Features.Meeting.CorrectionStyle != "" || s.Features.Meeting.Prompt != "Summary style" {
@@ -94,11 +105,14 @@ func TestStore(t *testing.T) {
 	}
 	if err := s.Update(ctx, func(s *Settings) {
 		s.General.Language = "zh-Hans"
+		s.Appearance.HomeStatsRange = "90d"
 		s.Appearance.Scale = 1.12
+		s.Features.SGLive.LargeBar = true
 		s.Appearance.Theme = "sepia"
 		s.Appearance.Palette = " #B25280 "
 		s.Appearance.WindowTransparency = 25
 		s.Appearance.SidebarWidth = 900
+		s.Appearance.SidebarHidden = []string{"translate", "rewrite"}
 		s.Appearance.HistoryDetailWidth = 900
 		s.General.OtherLanguages = []string{" en ", "en", ""}
 		s.Features.Translate.Hotkeys = append(s.Features.Translate.Hotkeys, Hotkey{Keys: " "}, Hotkey{Keys: "Option+T", Trigger: "weird"})
@@ -107,7 +121,7 @@ func TestStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Get()
-	if got.General.Language != "zh-Hans" || got.Appearance.Scale != 1.1 || got.Appearance.Theme != ThemeSystem || got.Appearance.Palette != "#b25280" || got.Appearance.WindowTransparency != MaxWindowTransparency ||
+	if got.General.Language != "zh-Hans" || got.Appearance.HomeStatsRange != "90d" || got.Appearance.Scale != 1.1 || got.Appearance.Theme != ThemeSystem || got.Appearance.Palette != "#b25280" || got.Appearance.WindowTransparency != MaxWindowTransparency ||
 		got.Appearance.SidebarWidth != MaxSidebarWidth || got.Appearance.HistoryDetailWidth != MaxHistoryDetailWidth || !reflect.DeepEqual(got.General.OtherLanguages, []string{"en"}) ||
 		len(got.Features.Translate.Hotkeys) != 2 || got.Features.Translate.Hotkeys[1].Trigger != TriggerTap || got.Overlay.Opacity != 0.5 {
 		t.Fatalf("normalized: %+v", got)
@@ -116,9 +130,10 @@ func TestStore(t *testing.T) {
 		t.Fatalf("events %+v", events)
 	}
 	// A copy: changing it changes nothing.
+	got.Appearance.SidebarHidden[0] = "x"
 	got.General.OtherLanguages[0] = "x"
 	got.Features.Translate.Hotkeys[0].Keys = "x"
-	if s.Get().General.OtherLanguages[0] != "en" || s.Get().Features.Translate.Hotkeys[0].Keys != DefaultTranslate {
+	if !reflect.DeepEqual(s.Get().Appearance.SidebarHidden, []string{"translate", "rewrite"}) || s.Get().General.OtherLanguages[0] != "en" || s.Get().Features.Translate.Hotkeys[0].Keys != DefaultTranslate {
 		t.Error("Get returned shared state")
 	}
 	// No change: nothing published.
@@ -128,7 +143,7 @@ func TestStore(t *testing.T) {
 	}
 	// Reopened from the documents.
 	again, err := Open(ctx, d, nil)
-	if err != nil || !reflect.DeepEqual(again.Get(), s.Get()) {
+	if err != nil || !again.Get().Features.SGLive.LargeBar || !reflect.DeepEqual(again.Get(), s.Get()) {
 		t.Fatalf("reopened %+v %v", again.Get(), err)
 	}
 	// A failed save changes nothing.
@@ -285,7 +300,7 @@ func TestDeviceNames(t *testing.T) {
 }
 
 // TestMigrateOverlayOpacity: version 2 makes the overlay translucent,
-// version 3 0.8 and rounder (24), but each keeps a value the user chose
+// version 3 0.8; corners of 24, the old default, become 16; each keeps a value the user chose
 // (anything but an older version's default).
 func TestMigrateOverlayOpacity(t *testing.T) {
 	for _, tc := range []struct {
@@ -298,6 +313,7 @@ func TestMigrateOverlayOpacity(t *testing.T) {
 		{`{"version":2,"overlay":{"position":"bottom","opacity":1,"radius":20,"margin":96}}`, 1, 20},
 		{`{"version":2,"overlay":{"position":"bottom","opacity":0.6,"radius":16,"margin":96}}`, 0.6, DefaultRadius},
 		{`{"version":3,"overlay":{"position":"bottom","opacity":0.72,"radius":16,"margin":96}}`, 0.72, 16},
+		{`{"version":8,"overlay":{"position":"bottom","opacity":0.8,"radius":24,"margin":96}}`, 0.8, DefaultRadius},
 		{`{"version":1}`, DefaultOpacity, DefaultRadius},
 	} {
 		s, err := Migrate([]byte(tc.doc))
@@ -305,7 +321,7 @@ func TestMigrateOverlayOpacity(t *testing.T) {
 			t.Errorf("%s: %+v %v", tc.doc, s.Overlay, err)
 		}
 	}
-	if d := Defaults().Overlay; d.Opacity != 0.8 || d.Radius != 24 {
+	if d := Defaults().Overlay; d.Opacity != 0.8 || d.Radius != DefaultRadius {
 		t.Errorf("defaults %+v", d)
 	}
 	// The detection's settings are all zero (the package's defaults) and
@@ -395,8 +411,8 @@ func TestNoteShortcut(t *testing.T) {
 }
 
 // TestNoteShortcutYieldsToTaken: a document from before the note shortcut
-// whose shortcut already taps right Command keeps the note off, rather than
-// the note's keys going silently to that shortcut.
+// whose shortcut already taps right Command gets no key for the note: the
+// Notes page asks for one.
 func TestNoteShortcutYieldsToTaken(t *testing.T) {
 	tapNote := Hotkey{Keys: DefaultNote, Trigger: TriggerTap}
 	for _, tc := range []struct {
@@ -428,6 +444,7 @@ func TestMigrateShortcuts(t *testing.T) {
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
 	want := Defaults().Features
+	want.Task = Hotkey{}         // Existing installs keep their own shortcuts.
 	want.Meeting.Speakers = true // kept for an existing install (version 8)
 	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
@@ -468,84 +485,6 @@ func TestMigrateShortcuts(t *testing.T) {
 	}
 }
 
-// TestShortcutPresets: a preset gives its keys to each shortcut still on
-// a preset's keys and keeps the ones the user changed, added or removed;
-// the preset shown is the one those shortcuts follow.
-func TestShortcutPresets(t *testing.T) {
-	tap := func(k string) []Hotkey { return []Hotkey{{Keys: k, Trigger: TriggerTap}} }
-	f := Defaults().Features
-	if got := PresetOf(f); got != PresetOption {
-		t.Fatalf("defaults: preset %q", got)
-	}
-	if !ApplyPreset(&f, PresetFn) {
-		t.Fatal("fn changed nothing")
-	}
-	want := Defaults().Features
-	want.Transcribe.Hotkeys, want.Translate.Hotkeys, want.Rewrite.Hotkeys = tap("Fn"), tap("Fn+Shift"), tap("Fn+Control")
-	want.PasteLast = Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}
-	if !reflect.DeepEqual(f, want) || PresetOf(f) != PresetFn {
-		t.Fatalf("fn: %+v, preset %q", f, PresetOf(f))
-	}
-	if !ApplyPreset(&f, PresetOption) || !reflect.DeepEqual(f, Defaults().Features) {
-		t.Fatalf("back to right Option: %+v", f)
-	}
-
-	// Other keys, another trigger, a second shortcut: the user's.
-	f.Transcribe.Hotkeys = tap("RightCommand")
-	f.Translate.Hotkeys = append(tap(DefaultTranslate), Hotkey{Keys: "F5"})
-	f.Rewrite.Hotkeys = []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerLong}}
-	user := f
-	if !ApplyPreset(&f, PresetFn) || f.PasteLast != (Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}) {
-		t.Fatalf("paste last: %+v", f.PasteLast)
-	}
-	f.PasteLast = user.PasteLast
-	if !reflect.DeepEqual(f, user) {
-		t.Fatalf("the user's shortcuts changed:\n%+v\n%+v", f, user)
-	}
-	// Every shortcut the user's: no preset, and choosing one changes none.
-	f.PasteLast = Hotkey{Keys: "F6"}
-	f.Rewrite.Hotkeys = nil
-	user = f
-	if PresetOf(f) != "" || ApplyPreset(&f, PresetFn) || !reflect.DeepEqual(f, user) {
-		t.Fatalf("all the user's: %+v, preset %q", f, PresetOf(f))
-	}
-
-	// Two presets mixed: none shows; choosing one gives it every such shortcut.
-	f = Defaults().Features
-	f.Transcribe.Hotkeys = []Hotkey{{Keys: "Fn"}} // an older document's tap
-	if got := PresetOf(f); got != "" {
-		t.Fatalf("mixed: preset %q", got)
-	}
-	if !ApplyPreset(&f, PresetOption) || !reflect.DeepEqual(f, Defaults().Features) {
-		t.Fatalf("mixed to right Option: %+v", f)
-	}
-	if ApplyPreset(&f, "unknown") || !reflect.DeepEqual(f, Defaults().Features) {
-		t.Fatalf("unknown preset: %+v", f)
-	}
-	f = Defaults().Features
-	if !ApplyPreset(&f, PresetCommand) {
-		t.Fatal("command changed nothing")
-	}
-	wantCmd := Defaults().Features
-	wantCmd.Transcribe.Hotkeys, wantCmd.Translate.Hotkeys, wantCmd.Rewrite.Hotkeys = tap("RightCommand"), tap("RightCommand+Shift"), tap("RightCommand+Option")
-	wantCmd.PasteLast = Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}
-	if !reflect.DeepEqual(f, wantCmd) || PresetOf(f) != PresetCommand {
-		t.Fatalf("command: %+v preset %q", f, PresetOf(f))
-	}
-	f = Defaults().Features
-	if !ApplyPreset(&f, PresetMouseMiddle) {
-		t.Fatal("mouse middle changed nothing")
-	}
-	wantMouse := Defaults().Features
-	wantMouse.Transcribe.Hotkeys = tap("Mouse3")
-	wantMouse.Translate.Hotkeys = tap("Fn+Shift")
-	wantMouse.Rewrite.Hotkeys = []Hotkey{{Keys: "Mouse3", Trigger: TriggerDouble}}
-	wantMouse.PasteLast = Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}
-	if !reflect.DeepEqual(f, wantMouse) || PresetOf(f) != PresetMouseMiddle {
-		t.Fatalf("mouse middle: %+v preset %q", f, PresetOf(f))
-	}
-}
-
 // TestBetaUpdates: betas follow the running version until the user
 // chooses, older documents have no choice, and a choice either way stays.
 func TestBetaUpdates(t *testing.T) {
@@ -578,12 +517,10 @@ func TestBetaUpdates(t *testing.T) {
 	}
 }
 
-// TestMuteOutput: recordings mute the output unless the user turned it
-// off; older documents (none, or the P1 placeholder's false that was
-// never written) read as on, and a choice either way stays.
+// Mute is opt-in for new and existing installations. Preserve explicit choices.
 func TestMuteOutput(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4}`))
-	if err != nil || s.Audio.MuteOutput != nil || !s.Audio.MuteOn() || !Defaults().Audio.MuteOn() {
+	if err != nil || s.Audio.MuteOutput != nil || s.Audio.MuteOn() || Defaults().Audio.MuteOn() {
 		t.Fatalf("older document: %+v %v", s.Audio, err)
 	}
 	if data, _ := json.Marshal(Defaults()); strings.Contains(string(data), "muteOutput") {
@@ -605,21 +542,21 @@ func TestMuteOutput(t *testing.T) {
 	}
 }
 
-// TestMigrateShowCard: each feature has its own card switch. The one
-// switch of the 2.0.3 betas (features.showCard), on, turns all three on;
-// Translate's own (2.0.1's) is read as it is; Rewrite's is on unless the
-// document says off.
+// TestMigrateShowCard: the card switches of a document from before Panel stay
+// as they were, Translate's own included, and 2.0.3 betas' one switch for the
+// three turns each on.
 func TestMigrateShowCard(t *testing.T) {
 	type cards struct{ transcribe, translate, rewrite bool }
 	for _, tc := range []struct {
 		doc  string
 		want cards
 	}{
-		{`{"version":4,"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
-		{`{"version":4,"features":{"translate":{"cleanup":true}}}`, cards{false, false, true}},
-		{`{"version":4,"features":{"showCard":true,"translate":{}}}`, cards{true, true, true}},
-		{`{"version":4,"features":{"rewrite":{"showCard":false}}}`, cards{false, false, false}},
-		{`{"version":4,"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
+		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
+		{`{"version":8,"features":{"translate":{"cleanup":true}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"showCard":true,"translate":{}}}`, cards{true, true, true}},
+		{`{"version":8,"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
+		{`{"version":8,"panel":{},"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
+		{`{"version":8,"panel":{},"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 	} {
 		s, err := Migrate([]byte(tc.doc))
 		f := s.Features
@@ -789,6 +726,24 @@ func TestPolishInstructionDefault(t *testing.T) {
 		back, err := Migrate(data)
 		if err != nil || back.Features.Rewrite.PolishInstruction != on {
 			t.Errorf("%v round trip: %v %v", on, back.Features.Rewrite.PolishInstruction, err)
+		}
+	}
+}
+
+func TestVocodeShortcutOnFreshInstallOnly(t *testing.T) {
+	s, err := Migrate(nil)
+	if err != nil || s.Features.Task != (Hotkey{Keys: "Control+Option+C", Trigger: TriggerTap}) {
+		t.Fatalf("fresh: %+v %v", s.Features.Task, err)
+	}
+	for _, key := range []Hotkey{{}, {Keys: "Fn", Trigger: TriggerLong}, s.Features.Task} {
+		s.Features.Task = key
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Migrate(data)
+		if err != nil || got.Features.Task != key {
+			t.Errorf("saved %+v, loaded %+v: %v", key, got.Features.Task, err)
 		}
 	}
 }

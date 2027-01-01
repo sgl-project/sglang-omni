@@ -7,12 +7,12 @@
     "id": "fixture",
     "account": "llm.fixture",
     "name": "Fixture service",
-    "subtitle": "Remote language model · OpenAI-compatible API",
+    "subtitle": "Online language model with an OpenAI-compatible API",
     "what": "Recognised and selected text is sent to the server at the address below.",
     "has_key_url": true,
     "key": {
       "info": "Optional for a server on this Mac. Saved in this Mac's Keychain.",
-      "placeholder": "Saved: •••• · paste a new one to replace it",
+      "placeholder": "Saved: ••••. Paste a new one to replace it",
       "has_saved": true
     },
     "endpoint": {
@@ -81,60 +81,6 @@
       ],
       "effort_selection": "None",
       "short_under_placeholder": "200",
-      "show_max": true,
-      "verbosity_options": [
-        {
-          "title": "Default",
-          "value": ""
-        },
-        {
-          "title": "Low",
-          "value": "low"
-        },
-        {
-          "title": "Medium",
-          "value": "medium"
-        },
-        {
-          "title": "High",
-          "value": "high"
-        }
-      ],
-      "show_keep_alive": true,
-      "show_usage": true,
-      "api_options": [
-        {
-          "title": "Chat Completions",
-          "value": ""
-        },
-        {
-          "title": "Responses",
-          "value": "responses"
-        }
-      ],
-      "service_default": "Service default",
-      "show_temperature": true,
-      "show_top_p": true,
-      "show_top_k": true,
-      "show_min_p": true,
-      "show_penalties": true,
-      "show_seed": true,
-      "response_format_options": [
-        {
-          "title": "Plain text",
-          "value": ""
-        },
-        {
-          "title": "JSON",
-          "value": "json"
-        },
-        {
-          "title": "JSON Schema",
-          "value": "jsonSchema"
-        }
-      ],
-      "logprobs_cap": true,
-      "stop_cap": true,
       "show_extra_body": true,
       "extra_body_example": "{\"options\": {\"num_ctx\": 8192}}",
       "form": {
@@ -142,7 +88,6 @@
         "format": "Plain text",
         "verbosity": "Low",
         "usage": true,
-        "advanced": true,
         "api": "Chat Completions"
       }
     },
@@ -160,7 +105,6 @@
         "format": "Plain text",
         "verbosity": "Low",
         "usage": true,
-        "advanced": true,
         "api": "Chat Completions"
       }
     }

@@ -8,6 +8,7 @@ package foldersnap
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -23,7 +24,8 @@ type entry struct {
 	path string
 	mode fs.FileMode
 	size int64
-	time int64 // modification time, ns; of a folder only that it is one counts
+	time int64  // modification time, ns; of a folder only that it is one counts
+	link string // where a link points
 }
 
 // Folder is what a folder held at a Look, parents before children.
@@ -33,7 +35,8 @@ type Folder []entry
 // puts a file it deletes and the old version of one it overwrites (to the
 // user that file is deleted, or changed), the files Finder writes for
 // itself as the user looks, and sockets and devices. Resolve the selected root only.
-// Links inside the folder are recorded without following them.
+// Links inside the folder are recorded, with where they point, without
+// following them.
 func Look(dir string, most int) (Folder, error) {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -58,6 +61,11 @@ func Look(dir string, most int) (Folder, error) {
 				return err
 			}
 			e.mode, e.size, e.time = info.Mode(), info.Size(), info.ModTime().UnixNano()
+			if e.mode&fs.ModeSymlink != 0 {
+				if e.link, err = os.Readlink(at); err != nil {
+					return err
+				}
+			}
 		}
 		if len(folder) == most {
 			return ErrTooLarge

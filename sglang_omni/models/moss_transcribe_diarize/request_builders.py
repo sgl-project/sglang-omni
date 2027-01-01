@@ -7,18 +7,16 @@ import logging
 import math
 import re
 import time
+from array import array
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Callable, overload
 
 import numpy as np
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, ProcessorMixin
 
@@ -28,6 +26,7 @@ from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
 from sglang_omni.models.moss_transcribe_diarize.fast_features import TrimmedWhisperFbank
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.token_text_streaming import (
@@ -458,6 +457,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
     def request_builder(payload: StagePayload) -> MossTranscribeDiarizeRequestData:
         params = payload.request.params or {}
+        sampling_seed = resolve_request_seed(params)
         prepared = prepare_audio(
             payload,
             source_name="MOSS-Transcribe-Diarize",
@@ -625,6 +625,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
         sampling_params = SamplingParams(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
+            sampling_seed=sampling_seed,
             top_p=top_p,
             top_k=top_k,
             repetition_penalty=repetition_penalty,
@@ -635,7 +636,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=padded_input_ids,
+            origin_input_ids=array("q", padded_input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,

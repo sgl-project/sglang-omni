@@ -12,11 +12,15 @@ from types import SimpleNamespace
 from typing import Literal
 
 import pytest
+import yaml
 
 from sglang_omni.config.schema import ServiceConfig
 from sglang_omni.serve import services as services_module
 from sglang_omni.serve.services import ServiceProcesses, is_serving
 from sglang_omni.utils import gpu_compat
+
+PROFILES = Path(__file__).resolve().parents[3] / "examples/streaming_cascade/profiles"
+VISIBILITY_VARIABLES = ("CUDA_VISIBLE_DEVICES", "ZE_AFFINITY_MASK")
 
 FAKE_SERVICE = """
 import http.server, sys, time
@@ -51,13 +55,21 @@ def fake_service(
     )
 
 
-def pinned_service(name: str, port: int, gpus: str, report_path: Path) -> ServiceConfig:
-    write_report = f"import os, pathlib; pathlib.Path({str(report_path)!r}).write_text(os.environ['CUDA_VISIBLE_DEVICES'])"
+def pinned_service(
+    name: str,
+    port: int,
+    gpus: str,
+    report_path: Path,
+    variable: Literal[
+        "CUDA_VISIBLE_DEVICES", "ZE_AFFINITY_MASK"
+    ] = "CUDA_VISIBLE_DEVICES",
+) -> ServiceConfig:
+    write_report = f"import os, pathlib; pathlib.Path({str(report_path)!r}).write_text(os.environ[{variable!r}])"
     return ServiceConfig(
         name=name,
         command=[sys.executable, "-c", write_report + FAKE_SERVICE, str(port), "0"],
         port=port,
-        env={"CUDA_VISIBLE_DEVICES": gpus},
+        env={variable: gpus},
     )
 
 
@@ -128,6 +140,7 @@ def fast_polling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(services_module, "STOP_GRACE_S", 5.0)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("ZE_AFFINITY_MASK", raising=False)
 
 
 @pytest.fixture
@@ -208,6 +221,145 @@ async def test_a_service_gpu_past_the_callers_devices_fails_the_start(
         ):
             pass
     assert not report_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("caller", "pinned", "expected_mask"),
+    [
+        ("", "1", "1"),
+        ("5,2,7", "0", "2"),
+        ("5,2,7", "2,1", "7,5"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_service_xpu_pin_counts_the_callers_cards_in_ascending_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caller: str,
+    pinned: str,
+    expected_mask: str,
+) -> None:
+    monkeypatch.setenv("ZE_AFFINITY_MASK", caller)
+    report_path = tmp_path / "mask"
+    async with ServiceProcesses(
+        [
+            pinned_service(
+                "a", free_port(), pinned, report_path, variable="ZE_AFFINITY_MASK"
+            )
+        ]
+    ):
+        assert report_path.read_text() == expected_mask
+
+
+@pytest.mark.parametrize(
+    ("caller", "pinned", "message"),
+    [
+        (None, "", r"service 'a': ZE_AFFINITY_MASK='' must list XPU indexes"),
+        (None, "1.1", r"service 'a': ZE_AFFINITY_MASK='1.1' must list XPU indexes"),
+        (
+            "3",
+            "1",
+            r"service 'a': GPUs \[1\] need 2 visible devices, but ZE_AFFINITY_MASK only exposes \['3'\]",
+        ),
+        (
+            "1.0",
+            "0",
+            r"service 'a': the caller's ZE_AFFINITY_MASK='1.0' must list whole XPUs",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_xpu_pin_level_zero_would_misread_fails_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caller: str | None,
+    pinned: str,
+    message: str,
+) -> None:
+    if caller is not None:
+        monkeypatch.setenv("ZE_AFFINITY_MASK", caller)
+    else:
+        pass
+    report_path = tmp_path / "mask"
+    with pytest.raises(ValueError, match=message):
+        async with ServiceProcesses(
+            [
+                pinned_service(
+                    "a", free_port(), pinned, report_path, variable="ZE_AFFINITY_MASK"
+                )
+            ]
+        ):
+            pass
+    assert not report_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("caller", "expected_masks"),
+    [
+        (None, {"chat": "0", "asr": "1", "unpinned": None}),
+        ("4,6", {"chat": "4", "asr": "6", "unpinned": "4,6"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_each_service_gets_its_own_xpu_and_the_caller_keeps_its_mask(
+    monkeypatch: pytest.MonkeyPatch,
+    killed_groups: set[int],
+    caller: str | None,
+    expected_masks: dict[str, str | None],
+) -> None:
+    if caller is not None:
+        monkeypatch.setenv("ZE_AFFINITY_MASK", caller)
+    else:
+        pass
+    services = [
+        fake_service("chat", 9800, env={"ZE_AFFINITY_MASK": "0"}),
+        fake_service("asr", 9801, env={"ZE_AFFINITY_MASK": "1"}),
+        fake_service("unpinned", 9802),
+    ]
+    launched_environments: dict[int, dict[str, str]] = {}
+
+    def launch(
+        command: list[str], env: dict[str, str], start_new_session: bool
+    ) -> FakeProcess:
+        port = int(command[3])
+        launched_environments[port] = env
+        return FakeProcess(port)
+
+    def is_launched(port: int) -> bool:
+        return port in launched_environments
+
+    monkeypatch.setattr(services_module.subprocess, "Popen", launch)
+    monkeypatch.setattr(services_module, "is_serving", is_launched)
+    async with ServiceProcesses(services):
+        pass
+
+    assert {
+        service.name: launched_environments[service.port].get("ZE_AFFINITY_MASK")
+        for service in services
+    } == expected_masks
+    assert not any(
+        "CUDA_VISIBLE_DEVICES" in environment
+        for environment in launched_environments.values()
+    )
+    assert os.environ.get("ZE_AFFINITY_MASK") == caller
+
+
+@pytest.mark.parametrize(
+    "profile_name", sorted(path.parent.name for path in PROFILES.glob("*/launch.yaml"))
+)
+def test_a_shipped_profile_hands_each_service_only_its_own_pin(
+    profile_name: str,
+) -> None:
+    profile = yaml.safe_load((PROFILES / profile_name / "launch.yaml").read_text())
+    services = [
+        ServiceConfig.model_validate(service) for service in profile.get("services", [])
+    ]
+    manager = ServiceProcesses(services)
+    for service in services:
+        environment = manager.service_environment(service)
+        assert {
+            variable: environment.get(variable) for variable in VISIBILITY_VARIABLES
+        } == {variable: service.env.get(variable) for variable in VISIBILITY_VARIABLES}
 
 
 @pytest.mark.parametrize("policy", ["sequential", "gpu_aware"])

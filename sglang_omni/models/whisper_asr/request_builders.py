@@ -6,17 +6,16 @@ from __future__ import annotations
 import math
 import numbers
 import time
+from array import array
 from dataclasses import dataclass
+from functools import partial
 from threading import Lock
-from typing import Callable, Literal
+from typing import Callable
 
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
@@ -35,7 +34,13 @@ from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
-from sglang_omni.scheduling.types import BeamSearchSettings, DiversityMode
+from sglang_omni.scheduling.types import (
+    BeamSearchSettings,
+    DeferredResult,
+    PreparedResult,
+    parse_beam_diversity_mode,
+    parse_beam_early_stopping,
+)
 
 _WHISPER_SAMPLE_RATE = 16000
 
@@ -64,6 +69,7 @@ class WhisperASRRequestData(SGLangARRequestData):
     language: str = "en"
     detect_language: bool = False
     segment_timestamps: bool = False
+    alignment_encoder_states: torch.Tensor | None = None
     engine_start_s: float = 0.0
     exact_text_stream_state: ExactTextStreamState | None = None
     start_of_transcript_prompt: StartOfTranscriptPrompt | None = None
@@ -113,13 +119,12 @@ def resolve_language(value: object) -> str:
     return _LANGUAGE_ALIASES.get(language, language)
 
 
-def build_logit_bias(generation_config: GenerationConfig) -> dict[str, float] | None:
-    suppress_tokens = generation_config.suppress_tokens
-    if not suppress_tokens:
-        return None
-    else:
-        pass
-    return {str(int(token_id)): -1.0e9 for token_id in suppress_tokens if token_id >= 0}
+def suppressed_token_ids(generation_config: GenerationConfig) -> list[int]:
+    return [
+        int(token_id)
+        for token_id in generation_config.suppress_tokens or []
+        if token_id >= 0
+    ]
 
 
 def build_prefix_tokens(
@@ -176,40 +181,11 @@ def build_prev_context_tokens(
     return [sot_prev_id] + text_ids[-(max_prev_tokens - 1) :]
 
 
-DIVERSITY_MODES: tuple[DiversityMode, ...] = ("parent", "rank")
+class WordAlignmentUnavailable(ImportError):
+    """The optional packages for word timestamps could not be imported."""
 
 
-def parse_beam_diversity_mode(raw: object) -> DiversityMode:
-    """beam_search_diversity_mode: "parent" (the default, TensorRT-LLM's beam kernel) or "rank" (the rule #4331 gave)."""
-    if raw is None:
-        return "parent"
-    elif isinstance(raw, str) and raw.strip().lower() in DIVERSITY_MODES:
-        return raw.strip().lower()  # type: ignore[return-value]
-    else:
-        raise ValueError(
-            f'beam_search_diversity_mode must be "parent" or "rank", got {raw!r}'
-        )
-
-
-EARLY_STOPPING_VALUES: dict[str, bool | Literal["never"]] = {
-    "true": True,
-    "false": False,
-    "never": "never",
-}
-
-
-def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
-    """Hugging Face's early_stopping values, True, False or "never"; form fields send them as the strings "true", "false" and "never"."""
-    if raw is None:
-        return False
-    elif isinstance(raw, bool):
-        return raw
-    elif isinstance(raw, str) and raw.strip().lower() in EARLY_STOPPING_VALUES:
-        return EARLY_STOPPING_VALUES[raw.strip().lower()]
-    else:
-        raise ValueError(
-            'beam_search_early_stopping must be true, false or "never", ' f"got {raw!r}"
-        )
+WordAligner = Callable[[WhisperASRRequestData, StagePayload], PreparedResult]
 
 
 def make_whisper_scheduler_adapters(
@@ -220,19 +196,22 @@ def make_whisper_scheduler_adapters(
     encoder_token_count: int,
     max_new_tokens: int,
     decoder_context_len: int | None = None,
+    has_alignment_heads: bool = False,
+    word_aligner: WordAligner | None = None,
     audio_encoder_service: WhisperPreLMEncoderService | None = None,
     speculative_num_steps: int = 0,
     start_of_transcript: WhisperStartOfTranscript | None = None,
 ) -> tuple[
     Callable[[StagePayload], WhisperASRRequestData],
-    Callable[[WhisperASRRequestData], StagePayload],
+    Callable[[WhisperASRRequestData], StagePayload | DeferredResult],
 ]:
-    logit_bias = build_logit_bias(generation_config)
-    suppress_token_ids = [
-        int(token_id)
-        for token_id in generation_config.suppress_tokens or []
-        if token_id >= 0
-    ]
+    suppress_token_ids = suppressed_token_ids(generation_config)
+    # note (ratish): the model runner masks these for the whole batch; only a draft reads them from the request.
+    logit_bias = (
+        {str(token_id): -1.0e9 for token_id in suppress_token_ids}
+        if speculative_num_steps and suppress_token_ids
+        else None
+    )
     begin_suppress_token_ids = [
         int(token_id) for token_id in generation_config.begin_suppress_tokens or []
     ]
@@ -360,6 +339,30 @@ def make_whisper_scheduler_adapters(
             )
         else:
             pass
+        return_word_timestamps = params.get("return_word_timestamps", False)
+        if not isinstance(return_word_timestamps, bool):
+            raise ValueError("return_word_timestamps must be a boolean")
+        elif return_word_timestamps:
+            if beam_width == 1 or segment_timestamps or task != "transcribe":
+                raise ValueError(
+                    "return_word_timestamps requires a beam transcription without segment timestamps"
+                )
+            elif audio_encoder_service is None:
+                raise ValueError(
+                    "return_word_timestamps requires enable_pre_lm_encoder"
+                )
+            elif not has_alignment_heads:
+                raise ValueError(
+                    "return_word_timestamps requires a Whisper checkpoint with alignment heads"
+                )
+            elif word_aligner is None:
+                raise ValueError(
+                    "return_word_timestamps requires openai-whisper and its dependencies"
+                )
+            else:
+                pass
+        else:
+            pass
         if detect_language:
             prompt_token_ids = [sot_token_id]
             start_of_transcript_position = 0
@@ -459,7 +462,7 @@ def make_whisper_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,
@@ -521,6 +524,9 @@ def make_whisper_scheduler_adapters(
             language=language,
             detect_language=detect_language,
             segment_timestamps=segment_timestamps,
+            alignment_encoder_states=(
+                audio_item.precomputed_embeddings if return_word_timestamps else None
+            ),
             engine_start_s=time.perf_counter(),
             stage_payload=payload,
             beam_search=beam_search,
@@ -535,7 +541,7 @@ def make_whisper_scheduler_adapters(
         else:
             return tokenizer.decode(output_ids, skip_special_tokens=True).strip()
 
-    def result_adapter(data: WhisperASRRequestData) -> StagePayload:
+    def result_adapter(data: WhisperASRRequestData) -> StagePayload | DeferredResult:
         payload = data.stage_payload
         output_ids = list(data.output_ids or [])
         if data.detect_language:
@@ -587,7 +593,7 @@ def make_whisper_scheduler_adapters(
         engine_time_s = (
             time.perf_counter() - data.engine_start_s if data.engine_start_s else 0.0
         )
-        return StagePayload(
+        result = StagePayload(
             request_id=payload.request_id,
             request=payload.request,
             data={
@@ -605,11 +611,25 @@ def make_whisper_scheduler_adapters(
             },
         )
 
+        if data.alignment_encoder_states is not None and n_best is not None:
+            assert word_aligner is not None
+            # note (zhumengzhiren): At most one FP32 cost row per generated token plus a final boundary. Reserve the full encoder length before cropping.
+            rows = sum(len(entry["token_ids"]) + 1 for entry in n_best)
+            return DeferredResult(
+                prepare=partial(word_aligner, data, result),
+                buffer_bytes=rows
+                * data.alignment_encoder_states.shape[0]
+                * torch.float32.itemsize,
+            )
+        else:
+            return result
+
     return request_builder, result_adapter
 
 
 __all__ = [
     "MAX_PREV_CONTEXT_TOKENS",
     "WhisperASRRequestData",
+    "WordAlignmentUnavailable",
     "make_whisper_scheduler_adapters",
 ]

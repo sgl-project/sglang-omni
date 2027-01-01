@@ -11,6 +11,7 @@ import torch
 from sglang_omni.models.dots_tts.codec_state_arena import CodecStateArena
 from sglang_omni.models.dots_tts.incremental_codec import DotsIncrementalDecoder
 from sglang_omni.models.dots_tts.incremental_codec_cuda_graph import (
+    GRAPH_CAPTURE_DEVICE_TYPES,
     IncrementalCodecRunner,
 )
 
@@ -161,7 +162,7 @@ class DotsVocoderSlotPool:
         except (ValueError, NotImplementedError) as error:
             logger.warning(f"dots.tts falling back to window decode: {error}")
             return
-        if self.device.type == "cuda":
+        if self.device.type in GRAPH_CAPTURE_DEVICE_TYPES:
             runner.capture(min(step_batch_max, self.num_slots))
         else:
             pass

@@ -7,7 +7,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from numbers import Integral
-from typing import cast
 
 import torch
 import torch.nn as nn
@@ -609,12 +608,14 @@ class AudioVAEFixedStreamingTransition:
             past_key_values=self.cache,
             use_cache=True,
         )
-        new_keys = torch.stack(
-            [cast(torch.Tensor, layer.new_keys) for layer in self.cache_layers]
-        )
-        new_values = torch.stack(
-            [cast(torch.Tensor, layer.new_values) for layer in self.cache_layers]
-        )
+        key_tensors: list[torch.Tensor] = []
+        value_tensors: list[torch.Tensor] = []
+        for layer in self.cache_layers:
+            assert layer.new_keys is not None and layer.new_values is not None
+            key_tensors.append(layer.new_keys)
+            value_tensors.append(layer.new_values)
+        new_keys = torch.stack(key_tensors)
+        new_values = torch.stack(value_tensors)
         next_keys = self.advance_kv(
             state.qwen_keys, new_keys, input_lengths, cache_lengths
         )

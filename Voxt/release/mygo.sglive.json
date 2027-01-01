@@ -1,0 +1,7 @@
+{
+  "name": "Voxt SGLive",
+  "identifier": "dev.hehehai.voxtnew.sglive",
+  "urlSchemes": [
+    "voxtnew-sglive"
+  ]
+}

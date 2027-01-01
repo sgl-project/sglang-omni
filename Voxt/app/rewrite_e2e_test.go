@@ -28,7 +28,7 @@ import (
 func rewriteWith(t *testing.T, opts string, chat *fakeChat, said string, card bool) (*sessionApp, *fakeTranscriptions) {
 	t.Helper()
 	set, keys, tr := fileSetup(t, said, chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, opts+ev, func(s *settings.Settings) { set(s); s.Features.Rewrite.ShowCard = card }, keys)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
 	return a, tr
@@ -60,7 +60,7 @@ func (a *sessionApp) recordFollowUp(t *testing.T, tr *fakeTranscriptions, said s
 	// At least 400 ms recorded, over the shortest recording kept: the
 	// fake helper sends a level before each 100 ms frame.
 	a.pump("the follow-up's audio", func() bool { return len(a.sess.Levels) >= 5 })
-	a.stopSession() // Done
+	a.boxSend()
 	a.pump("the follow-up's end", func() bool { return a.sess.ID != first && a.sess.State.Ended() })
 }
 
@@ -80,7 +80,7 @@ func TestRewriteShortAnswerInCard(t *testing.T) {
 	}
 	a.insertAnswer()
 	a.pump("the insert", func() bool { return !a.answer.open })
-	if p := a.pasted(); len(p) != 1 || p[0].Text != "Sure: tell me the problem." || a.ov.shown {
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "Sure: tell me the problem." || a.ov.mode != ovHidden {
 		t.Errorf("pasted %+v", p)
 	}
 	a.pump("the history", func() bool { es := a.history(); return len(es) == 1 && es[0].Delivery == "insert" })
@@ -131,7 +131,7 @@ func TestRewriteConversation(t *testing.T) {
 	}
 	a.recordFollowUp(t, tr, "shorter")
 	v := a.cachedCard()
-	if !v.Conversation || len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].text != "write that I am late" || cardBubblesForTest(v)[1].title != "Late" ||
+	if !v.Conversation || len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].text != "write that I am late" || cardBubblesForTest(v)[1].title != "" ||
 		cardBubblesForTest(v)[2].text != "shorter" || cardBubblesForTest(v)[3].text != "Running late." || !v.CanFollowUp || v.Recording {
 		t.Errorf("conversation %+v", v)
 	}
@@ -225,8 +225,8 @@ func TestRewriteBlankSelectionReadsTheCopy(t *testing.T) {
 }
 
 // TestRewriteBoxAutomaticStopWaitsForConversion: a recording that stops
-// at its length limit or end word waits for a box picture just as Enter
-// does. A failed conversion needs confirmation instead of a silent send.
+// at its length limit or end word sends nothing. The user's send waits for
+// a box picture. A failed conversion needs confirmation instead of a silent send.
 func TestRewriteBoxAutomaticStopWaitsForConversion(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -253,7 +253,13 @@ func TestRewriteBoxAutomaticStopWaitsForConversion(t *testing.T) {
 			if tc.conversion != "" {
 				jpeg = nil
 			}
-			a.postQueue(func() { a.boxConverted(gen, seq, jpeg, tc.conversion) })
+			a.postQueue(func() {
+				if a.box.held != "make it shorter" {
+					t.Errorf("the ended recording does not wait to be sent: %q", a.box.held)
+				}
+				a.boxSend()
+				a.boxConvertedLanding(gen, seq, boxLanding{picture: testBoxPicture(jpeg, ""), errText: tc.conversion})
+			})
 			if tc.conversion != "" {
 				a.drain(100 * time.Millisecond)
 				if !a.box.open || !a.box.shown || a.box.err != tc.conversion || len(chat.requests()) != 0 {

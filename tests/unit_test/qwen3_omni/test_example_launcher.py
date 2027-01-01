@@ -17,6 +17,7 @@ from examples.launchers.qwen3_omni import (
     launch_qwen_speech_server as _launch_speech_server,
 )
 from sglang_omni.models.qwen3_omni.config import TALKER_START_MIN_CHUNKS
+from sglang_omni.platforms.cpu_numa_memory import MEM_FRACTION_STATIC_SET_ENV
 
 EXAMPLES_DIR = pathlib.Path(__file__).resolve().parents[3] / "examples"
 
@@ -275,6 +276,9 @@ def test_mem_fractions_applied(mock_launch_server):
 
     assert thinker.engine.overrides()["mem_fraction_static"] == 0.55
     assert talker.engine.overrides()["mem_fraction_static"] == 0.20
+    # CPU KV sizing keeps a fraction the user passed instead of sharing the NUMA node.
+    assert thinker.env[MEM_FRACTION_STATIC_SET_ENV] == "1"
+    assert talker.env[MEM_FRACTION_STATIC_SET_ENV] == "1"
 
 
 def test_talker_max_seq_len_applied(mock_launch_server):

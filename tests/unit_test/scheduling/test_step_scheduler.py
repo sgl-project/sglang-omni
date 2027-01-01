@@ -162,6 +162,35 @@ def test_queue_limit_rejects_excess_except_stage_bounded_work_and_shutdown_close
     assert trace == ["active"]
 
 
+def test_cancelled_queue_slot_is_available_on_the_same_wakeup() -> None:
+    """A cancelled queued task must not cause the next upload to be rejected as queue full."""
+    trace: list[str] = []
+    active = Task("active", 1, trace)
+    cancelled = Task("cancelled", 1, trace)
+    replacement = Task("replacement", 1, trace)
+    scheduler = scheduler_for(max_running_requests=1, max_queued_requests=1)
+    submit(scheduler, active)
+    submit(scheduler, cancelled)
+    scheduler.admit_messages()
+    scheduler.abort(cancelled.name)
+    submit(scheduler, replacement)
+
+    thread = threading.Thread(target=scheduler.start)
+    thread.start()
+    try:
+        outputs = [scheduler.outbox.get(timeout=5) for _ in range(2)]
+        assert [(output.type, output.request_id) for output in outputs] == [
+            ("result", "active"),
+            ("result", "replacement"),
+        ]
+        assert cancelled.closed == [True]
+        assert trace == ["active", "replacement"]
+    finally:
+        scheduler.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
 def test_failed_step_releases_capacity_and_next_request_succeeds() -> None:
     failed, healthy = Task("failed", None, []), Task("healthy", 1, [])
     with running_scheduler(max_running_requests=1) as scheduler:
@@ -205,6 +234,27 @@ def test_cancelled_queued_requests_are_released_while_work_is_active(
             assert all(reference() is None for reference in references[:-1])
         finally:
             release.set()
+
+
+def test_stop_during_admission_skips_later_requests_and_model_steps() -> None:
+    """Stopping while building a task still admitted the next request and ran a step."""
+    trace: list[str] = []
+    first = Task("first", 1, trace)
+    later = Task("later", 1, trace)
+
+    def stop_during_build(task: Task) -> Task:
+        scheduler.stop()
+        return task
+
+    scheduler = scheduler_for()
+    scheduler.build_task = stop_during_build
+    submit(scheduler, first)
+    submit(scheduler, later)
+    scheduler.start()
+
+    assert trace == []
+    assert first.closed == [True]
+    assert later.closed == []
 
 
 @pytest.mark.parametrize("stop_before_start", [False, True])

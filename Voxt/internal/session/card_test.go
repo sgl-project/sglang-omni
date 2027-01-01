@@ -68,9 +68,10 @@ func TestWriteFollowUpStillStripsRealControlMarkup(t *testing.T) {
 }
 
 // TestShowCard: each feature's own card switch sends its result to the
-// card or inserts it (over the selection when there is one); the other
-// features' switches, set the other way, change nothing. A follow-up
-// stays in the card, where its conversation is.
+// card or inserts it; the other features' switches, set the other way,
+// change nothing. A translation of a selection waits in the card for
+// Replace either way; a Rewrite answer replaces it when the card is off.
+// A follow-up stays in the card, where its conversation is.
 func TestShowCard(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -79,11 +80,12 @@ func TestShowCard(t *testing.T) {
 		answer   string
 		previous []compose.Turn
 		want     string
-		alwaysIn bool // in the card with the switch off too
+		alwaysIn bool           // in the card with the switch off too
+		offWhy   deliver.Reason // with the switch off: the card's reason
 	}{
 		{name: "transcribe", kind: store.KindTranscribe, answer: "Hello, VoxtNew.", want: "Hello, VoxtNew."},
 		{name: "translate speech", kind: store.KindTranslate, answer: "你好", want: "你好"},
-		{name: "translate the selection", kind: store.KindTranslate, sel: "Good morning", answer: "早上好", want: "早上好"},
+		{name: "translate the selection", kind: store.KindTranslate, sel: "Good morning", answer: "早上好", want: "早上好", alwaysIn: true, offWhy: deliver.ReasonReplace},
 		{name: "rewrite the selection", kind: store.KindRewrite, sel: "ship friday?", answer: "We ship on Friday.", want: "We ship on Friday."},
 		{name: "write from scratch", kind: store.KindRewrite, answer: `{"title":"Friday","content":"We ship on Friday."}`, want: "We ship on Friday."},
 		{name: "a follow-up", kind: store.KindRewrite, answer: "Team: Friday.", want: "Team: Friday.", alwaysIn: true,
@@ -117,7 +119,11 @@ func TestShowCard(t *testing.T) {
 					t.Fatalf("end %s %q (problem %+v)", end.State, end.Result, end.Problem)
 				}
 				if on || tc.alwaysIn {
-					if !end.Card || end.Delivery != deliver.ReasonCard || len(pastes) != 0 || end.Inserted {
+					why := deliver.ReasonCard
+					if !on && tc.offWhy != "" {
+						why = tc.offWhy
+					}
+					if !end.Card || end.Delivery != why || len(pastes) != 0 || end.Inserted {
 						t.Errorf("want the card: card %v (%s), pasted %q", end.Card, end.Delivery, pastes)
 					}
 					return

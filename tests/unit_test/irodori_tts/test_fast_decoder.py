@@ -11,83 +11,13 @@ from sglang_omni.client.audio import encode_pcm
 from sglang_omni.models.irodori_tts import stages
 from sglang_omni.models.irodori_tts.codec import DACVAECodec, is_fast_decoder_file
 from sglang_omni.models.irodori_tts.fast_decoder import (
-    FAST_DECODER_FORMAT,
-    FAST_DECODER_TYPE,
     FAST_DECODER_VERSION,
     FastDecoder,
     apply_rotary,
 )
 from sglang_omni.models.irodori_tts.generator import GeneratedLatents, GeneratedSpeech
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from tests.unit_test.irodori_tts.test_codec import tiny_codec
-
-TINY_DECODER_CONFIG: dict[str, object] = {
-    "latent_dim": 8,
-    "dim": 16,
-    "ffn_dim": 24,
-    "num_layers": 3,
-    "attention_layers": [1],
-    "num_heads": 4,
-    "num_kv_heads": 2,
-    "window": 4,
-    "kernel_size": 3,
-    "upsample": 3,
-    "n_fft": 16,
-    "hop_length": 4,
-    "sample_rate": 300,
-    "rope_theta": 10000.0,
-    "max_log_magnitude": 8.0,
-    "output_gain": 0.92,
-}
-TINY_ENCODER_ARGUMENTS: dict[str, object] = {
-    "encoder_dim": 4,
-    "encoder_rates": [2, 3],
-    "latent_dim": 16,
-    "decoder_dim": 24,
-    "decoder_rates": [3, 2],
-    "codebook_dim": 8,
-    "sample_rate": 600,
-}
-
-
-def tiny_payload() -> dict[str, object]:
-    torch.manual_seed(0)
-    decoder = FastDecoder(
-        latent_dim=8,
-        dim=16,
-        ffn_dim=24,
-        num_layers=3,
-        attention_layers=[1],
-        num_heads=4,
-        num_kv_heads=2,
-        window=4,
-        kernel_size=3,
-        upsample=3,
-        n_fft=16,
-        stft_hop_length=4,
-        sample_rate=300,
-        rope_theta=10000.0,
-        max_log_magnitude=8.0,
-        output_gain=0.92,
-    )
-    with torch.no_grad():
-        for parameter in decoder.parameters():
-            parameter.copy_(torch.randn_like(parameter) * 0.3)
-    encoder_state = {
-        name: tensor
-        for name, tensor in tiny_codec().state_dict().items()
-        if name.startswith(("encoder.", "quantizer.in_proj."))
-    }
-    return {
-        "format": FAST_DECODER_FORMAT,
-        "version": FAST_DECODER_VERSION,
-        "encoder": {"kwargs": TINY_ENCODER_ARGUMENTS, "state_dict": encoder_state},
-        "decoder": {
-            "type": FAST_DECODER_TYPE,
-            "config": TINY_DECODER_CONFIG,
-            "state_dict": decoder.state_dict(),
-        },
-    }
+from tests.unit_test.irodori_tts.tiny import tiny_codec, tiny_payload
 
 
 def test_the_decoder_writes_hop_length_samples_per_frame_at_its_own_rate() -> None:
@@ -205,6 +135,24 @@ def test_packed_clips_decode_as_each_clip_alone_through_the_original_formulation
         expected = [dense_reference(decoder, clip) for clip in clips]
     for actual, reference in zip(packed, expected, strict=True):
         torch.testing.assert_close(actual, reference, atol=1e-5, rtol=1e-4)
+
+
+def test_warmed_lengths_pad_like_graphs_and_decode_as_each_clip_alone() -> None:
+    decoder = FastDecoder.from_payload(tiny_payload())
+    torch.manual_seed(2)
+    batches = [
+        [torch.randn(frames, 8) for frames in counts]
+        for counts in ((5,), (7, 3, 9), (20, 25), (60,))
+    ]
+    with torch.inference_mode():
+        decoder.warm_up_lengths((64, 128))
+        assert decoder.pack([5]).indices.shape[1] == 64
+        for clips in batches:
+            packed = decoder.decode_clips(clips)
+            for actual, clip in zip(packed, clips, strict=True):
+                torch.testing.assert_close(
+                    actual, dense_reference(decoder, clip), atol=1e-5, rtol=1e-4
+                )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")

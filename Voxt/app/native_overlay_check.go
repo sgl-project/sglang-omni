@@ -119,14 +119,14 @@ func cardCheckSteps(lang string) []ovCheckStep {
 		long += short + " "
 	}
 	tr := func(id string, st session.State, result, draft, target string) session.Snapshot {
-		return session.Snapshot{ID: id, Kind: store.KindTranslate, State: st, Card: true, Delivery: deliver.ReasonNotEditable, Target: arc,
+		return session.Snapshot{ID: id, Kind: store.KindTranslate, State: st, Card: true, Delivery: deliver.ReasonCard, Target: arc,
 			Selection: src, TargetLanguage: target, Result: result, Draft: draft}
 	}
 	end := func(s session.Snapshot) func(*app) {
 		return func(a *app) { a.sess = s; a.openAnswer(s) }
 	}
 	return []ovCheckStep{
-		// The model writes: the translation streams into the card.
+		// The model writes: selected text streams into the answer card.
 		{"draft", func(a *app) {
 			a.answer, a.followUp = answerCard{}, ""
 			a.sess = tr(lang+"-t1", session.Composing, "", string([]rune(short)[:len([]rune(short))/2]), lang)
@@ -278,7 +278,7 @@ func (a *app) overlayCheck(dir string) {
 				logf("FAIL %s: the language menu shows %v", name, menuShown)
 			case wantMenu && menuWin != menu:
 				logf("FAIL %s: the menu is not where it was asked to be", name)
-			case wantMenu && menu != langMenuFrame(got, a.prefs.Overlay.Position == "top"):
+			case wantMenu && menu != langMenuFrame(got, a.voiceOpensDown(a.ov.area)):
 				logf("FAIL %s: the menu is at %+v, not by the capsule", name, menu)
 			case wantMenu:
 				logf("  menu %d,%d,%d,%d: its bottom %d over the card's top %d", menu.X, menu.Y, menu.Width, menu.Height,
@@ -336,11 +336,22 @@ func abs(v int) int { return max(v, -v) }
 // waveform's row even on both sides; the text under it, scrolled when it
 // is wider than its line. A notice's icon is coloured, not ink: only its
 // size is checked.
+func (a *app) cardPreviewWidth(card *sessionCardViewState) (int, bool) {
+	return sessionCardPreviewWidth(a.ov.projection.view.SessionID, card, sessionOverlayLayoutMemory{
+		LiveID: a.ov.live.id, LiveWidth: a.ov.live.w,
+	})
+}
+
 func (a *app) overlayInkWant() ink.Want {
 	w := ink.Want{W: a.ov.w, H: a.ov.h}
 	if a.ov.mode == ovAnswer {
 		a.refreshSessionOverlay(time.Now())
-		return cardInkWant(w, a.ov.projection.view.Card)
+		want := cardInkWant(w, a.ov.projection.view.Card)
+		if width, ok := a.cardPreviewWidth(a.ov.projection.view.Card); ok {
+			// The preview owns a dynamic width, not a fixed card-size width.
+			want.CardFill = width
+		}
+		return want
 	}
 	if a.ov.mode != ovRecording && a.ov.mode != ovWorking {
 		return w
@@ -351,7 +362,7 @@ func (a *app) overlayInkWant() ink.Want {
 	// its row still.
 	w.Row = a.ov.mode == ovRecording
 	w.Left = a.prefs.Overlay.Align == settings.AlignLeft
-	w.Even = a.ov.mode == ovRecording && !a.prefs.Overlay.ShowTime && uitext.SceneShort(a.sess) == ""
+	w.Even = a.ov.mode == ovRecording && uitext.SceneShort(a.sess) == ""
 	if a.prefs.Overlay.LiveLines {
 		w.Lines = true // the wide face: its lines are TestLiveLines' and the snapshots'
 	} else if text := liveLineText(a.sess); text != "" {
@@ -381,6 +392,9 @@ func cardInkWant(w ink.Want, card *sessionCardViewState) ink.Want {
 	if card != nil && card.Message != "" {
 		w.Gap += layout.CardMsgGap + layout.CardMsgH
 	}
+	// The footer may hold no ink: no main action, a dimmed one, or the
+	// dark face's green (not white ink).
+	w.Gap += layout.CardFootGap + layout.CardFootH
 	return w
 }
 

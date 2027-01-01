@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package fakedsh stands in for the dsh runtime in tests: it speaks the
 // SDK protocol and the plugin's socket, and does what the
 // first word of a request names (Run). A test program runs it in TestMain
@@ -11,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -63,7 +66,7 @@ func Run() {
 	}
 	a := &agent{}
 	patch, _ := os.ReadFile(os.Args[len(os.Args)-1])
-	if found := regexp.MustCompile(`socket: (\S+)}`).FindSubmatch(patch); found != nil {
+	if found := regexp.MustCompile(`socket: ([^\s,}]+)`).FindSubmatch(patch); found != nil {
 		if l, err := net.Listen("unix", string(found[1])); err == nil {
 			go a.serve(l)
 		}
@@ -92,16 +95,18 @@ func Run() {
 		switch m.Method {
 		case "session/prompt":
 			a.session = m.Params.SessionID
+			_ = os.WriteFile(stored(a.session), nil, 0o600)
 			a.send(map[string]any{"id": m.ID, "result": map[string]any{}})
 			a.prompts = append(a.prompts, m.Params.ContentBlocks[0].Text)
 			a.next()
 		case "session/resume":
 			a.session = m.Params.SessionID
-			switch a.session {
-			case "gone":
-				a.send(map[string]any{"id": m.ID, "error": map[string]any{"code": 1, "message": "no such session"}})
-			case "stuck":
+			if a.session == "stuck" {
 				os.Exit(1)
+			}
+			if _, err := os.Stat(stored(a.session)); err != nil {
+				a.send(map[string]any{"id": m.ID, "error": map[string]any{"code": 1, "message": fmt.Sprintf("session %q not found", a.session)}})
+				break
 			}
 			a.send(map[string]any{"id": m.ID, "result": map[string]any{}})
 		case "": // an answer to what it asked
@@ -133,6 +138,10 @@ func Run() {
 		a.mu.Unlock()
 	}
 }
+
+// stored is the file of a conversation, which dsh keeps from its first
+// request on.
+func stored(id string) string { return filepath.Join(os.Getenv("DSH_HOME"), "fake-"+id) }
 
 func (a *agent) send(m map[string]any) {
 	b, _ := json.Marshal(m)
@@ -186,13 +195,17 @@ func (a *agent) next() {
 	a.turns++
 	a.event("turn/start", map[string]any{})
 	a.event("user/message", message(text))
-	words, _, _ := strings.Cut(text, "\n\nIf this takes")
+	words, _, _ := strings.Cut(text, "\n\nYou run a task for a user of Voxt")
 	words = words[strings.LastIndex("\n\n"+words, "\n\n"):] // without what goes before them
 	first, rest, _ := strings.Cut(strings.TrimSpace(words), " ")
 	switch {
 	case strings.HasPrefix(text, "[如果你刚才停下"):
 		if strings.Contains(strings.Join(a.heard, " "), "wait a moment") {
 			a.say("好的。")
+			break
+		}
+		if strings.Contains(strings.Join(a.heard, " "), "add a title") {
+			a.say("已完成。")
 			break
 		}
 		a.tool()
@@ -219,6 +232,11 @@ func (a *agent) next() {
 			return
 		}
 		a.say("off")
+	case first == "plugin":
+		id := fmt.Sprint("c", a.turns)
+		a.event("tool/call", map[string]any{"callId": id, "name": "plugin_manager", "arguments": rest})
+		a.send(map[string]any{"id": "p1", "method": "approval/request", "params": map[string]any{"sessionId": a.session, "callId": id, "toolName": "plugin_manager", "reason": "plugin_manager list_plugins"}})
+		return
 	case first == "permit":
 		if rest == "" {
 			a.tool()
@@ -329,6 +347,11 @@ func (a *agent) serve(l net.Listener) {
 			_ = json.NewDecoder(c).Decode(&m)
 			a.mu.Lock()
 			defer a.mu.Unlock()
+			if m.Method == "steer" && quoted(m.Text) == "lose acknowledgement" {
+				a.heard = append(a.heard, m.Text)
+				a.end("completed", 0)
+				return // accepted, then disconnected before replying
+			}
 			if a.deaf {
 				return
 			}
@@ -356,7 +379,7 @@ func (a *agent) serve(l net.Listener) {
 					return // read once the question is out of the way
 				}
 				switch words := a.read(); words {
-				case "how far?", "wait a moment":
+				case "how far?", "wait a moment", "add a title":
 					a.say("half way")
 				default:
 					a.say("all right")

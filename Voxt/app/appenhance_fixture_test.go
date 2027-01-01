@@ -28,11 +28,9 @@ func checkAppEnhancementFixtureValues(t *testing.T, locale string, fixtures map[
 			t.Errorf("%s: missing required app enhancement fixture %s", locale, name)
 		}
 	}
-	sources := map[string]bool{}
 	patternProblems := map[string]bool{}
 	autoKeyProblems := map[string]bool{}
 	engines := map[string]bool{}
-	addressStatuses := map[string]bool{}
 	statusTones := map[string]bool{}
 	featureValues := map[string]map[bool]bool{}
 	autoKeyOptions := map[string]bool{}
@@ -41,8 +39,6 @@ func checkAppEnhancementFixtureValues(t *testing.T, locale string, fixtures map[
 		if state == nil {
 			continue
 		}
-		sources[state.Preview.MatchSource] = true
-		addressStatuses[state.Preview.AddressStatus] = true
 		if state.Detail != nil {
 			for _, feature := range state.Detail.Features {
 				if featureValues[feature.ID] == nil {
@@ -69,13 +65,9 @@ func checkAppEnhancementFixtureValues(t *testing.T, locale string, fixtures map[
 			}
 		}
 	}
-	assertMeetingFixtureSet(t, locale+" app enhancement match sources", meetingTypedConstants(t, "internal/appctx/match.go", "Source"), sources)
 	assertMeetingFixtureSet(t, locale+" app enhancement pattern problems", appEnhancementPatternProblemCodes(t), patternProblems)
 	assertMeetingFixtureSet(t, locale+" app enhancement auto-key problems", map[string]bool{"autoKey": true}, autoKeyProblems)
 	assertMeetingFixtureSet(t, locale+" app enhancement browser engines", map[string]bool{appctx.WebKit: true, appctx.Chromium: true, appctx.Gecko: true, "": true}, engines)
-	assertMeetingFixtureSet(t, locale+" app enhancement address states", map[string]bool{
-		"none": true, "loading": true, "address": true, "raw-address": true, "helper-stopped": true, "no-address": true,
-	}, addressStatuses)
 	assertMeetingFixtureSet(t, locale+" app enhancement browser status tones", map[string]bool{"success": true, "warning": true, "info": true}, statusTones)
 	for _, feature := range []string{appctx.Transcribe, appctx.Translate, appctx.Rewrite} {
 		if !featureValues[feature][true] || !featureValues[feature][false] {

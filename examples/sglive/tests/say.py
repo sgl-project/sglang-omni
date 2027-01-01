@@ -54,4 +54,7 @@ async def main(url: str, *plan: str) -> None:
                         break
 
 
+# The lines echo the request and the gateway's events, Chinese among them; written to a file or a pipe on Windows,
+# stdout would otherwise use the locale encoding and the first such line would end the log with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

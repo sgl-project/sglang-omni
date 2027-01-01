@@ -23,7 +23,7 @@ type announcementViewState struct {
 func buildAnnouncementViewState(translator *i18n.Translator, n core.Notification, now time.Time) *announcementViewState {
 	sub := translator.DateTimeAt(n.Time, now)
 	if n.Version != "" {
-		sub += " · " + translator.T("Version %s", n.Version)
+		sub = translator.T("%s, %s", sub, translator.T("Version %s", n.Version))
 	}
 	return &announcementViewState{Title: n.Title, Sub: sub, Body: n.Body}
 }

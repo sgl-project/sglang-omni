@@ -23,7 +23,7 @@
       false
     ],
     "title": "权限",
-    "subtitle": "Voxt 需要麦克风来听你说话，需要辅助功能把结果输入到光标处。在这里允许，或以后在“设置 → 权限”里允许。",
+    "subtitle": "Voxt 需要麦克风来听你说话，需要辅助功能把结果输入到光标处。在这里允许，或以后在“设置 › 权限”里允许。",
     "recording": false,
     "permissions": {
       "ask_required": true,
@@ -43,7 +43,7 @@
         "can_ask": true,
         "can_open": true,
         "ask_action": "accessibility",
-        "ask_tooltip": "把 Voxt 加入系统设置中的列表"
+        "ask_tooltip": "打开系统设置"
       },
       "speech": {
         "code": "unknown",

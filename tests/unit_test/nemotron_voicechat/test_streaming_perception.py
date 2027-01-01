@@ -20,6 +20,12 @@ REQUIRES_CUDA = [
         not torch.cuda.is_available(), reason="CUDA graph requires a GPU"
     ),
 ]
+REQUIRES_XPU = [
+    pytest.mark.accelerator,
+    pytest.mark.skipif(
+        not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+    ),
+]
 STREAM_CASES = [
     pytest.param("cpu", StreamingPerception, id="cpu-StreamingPerception"),
     pytest.param(
@@ -28,10 +34,17 @@ STREAM_CASES = [
     pytest.param(
         "cuda", GraphPerception, marks=REQUIRES_CUDA, id="cuda-GraphPerception"
     ),
+    pytest.param("xpu", GraphPerception, marks=REQUIRES_XPU, id="xpu-GraphPerception"),
 ]
 
 
-@pytest.fixture(params=["cpu", pytest.param("cuda", marks=REQUIRES_CUDA)])
+@pytest.fixture(
+    params=[
+        "cpu",
+        pytest.param("cuda", marks=REQUIRES_CUDA),
+        pytest.param("xpu", marks=REQUIRES_XPU),
+    ]
+)
 def execution_device(request: pytest.FixtureRequest) -> torch.device:
     return torch.device(request.param)
 
@@ -165,6 +178,31 @@ def test_a_clip_encodes_the_same_whatever_shares_its_batch(
         stream=stream,
     )
     torch.testing.assert_close(first_rows, second_rows, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "execution_device",
+    [
+        pytest.param("cuda", marks=REQUIRES_CUDA),
+        pytest.param("xpu", marks=REQUIRES_XPU),
+    ],
+    indirect=True,
+)
+@torch.inference_mode()
+def test_graph_stream_replays_its_warm_up_capture_after_reset(
+    perception_model: AudioPerception,
+) -> None:
+    stream = GraphPerception(perception_model, batch_size=1)
+    reference_stream = StreamingPerception(perception_model, batch_size=1)
+    stream.push(torch.zeros(1, SAMPLES_PER_FRAME, device=stream.device))
+    warm_up_graph = stream.graph
+    stream.reset()
+    for samples in torch.randn(10, 1, SAMPLES_PER_FRAME) / 100:
+        torch.testing.assert_close(
+            stream.push(samples), reference_stream.push(samples), rtol=0, atol=0
+        )
+    assert warm_up_graph is not None
+    assert stream.graph is warm_up_graph
 
 
 @pytest.mark.parametrize(

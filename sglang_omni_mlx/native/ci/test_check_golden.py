@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import subprocess
@@ -14,8 +15,11 @@ from typing import Literal
 import check_golden
 import cosyvoice3_golden
 import music3_golden
+import numpy as np
 import pytest
+import sortformer_golden
 import speech_golden
+import vad_golden
 
 CLIP = {
     "text": "hello",
@@ -23,7 +27,8 @@ CLIP = {
     "generated_token_count": 2,
     "finish_reason": "stop",
 }
-METRICS = {"wer_en": 0.03, "cer_zh": 0.06, "mer_mixed": 0.16}
+# Error rates of CLIP against the reference in manifest().
+METRICS = {"wer_en": 0.5, "cer_zh": 0.0, "mer_mixed": 0.0}
 SPEECH = {"prompt_ids": "7 8 9", "finish_reason": "stop", "codes": ["1 2", "3 4"]}
 
 
@@ -34,7 +39,6 @@ def golden(clip_count: int = 10) -> dict:
         "tolerance": {"metric_pp": 1.5, "min_identical": 0.8},
         "devices": {
             "Apple M5": {
-                "metrics": METRICS,
                 "clips": {f"c{i}": CLIP for i in range(clip_count)},
             }
         },
@@ -48,6 +52,17 @@ def results(changed: int, clip_count: int = 10) -> dict:
     }
 
 
+def manifest(**strata: str) -> dict[str, dict]:
+    """English clips c0 to c9; strata names the controls among them."""
+    clips = {
+        f"c{i}": {"lang": "en", "stratum": "en_short", "reference": "hello there"}
+        for i in range(10)
+    }
+    for clip_id, stratum in strata.items():
+        clips[clip_id] = {"lang": "none", "stratum": stratum, "reference": ""}
+    return clips
+
+
 def test_a_recorded_chip_requires_every_clip() -> None:
     assert check_golden.check(golden(), "Apple M5", results(0), METRICS, {})[1] == []
     failures = check_golden.check(golden(), "Apple M5", results(1), METRICS, {})[1]
@@ -55,16 +70,18 @@ def test_a_recorded_chip_requires_every_clip() -> None:
 
 
 def test_another_chip_is_held_to_the_error_rates() -> None:
-    assert (
-        check_golden.check(golden(), "Apple M4 Pro", results(2), METRICS, {})[1] == []
-    )
-    worse = {**METRICS, "cer_zh": METRICS["cer_zh"] + 0.02}
-    failures = check_golden.check(golden(), "Apple M4 Pro", results(2), worse, {})[1]
-    assert failures == ["cer_zh is +2.00 pp from Apple M5's"]
+    """The reference error rates come from the recorded clips, so a tokenizer change cannot leave them stale."""
+    chip = "Apple M4 Pro"
+    assert check_golden.check(golden(), chip, results(2), METRICS, manifest())[1] == []
+    worse = {**METRICS, "wer_en": METRICS["wer_en"] + 0.02}
+    failures = check_golden.check(golden(), chip, results(2), worse, manifest())[1]
+    assert failures == ["wer_en is +2.00 pp from Apple M5's"]
 
 
 def test_another_chip_needs_most_clips_identical() -> None:
-    failures = check_golden.check(golden(), "Apple M4 Pro", results(3), METRICS, {})[1]
+    failures = check_golden.check(
+        golden(), "Apple M4 Pro", results(3), METRICS, manifest()
+    )[1]
     assert failures == ["only 7/10 clips match Apple M5's outputs"]
 
 
@@ -88,14 +105,17 @@ def test_better_silence_count_cannot_hide_a_noise_regression() -> None:
     reference["model_kind"] = "moss_transcribe_diarize"
     clips = reference["devices"]["Apple M5"]["clips"]
     clips["c0"] = {**CLIP, "text": "[0.00][S01][sniff]…"}
-    manifest = {"c0": {"stratum": "noise"}, "c1": {"stratum": "silence"}}
     outputs = {
         **clips,
         "c0": {**CLIP, "text": "[S01]かな"},
         "c1": {**CLIP, "text": " "},
     }
     lines, failures = check_golden.check(
-        reference, "another chip", outputs, METRICS, manifest
+        reference,
+        "another chip",
+        outputs,
+        METRICS,
+        manifest(c0="noise", c1="silence"),
     )
     assert failures == ["More noise clips transcribed than Apple M5: 1 > 0"]
     assert any(
@@ -112,7 +132,7 @@ def test_missing_control_is_not_counted_as_a_quiet_clip() -> None:
     clips = results(0)
     del clips["c0"]
     failures = check_golden.check(
-        golden(), "another chip", clips, METRICS, {"c0": {"stratum": "silence"}}
+        golden(), "another chip", clips, METRICS, manifest(c0="silence")
     )[1]
     assert failures == ["Missing silence controls in runtime or golden: c0"]
 
@@ -121,7 +141,7 @@ def test_a_pending_baseline_reports_no_delta() -> None:
     pending = {**golden(), "baseline": {"source": "pending", **METRICS}}
     lines, failures = check_golden.check(pending, "Apple M5", results(0), METRICS, {})
     assert failures == []
-    assert "| wer_en | pending | 3.00% | n/a |" in lines
+    assert "| wer_en | pending | 50.00% | n/a |" in lines
 
 
 def test_music3_golden_requires_complete_stereo_waveform_metadata() -> None:
@@ -200,9 +220,7 @@ def test_music3_golden_records_only_matching_successful_waveforms(
                 "dit_steps": 30,
             }
         ],
-        "devices": {
-            "Apple M5": {"metrics": {}, "clips": {"english_short": reference_waveform}}
-        },
+        "devices": {"Apple M5": {"clips": {"english_short": reference_waveform}}},
     }
     golden_path = tmp_path / "golden.json"
     original_golden = json.dumps(golden_record, indent=1) + "\n"
@@ -258,7 +276,7 @@ def speech_golden_file(case_ids: tuple[str, ...] = ("en", "fr")) -> dict:
         "model": "v",
         "kind": "voxtral_tts",
         "cases": {case_id: {} for case_id in case_ids},
-        "devices": {"Apple M5": {"metrics": {}, "clips": {"en": SPEECH, "fr": SPEECH}}},
+        "devices": {"Apple M5": {"clips": {"en": SPEECH, "fr": SPEECH}}},
     }
 
 
@@ -280,9 +298,7 @@ def test_a_recorded_chip_requires_the_same_decoded_audio() -> None:
     golden = {
         **speech_golden_file(),
         "kind": "fishaudio_drama3",
-        "devices": {
-            "Apple M5": {"metrics": {}, "clips": {"en": recorded, "fr": recorded}}
-        },
+        "devices": {"Apple M5": {"clips": {"en": recorded, "fr": recorded}}},
     }
     redecoded = {"en": {**recorded, "pcm_sha256": "cd"}, "fr": recorded}
     failures = speech_golden.check(golden, "Apple M5", redecoded)[1]
@@ -392,3 +408,115 @@ def test_cosyvoice3_keeps_the_shared_per_chip_pcm_gate(
         assert failures == ["`vocode` decodes to other audio"]
     else:
         assert failures == []
+
+
+NAN, INFINITY = float("nan"), float("inf")
+
+
+def probabilities(value: float) -> np.ndarray:
+    return np.array([0.9, value, 0.8, 0.2, 0.7, 0.3, 0.6, 0.4], dtype="<f4")
+
+
+@pytest.mark.parametrize(
+    "expected,stream,batch,nonfinite",
+    [
+        (0.1, NAN, 0.1, "stream"),
+        (NAN, 0.1, 0.1, "stream"),
+        (INFINITY, INFINITY, 0.1, "stream"),
+        (0.1, 0.1, NAN, "batch"),
+        (0.1, 0.1004, 0.1, None),
+    ],
+)
+def test_vad_golden_rejects_nonfinite_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    expected: float,
+    stream: float,
+    batch: float,
+    nonfinite: Literal["stream", "batch"] | None,
+) -> None:
+    """NaN is over no limit, so NaN where the golden value is under 0.5 passed."""
+    speech = {"default": [[0, 512]]}
+    probabilities(stream).tofile(tmp_path / "clip.stream.f32")
+    probabilities(batch).tofile(tmp_path / "clip.batch.f32")
+    (tmp_path / "clip.timestamps.json").write_text(json.dumps(speech))
+    golden = {
+        "model": "silero",
+        "reference": "original",
+        "profiles": {},
+        "tolerance": {
+            "max_abs_probability": 0.05,
+            "mean_abs_probability": 0.001,
+            "max_flipped_decisions": 0.01,
+            "max_speech_mismatch": 0.02,
+            "min_identical_timestamps": 0.9,
+        },
+        "stream_probabilities": {
+            "clip": base64.b64encode(probabilities(expected).tobytes()).decode()
+        },
+        "timestamps": {"clip": speech},
+    }
+    monkeypatch.setattr(vad_golden, "run_probe", lambda *arguments: tmp_path)
+    lines, failures = vad_golden.check(golden, tmp_path, tmp_path, ["clip"])
+    if nonfinite is None:
+        assert failures == []
+    else:
+        assert failures == [
+            f"`clip`: {nonfinite} probabilities contain nonfinite values"
+        ]
+    assert "nan" not in "".join(lines)
+
+
+@pytest.mark.parametrize(
+    "expected,actual,should_fail",
+    [
+        (0.1, NAN, True),
+        (NAN, 0.1, True),
+        (INFINITY, INFINITY, True),
+        (0.1, 0.1004, False),
+    ],
+)
+def test_sortformer_golden_rejects_nonfinite_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    expected: float,
+    actual: float,
+    should_fail: bool,
+) -> None:
+    """NaN is over no limit, so NaN where the golden value is under 0.5 passed."""
+    probabilities(actual).tofile(tmp_path / "clip.probs.f32")
+    (tmp_path / "clip.state.json").write_text(
+        json.dumps({"feed_ms": [9, 5, 7], "frames": 2})
+    )
+    (tmp_path / "clip.segments.json").write_text(
+        json.dumps([{"start": 0.0, "end": 1.0, "speaker": 0}])
+    )
+    golden = {
+        "model": "sortformer",
+        "reference": "original",
+        "feed": {"frame_seconds": 0.08},
+        "tolerance": {
+            "max_abs_probability": 0.05,
+            "p99_abs_probability": 0.01,
+            "mean_abs_probability": 0.001,
+            "fraction_over_0_05": 0.001,
+            "max_flipped_decisions": 0.01,
+            "max_speech_mismatch": 0.02,
+        },
+        "clips": {
+            "clip": {
+                "state": {"frames": 2},
+                "segments": [[0.0, 1.0, 0]],
+                "probabilities": base64.b64encode(
+                    probabilities(expected).tobytes()
+                ).decode(),
+            }
+        },
+    }
+    monkeypatch.setattr(sortformer_golden, "run_probe", lambda *arguments: tmp_path)
+    lines, failures = sortformer_golden.check(golden, tmp_path, tmp_path)
+    if should_fail:
+        assert failures == ["`clip`: probabilities contain nonfinite values"]
+    else:
+        assert failures == []
+    assert "nan" not in "".join(lines)

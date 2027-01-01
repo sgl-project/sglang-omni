@@ -557,11 +557,20 @@ def test_a_function_call_output_reaches_the_adapter_as_the_answer_to_its_call() 
     adapter.answer_call.assert_awaited_once_with("call", "Sunny.")
 
 
-def test_full_admission_queue_releases_adapter_and_allows_retry(
+@pytest.mark.parametrize(
+    ("open_error", "code"),
+    [
+        (QueueFullError(), "admission_rejected"),
+        (RuntimeError("context_exhausted: system prefix too long"), "invalid_request"),
+    ],
+)
+def test_rejected_session_update_releases_adapter_and_allows_retry(
     caplog: pytest.LogCaptureFixture,
+    open_error: RuntimeError,
+    code: str,
 ) -> None:
-    """A capacity rejection releases the adapter and leaves the socket retryable."""
-    adapter = ScriptedAdapter(open_error=QueueFullError())
+    """The client can retry after a queue rejection or shorten a long prompt."""
+    adapter = ScriptedAdapter(open_error=open_error)
     with build_test_client(adapter).websocket_connect("/v1/realtime") as websocket:
         created = websocket.receive_json()
         send_event(websocket, "session.update", event_id="rejected_update", session={})
@@ -574,8 +583,8 @@ def test_full_admission_queue_releases_adapter_and_allows_retry(
         send_event(websocket, "session.close")
         closed = receive_until(websocket, "session.closed")[-1]
 
-    assert error["error"]["code"] == "admission_rejected"
-    assert error["error"]["message"] == QueueFullError.MESSAGE
+    assert error["error"]["code"] == code
+    assert error["error"]["message"] == str(open_error)
     assert error["error"]["event_id"] == "rejected_update"
     assert error["sglang"]["fatal"] is False
     assert updated["type"] == "session.updated"
@@ -786,14 +795,21 @@ def test_adapter_cleanup_failure_replaces_closed_with_fatal_error(
 
 def test_capabilities_endpoint_reports_deployment_grant() -> None:
     limits = RuntimeLimits(max_output_bytes=8192)
-    response = build_test_client(ScriptedAdapter(), limits=limits).get(
-        "/v1/realtime/capabilities"
+    capabilities = Capabilities(
+        supports_priority_output_control=True,
+        supports_tentative_barge_in=True,
     )
+    response = build_test_client(
+        ScriptedAdapter(), capabilities=capabilities, limits=limits
+    ).get("/v1/realtime/capabilities")
 
     assert response.status_code == 200
     body = response.json()
     assert body["model"] == MODEL_NAME
     assert body["native_full_duplex"] is True
+    assert body["supports_priority_output_control"] is True
+    assert body["supports_tentative_barge_in"] is True
+    assert "tentative_barge_in" not in body
     assert body["limits"]["max_output_bytes"] == 8192
     assert "max_output_events" not in body["limits"]
 

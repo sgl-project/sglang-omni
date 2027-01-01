@@ -1,13 +1,9 @@
 package main
 
-// A Rewrite or Translate answer that is still streaming when the
-// transcribe shortcut fires (wall 116): the session's composing step
-// backgrounds (session.Manager.Background) and keeps streaming into its
-// card, while the new session records. The card is never set aside or
-// recreated: it shows in the overlay from the backgrounded session's
-// snapshots (bgSess), the recording pill in its own window
-// (session_pill_window.go), and the answer's end opens the finished
-// card as any session's would.
+// A composing answer can continue after the user starts another feature or
+// switches conversation slots. A detached answer finishes into history and
+// never claims the current panel again. A manually parked slot can still
+// show its own answer when the user switches back.
 
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -35,8 +31,24 @@ func (a *app) backgroundAnswer() bool {
 	if !a.answerBackgroundable() || !a.mgr.Background(s.ID) {
 		return false
 	}
+	a.detachAnswer()
 	a.bgID, a.bgSess, a.bgSlot = s.ID, s, a.slot
 	return true
+}
+
+// detachAnswer lets the old request finish without reopening its card.
+func (a *app) detachAnswer() {
+	if a.bgID == "" {
+		return
+	}
+	if a.detachedAnswers == nil {
+		a.detachedAnswers = make(map[string]bool)
+	}
+	a.detachedAnswers[a.bgID] = true
+	if a.sess.ID == a.bgID {
+		a.sess = session.Snapshot{State: session.Idle, Rev: a.sess.Rev}
+	}
+	a.bgID, a.bgSess, a.bgSlot = "", session.Snapshot{}, 0
 }
 
 // bgVisible says whether the backgrounded answer belongs to the current

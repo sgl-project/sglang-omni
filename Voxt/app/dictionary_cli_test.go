@@ -162,3 +162,73 @@ func TestDictionaryCLIFailures(t *testing.T) {
 		t.Errorf("app error: code %d err %q", code, errOut)
 	}
 }
+
+// notesServer serves the personal dictionary kept in *text; setErr, when
+// set, is the app's answer to a replacement.
+func notesServer(t *testing.T, text *string, setErr error) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dcli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, dictapi.SocketName)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go (&dictapi.Server{
+		Notes: func(context.Context) (string, error) { return *text, nil },
+		SetNotes: func(_ context.Context, got string) error {
+			if setErr == nil {
+				*text = got
+			}
+			return setErr
+		},
+	}).Serve(ctx, ln)
+	return path
+}
+
+func TestDictionaryCLINotes(t *testing.T) {
+	text := "| Roth | `wrath` |\n"
+	socket := notesServer(t, &text, nil)
+	if code, out, errOut := runDictionary(socket, "notes"); code != exitOK || out != text || errOut != "" {
+		t.Fatalf("notes: code %d out %q err %q", code, out, errOut)
+	}
+	want := "| 繁齐 | `凡奇` |\n"
+	file := writeTermsFile(t, "notes.md", want)
+	if code, out, errOut := runDictionary(socket, "notes", "set", file); code != exitOK || !strings.Contains(out, "Saved") || errOut != "" {
+		t.Fatalf("notes set: code %d out %q err %q", code, out, errOut)
+	}
+	if text != want {
+		t.Errorf("the app got %q, want %q", text, want)
+	}
+	for _, args := range [][]string{{"notes", "get"}, {"notes", "set"}, {"notes", "set", file, file}} {
+		if code, _, errOut := runDictionary(socket, args...); code != exitUsage || !strings.Contains(errOut, "usage:") {
+			t.Errorf("%q: code %d err %q, want usage", args, code, errOut)
+		}
+	}
+}
+
+func TestDictionaryCLINotesFailures(t *testing.T) {
+	file := writeTermsFile(t, "notes.md", "new")
+	none := filepath.Join(t.TempDir(), "none.sock")
+	for _, args := range [][]string{{"notes"}, {"notes", "set", file}} {
+		if code, _, errOut := runDictionary(none, args...); code != exitUnavailable || !strings.Contains(errOut, "not running") {
+			t.Errorf("%q with no app: code %d err %q", args, code, errOut)
+		}
+	}
+	if code, _, errOut := runDictionary("unused", "notes", "set", filepath.Join(t.TempDir(), "missing.md")); code != exitUnreadable || !strings.Contains(errOut, "Cannot read") {
+		t.Errorf("missing file: code %d err %q", code, errOut)
+	}
+	text := "kept"
+	socket := notesServer(t, &text, errors.New("the personal dictionary is being edited in Voxt"))
+	if code, _, errOut := runDictionary(socket, "notes", "set", file); code != exitInterrupted || !strings.Contains(errOut, "being edited") {
+		t.Errorf("app error: code %d err %q", code, errOut)
+	}
+	if text != "kept" {
+		t.Errorf("notes %q, want them kept", text)
+	}
+}

@@ -304,6 +304,8 @@ class OpenAITranscriptionRecognizerConfig(ComponentConfig):
     than the judge's silence is not judged.
     """
 
+    session_fields: ClassVar[frozenset[str]] = frozenset({"language"})
+
     kind: Literal["openai_transcription"] = "openai_transcription"
     base_url: str = Field(pattern=r"^https?://[^/]+")
     model: str
@@ -370,6 +372,8 @@ class StreamingTranscriptionRecognizerConfig(ComponentConfig):
 
     The node already cuts utterances, so each session runs without server VAD. decode_interval_ms is the audio between partial transcripts; None keeps the service default, and the service enforces its own minimum.
     """
+
+    session_fields: ClassVar[frozenset[str]] = frozenset({"language"})
 
     kind: Literal["streaming_transcription"] = "streaming_transcription"
     base_url: str = Field(pattern=r"^wss?://[^/]+")
@@ -698,9 +702,9 @@ class RealtimeWebSocketRecognizer(UtteranceRecognizer):
                 pass
         try:
             encoded = exchange.receive.result()
-        except ConnectionClosed:
+        except ConnectionClosed as exc:
             if exchange.final_text is None:
-                raise RuntimeError("closed before the final transcript")
+                raise RuntimeError("closed before the final transcript") from exc
             else:
                 return {"type": "session.closed"}
         exchange.receive = asyncio.ensure_future(websocket.recv())

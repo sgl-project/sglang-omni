@@ -8,11 +8,12 @@ import torch
 
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.incremental_codec_cuda_graph import (
+    GRAPH_CAPTURE_DEVICE_TYPES,
     IncrementalCodecRunner,
 )
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
-from tests.unit_test.fixtures.accelerator import require_cuda
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 import_dots_tts()
 
@@ -160,12 +161,12 @@ def test_startup_rejects_swapped_output_rows(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("slots", [1, 3])
 def test_warm_graphs_are_limited_to_reachable_batches(
     inference: VocoderInference, slots: int
 ) -> None:
-    inference.vocoder.cuda()
+    device = require_device_streams(GRAPH_CAPTURE_DEVICE_TYPES)
+    inference.vocoder.to(device)
     pool = make_pool(inference, slots)
     pool.enable_incremental(step_batch_max=2, patch_size=2)
     assert pool.incremental is not None
@@ -186,7 +187,7 @@ def test_warm_graphs_are_limited_to_reachable_batches(
         for length in [2, 2] + [8] * ((runner.decoder.warm_frames + 7) // 8 + 1) + [6]:
             active = [0] if length == 6 else list(reversed(range(maximum)))
             patches = {
-                slot: torch.randn(1, length, 4, device="cuda") for slot in active
+                slot: torch.randn(1, length, 4, device=device) for slot in active
             }
             expected, actual = reference.step(patches), pool.step(patches)
             for slot in active:
@@ -202,16 +203,19 @@ def test_warm_graphs_are_limited_to_reachable_batches(
 def test_incremental_graph_replays_on_decode_stream(
     inference: VocoderInference,
 ) -> None:
-    require_cuda()
-    inference.vocoder.cuda()
+    device = require_device_streams(GRAPH_CAPTURE_DEVICE_TYPES)
+    device_module = torch.get_device_module(device)
+    inference.vocoder.to(device)
     pool = make_pool(inference)
     pool.enable_incremental(step_batch_max=2, patch_size=2)
     assert pool.incremental is not None and pool.incremental.graph_count > 0
-    stream = torch.cuda.Stream(priority=vocoder_decode_stream_priority(torch.cuda))
-    stream.wait_stream(torch.cuda.current_stream())
+    stream = device_module.Stream(
+        priority=vocoder_decode_stream_priority(device_module)
+    )
+    stream.wait_stream(device_module.current_stream())
 
     with (
-        torch.cuda.stream(stream),
+        device_module.stream(stream),
         torch.backends.cudnn.flags(enabled=True, allow_tf32=False),
     ):
         pool.incremental.validate(2)

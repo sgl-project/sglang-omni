@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -35,7 +36,7 @@ func rewriteScript(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "selection")
 	selectNow(t, path, chatA)
-	return helpertest.Opt("selection-file", path) + "," + script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	return helpertest.Opt("selection-file", path) + "," + script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 }
 
 // savedDoc is the store's sessions document, "" when there is none.
@@ -133,7 +134,7 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		t.Fatalf("Continue did nothing: %+v", a.answer)
 	}
 	a.pump("the follow-up's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
-	a.stopSession()
+	a.boxSend()
 	a.pump("the follow-up's answer", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	if len(a.answer.turns) != 2 {
 		t.Fatalf("follow-up: %d turns", len(a.answer.turns))
@@ -287,6 +288,9 @@ func TestClearHistoryEndsSessions(t *testing.T) {
 // TestSessionPillMark: the recording bar names the session only while
 // there are two or more.
 func TestSessionPillMark(t *testing.T) {
+	previousLocale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
+	i18n.SetLocale("en")
 	if got := sessionMarked(2, "Mail"); got != "Session 2 · Mail" {
 		t.Fatalf("marked: %q", got)
 	}
@@ -307,14 +311,14 @@ func TestSessionPillMark(t *testing.T) {
 	}
 }
 
-// TestSessionHistoryHints: Experimental warns that sessions end at quit
+// TestSessionHistoryHints: Experiments warns that sessions end at quit
 // while history is off, with a way to Privacy, whose Keep a history
 // row then says what it covers.
 func TestSessionHistoryHints(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in Privacy to keep them."
-	const covers = "When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
-	a.navigate("/settings/experimental")
+	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in History and storage to keep them."
+	covers := i18n.Platform("When off, the menu bar and Dock menus", "When off, the tray and taskbar menus") + " do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
+	a.navigate("/settings/experiments")
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = true })
 	if has(tt, warn) {
 		t.Fatal("warned with history on")
@@ -323,14 +327,14 @@ func TestSessionHistoryHints(t *testing.T) {
 	if !has(tt, warn) {
 		t.Fatalf("no warning in %q", tt.Texts())
 	}
-	scrollToText(tt, "Open Privacy")
-	click(t, tt, "Open Privacy")
-	if a.shownPath() != "/settings/privacy" || !has(tt, covers) {
-		t.Fatalf("Privacy: %s %q", a.shownPath(), tt.Texts())
+	scrollToText(tt, "Open History and storage")
+	click(t, tt, "Open History and storage")
+	if a.shownPath() != "/settings/storage" || !has(tt, covers) {
+		t.Fatalf("History and storage: %s %q", a.shownPath(), tt.Texts())
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = false })
 	if has(tt, covers) {
-		t.Fatal("Privacy names sessions with the switch off")
+		t.Fatal("History names sessions with the switch off")
 	}
 }
 

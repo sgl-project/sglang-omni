@@ -8,7 +8,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
 import httpx
 import numpy as np
@@ -79,6 +79,10 @@ class StreamComponent:
     def can_replace(self) -> bool:
         """Whether replacing this component would discard work in progress."""
         return True
+
+    def reconfigure(self, config: "ComponentConfig") -> bool:
+        """Take new options of the same kind in place, keeping work in progress; False when the node has to be rebuilt with them."""
+        return False
 
     def place(self, settings: "ComponentGraphConfig", name: str) -> None:
         """Learn what the graph around this node, named name, provides; a kind that needs nothing of it ignores it."""
@@ -556,6 +560,9 @@ class ComponentConfig(BaseModel):
     """Common base for component options; kind selects the implementation."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    # Options a realtime session may set on this node; addresses, credentials, files and the kind stay with the server's profile
+    session_fields: ClassVar[frozenset[str]] = frozenset()
 
     kind: str
     timeout_s: float = Field(default=120, gt=0)

@@ -30,6 +30,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.overlapped import OverlappedFramesAdapter
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
@@ -89,7 +90,10 @@ class VoiceChatOutput:
 
 
 def make_adapter(
-    client: Client, limits: SessionLimits | None = None
+    client: Client,
+    limits: SessionLimits | None = None,
+    *,
+    overlaps_frames: bool = False,
 ) -> CoordinatorAdapter:
     def request(config: SessionConfiguration) -> OmniRequest:
         if config.get("instructions"):
@@ -97,7 +101,8 @@ def make_adapter(
         else:
             return OmniRequest(inputs=None)
 
-    return CoordinatorAdapter(
+    adapter_class = OverlappedFramesAdapter if overlaps_frames else CoordinatorAdapter
+    return adapter_class(
         client,
         request_builder=request,
         output_converter=VoiceChatOutput(),
@@ -123,7 +128,9 @@ def deployment(
             native_unit_ms=80,
             tail_policy="pad",
         ),
-        lambda: make_adapter(client, limits),
+        lambda: make_adapter(
+            client, limits, overlaps_frames=pipeline_config.overlaps_frames()
+        ),
         limits=runtime_limits_for_pipeline(
             pipeline_config,
             RuntimeLimits(cleanup_timeout_s=limits.operation_timeout_s),

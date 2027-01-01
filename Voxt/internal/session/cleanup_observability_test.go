@@ -218,7 +218,7 @@ func TestManagerUpdateIfRoutesBackgroundAnswers(t *testing.T) {
 				t.Fatal("Rewrite/Translate answer did not background")
 			}
 			h.m.mu.Lock()
-			r := h.m.bg
+			r := h.m.bg[0]
 			h.m.mu.Unlock()
 			if !h.m.updateIf(r, func(s *Snapshot) bool { s.Draft = "background update"; return true }) {
 				t.Fatal("background answer update was rejected")

@@ -7,12 +7,12 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from haru.config import CodecConfig
-from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.haru import runner as haru_runner
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.model_config import CodecConfig
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -93,13 +93,16 @@ class FakeCodecStream:
 @pytest.fixture
 def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
     monkeypatch.setattr(haru_runner, "build_prompt", Mock())
-    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(haru_runner, "Tokenizer", Mock())
     monkeypatch.setattr(
         haru_runner, "open_stream", lambda codec, backend: FakeCodecStream()
     )
     model = SimpleNamespace(
         config=SimpleNamespace(
-            frame_samples=8, pad_token_id=100, eop_token_id=101, eos_token_id=None
+            frame_samples=8,
+            pad_token_id=100,
+            eop_token_id=101,
+            lm=SimpleNamespace(eos_token_id=None),
         ),
         codec=Mock(),
         device=torch.device("cpu"),
@@ -110,6 +113,7 @@ def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
         context_length=64,
         codec_backend="torch",
         max_sessions=MAX_SESSIONS,
+        reference_cache_bytes=0,
     )
     yield session_adapter
     session_adapter.prompt_builder.shutdown()
@@ -174,7 +178,7 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
 def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(haru_runner, "Tokenizer", Mock())
     codec = VibeVoiceCodec(
         CodecConfig(
             base_channels=2,
@@ -187,9 +191,8 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
             frame_samples=codec.config.frame_samples,
             pad_token_id=100,
             eop_token_id=101,
-            eos_token_id=None,
             latent_dim=64,
-            lm={"vocab_size": 128},
+            lm=SimpleNamespace(vocab_size=128, eos_token_id=None),
         ),
         codec=codec,
         device=torch.device("cpu"),
@@ -201,6 +204,7 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         context_length=64,
         codec_backend="torch",
         max_sessions=1,
+        reference_cache_bytes=0,
     )
     try:
         session = SessionIdentity("torch-codec-session")
@@ -221,3 +225,94 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         assert len(session_adapter.codec_streams) == 1
     finally:
         session_adapter.prompt_builder.shutdown()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph replay")
+def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
+    from sglang_omni.models.haru.meanflow_head import MeanFlowHead
+    from sglang_omni.models.haru.model_config import HeadConfig
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    config = HeadConfig(hidden_size=64, num_layers=1)
+    runner = object.__new__(HaruModelRunner)
+    runner.model = SimpleNamespace(
+        config=SimpleNamespace(
+            lm=SimpleNamespace(hidden_size=config.hidden_size),
+            latent_dim=config.latent_dim,
+        ),
+        device=device,
+        dtype=torch.bfloat16,
+        head=MeanFlowHead(config).to(device, torch.bfloat16).eval(),
+        unscale_latents=lambda x: x.float() * 2 - 1,
+    )
+    runner.capture_audio_head(MAX_SESSIONS)
+    assert runner.audio_head_graphs
+    saved = []
+    for batch in (2, 1, 2, 3):
+        hidden = torch.randn(batch, config.hidden_size, device=device)
+        noise = torch.randn(
+            batch, config.latent_dim, device=device, dtype=torch.bfloat16
+        )
+        guidance = torch.linspace(1.0, 2.0, batch, device=device)
+        expected = runner.model.unscale_latents(
+            runner.model.head.sample(hidden, noise, guidance)
+        )
+        actual = runner.sample_audio(hidden, noise, guidance)
+        saved.append((actual, expected))
+    for actual, expected in saved:
+        assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)],
+)
+@pytest.mark.parametrize("mode", ["greedy", "top_k", "mixed"])
+def test_text_draws_preserve_each_conversations_generator(
+    device: str, mode: str
+) -> None:
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    else:
+        pass
+    from sglang_omni.models.haru.config import HaruSampling
+    from sglang_omni.models.haru.sampling import sample_token
+
+    samplings = [
+        HaruSampling(temperature=0.0 if mode == "greedy" else 0.7) for _ in range(4)
+    ]
+    if mode == "mixed":
+        samplings[0] = HaruSampling(temperature=0)
+        samplings[1] = HaruSampling(top_p=0.65)
+        samplings[2] = HaruSampling(top_k=53)
+    else:
+        pass
+    states = [
+        SimpleNamespace(
+            sampling=sampling, generator=torch.Generator(device=device).manual_seed(i)
+        )
+        for i, sampling in enumerate(samplings)
+    ]
+    reference = [
+        torch.Generator(device=device).manual_seed(i) for i in range(len(states))
+    ]
+    for _ in range(4):
+        logits = torch.randn(4, 128, device=device)
+        expected = torch.cat(
+            [
+                sample_token(
+                    row[None],
+                    sampling.temperature,
+                    sampling.top_k,
+                    sampling.top_p,
+                    generator,
+                )
+                for row, sampling, generator in zip(
+                    logits, samplings, reference, strict=True
+                )
+            ]
+        )
+        assert torch.equal(haru_runner.sample_text(logits, states), expected)
+        for state, generator in zip(states, reference, strict=True):
+            assert torch.equal(state.generator.get_state(), generator.get_state())

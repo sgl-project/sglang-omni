@@ -315,7 +315,9 @@ def create_app(
         return browser
 
     async def index(request: web.Request) -> web.FileResponse:
-        return web.FileResponse(FRONTEND / "orb" / "index.html")
+        return web.FileResponse(
+            FRONTEND / "orb" / "index.html", headers={"Cache-Control": "no-store"}
+        )
 
     app.router.add_get("/v1/realtime/capabilities", capabilities)
     app.router.add_get("/v1/realtime", realtime)
@@ -384,6 +386,7 @@ def create_app(
                 + json.dumps(model_name)
                 + ";\n",
                 content_type="application/javascript",
+                headers={"Cache-Control": "no-store"},
             )
 
         app.router.add_get("/static/orb/config.js", deployment_config)

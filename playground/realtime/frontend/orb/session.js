@@ -41,22 +41,66 @@ export function base64ToBytes(encoded) {
   return bytes;
 }
 
+// A unit's text is decoded on its own, so the boundary between two deltas can
+// lose the space an English word pair needs. Normalize that boundary without
+// inserting spaces into Chinese text or inside a split word such as "lounge" + "s.".
+const APOSTROPHE = /['’]/;
+
+function normalizeApostrophes(text) {
+  return text
+    .replace(/([A-Za-z]['’]) +([A-Za-z])/g, "$1$2")
+    .replace(/([A-Za-z]) +(['’]) +([A-Za-z])/g, "$1$2$3")
+    .replace(/([A-Za-z]) +(['’])([A-Za-z])/g, "$1$2$3");
+}
+
+function isContinuationFragment(delta) {
+  return /^[a-z]$/.test(delta)
+    || /^[a-z]['’][a-z]+[.,!?;:]*$/.test(delta)
+    || /^[a-z][.,!?;:]+$/.test(delta);
+}
+
+export function appendTranscriptDelta(transcript, delta) {
+  if (!delta) return transcript;
+  if (!transcript) return normalizeApostrophes(delta);
+  const last = transcript.at(-1);
+  const first = delta[0];
+  if (/\s/.test(last) || /\s/.test(first)) {
+    if (APOSTROPHE.test(last)) return normalizeApostrophes(transcript + delta.trimStart());
+    if (/\s/.test(last) && /\s/.test(first)) return normalizeApostrophes(transcript + delta.trimStart());
+    return normalizeApostrophes(transcript + delta);
+  }
+  if (APOSTROPHE.test(last) || APOSTROPHE.test(first)) {
+    return normalizeApostrophes(transcript + delta);
+  }
+  const previousEndsLatin = /[A-Za-z0-9")\]]$/.test(transcript) || /[,.;:!?]$/.test(transcript);
+  const nextStartsLatin = /^[A-Za-z0-9(\["]/.test(delta);
+  if (previousEndsLatin && nextStartsLatin) {
+    if (/[A-Za-z]$/.test(transcript) && isContinuationFragment(delta)) {
+      return normalizeApostrophes(transcript + delta);
+    }
+    return normalizeApostrophes(`${transcript} ${delta}`);
+  }
+  return normalizeApostrophes(transcript + delta);
+}
+
 export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
   // extension is sent as session.sglang (sampling, reference_audio, max_slice_nums, ...);
   // turnDetection as session.audio.input.turn_detection.
-  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = null, listeners = {} }) {
+  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = undefined, tentativePlayback = false, listeners = {} }) {
     this.transport = transport;
     this.now = now;
     this.outputModalities = outputModalities;
     this.instructions = instructions;
     this.extension = extension;
     this.turnDetection = turnDetection;
+    this.tentativePlayback = tentativePlayback;
     this.listeners = listeners;
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
     this.updateEventId = null;
+    this.controlledPlayback = false;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -251,7 +295,7 @@ export class DuplexSession {
     if (["closing", "closed"].includes(this.state)) return;
     this.send("session.close");
     this.state = "closing";
-    this.emit("state", this.state);
+    return this.emit("state", this.state);
   }
 
   // Everything this session sent and received, audio included, for replaying a report offline.
@@ -273,7 +317,7 @@ export class DuplexSession {
     return found;
   }
 
-  async handle(event) {
+  async handle(event, receivedAtMs = this.now()) {
     this.record("receive", event);
     const extension = event.sglang || {};
     switch (event.type) {
@@ -282,13 +326,29 @@ export class DuplexSession {
         this.state = "negotiating";
         const session = { output_modalities: this.outputModalities };
         if (this.instructions) session.instructions = this.instructions;
-        if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
-        if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
+        if (this.turnDetection !== undefined) session.audio = { input: { turn_detection: this.turnDetection } };
+        const extension = { ...(this.extension || {}) };
+        const sglang = (event.session && event.session.sglang) || {};
+        if (
+          this.tentativePlayback &&
+          this.outputModalities.includes("audio") &&
+          this.turnDetection !== null &&
+          sglang.supports_priority_output_control === true &&
+          sglang.supports_tentative_barge_in === true
+        ) {
+          extension.priority_output_control = true;
+          extension.tentative_barge_in = true;
+        }
+        if (Object.keys(extension).length) session.sglang = extension;
         this.updateEventId = this.send("session.update", { session }).event_id;
         break;
       }
       case "session.updated": {
-        this.granted = event.session.sglang.granted;
+        const sessionExtension = event.session.sglang || {};
+        this.granted = sessionExtension.granted;
+        this.controlledPlayback =
+          this.granted.supports_priority_output_control === true &&
+          sessionExtension.priority_output_control === true;
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }
@@ -352,18 +412,39 @@ export class DuplexSession {
       }
       case "response.output_text.delta":
       case "response.output_audio_transcript.delta":
-        this.transcript += event.delta || "";
+        this.transcript = appendTranscriptDelta(this.transcript, event.delta || "");
         this.emit("text", event.delta || "");
         break;
       case "response.done": {
+        const responseId = event.response && event.response.id;
         const status = event.response && event.response.status;
         const reason = event.response && event.response.status_details && event.response.status_details.reason;
+        if (this.controlledPlayback && responseId !== this.responseId) break;
         const stopConfirmed = this.stopPending && status === "cancelled";
         this.stopPending = false;
         this.responseOpen = false;
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
-        this.emit("response", { open: false, id: event.response && event.response.id, status, reason, stopConfirmed });
+        this.emit("response", { open: false, id: responseId, status, reason, stopConfirmed });
+        break;
+      }
+      case "sglang.output.pause":
+      case "sglang.output.resume":
+      case "sglang.output.stop": {
+        const responseId = event.response_id;
+        if (this.controlledPlayback && typeof responseId === "string") {
+          const command = {
+            "sglang.output.pause": "pause",
+            "sglang.output.resume": "resume",
+            "sglang.output.stop": "stop",
+          }[event.type];
+          this.emit("playbackControl", {
+            command,
+            responseId,
+            eventId: event.event_id || null,
+            receivedAtMs,
+          });
+        }
         break;
       }
       case "sglang.output_chunk": {

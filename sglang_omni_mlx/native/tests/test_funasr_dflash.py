@@ -238,6 +238,7 @@ def checkpoints(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # stop target's scores above it, but below x after the newline.
     write_target(root / "loop", row(-4, -4))
     write_target(root / "stop", row(1.5, 4))
+    write_target(root / "runner-up", row(1, 2))
     write_draft(root / "draft-x", X_ID)
     write_draft(root / "draft-im-end", IM_END_ID)
     with wave.open(str(root / "tone.wav"), "wb") as writer:
@@ -306,18 +307,24 @@ def test_drafted_decoding_matches_plain_decoding(
     assert (drafted["accepted_draft_token_count"] > 0) == accepts
 
 
-def test_a_penalized_request_decodes_without_the_draft(
+def test_repetition_penalty_breaks_the_loop_with_the_draft(
     runtime_bin: Path, checkpoints: Path
 ) -> None:
-    flags = ("--max-new-tokens", "17", "--repetition-penalty", "1.5")
-    plain = transcribe(runtime_bin, checkpoints, "loop", *flags)
+    budget = 2 * BLOCK_SIZE + 1
+    budget_flags = ("--max-new-tokens", str(budget))
+    looping = transcribe(runtime_bin, checkpoints, "runner-up", *budget_flags)
+    assert outcome(looping) == ("x" * budget, budget, "length")
+    flags = (*budget_flags, "--repetition-penalty", "1.5")
+    plain = transcribe(runtime_bin, checkpoints, "runner-up", *flags)
+    assert outcome(plain) == ("x", 1, "stop")
     drafted = transcribe(
         runtime_bin,
         checkpoints,
-        "loop",
+        "runner-up",
         *flags,
         "--draft-model-path",
         str(checkpoints / "draft-x"),
     )
     assert outcome(drafted) == outcome(plain)
-    assert drafted["verify_rounds"] == 0
+    assert drafted["verify_rounds"] > 0
+    assert drafted["proposed_draft_token_count"] > 0

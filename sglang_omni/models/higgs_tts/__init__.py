@@ -4,7 +4,7 @@
 Registers HiggsMultimodalQwen3Config with transformers.AutoConfig on
 import so AutoConfig.from_pretrained() works before any Higgs stage factory
 runs. The model class is registered in
-sglang_omni.model_runner.sglang_model_runner.SGLModelRunner._register_omni_model
+sglang_omni.model_runner.sglang_model_runner.register_omni_model
 alongside the other sglang-omni models.
 """
 

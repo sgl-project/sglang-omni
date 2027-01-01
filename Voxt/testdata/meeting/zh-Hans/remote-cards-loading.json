@@ -32,7 +32,7 @@
       {
         "key": "remote-asr-online",
         "title": "在线服务",
-        "caption": "只有选用这个服务的功能才会把录音发给它。",
+        "caption": "只有选用这个服务的功能才会把录音发给它",
         "cards": [
           {
             "kind": "asr",

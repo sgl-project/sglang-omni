@@ -15,6 +15,7 @@ from collections.abc import Iterable, Iterator
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.quantization.w8a8_int8 import W8A8Int8Config
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.llama import LlamaForCausalLM
@@ -31,6 +32,8 @@ from sglang_omni.models.personaplex.architecture import (
     TEXT_CARD,
 )
 from sglang_omni.models.personaplex.components.depformer import Depformer
+from sglang_omni.models.weight_loader import quantize_weight_int8
+from sglang_omni.platforms import current_platform
 
 BACKBONE_LAYER_PREFIX = "transformer.layers."
 
@@ -63,6 +66,19 @@ def backbone_weight(
         raise KeyError(f"unexpected temporal transformer tensor {name!r}")
 
 
+def int8_backbone_weights(
+    weights: Iterable[tuple[str, torch.Tensor]],
+) -> Iterator[tuple[str, torch.Tensor]]:
+    """Replace each projection weight with its INT8 rows and their scales."""
+    for name, weight in weights:
+        if name.endswith("_proj.weight"):
+            weight, scale = quantize_weight_int8(weight)
+            yield name + "_scale", scale
+        else:
+            pass
+        yield name, weight
+
+
 class PersonaPlexForCausalLM(nn.Module):
     def __init__(
         self,
@@ -74,6 +90,7 @@ class PersonaPlexForCausalLM(nn.Module):
         super().__init__()
         self.config = config
         self.temporal = TEMPORAL_TRANSFORMER
+        self.quantizes_int8 = isinstance(quant_config, W8A8Int8Config)
         self.llm = LlamaForCausalLM(
             config=config, quant_config=quant_config, prefix=add_prefix("llm", prefix)
         )
@@ -131,6 +148,13 @@ class PersonaPlexForCausalLM(nn.Module):
             input_ids, hidden, self.llm.lm_head, forward_batch
         )
 
+    @property
+    def weight_update_blocked_reason(self) -> str | None:
+        if current_platform.is_cpu():
+            return "PersonaPlex weight updates are disabled on CPU because AMX packs the backbone after the load and cannot restore it; restart the worker with new weights"
+        else:
+            return None
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         backbone: list[tuple[str, torch.Tensor]] = []
         depformer: dict[str, torch.Tensor] = {}
@@ -173,7 +197,9 @@ class PersonaPlexForCausalLM(nn.Module):
             )
         else:
             pass
-        self.llm.load_weights(backbone)
+        self.llm.load_weights(
+            int8_backbone_weights(backbone) if self.quantizes_int8 else backbone
+        )
         missing, unexpected = self.audio_emb.load_state_dict(
             {
                 k[len("audio_emb.") :]: v

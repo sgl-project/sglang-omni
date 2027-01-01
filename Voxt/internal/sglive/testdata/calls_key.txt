@@ -1,0 +1,12 @@
+< {"type": "ready", "screen": "client"}
+> {"pid":1,"screen":true,"type":"hello"}
+> {"app":"Slack","id":"r1","text":"全选","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "全选", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "全选", "route": "press_key"}
+< {"request": "r1", "type": "action_started", "action_id": 8, "step": 0, "px": null, "action": {"action": "press_key", "key": "Command+a"}}
+< {"request": "r1", "type": "call", "call_id": "c1", "name": "act", "arguments": {"action": "key", "key": "Command+a"}}
+> {"call_id":"c1","output":{"message":"This client can only click and type dictated text yet.","result":"refused"},"type":"call_result"}
+< {"request": "r1", "type": "action", "action_id": 8, "step": 0, "px": null, "action": {"action": "press_key", "key": "Command+a"}, "t": 1798036060.9107106, "model_ms": 0.018099992303177714, "exec_ms": 0.5327999970177189, "prompt_tokens": null, "status": "failed", "message": "This client can only click and type dictated text yet.", "summary": {"speech_end_to_first_action_ms": {"n": 3, "p50": 1.0, "p90": 1.0}, "action_interval_ms": null, "interrupt_to_stop_ms": {"n": 2, "p50": 0.2, "p90": 0.2}, "asr_ms": null, "route_ms": {"n": 1, "p50": 0.0, "p90": 0.0}, "model_ms": {"n": 3, "p50": 0.0, "p90": 0.0}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 1, "p50": 0, "p90": 0}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "error", "message": "Error: This client can only click and type dictated text yet.", "code": "screen", "terminal": true}
+< {"type": "ended", "request": "r1"}

@@ -12,20 +12,20 @@ const (
 	boxTextCollapseLines = 3
 	boxTextCollapseChars = 300
 	boxTextShownChars    = 10000
-	boxMaxTextBytes      = 32 << 20
 )
-
-func boxTextTooLarge(text string) bool { return len(text) > boxMaxTextBytes }
 
 // boxTextSegment is one editable typed or removable pasted part, in request order.
 type boxTextSegment struct {
-	ID     int
-	Text   string
-	Source string
-	Pasted bool
-	File   bool
-	Chars  int
-	Lines  int
+	ID      int
+	Text    string
+	Source  string
+	Pasted  bool
+	File    bool
+	Reading bool // a file still being read
+	Copied  bool // from the clipboard as the card opened
+	Chars   int
+	Lines   int
+	Pages   int // a PDF's
 }
 
 func newBoxTextSegment(text, source string, pasted bool) boxTextSegment {
@@ -52,11 +52,6 @@ func (a *app) boxPasteText(text string) bool {
 // pasted block. Index -1 is the trailing editor; other indexes are typed segments.
 func (a *app) boxPasteTextAt(index int, text string, start, end int) bool {
 	if !a.box.open {
-		return false
-	}
-	if boxTextTooLarge(text) {
-		a.box.err = i18n.T("This text is too large.")
-		a.boxSync()
 		return false
 	}
 	segment := newBoxTextSegment(text, i18n.T("Pasted text"), true)
@@ -103,28 +98,36 @@ func (a *app) boxPasteTextAt(index int, text string, start, end int) bool {
 	return true
 }
 
-func (a *app) boxTextContent() string {
-	if a.box.textCacheValid && !a.box.textSegmentsDirty && a.box.cachedEditor == a.box.text {
-		return a.box.textCache
-	}
+// boxContent is what a composer of these segments and this text holds.
+func boxContent(segments []boxTextSegment, text string) string {
 	var content strings.Builder
 	afterBlock := false
-	add := func(text string, block bool) {
-		if text == "" {
+	add := func(part string, block bool) {
+		if part == "" {
 			return
 		}
 		// An imported file or pasted block starts and ends on its own line.
 		if (block || afterBlock) && content.Len() > 0 && !strings.HasSuffix(content.String(), "\n") {
 			content.WriteByte('\n')
 		}
-		content.WriteString(text)
+		content.WriteString(part)
 		afterBlock = block
 	}
-	for _, segment := range a.box.textSegments {
+	for _, segment := range segments {
+		if segment.File && !segment.Reading {
+			add("File: "+segment.Source, true) // the model tells files apart by their names
+		}
 		add(segment.Text, segment.File || segment.Pasted)
 	}
-	add(a.box.text, false)
-	a.box.textCache = content.String()
+	add(text, false)
+	return content.String()
+}
+
+func (a *app) boxTextContent() string {
+	if a.box.textCacheValid && !a.box.textSegmentsDirty && a.box.cachedEditor == a.box.text {
+		return a.box.textCache
+	}
+	a.box.textCache = boxContent(a.box.textSegments, a.box.text)
 	a.box.cachedEditor = a.box.text
 	a.box.textCacheValid = true
 	a.box.textSegmentsDirty = false
@@ -139,16 +142,27 @@ func (a *app) boxSegmentChanged(index int, text string) {
 	segment.ID = a.box.textSegments[index].ID
 	a.box.textSegments[index] = segment
 	a.box.textSegmentsDirty = true
-	a.boxShare.store(a.boxTextContent(), a.box.images)
+	a.boxStoreShare()
 }
 
 func (a *app) boxRemoveText(index int) {
 	if index < 0 || index >= len(a.box.textSegments) || !a.box.textSegments[index].Pasted {
 		return
 	}
-	a.box.textSegments = append(a.box.textSegments[:index], a.box.textSegments[index+1:]...)
+	id, reading := a.box.textSegments[index].ID, a.box.textSegments[index].Reading
+	p := a.box.pictures()
+	for i := len(p.info) - 1; i >= 0; i-- { // a file's pages go with its card
+		if p.info[i].File == id {
+			p.remove(i)
+		}
+	}
+	a.box.setPictures(p)
+	a.box.textSegments = slices.Delete(a.box.textSegments, index, index+1)
 	a.box.textSegmentsDirty = true
 	a.boxSync()
+	if reading {
+		a.boxStopReading(func(r *boxRead) bool { return r.Card == id })
+	}
 }
 
 // boxImageInfo is the source and decoded pixel size shown beside one image.
@@ -156,6 +170,8 @@ type boxImageInfo struct {
 	Source string
 	Width  int
 	Height int
+	Copied bool // from the clipboard as the card opened
+	File   int  // the file it is a page of (boxTextSegment.ID), 0 for a picture
 }
 
 func boxImageCaption(bitmap *boxBitmap, source string) boxImageInfo {
@@ -164,4 +180,29 @@ func boxImageCaption(bitmap *boxBitmap, source string) boxImageInfo {
 		info.Width, info.Height = bitmap.Size()
 	}
 	return info
+}
+
+// insertBoxDictation inserts into the Ask editor that currently has focus.
+func (a *app) insertBoxDictation(text string) {
+	index, start, end := boxClipboardEditor(rewriteBoxViewState{TextSegments: a.box.textSegments}, &a.box.ui)
+	editor := &a.box.text
+	editorID := -1
+	if index >= 0 {
+		editor = &a.box.textSegments[index].Text
+		editorID = a.box.textSegments[index].ID
+	}
+	runes := []rune(*editor)
+	start, end = min(max(start, 0), len(runes)), min(max(end, 0), len(runes))
+	if start > end {
+		start, end = end, start
+	}
+	*editor = string(runes[:start]) + text + string(runes[end:])
+	if index >= 0 {
+		if cached := a.box.ui.segmentText[editorID]; cached != nil {
+			*cached = *editor
+		}
+	}
+	a.box.textSegmentsDirty = true
+	a.box.ui.pasteFocusID, a.box.ui.pasteCaret = editorID, start+len([]rune(text))
+	a.boxSync()
 }

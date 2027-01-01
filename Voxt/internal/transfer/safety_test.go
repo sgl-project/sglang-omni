@@ -109,7 +109,7 @@ func TestPolicyAndSelectiveProjection(t *testing.T) {
 		strings.Replace(raw, `"format":`, `"Format":`, 1),
 		strings.Replace(raw, `"format":`, `"Format":"voxt-settings","format":`, 1),
 		strings.Replace(raw, `"formatVersion":1`, `"formatVersion":2`, 1),
-		strings.Replace(raw, `"databaseVersion":13`, `"databaseVersion":14`, 1),
+		strings.Replace(raw, `"databaseVersion":14`, `"databaseVersion":15`, 1),
 		strings.Replace(raw, `"settingsVersion":8`, `"settingsVersion":9`, 1),
 		raw + "{}",
 	} {

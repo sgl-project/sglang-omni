@@ -11,7 +11,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"syscall"
 )
 
 // Archive identifies the ZIP saved before a turn. The proof lives only
@@ -32,8 +31,6 @@ type Undo struct {
 }
 
 var ErrChanged = errors.New("the file or its backup has changed")
-
-const readFile = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
 // UndoFiles flattens directory changes and shows both paths of a move.
 // Only fingerprint files that changed, with the same byte limit as the ZIP.
@@ -116,7 +113,7 @@ func fingerprint(root *os.Root, name string) (fs.FileInfo, [32]byte, error) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 || !singleLink(info) {
 		return nil, sum, ErrChanged
 	}
 	h := sha256.New()

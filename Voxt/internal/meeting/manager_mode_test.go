@@ -466,7 +466,7 @@ func TestSetModeKeepsTheMergedStream(t *testing.T) {
 
 // TestPauseAndFinishEndTheMergedStreamOnce: a meeting finished while a pause
 // ends its merged stream waits for that end, its last lines included,
-// instead of ending it again.
+// instead of ending it again, and ends: the pause does not take it back.
 func TestPauseAndFinishEndTheMergedStreamOnce(t *testing.T) {
 	ctx := context.Background()
 	r := newCaptureRig(t)
@@ -500,8 +500,15 @@ func TestPauseAndFinishEndTheMergedStreamOnce(t *testing.T) {
 		default:
 		}
 	}
-	_ = r.m.Pause(ctx, id)
-	<-finished // racing the pause, it may find the meeting paused
+	if err := r.m.Pause(ctx, id); err != nil {
+		t.Errorf("pause: %v", err)
+	}
+	if err := <-finished; err != nil {
+		t.Errorf("finish: %v", err)
+	}
+	if s := r.m.Current().State; s != meeting.StateAsking {
+		t.Errorf("after the end the meeting is %s, want asking to keep it (it is this short)", s)
+	}
 	if n := stereo.finishes.Load(); n != 1 {
 		t.Errorf("the merged stream was ended %d times, want once", n)
 	}

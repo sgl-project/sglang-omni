@@ -1,0 +1,32 @@
+/* Shared by the mail, chat and calendar pages. */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { --accent: #2f6fed; --soft: #e8effd; --line: #e2e5ea; --muted: #667085; }
+body { margin: 0; font: 15px/1.45 system-ui, "Segoe UI", "Microsoft YaHei", "Noto Sans SC", sans-serif; color: #1f2430; background: #fff; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { padding: 7px 14px; white-space: nowrap; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; cursor: pointer; }
+button:hover { background: #f3f5f8; }
+button:disabled { color: #a9b0bd; border-color: var(--line); cursor: default; background: #fff; }
+button.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+button.plain { border-color: transparent; background: none; }
+button.plain:hover { background: #eceff3; }
+input[type=text], select, textarea { width: 100%; padding: 8px 11px; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; }
+input[type=text]:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.muted { color: var(--muted); }
+.grow { flex: 1; min-width: 0; }
+.avatar { flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: #fff; font-size: 13px; font-weight: 600; }
+.menu { position: absolute; z-index: 20; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 8px 24px rgb(16 24 40 / 16%); }
+.menu button { display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 12px; border: 0; text-align: left; }
+
+.picker { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 4px 6px; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; }
+.picker input[type=text] { flex: 1 1 90px; width: 90px; padding: 4px 5px; border: 0; }
+.picker input[type=text]:focus { outline: 0; }
+.picker:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 4px 0 11px; border-radius: 14px; background: var(--soft); }
+.chip button { padding: 0 6px; border: 0; background: none; font-size: 17px; line-height: 1; }
+.picker .menu { top: calc(100% + 4px); left: -1px; right: -1px; }
+.picker .menu button:first-child { background: #f3f5f8; }
+
+#toast { position: fixed; left: 20px; bottom: 20px; z-index: 40; max-width: 330px; margin: 0; padding: 11px 18px; border-radius: 8px; color: #fff; background: #27303f; }
+.error { margin: 0; color: #c0362c; }

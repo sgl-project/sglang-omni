@@ -45,16 +45,20 @@ MeanFlowHead::MeanFlowHead(const omni_common::Checkpoint &checkpoint,
     : checkpoint_(checkpoint), config_(config),
       dtype_(checkpoint.Weight("head.cond_proj.weight").dtype()),
       frequencies_(Frequencies()),
-      time_embedding_(ScalarEmbed("head.t_embed", 0.0f)),
-      interval_embedding_(ScalarEmbed("head.dt_embed", config.interval_embed)),
-      step_embedding_(ScalarEmbed("head.h_embed", 1.0f / config.num_steps)) {
+      time_embedding_(ScalarEmbed("head.t_embed", mx::array(0.0f, dtype_))),
+      interval_embedding_(ScalarEmbed(
+          "head.dt_embed", mx::array(config.interval_embed, dtype_))),
+      step_embedding_(ScalarEmbed("head.h_embed",
+                                  mx::array(1.0f / config.num_steps, dtype_))) {
   mx::eval({time_embedding_, interval_embedding_, step_embedding_});
+  sample_ = mx::compile([this](const std::vector<mx::array> &inputs) {
+    return std::vector<mx::array>{SampleGraph(inputs[0], inputs[1], inputs[2])};
+  });
 }
 
 mx::array MeanFlowHead::ScalarEmbed(const std::string &prefix,
-                                    float value) const {
-  const mx::array angles =
-      mx::multiply(mx::array(value, dtype_), frequencies_); // [128]
+                                    const mx::array &value) const {
+  const mx::array angles = mx::multiply(value, frequencies_); // [128]
   const mx::array features =
       mx::astype(mx::concatenate({mx::cos(angles), mx::sin(angles)}, -1),
                  dtype_); // [256]
@@ -100,13 +104,19 @@ mx::array MeanFlowHead::Velocity(const mx::array &z, const mx::array &c) const {
 
 mx::array MeanFlowHead::Sample(const mx::array &hidden, const mx::array &noise,
                                float guidance) const {
+  return sample_({hidden, noise, mx::array(1.0f - 1.0f / guidance, dtype_)})[0];
+}
+
+mx::array MeanFlowHead::SampleGraph(const mx::array &hidden,
+                                    const mx::array &noise,
+                                    const mx::array &guidance_strength) const {
   const float step_size = 1.0f / config_.num_steps;
   mx::array conditioning =
       mx::add(checkpoint_.Linear(hidden, "head.cond_proj"), time_embedding_);
   conditioning = mx::add(conditioning, interval_embedding_);
   conditioning = mx::add(conditioning, step_embedding_);
-  conditioning = mx::add(
-      conditioning, ScalarEmbed("head.omega_embed", 1.0f - 1.0f / guidance));
+  conditioning =
+      mx::add(conditioning, ScalarEmbed("head.omega_embed", guidance_strength));
   // Float32 noise would promote every matmul of the velocity network.
   mx::array latents = mx::astype(noise, dtype_);
   for (int step = 0; step < config_.num_steps; ++step) {

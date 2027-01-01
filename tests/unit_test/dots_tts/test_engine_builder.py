@@ -117,11 +117,12 @@ def test_single_request_compile_policy_matches_platform(
         SimpleNamespace(is_npu=lambda: is_npu),
     )
     monkeypatch.setattr(
-        "sglang.srt.arg_groups.model_override_base.resolved_view",
+        engine_builder,
+        "resolved_view",
         lambda server_args: SimpleNamespace(max_running_requests=max_running_requests),
     )
     monkeypatch.setattr(
-        stages,
+        engine_builder,
         "configure_optimized_kernels",
         lambda: configured.append(True),
     )
@@ -226,11 +227,13 @@ def test_setup_model_configures_acoustic_tail(
     model = SimpleNamespace(flow=Mock(mode=mode), eval=Mock())
     worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
     monkeypatch.setattr(
-        "sglang.srt.runtime_context.get_schedule",
+        engine_builder,
+        "get_schedule",
         lambda: SimpleNamespace(max_running_requests=slots),
     )
     monkeypatch.setattr(
-        "sglang.srt.runtime_context.get_exec",
+        engine_builder,
+        "get_exec",
         lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
     )
     builder.setup_model(
@@ -251,6 +254,7 @@ def test_setup_model_configures_acoustic_tail(
             nfe=expected_steps,
             max_audio_patches=64,
             optimize=True,
+            dit_patch_capacity=None,
         )
         builder.extra_scheduler_callbacks()["shutdown_callback"]()
         model.flow.batched_tail.log_graph_counters.assert_called_once_with()

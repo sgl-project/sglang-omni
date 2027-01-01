@@ -13,12 +13,15 @@ from sglang_omni.models.nemotron_voicechat.code2wav_stream import (
     TAIL_HOLDBACK_SAMPLES,
     NemotronCode2WavScheduler,
     StreamingCodec,
+    decode_window_frames,
 )
 from sglang_omni.models.nemotron_voicechat.codec import RVQVAEDecoder
 from sglang_omni.models.nemotron_voicechat.codec_cuda_graph import (
     CodecDecodeGraphRunner,
 )
+from sglang_omni.models.nemotron_voicechat.duplex_hooks import CodecHooks
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
@@ -144,17 +147,42 @@ def test_retained_codes_stay_within_the_decode_window(rows_per_push):
     codes = make_codes(DECODE_WINDOW_FRAMES * 3)
     for start in range(0, codes.shape[0], rows_per_push):
         codec.push(codes[start : start + rows_per_push])
-    assert codec.window_codes_TQ.shape[0] == DECODE_WINDOW_FRAMES
+    assert codec.window_codes_TQ.shape[0] == codec.window_frames
 
 
-def make_small_decoder(device: str) -> RVQVAEDecoder:
+def make_small_decoder(device: str, n_fft: int = 16) -> RVQVAEDecoder:
     torch.manual_seed(0)
-    decoder = RVQVAEDecoder(SMALL_CODEC_CONFIG)
+    decoder = RVQVAEDecoder({**SMALL_CODEC_CONFIG, "n_fft": n_fft})
     for parameter in decoder.parameters():
         nn.init.normal_(parameter, std=0.3)
     decoder.control_codes.copy_(torch.arange(CODEBOOK_SIZE, CODEBOOK_SIZE + 3))
     decoder.silence_codes.zero_()
     return decoder.to(device).eval()
+
+
+@torch.inference_mode()
+def test_cpu_window_reproduces_the_newest_frame_of_a_full_decode() -> None:
+    decoder = make_small_decoder("cpu").double()
+    codes_TQ = torch.randint(
+        0,
+        CODEBOOK_SIZE,
+        (40, NUM_QUANTIZERS),
+        generator=torch.Generator().manual_seed(0),
+    )
+    window_frames = decode_window_frames(decoder, "cpu", 1)
+    held_back = slice(
+        -decoder.samples_per_frame - TAIL_HOLDBACK_SAMPLES, -TAIL_HOLDBACK_SAMPLES
+    )
+
+    assert window_frames < DECODE_WINDOW_FRAMES
+    torch.testing.assert_close(
+        decoder(codes_TQ[-window_frames:])[held_back],
+        decoder(codes_TQ)[held_back],
+        rtol=0,
+        atol=0,
+    )
+    assert decode_window_frames(decoder, "cuda", 1) == DECODE_WINDOW_FRAMES
+    assert decode_window_frames(decoder, "xpu", 1) == DECODE_WINDOW_FRAMES
 
 
 def make_graph_runner() -> tuple[RVQVAEDecoder, CodecDecodeGraphRunner]:
@@ -203,6 +231,49 @@ def test_graph_runner_decodes_a_window_without_a_graph_eagerly():
     with torch.inference_mode():
         codes_TQ = make_random_codes(DECODE_WINDOW_FRAMES + 1)
         torch.testing.assert_close(runner(codes_TQ), decoder(codes_TQ), rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+)
+@torch.inference_mode()
+def test_session_codec_graph_holds_the_checkpoint_stft_on_xpu() -> None:
+    decoder = make_small_decoder("xpu")
+    hooks = CodecHooks(
+        decoder,
+        "xpu",
+        capture_graph=current_platform.supports_graph_captured_fft(
+            decoder.decoder.n_fft
+        ),
+    )
+    for window_frames in [*range(1, DECODE_WINDOW_FRAMES + 1), DECODE_WINDOW_FRAMES]:
+        codes_TQ = torch.randint(
+            0, CODEBOOK_SIZE + 3, (window_frames, NUM_QUANTIZERS), device="xpu"
+        )
+        torch.testing.assert_close(
+            hooks.decode(codes_TQ), decoder(codes_TQ), rtol=0, atol=0
+        )
+    assert hooks.decode_graph is not None
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+)
+@torch.inference_mode()
+def test_session_codec_decodes_eagerly_when_xpu_refuses_its_stft_capture() -> None:
+    decoder = make_small_decoder("xpu", n_fft=512)
+    hooks = CodecHooks(decoder, "xpu")
+    codes_TQ = torch.randint(
+        0, CODEBOOK_SIZE + 3, (DECODE_WINDOW_FRAMES, NUM_QUANTIZERS), device="xpu"
+    )
+
+    assert current_platform.supports_graph_captured_fft(decoder.decoder.n_fft) is False
+    torch.testing.assert_close(
+        hooks.decode(codes_TQ), decoder(codes_TQ), rtol=0, atol=0
+    )
+    assert hooks.decode_graph is None
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -328,7 +399,7 @@ def test_one_talker_step_decodes_equal_windows_together_and_exactly() -> None:
         torch.testing.assert_close(waveform(result.data.data), expected, rtol=0, atol=0)
     assert (2, 1) in decoder.batch_shapes
     # note (Xinhao Tan): a batch of 3 windows is padded to a power of two.
-    assert (4, DECODE_WINDOW_FRAMES) in decoder.batch_shapes
+    assert (4, decode_window_frames(decoder, "cpu", 1)) in decoder.batch_shapes
 
 
 BAD_FRAME_ID = 999

@@ -2,7 +2,7 @@ package main
 
 // What this Mac is (from AudioSmith): macOS version, chip, memory, cores,
 // for Settings → Diagnostics and bug reports. Read once, in the background
-// (sysctl and sw_vers on macOS; /proc on Linux, for development).
+// (sysctl and sw_vers on macOS; sysinfo_windows.go; /proc on Linux, for development).
 
 import (
 	"bufio"
@@ -27,18 +27,11 @@ var readSysInfo = func() sysInfo {
 	s := sysInfo{Cores: runtime.NumCPU(), Arch: runtime.GOARCH}
 	switch runtime.GOOS {
 	case "darwin":
-		run := func(name string, args ...string) string {
-			out, err := exec.Command(name, args...).Output()
-			if err != nil {
-				return ""
-			}
-			return strings.TrimSpace(string(out))
-		}
-		if v := run("/usr/bin/sw_vers", "-productVersion"); v != "" {
+		if v := macOSProductVersion(); v != "" {
 			s.OS = "macOS " + v
 		}
-		s.Chip = run("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string")
-		s.Memory, _ = strconv.ParseInt(run("/usr/sbin/sysctl", "-n", "hw.memsize"), 10, 64)
+		s.Chip = systemValue("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string")
+		s.Memory, _ = strconv.ParseInt(systemValue("/usr/sbin/sysctl", "-n", "hw.memsize"), 10, 64)
 	case "linux":
 		s.OS = "Linux"
 		if f, err := os.Open("/etc/os-release"); err == nil {
@@ -71,9 +64,21 @@ var readSysInfo = func() sysInfo {
 			f.Close()
 		}
 	default:
-		s.OS = runtime.GOOS
+		readPlatformSysInfo(&s)
 	}
 	return s
+}
+
+func macOSProductVersion() string {
+	return systemValue("/usr/bin/sw_vers", "-productVersion")
+}
+
+func systemValue(name string, args ...string) string {
+	out, err := exec.Command(name, args...).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // MemoryGB is the memory in whole GB (as Apple sells it).

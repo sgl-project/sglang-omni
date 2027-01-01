@@ -62,7 +62,7 @@ def exit_without_teardown(code: int) -> NoReturn:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
-        except Exception:
+        except Exception:  # noqa: S110  # best-effort stdio flush before os._exit
             pass
     os._exit(code)  # noqa: leading-underscore
 

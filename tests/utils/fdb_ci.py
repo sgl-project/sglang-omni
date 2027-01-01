@@ -194,7 +194,20 @@ def run_fdb_ci(strategy: FdbCiStrategy) -> Path:
         "ENGINE": engine.name,
         "JUDGE": "qwen",
     }
-    if engine.launch_config is None:
+    launch_config = os.environ.get("FDB_LAUNCH_CONFIG")
+    if launch_config is not None:
+        # note (MayDomine): a checkpoint whose stages span two GPUs is served from
+        # a config file, so the engine's built-in launch shape and its model
+        # download do not apply; the model path still names the local checkpoint.
+        model_path = os.environ.get("FDB_MODEL_PATH")
+        if not model_path:
+            raise SystemExit(
+                "ERROR: FDB_LAUNCH_CONFIG needs FDB_MODEL_PATH for the model under test."
+            )
+        else:
+            pass
+        env["MODEL_PATH"] = model_path
+    elif engine.launch_config is None:
         env["MODEL_PATH"] = snapshot_download(
             engine.model_id, revision=engine.model_revision
         )
@@ -221,7 +234,7 @@ def run_fdb_ci(strategy: FdbCiStrategy) -> Path:
         "--v10-subset-count",
         "icc_backchannel=0",
         "--num-shards",
-        str(strategy.num_shards),
+        str(int(os.environ.get("FDB_NUM_SHARDS", strategy.num_shards))),
         *strategy.gpu_arguments,
         "--all-stages",
         *([] if strategy.should_run_semantic_judge else ["--skip-semantic-judge"]),

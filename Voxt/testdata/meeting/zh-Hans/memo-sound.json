@@ -1,0 +1,221 @@
+{
+  "name": "memo-sound",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "memo",
+    "id": "fixture-live",
+    "state": "recording",
+    "mode": "recording",
+    "dot": "live",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": true,
+    "time_stays": true,
+    "mode_title": "语音备忘",
+    "modes": [
+      {
+        "id": "meeting",
+        "title": "会议",
+        "hint": "Zoom、Meet 或 Teams 通话",
+        "selected": false
+      },
+      {
+        "id": "captions",
+        "title": "字幕",
+        "hint": "给演讲、视频或你自己的幻灯片配字幕",
+        "selected": false
+      },
+      {
+        "id": "recording",
+        "title": "语音备忘",
+        "hint": "边想边说，或现场的讲话",
+        "selected": true
+      }
+    ],
+    "translates": false,
+    "target_title": "",
+    "targets": [
+      {
+        "id": "",
+        "title": "不翻译",
+        "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "自动（现在用：）",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "英语",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "简体中文",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "繁体中文",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "日语",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "韩语",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "西班牙语",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "法语",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "德语",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "意大利语",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "葡萄牙语",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "俄语",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "荷兰语",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "土耳其语",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "波兰语",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "乌克兰语",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "阿拉伯语",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "希伯来语",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "印地语",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "泰语",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "越南语",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "印度尼西亚语",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "马来语",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "id": "copy",
+        "label": "复制转录稿"
+      },
+      {
+        "id": "context",
+        "label": "这场会议的背景…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "词典…"
+      },
+      {
+        "id": "discard",
+        "label": "丢弃会议…",
+        "danger": true,
+        "rule": true
+      }
+    ],
+    "no_speakers": true,
+    "rows": [
+      {
+        "key": "live/mic",
+        "who": "",
+        "speaker_id": "me",
+        "text": "still listening",
+        "me": true,
+        "live": true,
+        "first": true,
+        "source": "mic"
+      },
+      {
+        "key": "live/system",
+        "who": "",
+        "speaker_id": "",
+        "text": "system live",
+        "me": false,
+        "live": true,
+        "first": true,
+        "source": "system"
+      }
+    ],
+    "levels": [
+      0.1,
+      0.3,
+      0.6,
+      0.9,
+      0.5,
+      0.2,
+      0.4,
+      0.8,
+      0.7,
+      0.3,
+      0.2,
+      0.5
+    ]
+  }
+}

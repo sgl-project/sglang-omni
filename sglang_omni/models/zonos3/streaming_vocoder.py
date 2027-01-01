@@ -31,6 +31,7 @@ from sglang_omni.models.zonos3.stream_steps import (
     step_urgency,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.streams import TEXT
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
@@ -65,6 +66,7 @@ class Zonos3StreamingVocoderScheduler(
         initial_chunk_frames: int,
         steady_chunk_frames: int,
         max_step_streams: int,
+        max_full_decode_batch: int,
     ) -> None:
         self.batched_decode = Zonos3BatchedDecode(
             decoder,
@@ -74,40 +76,69 @@ class Zonos3StreamingVocoderScheduler(
         self.initial_chunk_frames = initial_chunk_frames
         self.steady_chunk_frames = steady_chunk_frames
         self.max_step_streams = max_step_streams
+        batch_full = (
+            max_full_decode_batch > 1
+            and current_platform.is_cuda()
+            and decoder.to_external_kernel.is_cuda
+        )
         super().__init__(
             self.decode_full,
             sample_rate=SAMPLE_RATE_HZ,
             stream_source_hint="Zonos3",
+            batch_compute_fn=self.decode_full_batch if batch_full else None,
+            max_batch_size=max_full_decode_batch if batch_full else 1,
         )
 
     def decode_full(self, payload: StagePayload) -> StagePayload:
         """Non-streaming requests decode their whole result at once."""
-        result = payload.data
-        assert isinstance(result, Zonos3GenerationResult)
-        if result.codes.shape[1] == 0 and result.text is not None:
-            # A request that generated only text has no waveform.
-            return StagePayload(
-                request_id=payload.request_id,
-                request=payload.request,
-                data=result_metadata(result),
+        [result_payload] = self.decode_full_batch([payload])
+        return result_payload
+
+    def decode_full_batch(self, payloads: list[StagePayload]) -> list[StagePayload]:
+        """Whole results queued together share the codec trunk passes of their length groups."""
+        results = [payload.data for payload in payloads]
+        assert all(isinstance(result, Zonos3GenerationResult) for result in results)
+        prefixes = [result.codes for result in results if result.codes.shape[1]]
+        waveforms = []
+        if prefixes:
+            waveforms = self.batched_decode.decode_waveforms(
+                prefixes,
+                [
+                    (0, codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME)
+                    for codes in prefixes
+                ],
+                decoder_streams=[None] * len(prefixes),
             )
-        elif result.codes.shape[1] == 0:
-            waveform = torch.zeros(NO_SPEECH_SAMPLE_COUNT)
         else:
-            [waveform] = self.batched_decode.decode_waveforms(
-                [result.codes],
-                [(0, result.codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME)],
-                exact_prefix_count=1,
-                decoder_streams=[None],
+            pass
+        assert len(waveforms) == len(prefixes)
+        audio = iter(waveforms)
+        outputs = []
+        for payload, result in zip(payloads, results, strict=True):
+            metadata: dict[
+                str,
+                bytes | list[int] | str | int | dict[str, int] | list[TextTokenLogprob],
+            ] = {**result_metadata(result)}
+            if result.codes.shape[1]:
+                waveform = next(audio)
+            elif result.text is None:
+                waveform = torch.zeros(NO_SPEECH_SAMPLE_COUNT)
+            else:
+                waveform = None
+            if waveform is not None:
+                metadata.update(
+                    audio_waveform_payload(waveform, sample_rate=SAMPLE_RATE_HZ)
+                )
+            else:
+                pass
+            outputs.append(
+                StagePayload(
+                    request_id=payload.request_id,
+                    request=payload.request,
+                    data=metadata,
+                )
             )
-        return StagePayload(
-            request_id=payload.request_id,
-            request=payload.request,
-            data={
-                **audio_waveform_payload(waveform, sample_rate=SAMPLE_RATE_HZ),
-                **result_metadata(result),
-            },
-        )
+        return outputs
 
     def create_stream_state(self, request_id: str) -> Zonos3StreamState:
         """The base keys the state by request_id."""
@@ -234,8 +265,57 @@ class Zonos3StreamingVocoderScheduler(
         ):
             return [final_lead]
         else:
-            # note (zhaochenyang20): A playing stream may become due while comparing final and streaming leads, so dispatch samples the clock again.
-            return self.streaming_participants(time.monotonic())
+            pass
+        # note (zhaochenyang20): A playing stream may become due while comparing final and streaming leads, so dispatch samples the clock again.
+        now_seconds = time.monotonic()
+        live = self.streaming_participants(now_seconds)
+        slots = self.batched_decode.slots
+        if (
+            slots is None
+            or final_lead is None
+            or len(live) + 1 != self.max_step_streams
+            or len(live) in slots.schedule.row_buckets
+            or step_urgency(final_lead[1], now_seconds)[0] != DecodeUrgency.BUFFERED
+        ):
+            return live
+        else:
+            pass
+        # note (XXXXRT666): Only a fully slotted step has a spare graph row. Count the held boundary so the final fits even the smallest synthesis window.
+        free_slots = len(slots.schedule.free_slots)
+        for _, state in live:
+            if state.decoder_stream is None:
+                if state.emitted_sample_count or not free_slots:
+                    return live
+                else:
+                    free_slots -= 1
+            elif state.decoder_stream.pushed_frame_count == state.frame_count:
+                # A retry can reuse spectra without occupying a trunk row.
+                return live
+            else:
+                pass
+        max_samples = slots.schedule.pass_frame_buckets[0] * EXTERNAL_SAMPLES_PER_FRAME
+        short_finals = {}
+        for request_id, state in finished_streams:
+            if state.decoder_stream is None or request_id in self.session_appends:
+                continue
+            else:
+                result = self.stream_payloads[request_id].data
+            final_samples = result.codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME
+            if 0 < final_samples - state.emitted_sample_count <= max_samples:
+                short_finals[request_id] = state
+            else:
+                pass
+        step = extend_step(
+            live,
+            short_finals,
+            self.session_appends,
+            include_finished=True,
+            now_seconds=now_seconds,
+            max_step_streams=self.max_step_streams,
+            steady_chunk_frames=self.steady_chunk_frames,
+        )
+        # A final must lead the flush. Its buffered priority lets all live rows join first.
+        return step[len(live) :] or live
 
     def streaming_participants(
         self, now_seconds: float

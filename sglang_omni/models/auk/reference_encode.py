@@ -97,7 +97,9 @@ class AuKConditionEncoder:
             kwargs["audio"] = references
         else:
             pass
-        inputs = self.processor(**kwargs)
+        # The caller's bf16 autocast covers the processor's mel spectrogram when the model runs on CPU, and NumPy has no bf16.
+        with torch.autocast("cpu", enabled=False):
+            inputs = self.processor(**kwargs)
         inputs = {k: v.to(self.device) for k, v in inputs.items() if torch.is_tensor(v)}
         outputs = self.model(**inputs, output_hidden_states=True, use_cache=False)
         hidden = torch.stack(outputs.hidden_states, dim=1)

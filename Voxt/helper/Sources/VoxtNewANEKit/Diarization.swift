@@ -72,11 +72,19 @@ public final class Diarization {
         let from = scored - firstEmbed
         let input = cache.embeds + embeds[from..<(from + chunk + ahead)]
         let t0 = Date()
-        let lg = try step.logits(input)
+        // The process has no run loop, so without a pool Core ML's outputs would stay until it exits.
+        let lg = try autoreleasepool { try step.logits(input) }
         busy += Date().timeIntervalSince(t0)
         let sig = lg.map { $0.map { 1 / (1 + exp(-$0)) } }
         let pooled = (0..<input.count).map { f -> [Float] in
-            (0..<SpeakerCache.speakers).map { k in (0..<Self.stack).reduce(Float(0)) { $0 + sig[f * Self.stack + $1][k] } / Float(Self.stack) }
+            let start = f * Self.stack
+            return (0..<SpeakerCache.speakers).map { k in
+                var sum: Float = 0
+                for i in 0..<Self.stack {
+                    sum += sig[start + i][k]
+                }
+                return sum / Float(Self.stack)
+            }
         }
         let first = (input.count - chunk - ahead) * Self.stack
         probs += sig[first..<(first + chunk * Self.stack)]

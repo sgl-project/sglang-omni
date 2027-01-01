@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 
 import torch
 from sglang.srt.managers.schedule_batch import ScheduleBatch
@@ -18,9 +19,12 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.models.nemotron_voicechat.cuda_graph import capture_cuda_graph
+from sglang_omni.models.nemotron_voicechat.cuda_graph import (
+    GRAPH_DEVICE_TYPES,
+    capture_cuda_graph,
+)
 from sglang_omni.models.nemotron_voicechat.model_runner import VoiceChatModelRunner
-from sglang_omni.models.nemotron_voicechat.payload_types import TOOL_CALLS
+from sglang_omni.models.nemotron_voicechat.payload_types import FRAME_FORMAT, TOOL_CALLS
 from sglang_omni.models.nemotron_voicechat.request_builders import (
     NemotronVoiceChatRequestData,
     ar_request,
@@ -33,8 +37,11 @@ from sglang_omni.models.nemotron_voicechat.tools import (
     START_OF_TOOL_CALL_TOKEN,
     SpokenToolCall,
     format_tool_response,
+    merge_tool_responses,
     parse_tool_calls,
+    tool_call_chunk,
 )
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import TOOL_RESPONSE
@@ -59,6 +66,11 @@ class FrameHistory:
     # note (Junnan Li): None outside a tool call; the function-channel ids of the open call otherwise.
     tool_call_token_ids: list[int] | None = None
     forced_function_token_ids: list[int] = field(default_factory=list)
+    # The frame in progress when this stage is its own Session node.
+    frame_chunk: TimedChunk | None = None
+    # Tool responses this node took as controls, for its next frame.
+    tool_responses: list[TimedChunk] = field(default_factory=list)
+    tool_call_count: int = 0
 
 
 def attach_fusion_rows(
@@ -145,12 +157,12 @@ class DuplexTalkerRunner(UnitDecodeRunner, VoiceChatTalkerModelRunner):
         self, tp_worker: ModelWorker, output_processor: SGLangOutputProcessor
     ) -> None:
         super().__init__(tp_worker, output_processor)
-        self.sampler_graph: torch.cuda.CUDAGraph | None = None
+        self.sampler_graph: ReplayableGraph | None = None
         self.sampler_hidden: torch.Tensor | None = None
         self.sampler_output: torch.Tensor | None = None
 
     def generate_codes(self, index: int) -> torch.Tensor:
-        if self.model.hidden_out.device.type != "cuda":
+        if self.model.hidden_out.device.type not in GRAPH_DEVICE_TYPES:
             return super().generate_codes(index)
         else:
             pass
@@ -236,6 +248,59 @@ class FrameAdapter(ARSessionAdapter):
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
 
+    def prepare_unit(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> ARSessionPreparation:
+        if chunk.format == FRAME_FORMAT:
+            self.states[session_identity].frame_chunk = chunk
+            payload.data = dict(chunk.payload)
+        else:
+            pass
+        return super().prepare_unit(session_identity, chunk, payload)
+
+    def flush(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> Iterable[TimedChunk]:
+        """The finished frame for the next node; a stage that shares its node returns it as the result."""
+        state = self.states[session_identity]
+        frame_chunk = state.frame_chunk
+        if frame_chunk is None:
+            return ()
+        else:
+            data = self.complete_frame(session_identity, request_data).data
+            tool_calls = data.pop(TOOL_CALLS, None)
+            frame = {
+                name: value.tolist() if isinstance(value, torch.Tensor) else value
+                for name, value in data.items()
+                if name != "acoustic"
+            }
+            chunks = [replace(frame_chunk, payload=frame)]
+            if tool_calls:
+                state.tool_call_count += 1
+                chunks.append(
+                    tool_call_chunk(frame_chunk, tool_calls, state.tool_call_count)
+                )
+            else:
+                pass
+            return chunks
+
+    def result(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> StagePayload:
+        if self.states[session_identity].frame_chunk is None:
+            return self.complete_frame(session_identity, request_data)
+        else:
+            return replace(request_data.stage_payload, data={})
+
+    def complete_frame(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> StagePayload:
+        """Commit the sampled frame to the session and add its outputs to the payload."""
+        raise NotImplementedError
+
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
     ) -> StagePayload | None:
@@ -310,10 +375,17 @@ class ThinkerAdapter(FrameAdapter):
         chunk: TimedChunk,
         payload: StagePayload,
     ) -> ARSessionPreparation:
+        preparation = super().prepare_unit(session_identity, chunk, payload)
+        state = self.states[session_identity]
+        if state.tool_responses:
+            payload.data[TOOL_RESPONSE] = merge_tool_responses(state.tool_responses)
+            state.tool_responses = []
+        else:
+            pass
         # note (Junnan Li): The response rides an audio frame; the thinker consumes it in this and later frames.
         tool_response = payload.data.pop(TOOL_RESPONSE, None)
         if tool_response is not None:
-            self.states[session_identity].forced_function_token_ids.extend(
+            state.forced_function_token_ids.extend(
                 self.tokenizer.encode(
                     format_tool_response(tool_response["responses"]),
                     add_special_tokens=False,
@@ -321,7 +393,15 @@ class ThinkerAdapter(FrameAdapter):
             )
         else:
             pass
-        return super().prepare_unit(session_identity, chunk, payload)
+        return preparation
+
+    def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
+        """Hold a tool response for the next frame; on a shared node perception's copy rides the frame."""
+        state = self.states[session_identity]
+        if event.format == TOOL_RESPONSE and state.frame_chunk is not None:
+            state.tool_responses.append(event)
+        else:
+            pass
 
     @torch.inference_mode()
     def build(
@@ -333,7 +413,12 @@ class ThinkerAdapter(FrameAdapter):
         state = self.states[session_identity]
         model = self.runner.model
         embeddings = model.llm.get_input_embeddings()
-        acoustic = payload.data["acoustic"].to(embeddings.weight).reshape(1, -1)
+        acoustic = payload.data["acoustic"]
+        if isinstance(acoustic, bytes):
+            acoustic = torch.frombuffer(bytearray(acoustic), dtype=torch.float32)
+        else:
+            pass
+        acoustic = acoustic.to(embeddings.weight).reshape(1, -1)
         if state.position_count == 0:
             opening_token_ids = [*self.prompt_token_ids, self.pad_token_id]
             prompt_ids = torch.tensor(
@@ -371,7 +456,7 @@ class ThinkerAdapter(FrameAdapter):
             model.llm.config.vocab_size,
         )
 
-    def result(
+    def complete_frame(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload:
         state = self.states[session_identity]
@@ -454,7 +539,7 @@ class TalkerAdapter(FrameAdapter):
             runner.model.config.vocab_size,
         )
 
-    def result(
+    def complete_frame(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload:
         state = self.states[session_identity]

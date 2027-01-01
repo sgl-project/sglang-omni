@@ -253,6 +253,18 @@ class IrodoriPreprocessor:
             )
         else:
             pass
+        # note (siju-samuel): a request with seconds is generated in one pass, which a continuation shares with min_frames of its preceding audio
+        max_seconds = (
+            self.config.max_clip_frames
+            - (self.config.min_frames if continuation_source else 0)
+        ) / FRAMES_PER_SECOND
+        if parameters.seconds is not None and parameters.seconds > max_seconds:
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} seconds must be at most {max_seconds:g}, the length of one generation"
+                f"{' after the preceding audio' if continuation_source else ''}; leave it unset to split a longer text"
+            )
+        else:
+            pass
         sources = reference_sources(inputs)
         voice_caption = (parameters.voice_caption or "").strip()
         if voice_caption and sources:

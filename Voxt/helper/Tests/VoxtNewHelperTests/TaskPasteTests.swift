@@ -62,6 +62,15 @@ final class TaskPasteTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "original")
     }
 
+    @MainActor func testNothingIsPastedWhileMacOSAsksTheUser() {
+        let result = TaskPaste.send(target: app.pid, front: app, original: field(), focused: field(), ready: true, asks: true,
+                                    start: monotonicMs(), post: { _ in XCTFail("pasted beside a system dialog"); return true },
+                                    putBack: { (true, false) })
+        XCTAssertEqual(result?.posted, false)
+        XCTAssertEqual(result?.restored, true)
+        XCTAssertEqual(result?.systemPrompt, true)
+    }
+
     @MainActor func testClipboardTaken() {
         let result = TaskPaste.send(target: app.pid, front: app, original: field(), focused: field(), ready: false,
                                     start: monotonicMs(), post: { _ in XCTFail("pasted a later copy"); return true },

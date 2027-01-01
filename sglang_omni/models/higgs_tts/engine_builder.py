@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import importlib
+import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from sglang.srt.server_args import ServerArgs
@@ -61,6 +62,7 @@ class HiggsTtsEngineBuilder(TtsEngineBuilder[HiggsSGLangRequestData]):
         initial_chunk_frames: int = DEFAULT_HIGGS_INITIAL_CHUNK_FRAMES,
         prefill_coalesce_requests: int = 0,
         prefill_coalesce_wait_ms: float = 60.0,
+        enable_fp8_decoder: bool = True,
         total_gpu_memory_fraction: float | None = None,
     ) -> None:
         if total_gpu_memory_fraction is not None and not (
@@ -82,6 +84,7 @@ class HiggsTtsEngineBuilder(TtsEngineBuilder[HiggsSGLangRequestData]):
         self.initial_chunk_frames = initial_chunk_frames
         self.prefill_coalesce_requests = prefill_coalesce_requests
         self.prefill_coalesce_wait_ms = prefill_coalesce_wait_ms
+        self.enable_fp8_decoder = enable_fp8_decoder
         self.total_gpu_memory_fraction = total_gpu_memory_fraction
         self.model: HiggsTTSModel | None = None
 
@@ -111,7 +114,15 @@ class HiggsTtsEngineBuilder(TtsEngineBuilder[HiggsSGLangRequestData]):
             "dtype": "bfloat16",
         }
 
-    def adjust_overrides(self, overrides: Mapping[str, object]) -> None:
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if not self.enable_fp8_decoder:
+            model_overrides = json.loads(
+                overrides.get("json_model_override_args") or "{}"
+            )
+            model_overrides["enable_fp8_decoder"] = False
+            overrides["json_model_override_args"] = json.dumps(model_overrides)
+        else:
+            pass
         # Note: (Jiaxin Deng) an explicit mem_fraction_static override (e.g.
         # --tts_engine.engine.mem_fraction_static) wins, but never silently.
         expected = self.total_gpu_memory_fraction

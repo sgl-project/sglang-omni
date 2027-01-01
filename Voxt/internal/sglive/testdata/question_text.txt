@@ -1,0 +1,15 @@
+< {"type": "ready", "screen": "browser"}
+> {"pid":1,"type":"hello"}
+> {"id":"r1","text":"book the workshop","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "book the workshop", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "book the workshop", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "assistant_message", "kind": "question", "text": "Which day?", "id": 2}
+> {"id":"r2","text":"Friday","type":"text"}
+< {"request": "r2", "type": "user_text", "text": "Friday", "partial": false}
+< {"request": "r2", "type": "question_answered", "id": 2, "text": "Friday"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"type": "ended", "request": "r2"}
+< {"request": "r1", "type": "done", "status": "completed", "answer": "Booked for Friday."}
+< {"type": "ended", "request": "r1"}

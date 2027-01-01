@@ -19,27 +19,24 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// The card's times: it turns compact after meetingAskRest without the
-// pointer over it, and "Ask again in 2 minutes" is meetingAskLater.
-const (
-	meetingAskRest  = 8 * time.Second
-	meetingAskLater = 2 * time.Minute
-	// meetingTabAgain is the first retry; repeated misses back off to 5 s.
-	meetingTabAgain = time.Second
-)
+// meetingTabAgain is the first retry of a browser's tab; repeated misses back off to 5 s.
+const meetingTabAgain = time.Second
 
 // meetingDetectState is the detection as the main thread knows it.
 type meetingDetectState struct {
 	detect meetdetect.Detector
 	// micWatch: mic.watch is on in the helper that runs now.
 	micWatch bool
-	micUsers []meetdetect.User
+	// slideWatch: that watch also looks for sound and a presentation.
+	slideWatch bool
+	micUsers   []meetdetect.User
 	// reading is the browser whose tab is being read; tree the browser
 	// that records and needs its page tree turned on for that
 	// (appenhance.go: syncTrees), "" for none.
@@ -49,6 +46,8 @@ type meetingDetectState struct {
 	tabAgain map[string]meetingTabRetry
 	ask      meetingAsk
 	recorded meetingRecorded // meeting_detect_end.go
+
+	captionOfferState // caption_offer.go
 }
 
 type meetingTabRetry struct {
@@ -57,19 +56,11 @@ type meetingTabRetry struct {
 }
 
 // meetingAsk is the card on screen: the app it asks about (key is the
-// detector's, "" for no card), its compact and menu states, and seq, which
-// numbers its timer so that a later card's is not this one's.
+// detector's, "" for no card).
 type meetingAsk struct {
-	key, app      string
-	compact, menu bool
-	// end: the card asks whether the meeting Voxt records is over
-	// (meeting_detect_end.go), not whether to record one.
-	end   bool
-	seq   int
-	armed time.Time
-	// snoozed is the app to ask about again when "Ask again in 2 minutes"
-	// is up ("": none, or Voxt recorded it meanwhile).
-	snoozed string
+	key, app string
+	captions string // the presentation captions are offered for, not a recording
+	menu     bool
 	// startAfter is the app whose meeting starts when the dictation that
 	// records now ends ("": none): its button was pressed meanwhile.
 	startAfter string
@@ -88,22 +79,30 @@ func (a *app) detectMeetings() bool {
 // or Meetings is hidden, and the card goes when its question is decided.
 func (a *app) meetingDetectChanged() {
 	switch {
-	case !a.detectMeetings():
+	case !a.detectMeetings() && a.ask.key != "":
 		a.closeMeetingAsk()
-	case a.prefs.Features.Meeting.AutoStart && a.ask.key != "" && !a.ask.end && !meetdetect.IsChat(a.ask.app):
+	case a.prefs.Features.Meeting.AutoStart && a.ask.key != "" && !meetdetect.IsChat(a.ask.app):
 		a.startDetectedMeeting() // the card asked what is now decided: yes
 	}
 	a.syncMicWatch()
+	a.syncCaptionOffer()
 }
 
 // syncMicWatch turns the helper's watch on or off, as the setting and the
 // helper say; a new helper has none.
 func (a *app) syncMicWatch() {
-	want := a.detectMeetings() && a.helperReady() && a.hstatus.Has(proto.MethodMicWatch)
-	if want == a.micWatch {
+	ready := a.helperReady() && a.hstatus.Has(proto.MethodMicWatch)
+	// The captions' strip shows on a shared screen while the user presents.
+	slides := ready && (a.offersCaptions() || a.meetSnap.Mode == meeting.ModeCaptions && a.meetingRecords())
+	want := slides || ready && a.detectMeetings()
+	if want == a.micWatch && slides == a.slideWatch {
 		return
 	}
-	a.micWatch = want
+	a.micWatch, a.slideWatch = want, slides
+	if !slides {
+		a.presenting = ""
+		a.syncCaptionOffer()
+	}
 	if !want {
 		a.micUsers = nil
 		a.syncMeetingDetect()
@@ -115,12 +114,15 @@ func (a *app) syncMicWatch() {
 	if want {
 		params.Hosts = meetdetect.HostNames() // Zoom's meeting processes
 	}
+	if slides {
+		params.Slides = meetdetect.SlideApps()
+	}
 	helperCall(a, proto.MethodMicWatch, params, 5*time.Second, func(users proto.MicUsers, err error) {
 		switch {
 		case err != nil && want:
 			// Not watching after all: the next change of the helper or of
 			// the settings asks again.
-			a.micWatch = false
+			a.micWatch, a.slideWatch = false, false
 			a.logs.Append(core.LogEntry{Time: a.now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "mic.watch: " + err.Error()})
 		case err == nil && want && a.micWatch:
 			a.micChanged(users)
@@ -132,7 +134,7 @@ func (a *app) syncMicWatch() {
 // with it.
 func (a *app) micHelperChanged(st helper.Status) {
 	if st.State != helper.Ready {
-		a.micWatch = false
+		a.micWatch, a.slideWatch = false, false
 	}
 	a.syncMicWatch()
 }
@@ -152,7 +154,14 @@ func (a *app) micChanged(users proto.MicUsers) {
 		}
 		a.micUsers = append(a.micUsers, user)
 	}
+	if presenting := a.presenting; presenting != users.Presenting {
+		a.presenting = users.Presenting
+		if a.meetOvView.AtEdge {
+			a.syncMeetingOverlay()
+		}
+	}
 	a.syncMeetingDetect()
+	a.syncCaptionOffer()
 }
 
 // syncMeetingDetect asks about a meeting app that records and was not
@@ -165,7 +174,7 @@ func (a *app) syncMeetingDetect() {
 		browsers = append(browsers, b.BundleID)
 	}
 	found, wait := a.detect.Update(a.micUsers, browsers, a.now())
-	if a.ask.key != "" && !a.ask.end && !a.detect.Recording(a.ask.key) {
+	if a.ask.key != "" && !a.detect.Recording(a.ask.key) {
 		a.detect.Forget(a.ask.key) // unanswered: a mute may have let go of the microphone
 		a.closeMeetingAsk()        // the app let go of the microphone
 	}
@@ -190,6 +199,9 @@ func (a *app) syncMeetingDetect() {
 		}
 		for _, c := range found {
 			a.detect.Settle(c.Key) // Voxt records it already
+			if c.App != "" {
+				a.sawCall(c.Key, c.App)
+			}
 		}
 		return
 	}
@@ -297,12 +309,22 @@ func (a *app) meetingAfterDictation() {
 		return
 	}
 	a.syncMeetingDetect()
+	a.syncCaptionOffer()
+}
+
+// sawCall remembers which app the detector's key is, for the card to name it.
+func (a *app) sawCall(key, app string) {
+	if a.callApps == nil {
+		a.callApps = map[string]string{}
+	}
+	a.callApps[key] = app
 }
 
 // askMeeting offers to record the meeting in app with the card, or starts
 // it at once when the user chose so.
 func (a *app) askMeeting(key, app string) {
 	a.detect.Settle(key)
+	a.sawCall(key, app)
 	// Where a slow card's time went: the app's own start, or the wait here.
 	msg := "detected " + key
 	if since, ok := a.detect.Since(key); ok {
@@ -313,75 +335,34 @@ func (a *app) askMeeting(key, app string) {
 		a.startMeetingFor(key)
 		return
 	}
-	a.showMeetingAsk(key, app, false)
-}
-
-// showMeetingAsk shows the card about app: whether to record its meeting,
-// or (end) whether the meeting Voxt records is over.
-func (a *app) showMeetingAsk(key, app string, end bool) {
-	a.ask.key, a.ask.app, a.ask.end, a.ask.compact, a.ask.menu = key, app, end, false, false
+	a.ask.key, a.ask.app, a.ask.captions, a.ask.menu = key, app, "", false
 	a.syncMeetingAsk()
-	a.restMeetingAsk()
-}
-
-// restMeetingAsk makes the card compact once meetingAskRest passed with
-// neither the pointer over it nor its menu open.
-func (a *app) restMeetingAsk() {
-	a.ask.seq++
-	seq := a.ask.seq
-	a.ask.armed = a.now()
-	a.later(meetingAskRest, func() {
-		switch {
-		case a.ask.seq != seq || a.ask.key == "" || a.ask.compact:
-		case a.ask.menu:
-			a.restMeetingAsk()
-		default:
-			a.ask.compact = true
-			a.syncMeetingAsk()
-		}
-	})
 }
 
 // closeMeetingAsk hides the card.
 func (a *app) closeMeetingAsk() {
-	if a.ask.key == "" {
+	if a.ask.key == "" && a.ask.captions == "" {
 		return
 	}
-	a.ask.key, a.ask.app, a.ask.menu, a.ask.end = "", "", false, false
-	a.ask.seq++
+	a.ask.key, a.ask.app, a.ask.captions, a.ask.menu = "", "", "", false
 	a.syncMeetingAsk()
-}
-
-// meetingAskHovered is the pointer over the card: a compact card opens,
-// and it stays open while the pointer moves over it. The view calls it
-// while it builds, so the window changes in a post.
-func (a *app) meetingAskHovered() {
-	if a.ask.key == "" {
-		return
-	}
-	if a.ask.compact {
-		a.ask.compact = false
-		a.post(a.syncMeetingAsk)
-		a.restMeetingAsk()
-	} else if a.now().Sub(a.ask.armed) > time.Second {
-		a.restMeetingAsk()
-	}
 }
 
 // startDetectedMeeting starts a meeting for the one detected. The user
 // is in the meeting's app, and Voxt's window may be closed: a start that
 // fails says so in the overlay too, with the way to fix it.
 func (a *app) startDetectedMeeting() {
-	key, end := a.ask.key, a.ask.end
-	a.closeMeetingAsk()
-	if end {
-		a.meetingFinish() // "End recording": the meeting it asked about is over
+	if a.ask.captions != "" {
+		a.startOfferedCaptions()
 		return
 	}
+	key := a.ask.key
+	a.closeMeetingAsk()
 	a.startMeetingFor(key)
 }
 
-// startMeetingFor starts a meeting for the app the detector knows as key.
+// startMeetingFor starts a meeting for the app the detector knows as key: a
+// call is always a Meeting, whatever the user last picked by hand.
 func (a *app) startMeetingFor(key string) {
 	if a.sess.State.Live() && key != "" {
 		// The dictation has the microphone, and a second recording of it
@@ -389,7 +370,7 @@ func (a *app) startMeetingFor(key string) {
 		a.ask.startAfter = key
 		return
 	}
-	a.startMeetingThen(func(msg string, err error) {
+	a.startMeetingThen(meeting.ModeMeeting, func(msg string, err error) {
 		a.showNotice(sessionNotice{text: msg, action: meetingStartAction(err)})
 	})
 }
@@ -408,9 +389,8 @@ func meetingStartAction(err error) string {
 	return actionNone
 }
 
-func (a *app) dismissMeetingAsk() {
-	a.closeMeetingAsk() // the end question: asked again after a sound
-}
+// dismissMeetingAsk is Not now: this call is not asked about again.
+func (a *app) dismissMeetingAsk() { a.closeMeetingAsk() }
 
 func (a *app) toggleMeetingAskMenu() {
 	a.ask.menu = !a.ask.menu
@@ -419,28 +399,19 @@ func (a *app) toggleMeetingAskMenu() {
 
 func (a *app) chooseMeetingAskMenu(id string) {
 	switch id {
-	case meetingAskSnooze:
-		key := a.ask.key
-		a.closeMeetingAsk()
-		a.ask.snoozed = key
-		a.later(meetingAskLater, func() {
-			if a.ask.snoozed != key {
-				return // Voxt recorded it meanwhile, or it was asked later again
-			}
-			a.ask.snoozed = ""
-			a.detect.Forget(key) // still recording: syncMeetingDetect asks again
-			a.syncMeetingDetect()
-		})
 	case meetingAskAuto:
 		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.AutoStart = true })
 		a.meetingDetectChanged() // starts this one, unless the saved setting already did
+		a.cardSays(i18n.T("Calls now start recording by themselves. Chat apps still ask"))
 	case meetingAskDisable:
 		a.setMeetingDetect(false)
+		a.showNotice(sessionNotice{text: i18n.T("Voxt won’t offer to record calls"), info: true, action: actionUndo, undo: func() { a.setMeetingDetect(true) }})
+	case meetingAskNoCaptions:
+		a.setCaptionOffer(false) // which closes the card
+		a.showNotice(sessionNotice{text: i18n.T("Voxt won’t offer captions. Start them from the meeting card"), info: true, action: actionUndo, undo: func() { a.setCaptionOffer(true) }})
 	case meetingAskSettings:
-		a.ask.menu = false
-		a.syncMeetingAsk()
+		a.closeMeetingAsk()
 		a.showMainWindow()
-		a.navigate("/meetings")
-		a.mvUI.setOpen = true
+		a.navigate("/settings/meetings")
 	}
 }

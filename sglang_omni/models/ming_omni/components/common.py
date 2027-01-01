@@ -47,8 +47,8 @@ def load_ming_tokenizer(model_path: str):
     try:
         tokenizer = PreTrainedTokenizerFast.from_pretrained(model_path)
         return attach_ming_tokenizer_compat(tokenizer)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"PreTrainedTokenizerFast load failed for {model_path}: {exc}")
 
     # Strategy 3: fallback repo with matching thinker vocab
     logger.warning(
@@ -76,8 +76,8 @@ def attach_ming_tokenizer_compat(tokenizer):
     """
     try:
         tokenizer.additional_stop_token_ids = None
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"Could not set additional_stop_token_ids on tokenizer: {exc}")
     return tokenizer
 
 

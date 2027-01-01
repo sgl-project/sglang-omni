@@ -58,7 +58,7 @@ func sessionOverlayBenchmarkStates(a *app, now time.Time) []overlayBenchmarkStat
 		{name: "overlay-working-scene", snapshot: session.Snapshot{State: session.Composing, Target: proto.App{Name: "Google Chrome"}, Scene: sceneMatch("Code review", appctx.SourceURL, "github.com")}},
 		{name: "overlay-recognizing", snapshot: session.Snapshot{State: session.Recognizing}},
 		{name: "overlay-composing", snapshot: session.Snapshot{State: session.Composing, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}},
-		{name: "overlay-composing-skip", snapshot: session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}},
+		{name: "overlay-composing-skip", snapshot: session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSlowAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}},
 		{name: "overlay-composing-think", snapshot: session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, LLM: session.Model{ID: llm.Custom}, Thinking: &llm.Thinking{Mode: llm.ThinkOff}, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, setup: func() {
 			a.prefs.Providers.LLM = []settings.Provider{{ID: llm.Custom}}
 		}},
@@ -72,18 +72,18 @@ func sessionOverlayBenchmarkStates(a *app, now time.Time) []overlayBenchmarkStat
 		{name: "overlay-translate-recording", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Recording, StartedAt: now, HeardAt: now.Add(-5 * time.Second), Levels: wave(), TargetLanguage: "en"}},
 		{name: "overlay-translate-selection", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Selection: "A goroutine is a lightweight thread.", TargetLanguage: "zh-Hans", Draft: "goroutine 是一种轻量级"}},
 		{name: "overlay-rewrite-writing", snapshot: session.Snapshot{Kind: store.KindRewrite, State: session.Composing, Card: true, Raw: "write a short note saying I will be late", Draft: "Sorry, I'm running about ten minutes late"}},
-		{name: "overlay-translate-card-streaming", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Card: true, Delivery: deliver.ReasonNotEditable, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Draft: "goroutine 是由 Go 运行时管理的"}},
-		{name: "overlay-translate-card", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}},
+		{name: "overlay-translate-card-streaming", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Composing, Card: true, Delivery: deliver.ReasonCard, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Draft: "goroutine 是由 Go 运行时管理的"}},
+		{name: "overlay-translate-card", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}},
 		{name: "overlay-translate-card-cut-off", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的", Problem: &session.Problem{Code: session.ProblemTruncated, Degraded: true}}},
-		{name: "overlay-translate-card-en", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "我们把发布推迟到周四，先把引导页和历史页做完。", TargetLanguage: "en", Result: "We are moving the release to Thursday, to finish the onboarding and the history page first."}},
-		{name: "overlay-translate-card-long", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "Go's concurrency…", TargetLanguage: "zh-Hans", Result: longTranslation}},
-		{name: "overlay-translate-card-redo", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, after: func(id string) {
+		{name: "overlay-translate-card-en", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "我们把发布推迟到周四，先把引导页和历史页做完。", TargetLanguage: "en", Result: "We are moving the release to Thursday, to finish the onboarding and the history page first."}},
+		{name: "overlay-translate-card-long", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "Go's concurrency starts with goroutines: lightweight threads that the runtime schedules on the system's. Channels join them, so that one goroutine hands a value to another without locks around it.", TargetLanguage: "zh-Hans", Result: longTranslation}},
+		{name: "overlay-translate-card-redo", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, after: func(id string) {
 			a.answer.redo, a.answer.redoLang = id+"-ja", "ja"
 			snap(a, session.Snapshot{ID: id + "-ja", Kind: store.KindTranslate, State: session.Composing, Card: true, TargetLanguage: "ja"})
 		}},
-		{name: "overlay-translate-card-menu", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}},
-		{name: "overlay-translate-card-copied", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, after: func(string) { a.answer.copied = true }},
-		{name: "overlay-translate-card-insert-failed", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, after: func(string) {
+		{name: "overlay-translate-card-menu", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}},
+		{name: "overlay-translate-card-copied", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, after: func(string) { a.answer.copied = true }},
+		{name: "overlay-translate-card-insert-failed", snapshot: session.Snapshot{Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Target: proto.App{PID: 77, Name: "Arc"}, Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans", Result: "goroutine 是由 Go 运行时管理的轻量级线程。"}, after: func(string) {
 			a.answer.msg = uitext.DeliveryText(deliver.Result{Reason: deliver.ReasonNotFront}, proto.App{Name: "Arc"})
 		}},
 		{name: "overlay-rewrite-card", snapshot: session.Snapshot{Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "写一段两百字的自我介绍，用于技术分享会的开场", Title: "技术分享开场自我介绍", Result: "大家好，我是关伟，一名专注于桌面应用和语音交互的工程师。过去几年，我主要在做跨平台的原生界面框架，也参与了几个语音输入工具的设计和开发。\n\n今天想和大家聊聊：怎样让语音输入真正融入日常的写作流程——从按下快捷键的那一刻，到文字出现在光标处，中间发生了什么，又有哪些地方值得打磨。"}},
@@ -249,22 +249,22 @@ func BenchmarkW0MeetingOverlayStates(b *testing.B) {
 		menu      meetingMenu
 		sentinel  string
 	}{
-		{name: "meeting-overlay-starting", snapshot: meeting.Snapshot{ID: "ov", Mode: meeting.ModeMeeting, State: meeting.StateStarting, Started: now}, sentinel: "End meeting"},
+		{name: "meeting-overlay-starting", snapshot: meeting.Snapshot{ID: "ov", Mode: meeting.ModeMeeting, State: meeting.StateStarting, Started: now}, sentinel: "Stop and save"},
 		{name: "meeting-overlay-recording", snapshot: recording, sentinel: segments[0].Text},
-		{name: "meeting-overlay-paused", snapshot: paused, sentinel: "Paused"},
+		{name: "meeting-overlay-paused", snapshot: paused, sentinel: segments[1].Text},
 		{name: "meeting-overlay-problem", snapshot: problem, sentinel: problemText},
-		{name: "meeting-overlay-pill", snapshot: recording, collapsed: true, sentinel: "Expand"},
+		{name: "meeting-overlay-pill", snapshot: recording, collapsed: true, sentinel: "12:34"},
 		{name: "meeting-overlay-pill-problem", snapshot: problem, collapsed: true, sentinel: problemText},
-		{name: "meeting-overlay-asking", snapshot: asking, sentinel: "Save this meeting?"},
-		{name: "meeting-overlay-finishing", snapshot: finishing, sentinel: "Finalising transcript… 40%"},
-		{name: "meeting-overlay-menu-mode", snapshot: recording, menu: meetingMenuMode, sentinel: "System audio only"},
+		{name: "meeting-overlay-asking", snapshot: asking, sentinel: "Keep this meeting?"},
+		{name: "meeting-overlay-finishing", snapshot: finishing, sentinel: "Writing the summary"},
+		{name: "meeting-overlay-menu-mode", snapshot: recording, menu: meetingMenuMode, sentinel: "Only your microphone"},
 		{name: "meeting-overlay-menu-more", snapshot: paused, menu: meetingMenuMore, sentinel: "Copy transcript"},
 	}
 	for _, state := range states {
 		b.Run(state.name, func(b *testing.B) {
-			a.meetSnap, a.meetOvUI.collapsed, a.meetOvUI.menu = state.snapshot, state.collapsed, state.menu
+			a.meetSnap, a.prefs.Features.Meeting.Collapsed, a.meetOvUI.menu = state.snapshot, state.collapsed, state.menu
 			model := a.meetingOverlayModel()
-			tt := hudTester(a.meetingOverlayBenchmarkView, model.Layout.Width, model.Layout.Height)
+			tt := hudTester(a.meetingOverlayBenchmarkView, model.Width, model.Height)
 			tt.SetScale(2)
 			benchmarkRenderFrames(b, tt, state.sentinel)
 		})
@@ -426,7 +426,7 @@ func BenchmarkW0MeetingOverlayHour(b *testing.B) {
 	snapshot := meeting.Snapshot{ID: "benchmark-hour", Mode: meeting.ModeMeeting, State: meeting.StateRecording}
 	a.meetSnap = snapshot
 	model := a.meetingOverlayModel()
-	tt := hudTester(a.meetingOverlayBenchmarkView, model.Layout.Width, meetingOvMaxFaceH+2*layout.Pad)
+	tt := hudTester(a.meetingOverlayBenchmarkView, model.Width, meetingCardMaxH+2*layout.Pad)
 	frames(tt)
 	// Two tracks at the committer's 8 s cap produce 450 segments each in one hour.
 	segments := make([]meeting.Segment, meetingUpdatesPerHour)

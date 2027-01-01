@@ -18,7 +18,7 @@ type echoChat struct{ prompts []string }
 func (c *echoChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
 	prompt := req.Messages[0].Content
 	c.prompts = append(c.prompts, prompt)
-	_, body, _ := strings.Cut(prompt, "\n\n")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		if strings.ContainsAny(line, "好的") {
@@ -56,7 +56,7 @@ func TestLiveTranslatorSkipsEchoes(t *testing.T) {
 	if len(got) != 2 || got[1] != "译:Ship it." || got[3] != "译:Then test." {
 		t.Fatalf("translations %v, want lines 1 and 3 only", got)
 	}
-	if !strings.Contains(chat.prompts[0], "into Simplified Chinese") {
+	if !strings.Contains(chat.prompts[0], "Simplified Chinese") {
 		t.Fatalf("prompt %q does not name the language", chat.prompts[0])
 	}
 }
@@ -73,8 +73,11 @@ func (c *langChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 	c.mu.Lock()
 	c.prompts = append(c.prompts, prompt)
 	c.mu.Unlock()
-	head, body, _ := strings.Cut(prompt, "\n\n")
-	name := strings.TrimPrefix(strings.SplitN(head, ".", 2)[0], "Translate each line into ")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(req.Messages[len(req.Messages)-1].Content, "<input>"), "</input>"))
+	name := "English"
+	if strings.Contains(prompt, "Simplified Chinese") {
+		name = "Simplified Chinese"
+	}
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
 		out = append(out, name+":"+line)
@@ -145,5 +148,46 @@ func TestLiveTranslatorTargetChanges(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("%d of %d lines translated", i, n)
 		}
+	}
+}
+
+// fixedChat gives the same answer to every request.
+type fixedChat string
+
+func (c fixedChat) Chat(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{Text: string(c)}, nil
+}
+
+// TestLiveTranslatorBlankLines: blank lines a model puts between its lines
+// do not move a translation under the wrong sentence; one it leaves for a
+// sentence keeps the others in place.
+func TestLiveTranslatorBlankLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		want         map[int]string
+	}{
+		{"between the lines", "一\n\n二\n\n三", map[int]string{1: "一", 2: "二", 3: "三"}},
+		{"with spaces", "一\r\n \r\n二\r\n三", map[int]string{1: "一", 2: "二", 3: "三"}},
+		{"for a sentence", "一\n\n三", map[int]string{1: "一", 3: "三"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type line struct {
+				idx  int
+				text string
+			}
+			lines := make(chan line, 3)
+			tr := &meeting.LiveTranslator{Chat: fixedChat(tc.answer), Target: "zh-Hans", OnDone: func(_ uint64, i int, text string) { lines <- line{i, text} }}
+			tr.Enqueue([]meeting.Segment{{StoreIdx: 1, Text: "One."}, {StoreIdx: 2, Text: "Two."}, {StoreIdx: 3, Text: "Three."}})
+			for range tc.want {
+				select {
+				case got := <-lines:
+					if tc.want[got.idx] != got.text {
+						t.Errorf("line %d: %q, want %q", got.idx, got.text, tc.want[got.idx])
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("a translation is missing")
+				}
+			}
+		})
 	}
 }

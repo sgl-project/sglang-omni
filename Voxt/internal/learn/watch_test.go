@@ -159,8 +159,10 @@ func TestWatch(t *testing.T) {
 			script: []fieldRead{fieldNotFront, fieldNoFocus, {err: proto.ReadUnreadable}}, reads: 3},
 		{name: "baseline on the third try still works",
 			script: []fieldRead{fieldNotFront, fieldNotFront, base, edit}, reads: 33, term: "Ghostty"},
-		{name: "the pasted text is not in the field: given up after one read",
-			script: []fieldRead{saw(inField("the app rewrote it")), edit}, reads: 1},
+		{name: "the pasted text is not in the field: given up after bounded retries",
+			script: []fieldRead{saw(inField("the app rewrote it")), edit}, reads: 3},
+		{name: "paste arrives late", script: []fieldRead{saw(""), base, edit}, reads: 32, term: "Ghostty"},
+		{name: "transient unreadable", script: []fieldRead{base, {err: proto.ReadUnreadable}, {err: proto.ReadUnreadable}, {err: proto.ReadUnreadable}, edit}, reads: 31, term: "Ghostty"},
 		{name: "no edit in 30 s: nothing", script: unchanged, reads: 31},
 		{name: "edit outside the inserted text: nothing",
 			script: []fieldRead{base, saw("0123456789" + insertedText + " tailed")}, reads: 31},
@@ -296,11 +298,11 @@ func TestReadRange(t *testing.T) {
 		t.Errorf("baseline length %d, want %d", reads[0].Range.Length, want)
 	}
 	base16 := utf16Len(base.value) // the baseline read's clamped range ended here
-	if got := reads[1].Range; got.Location != 0 || got.Length != base16 {
+	if got := reads[1].Range; got.Location != 0 || got.Length != base16+maxTermRunes {
 		t.Errorf("the second read %+v follows the field's length as it was, %d", got, base16)
 	}
 	grew := utf16Len(grown.value) - base16
-	if got := reads[2].Range; got.Location != 0 || got.Length != base16+grew {
+	if got := reads[2].Range; got.Location != 0 || got.Length != base16+grew+maxTermRunes {
 		t.Errorf("the third read %+v: start kept, length grows by %d from %d", got, grew, base16)
 	}
 }

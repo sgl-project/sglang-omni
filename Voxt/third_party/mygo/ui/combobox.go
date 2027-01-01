@@ -282,8 +282,7 @@ func styleOptions(c *context, p *comboboxParts, options []string) *node {
 // Its Label names the input.
 func field(c *context, fn func() *node) (*node, *node) {
 	t := c.theme
-	f := coreRow(c).AlignItems(Center).Gap(t.Space(1.5)).Padding(t.Space(1.5), t.Space(2.5)).
-		Radius(t.Radius).Background(t.Surface).Border(1, t.Border).Role(RoleNone).Cursor(CursorText)
+	f := t.field(coreRow(c), t.Space(1.5), t.Space(2.5)).AlignItems(Center).Gap(t.Space(1.5)).Role(RoleNone).Cursor(CursorText)
 	f.flags |= flagClickable | flagHover
 	var in *node
 	f.Children(func() { in = fn() })
@@ -380,7 +379,7 @@ func coreAutocomplete(c *context, value *string, suggestions []string) *node {
 	p := comboboxBase(c, value, false)
 	in := p.Input
 	t := c.theme
-	in.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
+	t.field(in, t.Space(1.5), t.Space(2.5))
 	in.styleFn = func(e *node) { inputBorder(t, e, e) }
 	var shown []string
 	if q := strings.TrimSpace(*value); q != "" && p.Filtering() {

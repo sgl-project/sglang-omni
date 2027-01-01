@@ -1,0 +1,42 @@
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 28px; padding: 12px 40px; background: #fff; border-bottom: 1px solid var(--line); }
+header .brand { font-size: 21px; font-weight: 700; color: var(--accent); border: 0; padding: 0; background: none; }
+header form { display: flex; gap: 8px; width: 560px; }
+#cart-button { margin-left: auto; }
+main { width: 1200px; margin: 20px auto 90px; }
+.browse { display: grid; grid-template-columns: 232px 1fr; gap: 24px; align-items: start; }
+.browse aside section + section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.browse aside { padding: 18px 12px 18px 16px; }
+.categories button { display: block; width: 100%; padding: 6px 10px; border-color: transparent; text-align: left; background: none; }
+.categories button.chosen { background: var(--soft); }
+.toolbar { margin-bottom: 14px; min-height: 44px; }
+.toolbar h1 { margin: 0; font-size: 21px; }
+.menu { position: relative; }
+.menu div { position: absolute; right: 0; top: 46px; z-index: 3; width: 210px; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px rgba(20, 30, 60, .16); }
+.menu div button { display: block; width: 100%; border: 0; text-align: left; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.card { padding: 14px; display: flex; flex-direction: column; gap: 6px; }
+.card .picture { height: 112px; }
+.card .name { padding: 0; border: 0; background: none; font-weight: 600; text-align: left; white-space: normal; }
+.card .name:hover { color: var(--accent); }
+.price { font-size: 19px; font-weight: 700; }
+.stars { color: #b7791f; font-size: 14px; }
+.card .spread { margin-top: auto; min-height: 42px; }
+.compare-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; justify-content: center; align-items: center; gap: 24px; padding: 12px; background: #fff; border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(20, 30, 60, .08); }
+.product { display: grid; grid-template-columns: 460px 1fr; gap: 40px; padding: 28px; }
+.product .picture { height: 420px; }
+.facts { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th, td { padding: 12px; border-top: 1px solid var(--line); text-align: left; vertical-align: middle; }
+tr:first-child th, tr:first-child td { border-top: 0; }
+th { width: 150px; color: var(--muted); font-weight: 500; }
+td .picture { width: 170px; height: 130px; margin-bottom: 8px; }
+.two { display: grid; grid-template-columns: 1fr 360px; gap: 24px; align-items: start; }
+.line { display: grid; grid-template-columns: 84px 1fr auto 90px; gap: 18px; align-items: center; padding: 16px 0; border-top: 1px solid var(--line); }
+.line:first-of-type { border-top: 0; }
+.line .picture { height: 84px; }
+.line .amount { text-align: right; font-weight: 600; }
+.line .row { gap: 18px; }
+.address { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; }
+.address small { margin-left: 28px; display: block; }
