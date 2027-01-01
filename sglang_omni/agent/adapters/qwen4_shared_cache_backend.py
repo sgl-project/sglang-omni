@@ -55,7 +55,7 @@ from sglang_omni.scheduling.shared_cache_scheduler import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_ROOT_CHUNK_TOKENS = 2048
+DEFAULT_ROOT_CHUNK_TOKENS = 4096
 MONOLOGUE_PREFIXES: tuple[str, ...] = (
     "the user",
     "let me",
@@ -558,7 +558,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             retry_messages,
                             tools=self.chat_tools,
                             add_generation_prompt=True,
-                            reasoning_effort=self.reasoning_effort,
+                            reasoning_effort="off",
                             preserve_thinking=True,
                         )
                     )
@@ -859,11 +859,12 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         logits: object,
         force_tool_open: bool = False,
     ) -> tuple[Qwen4StreamParser, list[tuple[str, dict[str, object]]], int]:
+        parser_effort = "off" if force_tool_open else self.reasoning_effort
         parser = Qwen4StreamParser(
             self.control_ids,
             self.decode_ids,
             self.parse_tool_tokens,
-            reasoning_effort=self.reasoning_effort,
+            reasoning_effort=parser_effort,
         )
         raw_calls: list[tuple[str, dict[str, object]]] = []
         if force_tool_open:
@@ -962,7 +963,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             if not parser.in_tool and parser.tool_calls_emitted == 0:
                 spoken_so_far = "".join(parser.text_parts)
                 stripped_low = spoken_so_far.lstrip().lower()
-                hit_mono_prefix = len(spoken_so_far) >= 56 and (
+                mono_min_len = 140 if parser_effort != "off" else 56
+                hit_mono_prefix = len(spoken_so_far) >= mono_min_len and (
                     stripped_low.startswith(MONOLOGUE_PREFIXES)
                 )
                 if len(spoken_so_far) > 220 or hit_mono_prefix:
