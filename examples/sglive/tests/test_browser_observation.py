@@ -1990,6 +1990,9 @@ def test_a_scroll_on_a_page_that_hangs_still_succeeds():
         "popup-during",
         "deadline-unchanged",
         "deadline-changed",
+        "deadline-after-failed",
+        "changed_twice",
+        "changed_twice_expired",
         "expired-changed",
     ],
 )
