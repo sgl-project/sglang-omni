@@ -71,6 +71,9 @@ class Desktop:
     def leave_system_prompts(self) -> None:
         pass
 
+    def has_user_acted(self, target: Target) -> bool:
+        return False
+
     def foreground(self) -> Target:
         return Target(self.window)
 

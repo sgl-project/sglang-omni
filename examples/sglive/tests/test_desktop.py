@@ -103,6 +103,9 @@ class Desktop:
     def presses_checkout(self, hit, enter: bool = False) -> bool:
         return False
 
+    def has_user_acted(self, target) -> bool:
+        return False
+
     def may_lose(self, element, activates: bool, named: str) -> bool:
         return False
 
@@ -4055,7 +4058,7 @@ def test_only_input_on_the_client_answers_what_the_gateway_asks(
     target: int,
     acts: bool,
 ) -> None:
-    """Other input meanwhile stops the task, so a yes cannot act on what the user changed."""
+    """After other input meanwhile a yes does nothing, so it cannot act on what the user changed. Only Esc ends the task."""
     q = macos_input.Q
     monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
     monitor.generation = 0
@@ -4065,6 +4068,12 @@ def test_only_input_on_the_client_answers_what_the_gateway_asks(
     class CountingDesktop(Desktop):
         def foreground(self) -> tuple[int, int]:
             return self.window, self.monitor.generation
+
+        async def act(self, target: tuple[int, int], *args, **options) -> None:
+            if target != self.foreground():
+                raise browser.UserActed()
+            else:
+                await super().act(target, *args, **options)
 
     page = CountingDesktop(monitor=monitor)
     escape = kind == "Escape"
@@ -4132,7 +4141,9 @@ def test_only_input_on_the_client_answers_what_the_gateway_asks(
         else:
             send(type="question_response", id=gateway.question_id, text="press_key")
         await asyncio.wait_for(finished.wait(), 1)
-        assert page.actions == (["press_key"] if acts else [])
+        # An answer to a question acts on nothing: the model looks again after it.
+        is_answered = acts or (asks == "assistant_message" and not escape)
+        assert page.actions == (["press_key"] if is_answered else [])
         assert monitor.client_process_id is None
         inbox.put_nowait({"type": "websocket.disconnect"})
         await client
@@ -4965,7 +4976,7 @@ def test_macos_plus_and_numpad_enter_settle_pacing(
         ("foreground_changed", "Foreground window or display changed"),
         ("stop_during_check", "Action interrupted by user input"),
         ("speech_during_check", "Action interrupted by user input"),
-        ("user_input", "Action interrupted by user input"),
+        ("user_input", "clicked, typed or scrolled"),
         ("in_finder", ""),
     ],
 )
@@ -5421,7 +5432,7 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
     assert calls == [(200, 200, 700, 400)]
 
     monitor.generation = 4
-    with pytest.raises(PlaywrightError, match="interrupted by user"):
+    with pytest.raises(PlaywrightError, match="clicked, typed or scrolled"):
         asyncio.run(
             page.act(
                 target,
@@ -7957,6 +7968,7 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     page.focused_fields = deque(maxlen=macos.FOCUSED_FIELDS)
     page.clicked = {}
     page.check = lambda target, window=True: None
+    monkeypatch.setattr(macos, "user_holds_button", lambda: False)
 
     async def sleep(seconds: float) -> None:
         if seconds != macos.READ_STOP_S:
@@ -8461,7 +8473,7 @@ def test_a_press_the_control_does_not_support_uses_the_pointer_once(
         target, {"action": "click", "x": 500, "y": 500}, app_entry("button", "Send")
     )
     if taken_over:
-        with pytest.raises(PlaywrightError, match="User took control"):
+        with pytest.raises(PlaywrightError, match="clicked, typed or scrolled"):
             asyncio.run(click)
         assert log == []
     else:
@@ -8712,7 +8724,7 @@ def test_a_user_who_takes_over_during_the_hover_prevents_the_click(
         page.monitor.generation += "move" in log
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
-    with pytest.raises(PlaywrightError, match="User took control"):
+    with pytest.raises(PlaywrightError, match="clicked, typed or scrolled"):
         asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}))
     assert log == ["move"]
 
@@ -9114,7 +9126,12 @@ def test_the_wait_for_a_page_ends_when_the_user_steps_in(
                 page.monitor.generation = 1
 
         shown.on_sleep = step_in
-        with pytest.raises(PlaywrightError, match="interrupted by user input"):
+        reason = (
+            "clicked, typed or scrolled"
+            if by == "input"
+            else "interrupted by user input"
+        )
+        with pytest.raises(PlaywrightError, match=reason):
             await page.act(target, click, stopped=stopped, may_act=may_act)
         return shown.now - started
 
@@ -10547,7 +10564,7 @@ def test_a_cancelled_drag_releases_the_button_at_the_last_point(
 @pytest.mark.parametrize(
     "reason,pattern",
     [
-        ("takeover", "interrupted by user"),
+        ("takeover", "clicked, typed or scrolled"),
         ("speech", "Action interrupted"),
         ("stop", "Action interrupted"),
         ("target", "Action target changed"),
@@ -10749,6 +10766,20 @@ def test_a_scroll_moves_the_pointer_to_its_place_without_a_click(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("kind", ["click", "drag", "scroll"])
+def test_nothing_is_pressed_while_the_user_holds_a_button(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The press would land in the middle of what the user drags."""
+    page, target, log = quartz_page
+    monkeypatch.setattr(macos, "user_holds_button", lambda: True)
+    action = {"action": kind, "x": 500, "y": 500, "dy": 300, "to_x": 600, "to_y": 600}
+    with pytest.raises(browser.UserActed):
+        asyncio.run(page.act(target, action))
+    assert not {"down", "up", "wheel"} & set(log)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_input_during_the_hover_cancels_a_scroll(
     quartz_page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -10758,7 +10789,7 @@ def test_input_during_the_hover_cancels_a_scroll(
         page.monitor.generation += seconds == macos_input.HOVER_S
 
     monkeypatch.setattr(asyncio, "sleep", user_clicks)
-    with pytest.raises(PlaywrightError, match="interrupted by user input"):
+    with pytest.raises(PlaywrightError, match="clicked, typed or scrolled"):
         asyncio.run(
             page.act(target, {"action": "scroll", "x": 900, "y": 500, "dy": 300})
         )
