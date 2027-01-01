@@ -52,25 +52,25 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6945 at commit 31d533d2caf9. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/yue2.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/yue2.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>9 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>3 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-yue2">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6945 at commit 1b5dabce86cc. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/yue2.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/yue2.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>28 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>1 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>4 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-yue2">
 <h1 data-eq="1">YuE2</h1>
 <p data-eq="2"><a class="reference external" href="https://huggingface.co/m-a-p/YuE2-3B">YuE2</a> generates 48 kHz stereo music from lyrics and a style description. Its shared transformer predicts an ABC score and semantic tokens autoregressively, then generates acoustic latents with flow matching. A separate FP32 VAE decodes the audio.</p>
 <p data-eq="3">The YuE2 and YuE2-Vae weights are CC BY-NC 4.0; commercial use is not permitted.</p>
 <section id="b-start-the-server">
 <h2 data-eq="4">Start the server</h2>
-<p data-eq="5">Install SGLang-Omni following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#yue2-text-to-music-single-xpu"><span class="std std-ref">YuE2 XPU recipe</span></a>.</p>
-<p data-eq="6">Start one CUDA worker:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="7"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<p class="mk mk-chg" data-mk="b-549">Install SGLang-Omni following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#yue2-text-to-music-single-xpu"><span class="std std-ref">YuE2 XPU recipe</span></a>.</p>
+<p data-eq="5">Start one CUDA worker:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="6"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p class="mk mk-chg" data-mk="b-1437">The pipeline has two stages, both on GPU 0 by default; <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.gpu</span> <span class="pre">1</span></code> moves the acoustic stage to a second GPU. The AR stage runs the BF16 transformer on the SGLang engine with continuous batching, paged KV cache and CUDA graphs; it generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding. On one GPU it reads the transformer’s AR weights from the AR stage’s memory instead of loading a second copy, which saves about 3.3 GiB; <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.share_ar_weights</span> <span class="pre">false</span></code> makes it load its own. <code class="docutils literal notranslate"><span class="pre">--yue2_ar.factory.max_concurrency</span></code> sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. The KV cache holds 65,536 tokens by default, enough for several full songs at once; requests beyond it wait for a free slot, and a request too large to ever fit is rejected. Raise it with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.max_total_tokens</span></code>, or size it in bytes with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.kv_cache_bytes</span></code>.</p>
-<p data-eq="8">Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is <code class="docutils literal notranslate"><span class="pre">m-a-p/YuE2-Vae</span></code>. Select the benchmark decoder with <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.vae_path</span> <span class="pre">m-a-p/YuE2-Vae-legacy</span></code>. Checkpoint identifiers can pin a revision with <code class="docutils literal notranslate"><span class="pre">repository&#64;revision</span></code>.</p>
+<p class="mk mk-del" data-mk="b-1437">The pipeline has two stages, both on GPU 0 by default; <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.gpu</span> <span class="pre">1</span></code> moves the acoustic stage to a second GPU. The AR stage runs the BF16 transformer on the SGLang engine with continuous batching, paged KV cache and CUDA graphs; it generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding. On one GPU it reads the transformer’s AR weights from the AR stage’s memory instead of loading a second copy, which saves about 3.3 GiB; <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.share_ar_weights</span> <span class="pre">false</span></code> makes it load its own. <code class="docutils literal notranslate"><span class="pre">--yue2_ar.factory.max_concurrency</span></code> sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. The KV cache holds 65,536 tokens by default, enough for several full songs at once; requests beyond it wait for a free slot, and a request too large to ever fit is rejected. Raise it with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.max_total_tokens</span></code>, or size it in bytes with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.kv_cache_bytes</span></code>.</p>
+<p data-eq="7">Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is <code class="docutils literal notranslate"><span class="pre">m-a-p/YuE2-Vae</span></code>. Select the benchmark decoder with <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.vae_path</span> <span class="pre">m-a-p/YuE2-Vae-legacy</span></code>. Checkpoint identifiers can pin a revision with <code class="docutils literal notranslate"><span class="pre">repository&#64;revision</span></code>.</p>
 </section>
 <section id="b-generate-a-song">
-<h2 data-eq="9">Generate a song</h2>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="10"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h2 data-eq="8">Generate a song</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "m-a-p/YuE2-3B",</span>
@@ -83,13 +83,13 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <span class="w">  </span>--output<span class="w"> </span>song.wav
 </pre></div>
 </div>
-<p data-eq="11"><code class="docutils literal notranslate"><span class="pre">input</span></code> is plain lyrics and <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the required musical style; an empty string leaves the style tag empty. <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls each generation phase independently. <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> limits semantic audio tokens, excluding the ABC planning phase; it is a token budget, not a requested audio duration. The semantic sampling fields <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> are supported.</p>
-<p data-eq="12">The response’s <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason</span></code> is <code class="docutils literal notranslate"><span class="pre">length</span></code> if either planning or semantic generation reaches its token budget; it is <code class="docutils literal notranslate"><span class="pre">stop</span></code> when both phases finish normally. Increasing the semantic budget cannot repair a truncated ABC plan: adjust <code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code> for that phase. Requests that exceed the model context fail instead of silently shortening their budgets.</p>
+<p data-eq="10"><code class="docutils literal notranslate"><span class="pre">input</span></code> is plain lyrics and <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the required musical style; an empty string leaves the style tag empty. <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls each generation phase independently. <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> limits semantic audio tokens, excluding the ABC planning phase; it is a token budget, not a requested audio duration. The semantic sampling fields <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> are supported.</p>
+<p data-eq="11">The response’s <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason</span></code> is <code class="docutils literal notranslate"><span class="pre">length</span></code> if either planning or semantic generation reaches its token budget; it is <code class="docutils literal notranslate"><span class="pre">stop</span></code> when both phases finish normally. Increasing the semantic budget cannot repair a truncated ABC plan: adjust <code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code> for that phase. Requests that exceed the model context fail instead of silently shortening their budgets.</p>
 </section>
 <section id="b-control-the-score-and-acoustic-solver">
-<h2 data-eq="13">Control the score and acoustic solver</h2>
-<p data-eq="14">Model-specific settings use the existing <code class="docutils literal notranslate"><span class="pre">stage_params</span></code> field:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="15"><span></span><span class="p">{</span>
+<h2 data-eq="12">Control the score and acoustic solver</h2>
+<p data-eq="13">Model-specific settings use the existing <code class="docutils literal notranslate"><span class="pre">stage_params</span></code> field:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="14"><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="s2">"[Verse]\nMorning light is shining through"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"instructions"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Acoustic folk, gentle vocals"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"seed"</span><span class="p">:</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span>
@@ -105,62 +105,62 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 </div>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="16"><th class="head"><p>Setting</p></th>
+<tr class="row-odd" data-eq="15"><th class="head"><p>Setting</p></th>
 <th class="head"><p>Meaning</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="17"><td><p><code class="docutils literal notranslate"><span class="pre">cot</span></code></p></td>
+<tr class="row-even" data-eq="16"><td><p><code class="docutils literal notranslate"><span class="pre">cot</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">full</span></code> plans melody and chords; <code class="docutils literal notranslate"><span class="pre">melody</span></code> plans melody; <code class="docutils literal notranslate"><span class="pre">off</span></code> skips score planning. Default: <code class="docutils literal notranslate"><span class="pre">full</span></code>.</p></td>
 </tr>
-<tr class="row-odd" data-eq="18"><td><p><code class="docutils literal notranslate"><span class="pre">abc</span></code></p></td>
+<tr class="row-odd" data-eq="17"><td><p><code class="docutils literal notranslate"><span class="pre">abc</span></code></p></td>
 <td><p>An optional supplied score, used without generating a new one. Requires <code class="docutils literal notranslate"><span class="pre">full</span></code> or <code class="docutils literal notranslate"><span class="pre">melody</span></code>.</p></td>
 </tr>
-<tr class="row-even" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code></p></td>
+<tr class="row-even" data-eq="18"><td><p><code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code></p></td>
 <td><p>Planning budget. Default: 4096.</p></td>
 </tr>
-<tr class="row-odd" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">cfg_scale</span></code></p></td>
+<tr class="row-odd" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">cfg_scale</span></code></p></td>
 <td><p>Semantic classifier-free guidance. Defaults to 1.0 for score modes and 1.01 for <code class="docutils literal notranslate"><span class="pre">off</span></code>, matching the model’s generation protocol.</p></td>
 </tr>
-<tr class="row-even" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">ode_steps</span></code></p></td>
+<tr class="row-even" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">ode_steps</span></code></p></td>
 <td><p>Midpoint flow-matching steps, at most 200. Default: 32.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p data-eq="22">Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted GPU operation finishes before cancellation takes effect.</p>
+<p class="mk mk-chg" data-mk="b-9863">Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted GPU operation finishes before cancellation takes effect.</p>
 </section>
 <section id="b-optional-acceleration">
-<h2 data-eq="23">Optional acceleration</h2>
+<h2 data-eq="21">Optional acceleration</h2>
 <p class="mk mk-chg" data-mk="b-10212">AR decoding always uses SGLang’s CUDA graphs, continuous batching and one-step lookahead: the next decode step launches before the host reads the current step’s tokens. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.</p>
-<p data-eq="24">On NVIDIA CUDA devices, enable the acoustic stage’s fused kernels with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="25"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
+<p data-eq="22">On NVIDIA CUDA devices, enable the acoustic stage’s fused kernels with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="23"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--yue2_acoustic.factory.fused_kernels<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
-<p data-eq="26"><code class="docutils literal notranslate"><span class="pre">fused_kernels</span></code> uses <code class="docutils literal notranslate"><span class="pre">sgl_kernel</span></code> for RMS normalization, residual addition with normalization, Q/K normalization with RoPE, and SiLU activation with gating, and also fuses the QKV and gate/up projections (<code class="docutils literal notranslate"><span class="pre">fuse_projections</span></code> enables only the projection fusion). Fused kernels change BF16 rounding and acoustic latents.</p>
+<p data-eq="24"><code class="docutils literal notranslate"><span class="pre">fused_kernels</span></code> uses <code class="docutils literal notranslate"><span class="pre">sgl_kernel</span></code> for RMS normalization, residual addition with normalization, Q/K normalization with RoPE, and SiLU activation with gating, and also fuses the QKV and gate/up projections (<code class="docutils literal notranslate"><span class="pre">fuse_projections</span></code> enables only the projection fusion). Fused kernels change BF16 rounding and acoustic latents.</p>
 </section>
 <section id="b-limitations">
-<h2 data-eq="27">Limitations</h2>
-<p data-eq="28">The official YuE2 implementation offers additional <a class="reference external" href="https://github.com/multimodal-art-projection/YuE/blob/1116bea76032bee5668e5f097294d082fa0b84f0/docs/hardware.md">optional execution modes</a> that are not currently supported by this Omni integration:</p>
+<h2 data-eq="25">Limitations</h2>
+<p data-eq="26">The official YuE2 implementation offers additional <a class="reference external" href="https://github.com/multimodal-art-projection/YuE/blob/1116bea76032bee5668e5f097294d082fa0b84f0/docs/hardware.md">optional execution modes</a> that are not currently supported by this Omni integration:</p>
 <ul class="simple">
-<li><p data-eq="29">Experimental AR FP8 quantization.</p></li>
-<li><p data-eq="30">Low-VRAM weight offloading.</p></li>
-<li><p data-eq="31">AR decoding with torch.compile.</p></li>
+<li><p data-eq="27">Experimental AR FP8 quantization.</p></li>
+<li><p data-eq="28">Low-VRAM weight offloading.</p></li>
+<li><p data-eq="29">AR decoding with torch.compile.</p></li>
 </ul>
 </section>
 <section id="b-validation">
-<h2 data-eq="32">Validation</h2>
-<p data-eq="33">Run the CPU regression suite with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span>pytest<span class="w"> </span>tests/unit_test/yue2<span class="w"> </span>-q
+<h2 data-eq="30">Validation</h2>
+<p data-eq="31">Run the CPU regression suite with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="32"><span></span>pytest<span class="w"> </span>tests/unit_test/yue2<span class="w"> </span>-q
 </pre></div>
 </div>
-<p data-eq="35">Run the real-checkpoint smoke tests on one CUDA GPU with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
+<p data-eq="33">Run the real-checkpoint smoke tests on one CUDA GPU with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
 </pre></div>
 </div>
 <p class="mk mk-chg" data-mk="b-12760">These short tests start a server and cover the score modes, external ABC, CFG, concurrent requests, invalid requests, client disconnection and seeded reproducibility. They do not measure song quality. The tests are skipped unless <code class="docutils literal notranslate"><span class="pre">YUE2_MODEL_PATH</span></code> is set; it and <code class="docutils literal notranslate"><span class="pre">YUE2_VAE_PATH</span></code> accept local directories or revision-pinned identifiers.</p>
-<p data-eq="37">Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official <a class="reference external" href="https://huggingface.co/datasets/m-a-p/WildSongBench">WildSongBench protocol</a> uses <code class="docutils literal notranslate"><span class="pre">YuE2-Vae-legacy</span></code>; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.</p>
+<p data-eq="35">Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official <a class="reference external" href="https://huggingface.co/datasets/m-a-p/WildSongBench">WildSongBench protocol</a> uses <code class="docutils literal notranslate"><span class="pre">YuE2-Vae-legacy</span></code>; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.</p>
 </section>
 </section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-yue2">
 <h1 data-eq="1">YuE2</h1>
@@ -168,30 +168,66 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <p data-eq="3">The YuE2 and YuE2-Vae weights are CC BY-NC 4.0; commercial use is not permitted.</p>
 <section id="h-start-the-server">
 <h2 data-eq="4">Start the server</h2>
-<p data-eq="5">Install SGLang-Omni following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#yue2-text-to-music-single-xpu"><span class="std std-ref">YuE2 XPU recipe</span></a>.</p>
-<p data-eq="6">Start one CUDA worker:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="7"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<p class="mk mk-add" data-mk="h-549">Install SGLang-Omni for your hardware first. Each guide installs a different PyTorch build, so follow only one:</p>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-692"><strong>NVIDIA GPU:</strong> <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then <a class="reference internal" href="#h-nvidia-cuda"><span class="std std-ref">NVIDIA CUDA</span></a> below.</p></li>
+<li><p class="mk mk-chg" data-mk="h-969"><strong>Intel GPU:</strong> <a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a>, then the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#yue2-text-to-music-single-xpu"><span class="std std-ref">XPU recipe</span></a>.</p></li>
+<li><p class="mk mk-add" data-mk="h-1318"><strong>Intel Xeon CPU:</strong> <a class="reference internal" href="../../../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation</span></a>, then <a class="reference internal" href="#h-intel-xeon-cpu"><span class="std std-ref">Intel Xeon CPU</span></a> below.</p></li>
+</ul>
+<section id="h-nvidia-cuda">
+<h3 class="mk mk-add" data-mk="h-1652">NVIDIA CUDA</h3>
+<p data-eq="5">Start one CUDA worker:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="6"><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-1437">For Intel Xeon CPU serving, use the <a class="reference internal" href="../../../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a> instead of the CUDA installation above. For a manual install, follow the guide’s <a class="reference internal" href="../../../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload instructions</span></a>. Before launching, unset <code class="docutils literal notranslate"><span class="pre">SGLANG_PLATFORM</span></code> and <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_PLATFORM_SPEC</span></code> if they select an accelerator. If accelerator platform plugins are installed, set <code class="docutils literal notranslate"><span class="pre">SGLANG_PLUGINS</span></code> to a nonempty allowlist that excludes them, or use a Python environment without them. Keep the default BF16 AR backbone: startup on AMX CPUs rejects <code class="docutils literal notranslate"><span class="pre">float32</span></code>. On CPUs without AMX, leave <code class="docutils literal notranslate"><span class="pre">prefill_attention_backend</span></code> and <code class="docutils literal notranslate"><span class="pre">decode_attention_backend</span></code> unset if you use <code class="docutils literal notranslate"><span class="pre">float32</span></code>; explicitly selecting <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> for either phase can fail on the first request.</p>
-<p class="mk mk-add" data-mk="h-2988">Full-song validation used BF16 on an AMX-capable Xeon with 64 cores per stage. The default NUMA placement was not covered, and CPUs without AMX have not been tested.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3224"><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+</section>
+<section id="h-intel-xeon-cpu">
+<h3 class="mk mk-add" data-mk="h-2255">Intel Xeon CPU</h3>
+<p class="mk mk-add" data-mk="h-2279">Check these settings before you launch:</p>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-2350"><strong>Preload:</strong> a manual install needs the <a class="reference internal" href="../../../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a>.</p></li>
+<li><p class="mk mk-add" data-mk="h-2577"><strong>Platform:</strong> unset <code class="docutils literal notranslate"><span class="pre">SGLANG_PLATFORM</span></code> and <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_PLATFORM_SPEC</span></code> if they select an accelerator.</p></li>
+<li><p class="mk mk-add" data-mk="h-2853"><strong>Plugins:</strong> if accelerator platform plugins are installed, set <code class="docutils literal notranslate"><span class="pre">SGLANG_PLUGINS</span></code> to a nonempty allowlist that excludes them. You can also use a Python environment without them.</p></li>
+<li><p class="mk mk-add" data-mk="h-3132"><strong>AR dtype:</strong> keep the default BF16. On CPUs with AMX, startup rejects <code class="docutils literal notranslate"><span class="pre">float32</span></code>. On CPUs without AMX, <code class="docutils literal notranslate"><span class="pre">float32</span></code> also needs <code class="docutils literal notranslate"><span class="pre">prefill_attention_backend</span></code> and <code class="docutils literal notranslate"><span class="pre">decode_attention_backend</span></code> left unset. Selecting <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> for either one can fail on the first request.</p></li>
+<li><p class="mk mk-add" data-mk="h-3789"><strong>CUDA-only options:</strong> leave <code class="docutils literal notranslate"><span class="pre">fused_kernels</span></code> off. Startup rejects it on CPU.</p></li>
+</ul>
+<p class="mk mk-add" data-mk="h-3970">Start the CPU server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-4062"><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-3673">Before generating a song, run <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">-fS</span> <span class="pre">http://localhost:8000/health</span></code> in another terminal. Retry until it returns HTTP 200.</p>
-<p class="mk mk-add" data-mk="h-3927">The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.gpu</span> <span class="pre">1</span></code> moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default. The same flag requests node 1. A matching <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> entry overrides the flag, and an explicit CPU list in <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> overrides both. See <a class="reference internal" href="../../../other_platforms/installation_cpu.html#numa"><span class="std std-ref">NUMA placement</span></a> for details.</p>
-<p class="mk mk-add" data-mk="h-4712">The AR stage runs the BF16 transformer on the SGLang engine with continuous batching and paged KV cache. Decode graphs are enabled by default on accelerators that support them. The AR stage generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding.</p>
-<p class="mk mk-add" data-mk="h-5065">When each stage has one replica and both use the same CUDA GPU, the acoustic stage shares the AR weights by default, saving about 3.3 GiB. Set <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.share_ar_weights</span> <span class="pre">false</span></code> to load a separate copy. On CPU, the acoustic stage always loads its own copy.</p>
-<p class="mk mk-chg" data-mk="h-5441"><code class="docutils literal notranslate"><span class="pre">--yue2_ar.factory.max_concurrency</span></code> sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. For the default checkpoint, the KV cache is capped at 65,536 tokens. Available memory can reduce the actual capacity; see <a class="reference internal" href="../../../other_platforms/installation_cpu.html#kv-cache-memory"><span class="std std-ref">KV cache memory</span></a> for CPU sizing. Requests wait for space, and a request too large for the pool is rejected. Change the token cap with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.max_total_tokens</span></code>, or size the pool in bytes with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.kv_cache_bytes</span></code>.</p>
-<p data-eq="8">Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is <code class="docutils literal notranslate"><span class="pre">m-a-p/YuE2-Vae</span></code>. Select the benchmark decoder with <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.vae_path</span> <span class="pre">m-a-p/YuE2-Vae-legacy</span></code>. Checkpoint identifiers can pin a revision with <code class="docutils literal notranslate"><span class="pre">repository&#64;revision</span></code>.</p>
+<p class="mk mk-add" data-mk="h-4511">Full songs were validated with BF16 on an AMX-capable Xeon, using 64 cores per stage. Full songs at the default NUMA placement and CPUs without AMX have not been tested.</p>
+</section>
+<section id="h-check-readiness">
+<h3 class="mk mk-add" data-mk="h-4730">Check readiness</h3>
+<p class="mk mk-add" data-mk="h-4755">Run <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">-fS</span> <span class="pre">http://localhost:8000/health</span></code> in another terminal and wait until it returns HTTP 200.</p>
+</section>
+<section id="h-stages-and-placement">
+<h3 class="mk mk-add" data-mk="h-5032">Stages and placement</h3>
+<p class="mk mk-add" data-mk="h-5062">The pipeline runs two stages in separate processes:</p>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-5145"><strong>AR stage:</strong> runs the BF16 transformer on the SGLang engine with continuous batching and a paged KV cache. It generates the ABC score and then the semantic tokens. Decode graphs are enabled by default on accelerators that support them.</p></li>
+<li><p class="mk mk-add" data-mk="h-5411"><strong>Acoustic stage:</strong> loads the BF16 transformer and the FP32 decoder to run flow matching and VAE decoding.</p></li>
+</ul>
+<p class="mk mk-add" data-mk="h-5549">On GPU, both stages use GPU 0 by default; <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.gpu</span> <span class="pre">1</span></code> moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default, and the same flag requests node 1. A matching <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> entry overrides the flag. An explicit CPU list in <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> overrides both. See <a class="reference internal" href="../../../other_platforms/installation_cpu.html#numa"><span class="std std-ref">NUMA placement</span></a> for details.</p>
+<p class="mk mk-add" data-mk="h-6281">When each stage has one replica and both use the same CUDA GPU, the acoustic stage shares the AR weights by default, saving about 3.3 GiB. Set <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.share_ar_weights</span> <span class="pre">false</span></code> to load a separate copy. On CPU, the acoustic stage always loads its own copy.</p>
+</section>
+<section id="h-concurrency-and-kv-cache">
+<h3 class="mk mk-add" data-mk="h-6708">Concurrency and KV cache</h3>
+<p class="mk mk-add" data-mk="h-6742"><code class="docutils literal notranslate"><span class="pre">--yue2_ar.factory.max_concurrency</span></code> sets how many rows decode together (default 16). A request with classifier-free guidance uses two rows.</p>
+<p class="mk mk-add" data-mk="h-6962">For the default checkpoint, the KV cache is capped at 65,536 tokens. Available memory can reduce the actual capacity; see <a class="reference internal" href="../../../other_platforms/installation_cpu.html#kv-cache-memory"><span class="std std-ref">KV cache memory</span></a> for CPU sizing. Requests wait for space, and a request too large for the pool is rejected. Change the token cap with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.max_total_tokens</span></code>, or size the pool in bytes with <code class="docutils literal notranslate"><span class="pre">--yue2_ar.engine.kv_cache_bytes</span></code>.</p>
+</section>
+<section id="h-checkpoints">
+<h3 class="mk mk-add" data-mk="h-7642">Checkpoints</h3>
+<p data-eq="7">Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is <code class="docutils literal notranslate"><span class="pre">m-a-p/YuE2-Vae</span></code>. Select the benchmark decoder with <code class="docutils literal notranslate"><span class="pre">--yue2_acoustic.factory.vae_path</span> <span class="pre">m-a-p/YuE2-Vae-legacy</span></code>. Checkpoint identifiers can pin a revision with <code class="docutils literal notranslate"><span class="pre">repository&#64;revision</span></code>.</p>
+</section>
 </section>
 <section id="h-generate-a-song">
-<h2 data-eq="9">Generate a song</h2>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="10"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<h2 data-eq="8">Generate a song</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
 <span class="s1">    "model": "m-a-p/YuE2-3B",</span>
@@ -204,13 +240,13 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 <span class="w">  </span>--output<span class="w"> </span>song.wav
 </pre></div>
 </div>
-<p data-eq="11"><code class="docutils literal notranslate"><span class="pre">input</span></code> is plain lyrics and <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the required musical style; an empty string leaves the style tag empty. <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls each generation phase independently. <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> limits semantic audio tokens, excluding the ABC planning phase; it is a token budget, not a requested audio duration. The semantic sampling fields <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> are supported.</p>
-<p data-eq="12">The response’s <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason</span></code> is <code class="docutils literal notranslate"><span class="pre">length</span></code> if either planning or semantic generation reaches its token budget; it is <code class="docutils literal notranslate"><span class="pre">stop</span></code> when both phases finish normally. Increasing the semantic budget cannot repair a truncated ABC plan: adjust <code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code> for that phase. Requests that exceed the model context fail instead of silently shortening their budgets.</p>
+<p data-eq="10"><code class="docutils literal notranslate"><span class="pre">input</span></code> is plain lyrics and <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the required musical style; an empty string leaves the style tag empty. <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls each generation phase independently. <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> limits semantic audio tokens, excluding the ABC planning phase; it is a token budget, not a requested audio duration. The semantic sampling fields <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> are supported.</p>
+<p data-eq="11">The response’s <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason</span></code> is <code class="docutils literal notranslate"><span class="pre">length</span></code> if either planning or semantic generation reaches its token budget; it is <code class="docutils literal notranslate"><span class="pre">stop</span></code> when both phases finish normally. Increasing the semantic budget cannot repair a truncated ABC plan: adjust <code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code> for that phase. Requests that exceed the model context fail instead of silently shortening their budgets.</p>
 </section>
 <section id="h-control-the-score-and-acoustic-solver">
-<h2 data-eq="13">Control the score and acoustic solver</h2>
-<p data-eq="14">Model-specific settings use the existing <code class="docutils literal notranslate"><span class="pre">stage_params</span></code> field:</p>
-<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="15"><span></span><span class="p">{</span>
+<h2 data-eq="12">Control the score and acoustic solver</h2>
+<p data-eq="13">Model-specific settings use the existing <code class="docutils literal notranslate"><span class="pre">stage_params</span></code> field:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="14"><span></span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="s2">"[Verse]\nMorning light is shining through"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"instructions"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Acoustic folk, gentle vocals"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"seed"</span><span class="p">:</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span>
@@ -226,70 +262,70 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 </div>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
-<tr class="row-odd" data-eq="16"><th class="head"><p>Setting</p></th>
+<tr class="row-odd" data-eq="15"><th class="head"><p>Setting</p></th>
 <th class="head"><p>Meaning</p></th>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even" data-eq="17"><td><p><code class="docutils literal notranslate"><span class="pre">cot</span></code></p></td>
+<tr class="row-even" data-eq="16"><td><p><code class="docutils literal notranslate"><span class="pre">cot</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">full</span></code> plans melody and chords; <code class="docutils literal notranslate"><span class="pre">melody</span></code> plans melody; <code class="docutils literal notranslate"><span class="pre">off</span></code> skips score planning. Default: <code class="docutils literal notranslate"><span class="pre">full</span></code>.</p></td>
 </tr>
-<tr class="row-odd" data-eq="18"><td><p><code class="docutils literal notranslate"><span class="pre">abc</span></code></p></td>
+<tr class="row-odd" data-eq="17"><td><p><code class="docutils literal notranslate"><span class="pre">abc</span></code></p></td>
 <td><p>An optional supplied score, used without generating a new one. Requires <code class="docutils literal notranslate"><span class="pre">full</span></code> or <code class="docutils literal notranslate"><span class="pre">melody</span></code>.</p></td>
 </tr>
-<tr class="row-even" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code></p></td>
+<tr class="row-even" data-eq="18"><td><p><code class="docutils literal notranslate"><span class="pre">abc_max_tokens</span></code></p></td>
 <td><p>Planning budget. Default: 4096.</p></td>
 </tr>
-<tr class="row-odd" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">cfg_scale</span></code></p></td>
+<tr class="row-odd" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">cfg_scale</span></code></p></td>
 <td><p>Semantic classifier-free guidance. Defaults to 1.0 for score modes and 1.01 for <code class="docutils literal notranslate"><span class="pre">off</span></code>, matching the model’s generation protocol.</p></td>
 </tr>
-<tr class="row-even" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">ode_steps</span></code></p></td>
+<tr class="row-even" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">ode_steps</span></code></p></td>
 <td><p>Midpoint flow-matching steps, at most 200. Default: 32.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p data-eq="22">Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted GPU operation finishes before cancellation takes effect.</p>
+<p class="mk mk-chg" data-mk="h-14646">Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted device operation finishes before cancellation takes effect.</p>
 </section>
 <section id="h-optional-acceleration">
-<h2 data-eq="23">Optional acceleration</h2>
-<p class="mk mk-chg" data-mk="h-13617">AR decoding uses continuous batching and, on accelerators, one-step lookahead. With lookahead, the next decode step launches before the host reads the current step’s tokens; on CPU, each step finishes before the next one starts. Decode graphs are enabled by default on accelerators that support them; the CPU recipe runs without graphs. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.</p>
-<p data-eq="24">On NVIDIA CUDA devices, enable the acoustic stage’s fused kernels with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="25"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
+<h2 data-eq="21">Optional acceleration</h2>
+<p class="mk mk-chg" data-mk="h-14998">AR decoding uses continuous batching and, on accelerators, one-step lookahead. With lookahead, the next decode step launches before the host reads the current step’s tokens; on CPU, each step finishes before the next one starts. Decode graphs are enabled by default on accelerators that support them; the CPU recipe runs without graphs. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.</p>
+<p data-eq="22">On NVIDIA CUDA devices, enable the acoustic stage’s fused kernels with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="23"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>m-a-p/YuE2-3B<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--yue2_acoustic.factory.fused_kernels<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
-<p data-eq="26"><code class="docutils literal notranslate"><span class="pre">fused_kernels</span></code> uses <code class="docutils literal notranslate"><span class="pre">sgl_kernel</span></code> for RMS normalization, residual addition with normalization, Q/K normalization with RoPE, and SiLU activation with gating, and also fuses the QKV and gate/up projections (<code class="docutils literal notranslate"><span class="pre">fuse_projections</span></code> enables only the projection fusion). Fused kernels change BF16 rounding and acoustic latents.</p>
+<p data-eq="24"><code class="docutils literal notranslate"><span class="pre">fused_kernels</span></code> uses <code class="docutils literal notranslate"><span class="pre">sgl_kernel</span></code> for RMS normalization, residual addition with normalization, Q/K normalization with RoPE, and SiLU activation with gating, and also fuses the QKV and gate/up projections (<code class="docutils literal notranslate"><span class="pre">fuse_projections</span></code> enables only the projection fusion). Fused kernels change BF16 rounding and acoustic latents.</p>
 </section>
 <section id="h-limitations">
-<h2 data-eq="27">Limitations</h2>
-<p data-eq="28">The official YuE2 implementation offers additional <a class="reference external" href="https://github.com/multimodal-art-projection/YuE/blob/1116bea76032bee5668e5f097294d082fa0b84f0/docs/hardware.md">optional execution modes</a> that are not currently supported by this Omni integration:</p>
+<h2 data-eq="25">Limitations</h2>
+<p data-eq="26">The official YuE2 implementation offers additional <a class="reference external" href="https://github.com/multimodal-art-projection/YuE/blob/1116bea76032bee5668e5f097294d082fa0b84f0/docs/hardware.md">optional execution modes</a> that are not currently supported by this Omni integration:</p>
 <ul class="simple">
-<li><p data-eq="29">Experimental AR FP8 quantization.</p></li>
-<li><p data-eq="30">Low-VRAM weight offloading.</p></li>
-<li><p data-eq="31">AR decoding with torch.compile.</p></li>
+<li><p data-eq="27">Experimental AR FP8 quantization.</p></li>
+<li><p data-eq="28">Low-VRAM weight offloading.</p></li>
+<li><p data-eq="29">AR decoding with torch.compile.</p></li>
 </ul>
 </section>
 <section id="h-validation">
-<h2 data-eq="32">Validation</h2>
-<p data-eq="33">Run the CPU regression suite with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span>pytest<span class="w"> </span>tests/unit_test/yue2<span class="w"> </span>-q
+<h2 data-eq="30">Validation</h2>
+<p data-eq="31">Run the CPU regression suite with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="32"><span></span>pytest<span class="w"> </span>tests/unit_test/yue2<span class="w"> </span>-q
 </pre></div>
 </div>
-<p data-eq="35">Run the real-checkpoint smoke tests on one CUDA GPU with:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
+<p data-eq="33">Run the real-checkpoint smoke tests on one CUDA GPU with:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-16333">On an Intel Xeon CPU, install the test dependencies, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-16568"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pytest&gt;=7.0.0"</span><span class="w"> </span><span class="s2">"pytest-asyncio&gt;=0.21.0"</span><span class="w"> </span>jiwer
+<p class="mk mk-add" data-mk="h-17714">On an Intel Xeon CPU, first install the test dependencies, which the CPU installation does not include. Then run the CPU unit tests and the real-checkpoint serving tests:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-17955"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pytest&gt;=7.0.0"</span><span class="w"> </span><span class="s2">"pytest-asyncio&gt;=0.21.0"</span><span class="w"> </span>jiwer
 <span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>pytest<span class="w"> </span>tests/unit_test/cpu/test_yue2.py<span class="w"> </span>-q
 <span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
 </pre></div>
 </div>
-<p class="mk mk-chg" data-mk="h-17346">The CPU unit tests build small local checkpoints to check server startup and audio generation without downloading model weights. The real-checkpoint serving tests cover score modes, external ABC, classifier-free guidance, concurrent requests, invalid requests, client disconnection, and seeded reproducibility. They do not measure song quality. Only the real-checkpoint suite requires <code class="docutils literal notranslate"><span class="pre">YUE2_MODEL_PATH</span></code>; it and <code class="docutils literal notranslate"><span class="pre">YUE2_VAE_PATH</span></code> accept local directories or revision-pinned identifiers.</p>
-<p data-eq="37">Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official <a class="reference external" href="https://huggingface.co/datasets/m-a-p/WildSongBench">WildSongBench protocol</a> uses <code class="docutils literal notranslate"><span class="pre">YuE2-Vae-legacy</span></code>; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.</p>
+<p class="mk mk-chg" data-mk="h-18733">The CPU unit tests build small local checkpoints to check server startup and audio generation without downloading model weights. The real-checkpoint serving tests cover score modes, external ABC, classifier-free guidance, concurrent requests, invalid requests, client disconnection, and seeded reproducibility. They do not measure song quality. Only the real-checkpoint suite requires <code class="docutils literal notranslate"><span class="pre">YUE2_MODEL_PATH</span></code>; it and <code class="docutils literal notranslate"><span class="pre">YUE2_VAE_PATH</span></code> accept local directories or revision-pinned identifiers.</p>
+<p data-eq="35">Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official <a class="reference external" href="https://huggingface.co/datasets/m-a-p/WildSongBench">WildSongBench protocol</a> uses <code class="docutils literal notranslate"><span class="pre">YuE2-Vae-legacy</span></code>; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.</p>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-5441", "b-1437"], ["h-13617", "b-10212"], ["h-17346", "b-12760"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-969", "b-549"], ["h-14646", "b-9863"], ["h-14998", "b-10212"], ["h-18733", "b-12760"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};
