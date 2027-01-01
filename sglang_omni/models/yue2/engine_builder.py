@@ -12,6 +12,7 @@ from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -117,13 +118,14 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
-        if current_platform.is_cpu() and resolved_view(server_args).dtype.lower() in (
-            "float",
-            "float32",
+        if (
+            current_platform.is_cpu()
+            and cpu_has_amx_support()
+            and resolved_view(server_args).dtype.lower() in ("float", "float32")
         ):
             raise ValueError(
-                "YuE2 on CPU requires a bfloat16 backbone because SGLang's CPU "
-                "RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+                "YuE2 on an AMX CPU requires a bfloat16 backbone because SGLang's "
+                "AMX RMSNorm kernel has no float32 path. Set dtype=bfloat16."
             )
         else:
             super().validate_before_infrastructure(server_args)

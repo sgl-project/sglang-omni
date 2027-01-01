@@ -200,6 +200,7 @@ def test_mixed_case_float32_override_is_refused_before_the_engine_is_built(
     monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
 ) -> None:
     create_infrastructure = Mock()
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: True)
     monkeypatch.setattr(
         bootstrap,
         "create_sglang_infrastructure_defer_cuda_graph",
@@ -314,23 +315,33 @@ def test_gpu_memory_fraction_does_not_reach_the_cpu_engine(
 
 
 @pytest.mark.parametrize(
-    ("platform", "dtype", "is_rejected"),
+    ("platform", "has_amx", "dtype", "is_rejected"),
     [
-        (CPUOmniPlatform(), "float32", True),
-        (CPUOmniPlatform(), "float", True),
-        (CPUOmniPlatform(), "Float32", True),
-        (CPUOmniPlatform(), "bfloat16", False),
-        (CUDAOmniPlatform(), "float32", False),
+        (CPUOmniPlatform(), True, "float32", True),
+        (CPUOmniPlatform(), True, "float", True),
+        (CPUOmniPlatform(), True, "Float32", True),
+        (CPUOmniPlatform(), True, "bfloat16", False),
+        (CPUOmniPlatform(), False, "float32", False),
+        (CUDAOmniPlatform(), True, "float32", False),
     ],
-    ids=["cpu-float32", "cpu-float", "cpu-mixed-case", "cpu-bfloat16", "cuda-float32"],
+    ids=[
+        "amx-float32",
+        "amx-float",
+        "amx-mixed-case",
+        "amx-bfloat16",
+        "no-amx-float32",
+        "cuda-float32",
+    ],
 )
-def test_cpu_engine_refuses_a_float32_backbone(
+def test_amx_engine_refuses_a_float32_backbone(
     monkeypatch: pytest.MonkeyPatch,
     platform: CPUOmniPlatform | CUDAOmniPlatform,
+    has_amx: bool,
     dtype: str,
     is_rejected: bool,
 ) -> None:
     monkeypatch.setattr(engine_builder, "current_platform", platform)
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
     builder = Yue2EngineBuilder(max_running_requests=16)
     server_args = SimpleNamespace(dtype=dtype)
 
