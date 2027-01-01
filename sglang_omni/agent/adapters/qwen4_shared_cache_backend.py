@@ -194,6 +194,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         reasoning_effort: str = "low",
         root_chunk_tokens: int = DEFAULT_ROOT_CHUNK_TOKENS,
         enable_prefix_cache: bool = True,
+        max_think_tokens: int = 180,
     ) -> None:
         super().__init__(
             llm,
@@ -206,6 +207,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.reasoning_effort = reasoning_effort
         self.root_chunk_tokens = max(256, root_chunk_tokens)
         self.enable_prefix_cache = enable_prefix_cache
+        self.max_think_tokens = max(32, max_think_tokens)
         self.sampling_params = SharedCacheSamplingParams(
             temperature=temperature,
             top_p=top_p,
@@ -897,10 +899,21 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             cache_view=SharedCacheView(decode_blocks), output_block=out_block
         )
         got_complete_tool = False
+        forced_think_close = False
         while steps < self.max_new_tokens and tok not in self.stop_token_ids:
             steps += 1
             self.stats["tokens_decoded"] += 1
-            if parser.in_tool and (
+            if (
+                parser.in_think
+                and not forced_think_close
+                and parser.reasoning_token_count >= self.max_think_tokens
+            ):
+                forced_think_close = True
+                logger.info(
+                    f"[Qwen4ThinkCap] forcing </think> at {parser.reasoning_token_count} tokens"
+                )
+                tok = self.control_ids.think_close
+            elif parser.in_tool and (
                 tok == self.control_ids.tool_open or len(parser.buf) > 84
             ):
                 if (
