@@ -193,3 +193,32 @@ func TestTaskDragLeavesTheVoiceWidth(t *testing.T) {
 		t.Errorf("saved %v", frames)
 	}
 }
+
+// TestWidthDragKeepsTheHeight: a drag of the width leaves the live preview as
+// high as its text, also with a size picked in Settings.
+func TestWidthDragKeepsTheHeight(t *testing.T) {
+	for _, picked := range []bool{false, true} {
+		for _, sentences := range []int{1, 40} {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) {
+				s.Overlay.LiveLines = true
+				if picked {
+					s.Features.CardSizes = map[string]int{string(store.KindTranscribe): 2}
+				}
+			})
+			text := strings.Repeat("Meet at three and bring the slides. ", sentences)
+			snap(a, session.Snapshot{ID: "one", Kind: store.KindTranscribe, State: session.Recording, Switchable: true, Partial: text})
+			width, height := a.ov.w, a.ov.h
+			for i := range 3 {
+				a.resizeCard(cardEdgeRight, 15, 0)
+				if a.ov.w != width+15*(i+1) || a.ov.h != height {
+					t.Errorf("picked %v, %d sentences, drag %d: %dx%d, want %dx%d", picked, sentences, i+1, a.ov.w, a.ov.h, width+15*(i+1), height)
+				}
+			}
+			a.endCardResize()
+			if a.ov.h != height {
+				t.Errorf("picked %v, %d sentences, let go: %d high, want %d", picked, sentences, a.ov.h, height)
+			}
+		}
+	}
+}

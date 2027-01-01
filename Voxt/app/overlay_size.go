@@ -59,7 +59,7 @@ func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionO
 	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
 	if pill.Frame.W > 0 || pill.Frame.H > 0 {
 		w, most = layout.FitFace(cmp.Or(pill.Frame.W, w), cmp.Or(pill.Frame.H, most), max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
-		if input.Resizing {
+		if input.Resizing && pill.Frame.H > 0 {
 			return w, most, true
 		}
 		most -= (most - layout.LinesHeight(0)) % layout.LineH
