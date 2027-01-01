@@ -21,9 +21,11 @@ import httpx
 from gateway import sophon
 from gateway.executor.requests import executor_headers, model_call, with_call_id
 from gateway.model_profiles import model_profile
+from gateway.session.first_step import PLANS_AHEAD, FirstStep
 from gateway.session.options import VISION_MODEL, VISION_URL
 from gateway.session.phrases import is_stop
 from gateway.sophon import SophonFront
+from playwright.async_api import Error as PlaywrightError
 
 
 def tool(name: str, description: str, **properties: str) -> dict:
@@ -326,6 +328,8 @@ YES_WAIT_S = 5.0
 UTTERANCE_WAIT_S = 8.0
 # After those words, the model often calls again with what they really were.
 SECOND_CALL_S = 1.5
+# How long the first step that was planned ahead waits for the model's call: the screen it was planned on gets old
+FIRST_STEP_WAIT_S = 4.0
 
 
 def call_words(event: dict) -> str:
@@ -379,6 +383,9 @@ class MiniCPMFront(SophonFront):
         self.whom: asyncio.Task[str] | None = None
         # The transcript of all of it
         self.written: asyncio.Task[str] | None = None
+        # The first step of what was just said, and its start
+        self.first_step: FirstStep | None = None
+        self.planning: asyncio.Task[None] | None = None
         # The last request is a transcript, which leaves out nothing that a second call could add
         self.has_exact_words = False
         # The gateway's speech_generation of the words last asked about
@@ -475,6 +482,7 @@ class MiniCPMFront(SophonFront):
         # A sound too short to be asked about must not stand for the words before it.
         self.last_words = b""
         self.show_again()
+        self.drop_first_step()
         super().on_speech_start()
 
     def on_utterance_end(self, since: float) -> None:
@@ -500,6 +508,81 @@ class MiniCPMFront(SophonFront):
         sound = recording(PAUSE.join(self.talk))
         self.written = asyncio.create_task(self.write_down(sound))
         self.whom = asyncio.create_task(self.whom_for(sound, self.written))
+        self.drop_first_step()
+        if PLANS_AHEAD:
+            self.planning = asyncio.create_task(
+                self.plan_first_step(self.written, self.whom)
+            )
+        else:
+            pass
+
+    def is_free(self) -> bool:
+        return not (self.running() or self.is_asking() or self.gateway.pending)
+
+    async def plan_first_step(
+        self, written: asyncio.Task[str], whom: asyncio.Task[str]
+    ) -> None:
+        """Plans the first step from the transcript, before the model calls for it. Nothing is done unless the call comes."""
+        # wait, so that the end of this task does not end theirs
+        await asyncio.wait([written])
+        if written.cancelled() or written.exception() is not None:
+            return
+        words = written.result().strip()
+        if (
+            not self.is_free()
+            or not words
+            or words.endswith(CUT)
+            or is_stop(words)
+            or clear_yes(words)
+            or clear_no(words)
+            or is_greeting(words, "")
+            or (whom.done() and self.talk_for() == OTHERS)
+        ):
+            return
+        try:
+            step = FirstStep(self.gateway, words, self.task_prompt(words))
+        except PlaywrightError:
+            return
+        self.first_step = step
+        try:
+            async with asyncio.timeout(FIRST_STEP_WAIT_S):
+                await asyncio.wait([whom])
+                # A call that is taken ends the question too.
+                if self.talk_for() != OTHERS:
+                    await asyncio.Event().wait()
+                else:
+                    pass
+        except TimeoutError:
+            pass
+        finally:
+            # Only its own: when this was cancelled, the next words may have a step already.
+            if self.first_step is step:
+                self.drop_first_step()
+            else:
+                pass
+
+    def drop_first_step(self) -> None:
+        step, self.first_step = self.first_step, None
+        planning, self.planning = self.planning, None
+        if step is not None:
+            step.drop()
+        else:
+            pass
+        if planning is not None and planning is not asyncio.current_task():
+            planning.cancel()
+        else:
+            pass
+
+    def take_first_step(self, task: str) -> FirstStep | None:
+        step, self.first_step = self.first_step, None
+        self.drop_first_step()
+        if step is None:
+            return None
+        elif step.fits(task) and not self.gateway.speech:
+            return step
+        else:
+            step.drop()
+            return None
 
     def forget_talk(self) -> None:
         """What is said next is judged by itself."""
@@ -585,7 +668,7 @@ class MiniCPMFront(SophonFront):
             else:
                 answer = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
                 return SGLIVE if "yes" in answer else OTHERS
-        except (httpx.HTTPError, LookupError, ValueError):
+        except (httpx.HTTPError, LookupError, ValueError, PlaywrightError):
             return UNKNOWN
 
     async def ask_chat(self, system: str | None, *parts: dict | str) -> str:
@@ -617,7 +700,7 @@ class MiniCPMFront(SophonFront):
     def talk_for(self) -> str:
         """Whom all that was just heard is for, as far as it is known."""
         whom = self.whom
-        if whom is None or not whom.done() or whom.cancelled():
+        if whom is None or not whom.done() or whom.cancelled() or whom.exception():
             return UNKNOWN
         else:
             return whom.result()
@@ -735,7 +818,17 @@ class MiniCPMFront(SophonFront):
         await gateway.answer_question(gateway.question_id, words)
         self.settle()
 
+    def on_task(self, text: str, since: float | None) -> None:
+        # A typed task takes the place of what was just said.
+        self.drop_first_step()
+        super().on_task(text, since)
+
+    def on_front_lost(self) -> None:
+        self.drop_first_step()
+        super().on_front_lost()
+
     async def on_stop(self, reason: str) -> None:
+        self.drop_first_step()
         if reason == "voice":
             # The model itself stopped it, so its reply goes on: it may hold the request that comes instead.
             waiter, self.outcome_waiter = self.outcome_waiter, None
@@ -908,6 +1001,7 @@ class MiniCPMFront(SophonFront):
             if not self.running():
                 refusal = "Nothing is running. Say nothing about it."
         if refusal is not None:
+            self.drop_first_step()
             self.settle()
             return super().send(sophon.tool_result(event.get("call_id", ""), refusal))
         return super().on_call({**event, "name": name, "arguments": arguments})

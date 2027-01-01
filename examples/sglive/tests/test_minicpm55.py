@@ -10,6 +10,7 @@ import pytest
 from gateway import front_hooks, minicpm55, server
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
+from playwright.async_api import Error as PlaywrightError
 from test_sophon import FakeExecutor
 
 
@@ -555,6 +556,11 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert "page: Berg, Delete, Ruth, Write\n" in asked
             words = "Berg, BuyItNow, Delete, Ruth, Write, down, flat, it, 都回答\n"
             assert f"The page:\n{words}" in question
+            unread = AsyncMock(side_effect=PlaywrightError("no title"))
+            with patch.object(gateway.tabs, "words", unread):
+                # No answer is not a remark to somebody else.
+                written = asyncio.create_task(asyncio.sleep(0, "open it"))
+                assert await hooks.whom_for({}, written) == minicpm55.UNKNOWN
             # A call that waits for the words gets the later transcript, and the earlier one ends.
             choice["finish_reason"] = "stop"
             earlier = hooks.written = asyncio.create_task(asyncio.sleep(60, "early"))
