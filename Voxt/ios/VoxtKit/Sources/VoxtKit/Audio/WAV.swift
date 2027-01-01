@@ -70,7 +70,7 @@ public enum WAV {
                 var hi: Float = 1
                 let chunkSize = 4_096
                 var scratch = [Float](repeating: 0, count: min(chunkSize, src.count))
-                guard let dstBase = raw.baseAddress?.advanced(by: 44).assumingMemoryBound(to: Int16.self) else { return }
+                guard let dstBase = raw.baseAddress?.advanced(by: 44).bindMemory(to: Int16.self, capacity: src.count) else { return }
                 scratch.withUnsafeMutableBufferPointer { buf in
                     guard let work = buf.baseAddress else { return }
                     var offset = 0
