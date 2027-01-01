@@ -1091,7 +1091,9 @@ def main() -> None:
         voice_button.setFrameOrigin_(
             (right - bar_points(31), (height - bar_points(26)) / 2)
         )
-        voice_button.setHidden_(destination != SPEECH_WIDTH_POINTS or blend < 0.9)
+        # Muting must stay reachable during a task, not only when the capsule
+        # has grown to its speech width.
+        voice_button.setHidden_(False)
         end_button.setFrameOrigin_(
             (
                 width - CLOSE_SIZE + CLOSE_OVERHANG,
