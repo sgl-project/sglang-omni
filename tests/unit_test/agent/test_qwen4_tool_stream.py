@@ -1354,3 +1354,65 @@ def test_detect_stuck_loop_hint_and_type_text_repair():
         "element_action", {"action": "type", "text": "Tokyo"}
     )
     assert rn2 == "type_text" and ra2 == {"text": "Tokyo"}
+
+    rn3, ra3 = repair_tool_call_by_args(
+        "element_action", {"element_id": 6, "action": "click"}
+    )
+    assert rn3 == "element_action" and ra3 == {"element_id": 6, "action": "press"}
+
+
+def test_compact_ax4_strips_boilerplate_and_tracks_confirmed_entries():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        compact_ax4_for_prompt,
+        detect_stuck_loop_hint,
+    )
+
+    raw = (
+        '# AX4 BEGIN {"ax4":2,"meta":{"ok":true}}\n'
+        '- [6] AXTextField "Search" = "" [editable=true actions=["AXPress","AXScrollToVisible","AXCancel"]]\n'
+        '- [12] AXStaticText "Abidjan" = "" [actions=["AXPress","AXScrollToVisible","AXCancel","AXShowMenu"]]\n'
+        "# AX4 END"
+    )
+    comp = compact_ax4_for_prompt(raw)
+    assert "AXScrollToVisible" not in comp
+    assert "AXCancel" not in comp
+    assert 'AXTextField "Search" = ""' in comp
+    assert 'AXStaticText "Abidjan" [' in comp
+
+    st = SessionState(session_id="s_prog", instructions="sys")
+    st.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c1",
+            tool_name="element_action",
+            arguments_json='{"element_id": 6, "action": "set_value", "value": "London"}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text='{"ok": true}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fc2",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c2",
+            tool_name="element_action",
+            arguments_json='{"element_id": 13, "action": "press"}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fo2",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c2",
+            text='{"ok": true}',
+        )
+    )
+    hint = detect_stuck_loop_hint(st)
+    assert hint is not None and "'London' (1x)" in hint

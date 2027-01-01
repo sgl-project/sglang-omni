@@ -99,6 +99,9 @@ def unwrap_tool_output_text(raw: str) -> str:
 
 OBS_ID_VALUE_RE = re.compile(r'("observation_id"\s*:\s*")[^"]*(")')
 NULL_ATTR_RE = re.compile(r"\b(?:enabled|selected|editable)=null\s*")
+BOILERPLATE_ACTIONS_RE = re.compile(
+    r'"(?:AXScrollToVisible|AXCancel)",?|,?"(?:AXScrollToVisible|AXCancel)"'
+)
 FLOAT_BOX_RE = re.compile(r"box=([\d.,-]+)")
 FLOAT_NUM_RE = re.compile(r"\d+\.\d+")
 BRACKET_SPACE_RE = re.compile(r"\[([^\]]*?)\s+\]")
@@ -192,6 +195,17 @@ def compact_ax4_for_prompt(text: str) -> str:
             else:
                 pass
             cleaned = NULL_ATTR_RE.sub("", ln)
+            if "editable=true" not in cleaned and not any(
+                r in cleaned for r in ("AXTextField", "AXTextArea", "AXSearchField")
+            ):
+                cleaned = cleaned.replace(' = ""', "")
+            else:
+                pass
+            if "actions=[" in cleaned:
+                cleaned = BOILERPLATE_ACTIONS_RE.sub("", cleaned)
+                cleaned = cleaned.replace(",]", "]").replace("actions=[]", "")
+            else:
+                pass
             cleaned = FLOAT_BOX_RE.sub(round_box_coords, cleaned)
             cleaned = BRACKET_SPACE_RE.sub(r"[\1]", cleaned)
             out.append(cleaned)
@@ -551,7 +565,68 @@ def detect_stuck_loop_hint(state: SessionState) -> str | None:
             pass
     else:
         pass
-    return None
+
+    # Track entered values followed by a successful press (e.g., search-and-pick dialogs).
+    entered_committed: dict[str, int] = {}
+    pending_val: str | None = None
+    for n, a, cid in recent_calls[-18:]:
+        out_txt = output_by_call_id.get(cid, "")
+        failed = (
+            '"ok": false' in out_txt
+            or '"ok":false' in out_txt
+            or '"isError": true' in out_txt
+        )
+        if n in ("element_action", "type_text"):
+            try:
+                p_args = json.loads(a)
+            except (json.JSONDecodeError, ValueError):
+                p_args = {}
+            if not isinstance(p_args, Mapping):
+                p_args = {}
+            else:
+                pass
+            if (
+                not failed
+                and n == "element_action"
+                and p_args.get("action") == "set_value"
+                and isinstance(p_args.get("value"), str)
+                and "\n" not in str(p_args.get("value"))
+                and str(p_args.get("value")).strip()
+            ):
+                pending_val = str(p_args["value"]).strip()
+            elif (
+                not failed
+                and n == "type_text"
+                and isinstance(p_args.get("text"), str)
+                and "\n" not in str(p_args.get("text"))
+                and str(p_args.get("text")).strip()
+            ):
+                pending_val = str(p_args["text"]).strip()
+            elif (
+                not failed
+                and n == "element_action"
+                and p_args.get("action") == "press"
+                and pending_val is not None
+            ):
+                entered_committed[pending_val] = (
+                    entered_committed.get(pending_val, 0) + 1
+                )
+                pending_val = None
+            else:
+                pass
+        else:
+            pass
+    if entered_committed:
+        done_list = ", ".join(
+            f"{val!r} ({cnt}x)" for val, cnt in entered_committed.items()
+        )
+        return (
+            f"[Progress note] You already entered and confirmed: {done_list}. "
+            "Do NOT re-add an already-confirmed item unless you verified it is missing "
+            "in the main window; proceed to the next missing item or call finish_task."
+        )
+    else:
+        return None
 
 
 def build_qwen4_messages(
@@ -1519,7 +1594,9 @@ def repair_tool_call_by_args(
         else:
             pass
         act_empty = not act_str
-        if isinstance(fixed.get("value"), str) and (act_empty or cur_act == "focus"):
+        if act_str == "click":
+            fixed["action"] = "press"
+        elif isinstance(fixed.get("value"), str) and (act_empty or cur_act == "focus"):
             fixed["action"] = "set_value"
         elif act_empty and isinstance(element_val, int):
             fixed["action"] = "press"

@@ -147,7 +147,7 @@ Finish (empty body):
 <function=finish_task>
 </function>
 </tool_call>
-4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Hidden closed menu items are summarized to save space; open a menu bar item to see its items. If truncated=true and the control you need is missing, call observe with cursor=next_cursor. Otherwise only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
+4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Hidden closed menu items are summarized to save space; open a menu bar item to see its items. If truncated=true and the control you need is missing, call observe with cursor=next_cursor. Otherwise only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION, UNSTABLE_OBSERVATION, or AX_VERIFY_FAILED; NEVER observe twice in a row.
 5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines with NO blank lines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). Once AXTextArea shows the requested text, do NOT call show_menu or re-edit it — move directly to the next step. If set_value returns ok=true but an AXTextField or AXSearchField in # AX4 still shows empty or unchanged (common in SwiftUI search fields), do NOT repeat set_value — focus/press that field and call type_text. For menu toggle options (such as Float on Top): macOS AX4 does NOT reliably expose checkmarks on AXMenuItem toggles; open the parent menu bar item (e.g., Window) ONCE, press the requested toggle item ONCE, and treat ok=true as done — NEVER reopen the menu to check for a checkmark or press a toggle twice. As soon as all requested steps returned ok=true, call finish_task immediately. After finish_task returns accepted=true, do NOT call any tool — answer briefly in plain English that the task is done."""
 
 
@@ -658,6 +658,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     logits,
                     force_tool_open=attempt > 0 and not finish_accepted,
                     effort_override="off" if finish_accepted else None,
+                    max_steps_override=80 if finish_accepted else None,
                 )
                 total_steps += steps
                 last_invalid_count = len(parser.invalid_drafts)
@@ -723,7 +724,22 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
 
                 full_text = "".join(parser.text_parts).strip()
                 if finish_accepted:
-                    final_reply = full_text or "Done. The task is complete."
+                    dedup_sents: list[str] = []
+                    for sent in sentence_chunks(full_text):
+                        s_clean = sent.strip()
+                        if s_clean and s_clean not in dedup_sents:
+                            dedup_sents.append(s_clean)
+                        else:
+                            pass
+                        if len(dedup_sents) >= 2:
+                            break
+                        else:
+                            pass
+                    final_reply = (
+                        " ".join(dedup_sents)[:220]
+                        if dedup_sents
+                        else "Done. The task is complete."
+                    )
                     logger.info(
                         f"[Qwen4Finish] accepted=true; emitting spoken completion "
                         f"with 0 tool calls on {session_id}"
@@ -962,11 +978,17 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         logits: object,
         force_tool_open: bool = False,
         effort_override: str | None = None,
+        max_steps_override: int | None = None,
     ) -> tuple[Qwen4StreamParser, list[tuple[str, dict[str, object]]], int]:
         parser_effort = (
             effort_override
             if effort_override is not None
             else ("off" if force_tool_open else self.reasoning_effort)
+        )
+        max_steps = (
+            max_steps_override
+            if max_steps_override is not None
+            else self.max_new_tokens
         )
         parser = Qwen4StreamParser(
             self.control_ids,
@@ -992,7 +1014,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         )
         got_complete_tool = False
         forced_think_close = False
-        while steps < self.max_new_tokens and tok not in self.stop_token_ids:
+        while steps < max_steps and tok not in self.stop_token_ids:
             steps += 1
             self.stats["tokens_decoded"] += 1
             if (
