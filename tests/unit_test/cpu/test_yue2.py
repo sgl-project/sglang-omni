@@ -24,7 +24,8 @@ import torch
 from safetensors.torch import save_file
 from sglang.srt.arg_groups.model_override_base import resolved_view
 
-from sglang_omni.models.yue2 import engine_builder, stages
+from sglang_omni.models.yue2 import config, engine_builder, stages
+from sglang_omni.models.yue2.config import Yue2PipelineConfig
 from sglang_omni.models.yue2.engine_builder import Yue2EngineBuilder
 from sglang_omni.models.yue2.layers import Yue2ModelConfig
 from sglang_omni.models.yue2.model import Yue2Model
@@ -173,6 +174,22 @@ def test_cpu_acoustic_stage_refuses_cuda_options_before_loading(
         )
 
     load_runtime.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("option", "value"), [("shared_weights_dir", "weights"), ("fused_kernels", True)]
+)
+def test_cpu_pipeline_refuses_cuda_options_before_starting_workers(
+    monkeypatch: pytest.MonkeyPatch, option: str, value: str | bool
+) -> None:
+    settings = Yue2PipelineConfig(model_path="model").model_dump()
+    settings["stages"][1]["factory"][option] = value
+
+    monkeypatch.setattr(config, "current_platform", CUDAOmniPlatform())
+    Yue2PipelineConfig.model_validate(settings)
+    monkeypatch.setattr(config, "current_platform", CPUOmniPlatform())
+    with pytest.raises(ValueError, match=option):
+        Yue2PipelineConfig.model_validate(settings)
 
 
 def test_cpu_ar_stage_refuses_to_share_weights_before_loading(
