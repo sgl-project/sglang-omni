@@ -235,8 +235,8 @@ def test_every_text_of_the_capsule_has_both_languages(
         for one, other in zip(chinese, english, strict=True):
             assert one == other or chinese_character.search(one), (one, other)
             seen.add((one, other))
-    assert ("正在监听", "Listening") in seen
-    assert ("轻点开始输入", "Click to type") in seen
+    assert ("SGLive · 正在监听", "SGLive · Listening") in seen
+    assert ("SGLive · 轻点开始输入", "SGLive · Click to type") in seen
     assert len({one for one, other in seen if one != other}) > 30
 
 
@@ -310,7 +310,7 @@ def test_native_frame_rounding_does_not_drift_confirmation_anchor(
             )
             session.tick()
             assert session.origin() == original, cycle
-            assert session.frame.size.width == 347
+            assert session.frame.size.width == 508
         # A real subsequent drag still becomes the position restored after a card.
         session.move((original[0] + 12, original[1] - 8))
         session.tick()
@@ -413,12 +413,17 @@ def test_native_draft_keeps_question_id_captured_when_editing_started(
 @pytest.mark.parametrize(
     "chinese, expected_notice, expected_idle_status, expected_reply_status",
     [
-        (True, f"输入不能超过 {MAX_TEXT_CHARACTERS} 字", "轻点开始输入", "等待回复"),
+        (
+            True,
+            f"输入不能超过 {MAX_TEXT_CHARACTERS} 字",
+            "SGLive · 轻点开始输入",
+            "SGLive · 等待回复",
+        ),
         (
             False,
             f"Max {MAX_TEXT_CHARACTERS:,} characters",
-            "Click to type",
-            "Waiting for your reply",
+            "SGLive · Click to type",
+            "SGLive · Waiting for your reply",
         ),
     ],
 )
@@ -521,18 +526,18 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
         (
             True,
             f"输入不能超过 {MAX_TEXT_CHARACTERS} 字",
-            "正在执行",
-            "等待确认",
-            "已取消",
-            "轻点开始输入",
+            "SGLive · 正在执行 · 步骤 1 · ✓ 点击 Notes",
+            "SGLive · 等待确认",
+            "SGLive · 已取消",
+            "SGLive · 轻点开始输入",
         ),
         (
             False,
             f"Max {MAX_TEXT_CHARACTERS:,} characters",
-            "Working",
-            "Waiting for your confirmation",
-            "Cancelled",
-            "Click to type",
+            "SGLive · Working · Step 1 · ✓ click Notes",
+            "SGLive · Waiting for your confirmation",
+            "SGLive · Cancelled",
+            "SGLive · Click to type",
         ),
     ],
 )
@@ -554,14 +559,13 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
         session.event({"type": "task", "text": "Open notes", "route": "look"})
         capsule = session.content.subviews()[1]
         field = input_of(capsule)
-        status_button, command_button = (
+        (status_button,) = (
             view
             for view in capsule.subviews()
             if isinstance(view, bar_macos.StatusButton)
         )
 
         def status() -> str:
-            assert str(command_button.attributedTitle().string()) in ("Open notes", "")
             return str(status_button.attributedTitle().string())
 
         overlong_text = "a" * (MAX_TEXT_CHARACTERS + 1)
@@ -651,7 +655,7 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
             {"type": "assistant_message", "kind": "progress", "text": "甲：检查中"}
         )
         assert session.box.show.call_args.args[0].text == "甲：检查中"
-        assert session.frame.size.width == 347 and session.frame.size.height == 51
+        assert tuple(session.frame.size) == (508, 48)
         session.box.hide.reset_mock()
         session.now += 1000
         session.tick()
@@ -694,12 +698,12 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         session.event(act(500))
         text, point, capsule, others = session.step.show.call_args.args
         assert (text, point) == ("步骤 1 · ✓ 点击 发送", (500, 9))
-        assert capsule == (*session.origin(), 340, 44) and others == ()
+        assert capsule == (*session.origin(), 508, 48) and others == ()
         session.box.hide.assert_called()
         content, _, can_close, _, screen, point, _, box_id = (
             session.reply.show.call_args.args
         )
-        assert (content.title, content.text) == ("", "甲：好了")
+        assert (content.title, content.text) == ("整理报告", "甲：好了")
         assert can_close and point == (500, 9) and screen == (0, 0, 1440, 900)
         session.reply.box_id = box_id
         session.event(question)
@@ -819,12 +823,7 @@ def test_a_native_failure_can_be_read_in_the_caption(
         shown = session.reply if has_acted else session.box
         assert shown.show.call_args.args[0].text == "任务遇到阻碍 · Stuck: no way"
         capsule = session.content.subviews()[1]
-        titles = [
-            str(view.attributedTitle().string())
-            for view in capsule.subviews()
-            if isinstance(view, bar_macos.StatusButton)
-        ]
-        assert titles == ["没有完成", "整理报告"]
+        assert texts_of(capsule) == ["SGLive · 没有完成"]
 
     session.run(scenario)
 
@@ -832,7 +831,6 @@ def test_a_native_failure_can_be_read_in_the_caption(
 def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The window is wider and higher than the capsule, with room for the button that ends the session."""
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
 
     def scenario() -> None:
@@ -841,157 +839,79 @@ def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
             {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
         )
         x, y = session.origin()
-        assert session.box.show.call_args.args[3] == (x, y, 340, 44)
+        assert session.box.show.call_args.args[3] == (x, y, 508, 48)
 
     session.run(scenario)
 
 
-def test_mac_capsule_fits_the_command_in_the_selected_font(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A command that fit on one line lost its last words in the monospaced font."""
-    monkeypatch.setattr(fonts, "FONT_NAME", "mono")
-    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-    command = (
-        "Find the latest project report and list the main points in order of priority"
-    )
-
-    def scenario() -> None:
-        session.event({"type": "session_state", "connected": True})
-        session.event({"type": "task", "text": command, "route": "look"})
-        capsule = session.content.subviews()[1]
-        _, button = (
+def texts_of(capsule: AppKit.NSView) -> list[str]:
+    """The title in the row on top, and then the lines of what the user says."""
+    title, *lines = sorted(
+        (
             view
             for view in capsule.subviews()
-            if isinstance(view, bar_macos.StatusButton)
+            if isinstance(view, bar_macos.StatusButton) and not view.isHidden()
+        ),
+        key=lambda view: -view.frame().origin.y,
+    )
+    top = capsule.frame().size.height - 10
+    assert AppKit.NSMaxY(title.frame()) == top
+    assert title.frame().size.height == 28
+    for index, line in enumerate(lines):
+        assert AppKit.NSMaxY(line.frame()) == top - 28 - 8 - index * 20
+        assert line.frame().size.height == 20 and line.frame().origin.x == 12
+        room = line.cell().titleRectForBounds_(line.bounds()).size.width
+        assert line.attributedTitle().size().width <= room
+        font, _ = line.attributedTitle().attribute_atIndex_effectiveRange_(
+            AppKit.NSFontAttributeName, 0, None
         )
-        assert not button.isHidden() and button.attributedTitle().string() == command
-        room = button.cell().titleRectForBounds_(button.bounds()).size.width
-        assert button.attributedTitle().size().width <= room
-
-    session.run(scenario)
+        assert font.pointSize() == 14
+    assert not lines or lines[-1].frame().origin.y == 10
+    return [str(view.attributedTitle().string()) for view in (title, *lines)]
 
 
-@pytest.mark.parametrize("backing_scale", [1, 2])
-def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
-    monkeypatch: pytest.MonkeyPatch, backing_scale: int
+@pytest.mark.parametrize("font", ["serif", "mono"])
+def test_the_mac_capsule_has_one_row_and_the_words_under_it(
+    monkeypatch: pytest.MonkeyPatch, font: str
 ) -> None:
-    """A long instruction lost its end both in the task event and in the single-line button."""
-    monkeypatch.setattr(bar_macos, "panel_is_on_screen", lambda: False)
-    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), backing_scale)
-    text = "核对每一项合成记录的日期和编号" * 14 + "\n最后保留纸鸢"
+    """The capsule had another width in every state, and cut what the user said during a task."""
+    monkeypatch.setattr(fonts, "FONT_NAME", font)
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar(chinese=True)
+    text = "核对每一项的日期和编号，" * 7
+    click = {"action": "click", "target": "周三 评审会"}
+    during = "正在执行 · 步骤 1 · 准备 点击 周三 评审会"
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
         session.move((100, 200))
-        session.event({"type": "task", "text": "打开列表", "route": "look"})
-        compact = session.frame.size
-        assert compact == (
-            bar_macos.WIDTH + bar_macos.CLOSE_OVERHANG,
-            bar_macos.BAR_HEIGHT + bar_macos.CLOSE_OVERHANG,
-        )
-        card, capsule, close = session.content.subviews()
-        one_line = "核对每一项合成记录的日期和编号" * 3
-        session.event({"type": "task", "text": one_line, "route": "look"})
-        _, button = (
-            v for v in capsule.subviews() if isinstance(v, bar_macos.StatusButton)
-        )
-        assert session.frame.size.width > compact.width
-        assert session.frame.size.height == compact.height
-        assert one_line in button.accessibilityLabel()
-        room = button.cell().titleRectForBounds_(button.bounds()).size.width
-        assert button.attributedTitle().size().width <= room
-        session.event({"type": "task", "text": text, "route": "look"})
-        assert not card.isHidden() and session.frame.size.width > compact.width
-        scroll = next(v for v in card.subviews() if isinstance(v, AppKit.NSScrollView))
-        document = scroll.documentView()
-        assert document.string() == document.accessibilityLabel() == text
-        assert not scroll.hasVerticalScroller()
-        assert capsule.frame().origin.y >= AppKit.NSMaxY(card.frame())
-        assert AppKit.NSContainsRect(session.content.bounds(), close.frame())
-        session.event({"type": "pointer_lock", "id": 1})
-        session.panel.orderOut_.assert_called()
-        session.event({"type": "pointer_unlock", "id": 1})
-        assert document.string() == text
-        session.event(
-            {"type": "assistant_message", "kind": "progress", "text": "甲：已核对"}
-        )
-        progress, _, _, occupied = session.box.show.call_args.args[:4]
-        assert progress.text == "甲：已核对"
-        assert occupied[3] == AppKit.NSMaxY(capsule.frame())
-        session.event(
-            {"type": "confirm_request", "action": {"action": "click", "target": "提交"}}
-        )
-        assert document.string() == "点击 提交"
-        session.event({"type": "task", "text": "打开列表", "route": "look"})
-        assert session.frame.size == compact and session.origin() == (100, 200)
-        assert card.isHidden()
-
-    session.run(scenario)
-
-
-@pytest.mark.parametrize("text", ["打开列表", "核对每一项的日期和编号，" * 48])
-def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
-    session = NativePanelSession(monkeypatch, (-1440, 0, 1440, 900), 2)
-
-    def scenario() -> None:
-        session.event({"type": "session_state", "connected": True})
-        session.event({"type": "task", "text": text, "route": "look"})
-        session.event(
-            {
-                "type": "action",
-                "step": 0,
-                "action": {"action": "click", "x": 10, "y": 12},
-                "desktop_point": (10, 12),
-            }
-        )
-        card, capsule, _ = session.content.subviews()
-        status, command = (
-            v for v in capsule.subviews() if isinstance(v, bar_macos.StatusButton)
-        )
-
-        def layout():
-            stop = capsule.subviews()[-1].frame()
-            x, y = session.origin()
-            return (
-                x + stop.origin.x,
-                y + capsule.frame().origin.y + stop.origin.y,
-                capsule.frame().size.width,
+        card, capsule = session.content.subviews()
+        for event, title in (
+            ({"type": "mic_state", "active": True}, "正在监听"),
+            ({"type": "speech_started"}, "正在听"),
+            ({"type": "user_text", "text": text, "partial": True}, "正在听"),
+            ({"type": "speech_stopped"}, "正在监听"),
+            (
+                {"type": "task", "text": text, "route": "look"},
+                "正在思考 · 步骤 1 · 正在观察屏幕…",
+            ),
+            ({"type": "action_started", "action": click}, during),
+            ({"type": "speech_started"}, "正在执行"),
+            ({"type": "user_text", "text": text, "partial": True}, "正在执行"),
+            ({"type": "speech_stopped"}, during),
+            ({"type": "ignored", "text": text}, during),
+            ({"type": "done", "answer": "完成"}, "已完成"),
+        ):
+            session.event(event)
+            shown, *lines = texts_of(capsule)
+            assert shown == f"SGLive · {title}", event
+            assert "".join(lines) == (
+                text if event["type"] in ("user_text", "speech_stopped") else ""
             )
-
-        before = layout()
-        session.event({"type": "speech_started"})
-        for words, partial in [("进度", True), ("进度怎么样", False)]:
-            session.event({"type": "user_text", "text": words, "partial": partial})
-            assert layout() == before
-            if card.isHidden():
-                assert command.attributedTitle().string() == text
-                assert not command.isHidden()
-                assert status.attributedTitle().string() == words
-            else:
-                scroll = next(
-                    v for v in card.subviews() if isinstance(v, AppKit.NSScrollView)
-                )
-                assert scroll.documentView().string() == text and command.isHidden()
-                assert status.attributedTitle().string() == words
-            if partial:
-                session.event({"type": "speech_stopped"})
-            else:
-                pass
-        session.event(
-            {
-                "type": "assistant_message",
-                "kind": "progress",
-                "requested": True,
-                "text": "已核对第一项。",
-            }
-        )
-        assert layout() == before
-        assert "进度怎么样" not in status.accessibilityLabel()
-        session.event({"type": "done", "answer": "完成"})
-        session.event({"type": "speech_started"})
-        session.event({"type": "user_text", "text": "下一句", "partial": True})
-        assert command.attributedTitle().string() == "下一句"
+            height = 48 + (8 + 20 * len(lines) if lines else 0)
+            assert card.isHidden() and session.origin() == (100, 200)
+            assert tuple(session.frame.size) == (508, height)
+            assert tuple(capsule.frame().size) == (508, height)
 
     session.run(scenario)
 
@@ -1008,13 +928,10 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
         session.event({"type": "task", "text": text, "route": "look"})
         session.move((-1270, 900 - session.frame.size.height if top else 0))
         session.tick()
-        card, capsule, close = session.content.subviews()
+        card, capsule = session.content.subviews()
 
         def positions():
             stop = capsule.subviews()[-1].frame()
-            assert not AppKit.NSIntersectsRect(
-                capsule.convertRect_toView_(stop, session.content), close.frame()
-            )
             x, y = session.origin()
             y += capsule.frame().origin.y
             return (
@@ -1042,8 +959,7 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
             assert target in scroll.documentView().string()
             assert scroll.hasVerticalScroller() == (len(target) > 100)
             session.event({"type": "declined", "action": action})
-            assert positions() == original
-            assert scroll.documentView().string() == text
+            assert positions() == original and card.isHidden()
 
     session.run(scenario)
 
@@ -1068,56 +984,81 @@ def test_dragging_during_a_confirmation_moves_the_stop_button_only_once(
     session.run(scenario)
 
 
-def test_mac_transcription_survives_the_line_limit_and_display_change(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("top", [True, False])
+def test_the_field_the_card_and_the_capsule_share_the_screen(
+    monkeypatch: pytest.MonkeyPatch, top: bool
 ) -> None:
-    """A long transcribed command needs a readable tail even on a small display."""
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-    text = "TestIdentifier" * 100 + "Final"
+    action = {"action": "click", "target": "提交报告"}
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
-        session.event({"type": "user_text", "text": text})
-        card, capsule, close = session.content.subviews()
-        assert not card.isHidden()
-        scroll = next(v for v in card.subviews() if isinstance(v, AppKit.NSScrollView))
-        assert scroll.documentView().string() == text
-        session.screen_frame = (0, 0, 320, 260)
+        session.move((400, 852 if top else 0))
         session.tick()
+        session.event({"type": "confirm_request", "action": action})
+        session.controls.begin_editing()
+        card, capsule = session.content.subviews()
+        assert capsule.frame().size.height == 48 + 8 + 20
+        assert not AppKit.NSIntersectsRect(card.frame(), capsule.frame())
+        for view in (card, capsule):
+            assert AppKit.NSContainsRect(session.content.bounds(), view.frame())
         assert AppKit.NSContainsRect(
             AppKit.NSMakeRect(*session.screen_frame), session.frame
         )
-        assert AppKit.NSContainsRect(session.content.bounds(), close.frame())
-        assert scroll.hasVerticalScroller()
-        visible = scroll.contentView().bounds()
-        assert AppKit.NSMaxY(visible) >= scroll.documentView().frame().size.height - 1
-        scroll.contentView().scrollToPoint_((0, 0))
-        for event in (
-            {"type": "task", "text": text, "route": "look"},
-            {"type": "speech_started"},
-            {"type": "ignored", "reason": "no_speech"},
-            {"type": "speech_stopped"},
-            {"type": "done", "answer": "已核对。"},
-            {"type": "phase", "phase": "routing"},
-        ):
-            session.event(event)
-            assert not card.isHidden() and scroll.documentView().string() == text
-            assert scroll.contentView().bounds().origin.y == 0
-        session.event({"type": "user_text", "text": "进度怎么样"})
-        assert card.isHidden()
-        session.event({"type": "ignored", "reason": "stale_progress"})
-        assert not card.isHidden() and scroll.documentView().string() == text
-        assert scroll.contentView().bounds().origin.y == 0
-        session.controls.begin_editing()
-        assert card.isHidden()
-        session.controls.cancel_editing()
-        assert not card.isHidden()
-        session.event({"type": "session_state", "connected": False})
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize("place", [None, (0, 300), (500, 852), (932, 0)])
+def test_the_mac_capsule_grows_with_the_words_and_goes_back(
+    monkeypatch: pytest.MonkeyPatch, place: tuple[int, int] | None
+) -> None:
+    """The capsule got wider with every word, and a long text went to a card."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
-        assert card.isHidden()
-        session.event({"type": "dictation", "on": True})
-        session.event({"type": "user_text", "text": text})
-        assert card.isHidden()
+        if place is not None:
+            session.move(place)
+            session.tick()
+        else:
+            pass
+        before = session.frame
+        card, capsule = session.content.subviews()
+
+        def said(text: str) -> int:
+            session.event({"type": "user_text", "text": text, "partial": True})
+            frame = session.frame
+            assert card.isHidden() and frame.size.width == before.size.width
+            assert frame.origin.x == pytest.approx(before.origin.x, abs=0.5)
+            assert AppKit.NSContainsRect(
+                AppKit.NSMakeRect(*session.screen_frame), frame
+            )
+            top = 900 - frame.size.height
+            assert frame.origin.y == pytest.approx(min(before.origin.y, top), abs=0.5)
+            stop = capsule.subviews()[-1].frame()
+            assert AppKit.NSMaxY(stop) == frame.size.height - 12
+            _, *lines = texts_of(capsule)
+            assert frame.size.height == before.size.height + 8 + 20 * len(lines)
+            return len(lines)
+
+        for text in (
+            "核对每一项的日期和编号，" * 7,
+            "check every date and number " * 9,
+        ):
+            text = text.strip()
+            session.event({"type": "speech_started"})
+            counts = [said(text[:end]) for end in range(1, len(text) + 1)]
+            assert "".join(texts_of(capsule)[1:]) == text
+            assert counts == sorted(counts) and counts[0] == 1 and counts[-1] > 2
+        said(text * 60)
+        assert texts_of(capsule)[-1].endswith("number")
+        assert session.frame.size.height <= 900 / 2 + 8 + before.size.height
+        session.event({"type": "speech_stopped"})
+        session.event({"type": "task", "text": "打开日历", "route": "look"})
+        assert session.frame.size == before.size and len(texts_of(capsule)) == 1
+        for now, then in zip(session.origin(), before.origin):
+            assert now == pytest.approx(then, abs=0.5)
 
     session.run(scenario)
 
@@ -1138,7 +1079,7 @@ def test_a_long_native_status_is_cut_with_an_ellipsis_in_one_line(
             if isinstance(view, bar_macos.StatusButton)
         )
         title = button.attributedTitle()
-        assert str(title.string()).startswith("麦克风打不开，请到")
+        assert str(title.string()).startswith("SGLive · 麦克风打不开，请到")
         paragraph, _ = title.attribute_atIndex_effectiveRange_(
             AppKit.NSParagraphStyleAttributeName, 0, None
         )
@@ -1188,27 +1129,20 @@ def test_the_native_capsule_shows_no_old_reply_after_speech(
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
 
     def lines() -> list[str]:
-        return [
-            str(view.attributedTitle().string())
-            for view in session.content.subviews()[1].subviews()
-            if isinstance(view, bar_macos.StatusButton) and not view.isHidden()
-        ]
+        return texts_of(session.content.subviews()[1])
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
         session.event({"type": "task", "text": "整理报告", "route": "look"})
         session.event({"type": "done", "answer": "都整理好了。"})
-        assert lines() == ["已完成", "整理报告"]
+        assert lines() == ["SGLive · 已完成"]
         session.event({"type": "speech_started"})
-        assert lines() == ["正在听", "整理报告"]
+        assert lines() == ["SGLive · 正在听"]
         session.event({"type": "user_text", "text": "进度怎么样", "partial": True})
-        assert lines() == ["正在听", "进度怎么样"]
+        assert lines() == ["SGLive · 正在听", "进度怎么样"]
         session.event({"type": "speech_stopped"})
         session.event({"type": "ignored", "reason": "stale_progress"})
-        assert lines() == ["已完成", "整理报告"]
-        step = session.content.subviews()[1].subviews()
-        step = [view for view in step if isinstance(view, bar_macos.StatusButton)][1]
-        assert step.layer().cornerRadius() == 0
+        assert lines() == ["SGLive · 已完成"]
 
     session.run(scenario)
 
@@ -1696,43 +1630,56 @@ def test_the_reader_keeps_the_place_while_the_native_box_is_resized(
 
 
 @pytest.mark.parametrize("chinese", [True, False])
-def test_listening_and_stopped_share_the_same_compact_frame(
+def test_the_row_of_the_mac_capsule_is_the_one_of_the_transcription_overlay(
     monkeypatch: pytest.MonkeyPatch, chinese: bool
 ) -> None:
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
     session.bar = Bar(chinese=chinese)
+    tile, end = ((14, 13), (22, 22)), ((442, 12), (24, 24))
+    title, action = ((44, 10), (388, 28)), ((470, 12), (24, 24))
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
-        session.event({"type": "mic_state", "active": True})
         capsule = session.content.subviews()[1]
-        close = session.content.subviews()[2]
-
-        def check_action_clearance() -> None:
-            action = capsule.subviews()[-1]
-            assert not AppKit.NSIntersectsRect(
-                capsule.convertRect_toView_(action.frame(), session.content),
-                close.frame(),
+        mic, stop, turn_on, send = (
+            ("静音", "停止当前任务（Esc）", "开启麦克风", "发送指令")
+            if chinese
+            else (
+                "Mute",
+                "Stop the current task (Esc)",
+                "Turn on the microphone",
+                "Send",
             )
+        )
 
-        check_action_clearance()
-        compact = capsule.frame()
-        assert compact.size == (96, 32)
+        def check(action_label: str, growth: int = 0) -> None:
+            buttons = [
+                view
+                for view in capsule.subviews()
+                if isinstance(view, bar_macos.ControlButton) and not view.isHidden()
+            ]
+            assert [view.frame() for view in buttons] == [
+                AppKit.NSMakeRect(x, y + growth, width, height)
+                for (x, y), (width, height) in (title, tile, end, action)
+            ]
+            assert buttons[-1].accessibilityLabel() == action_label
+
+        check(turn_on)
+        session.event({"type": "mic_state", "active": True})
+        check("停止监听" if chinese else "Stop listening")
         session.event({"type": "speech_started"})
-        assert capsule.frame().size == (244, 40)
-        check_action_clearance()
-        assert AppKit.NSMidY(capsule.frame()) == AppKit.NSMidY(compact)
+        check(stop)
+        assert capsule.subviews()[-3].accessibilityLabel() == mic
         session.event({"type": "stopped", "reason": "bar"})
-        assert capsule.frame() == compact
         session.controls.begin_editing()
-        assert capsule.frame().size.width == bar_macos.WIDTH
+        check(send, 28)
         session.controls.cancel_editing()
-        assert capsule.frame() == compact
+        check("停止监听" if chinese else "Stop listening")
 
     session.run(scenario)
 
 
-@pytest.mark.parametrize("left", [0, 660, 1300])
+@pytest.mark.parametrize("left", [0, 466, 1300])
 def test_drag_to_top_keeps_the_docked_edge_while_speaking(
     monkeypatch: pytest.MonkeyPatch, left: int
 ) -> None:
@@ -1752,7 +1699,7 @@ def test_drag_to_top_keeps_the_docked_edge_while_speaking(
             assert AppKit.NSMaxY(session.frame) == 900 - bar_macos.MARGIN
             if left == 0:
                 assert session.origin()[0] == bar_macos.MARGIN
-            elif left == 660:
+            elif left == 466:
                 assert AppKit.NSMidX(session.frame) == 720
             else:
                 assert AppKit.NSMaxX(session.frame) == 1440 - bar_macos.MARGIN

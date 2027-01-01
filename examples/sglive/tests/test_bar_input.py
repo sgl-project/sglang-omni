@@ -31,8 +31,7 @@ from test_windows_bar import FakeWindows
 if sys.platform == "darwin":
     import AppKit
     from gateway.bar import macos as bar_macos
-    from gateway.bar.fonts import bar_points
-    from gateway.bar.input import LINE_POINTS
+    from gateway.bar.input import LINE_POINTS, SIDE_POINTS
     from test_native_confirmation_position import NativePanelSession, input_of
 elif sys.platform == "win32":
     import tkinter
@@ -179,7 +178,7 @@ def test_the_windows_field_fits_again_after_each_paste_and_undo(
 
 
 @ON_A_MAC
-def test_the_mac_capsule_gets_wider_then_higher_then_scrolls(
+def test_the_mac_field_is_under_the_row_and_gets_higher_then_scrolls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
@@ -191,7 +190,6 @@ def test_the_mac_capsule_gets_wider_then_higher_then_scrolls(
         field = input_of(capsule)
         scroll_view = field.enclosingScrollView()
         usual = session.frame
-        close = session.content.subviews()[2]
 
         # The hint shows before the first letter, on the line of the text.
         placeholder = next(
@@ -202,10 +200,10 @@ def test_the_mac_capsule_gets_wider_then_higher_then_scrolls(
         )
         assert not placeholder.isHidden()
         assert placeholder.frame() == scroll_view.frame()
-        assert placeholder.frame().origin.x == 16
+        assert placeholder.frame().origin.x == bar_macos.PAD_X - SIDE_POINTS
         assert placeholder.frame().size.width > placeholder.fittingSize().width
 
-        def size(text: str) -> tuple[float, float]:
+        def size(text: str) -> float:
             field.selectAll_(None)
             field.insertText_replacementRange_(text, field.selectedRange())
             session.tick()
@@ -213,37 +211,27 @@ def test_the_mac_capsule_gets_wider_then_higher_then_scrolls(
             # The cursor is at the end of the text.
             assert shown.origin.y + shown.size.height == whole.size.height
             frame = scroll_view.frame()
-            assert frame.origin.y == (bar_macos.BAR_HEIGHT - LINE_POINTS) / 2
-            buttons = bar_macos.ACTION_SIZE + bar_macos.ACTION_RIGHT_INSET
-            room = capsule.frame().size.width - buttons
-            assert frame.origin.x + frame.size.width <= room
+            assert frame.origin.y == bar_macos.PAD_Y
             top = capsule.frame().size.height
-            assert top - frame.origin.y - frame.size.height == frame.origin.y
-            assert close.frame().origin.y + close.frame().size.height == (
-                top + bar_macos.CLOSE_OVERHANG
-            )
-            assert session.frame.size.height == top + bar_macos.CLOSE_OVERHANG
+            row_bottom = top - bar_macos.PAD_Y - bar_macos.ROW_HEIGHT
+            assert AppKit.NSMaxY(frame) == row_bottom - bar_macos.TEXT_GAP
+            assert capsule.subviews()[-1].frame().origin.y >= row_bottom
+            assert session.frame.size.height == top
             assert session.frame.origin.y == usual.origin.y
-            return session.frame.size.width, frame.size.height / LINE_POINTS
+            assert session.frame.size.width == usual.size.width == bar_macos.WIDTH
+            return frame.size.height / LINE_POINTS
 
-        width = usual.size.width
-        widest = bar_points(INPUT_WIDTH) + (
-            bar_macos.INPUT_INSET_POINTS + bar_macos.CLOSE_OVERHANG
-        )
-        assert size("") == size(SHORT) == (width, 1)
-        wider, lines = size(WIDER)
-        assert width < wider < widest and lines == 1
+        assert size("") == size(SHORT) == size(WIDER) == 1
         for text in (CHINESE, ENGLISH):
-            wider, lines = size(text * 4)
-            assert wider == widest and 1 < lines < INPUT_LINES
+            assert 1 < size(text * 4) < INPUT_LINES
             assert not scroll_view.hasVerticalScroller()
-            assert size(text * 40) == (widest, INPUT_LINES)
+            assert size(text * 40) == INPUT_LINES
             assert scroll_view.hasVerticalScroller()
         # A new state does not take the user back to the cursor.
         scroll_view.contentView().scrollToPoint_((0, 0))
         session.event({"type": "language", "language": "zh"})
         assert scroll_view.contentView().bounds().origin.y == 0
-        assert size("一\n二\n") == (width, 3)
+        assert size("一\n二\n") == 3
         field.insertText_replacementRange_(CHINESE * 40, field.selectedRange())
         # The text waits for the next time, and the capsule is small until then.
         session.controls.cancel_editing()
@@ -266,17 +254,20 @@ def test_the_mac_field_fits_what_an_input_method_composes(
         session.event({"type": "session_state", "connected": True})
         session.controls.begin_editing()
         field = input_of(session.content.subviews()[1])
-        width = session.frame.size.width
+        height = session.frame.size.height
+        composed = CHINESE * 2
         field.setMarkedText_selectedRange_replacementRange_(
-            WIDER, (len(WIDER), 0), (AppKit.NSNotFound, 0)
+            composed, (len(composed), 0), (AppKit.NSNotFound, 0)
         )
-        assert session.frame.size.width > width
+        assert session.frame.size.height > height
         # The first send only ends the composing.
         session.controls.finish_editing()
         assert session.panel.editing and not field.hasMarkedText()
-        assert field.string() == WIDER
+        assert field.string() == composed
         session.controls.finish_editing()
-        bar_macos.send_message.assert_called_with({"type": "bar_text", "text": WIDER})
+        bar_macos.send_message.assert_called_with(
+            {"type": "bar_text", "text": composed}
+        )
 
     session.run(scenario)
 

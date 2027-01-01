@@ -26,7 +26,7 @@ from gateway.bar.image import (
     Control,
     box_layout,
     capsule_height,
-    command_lines,
+    capsule_lines,
     control_at,
     draw_base,
     draw_step,
@@ -724,7 +724,7 @@ def main() -> None:
     caption_id = -1
     caption_point: tuple[float, float] | None = None
     is_caption_held = False
-    # The height of the capsule in points, which a long request adds to.
+    # The height of the capsule in points, which what the user says adds to.
     capsule_points: float = BAR_HEIGHT
     step_text = ""
     step_picture: Image.Image | None = None
@@ -735,10 +735,10 @@ def main() -> None:
     reply_timer = ReplyTimer(sys.argv)
 
     def fit_capsule() -> None:
-        """Gives the capsule the room of the request, or of what the user types."""
+        """Gives the capsule the room of what the user says or types."""
         nonlocal capsule_width, capsule_points
-        request = command_lines(current, scale, fonts, max_height)
-        capsule_points = capsule_height(request, scale, fonts)
+        shown = capsule_lines(current, scale, fonts, max_height)
+        capsule_points = capsule_height(shown, scale, fonts)
         capsule_width = usual_width
         if field.is_open:
             line_height = field.font.metrics("linespace")
@@ -811,7 +811,7 @@ def main() -> None:
         nonlocal reply_picture
         # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
         reply_picture = draw_base(
-            replace(reply_view(current), command=""),
+            replace(reply_view(current), preview=""),
             scale,
             fonts,
             controls=True,
@@ -1016,6 +1016,8 @@ def main() -> None:
                 return
             else:
                 drag_from = pressed_at
+                # Note (Jiaxin Deng): a high bar can be lower than its place, and the drag begins where it is now.
+                moved_y = top - (work_area.bottom - height - round(MARGIN * scale))
                 # The field is a window of its own and would stay behind.
                 field.close(submit=False)
         else:
