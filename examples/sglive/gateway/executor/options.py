@@ -14,8 +14,8 @@ CLIENT = settings.client_screen
 DESKTOP = settings.desktop or CLIENT
 MACOS = DESKTOP and not CLIENT and sys.platform == "darwin"
 WINDOWS = DESKTOP and not CLIENT and sys.platform == "win32"
-# Note (Jiaxin Deng): inside Voxt a misheard word or a stray Esc ended tasks. So there Esc ends none, and of words only a stop
-# that the user says alone does, see is_only_stop.
+# Note (Jiaxin Deng): inside Voxt a misheard word or a stray Esc ended tasks. So there only its shortcut, the button of the
+# bar and quitting stop one. Esc does nothing, and words such as "停下" ask for a pause, see is_only_pause.
 VOICE_STOPS = not settings.supervised
 ANNOTATE = (
     settings.annotate
