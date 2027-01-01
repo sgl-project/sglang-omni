@@ -80,13 +80,17 @@ def classify_timeout(exc: BaseException, *, received_chunk: bool) -> str:
 
 
 def compute_playback_underrun(
-    chunk_records: list[ChunkRecord],
+    chunk_records: list[ChunkRecord], *, startup_buffer_seconds: float = 0.0
 ) -> tuple[float | None, int]:
     """Simulate a real-time player and report the worst playback starvation."""
     audio_chunks = [chunk for chunk in chunk_records if chunk.audio_bytes > 0]
     if len(audio_chunks) < 2:
         return None, 0
-    deadline = audio_chunks[0].arrival_s + audio_chunks[0].audio_duration_s
+    deadline = (
+        audio_chunks[0].arrival_s
+        + startup_buffer_seconds
+        + audio_chunks[0].audio_duration_s
+    )
     maximum = 0.0
     count = 0
     for chunk in audio_chunks[1:]:
