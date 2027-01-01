@@ -175,6 +175,11 @@ class Settings(BaseModel):
         "models",
         "send resized desktop screenshots as input_image to --async-llm-ws (requires server --enable-vision)",
     )
+    async_llm_pure_vision: bool = option(
+        False,
+        "models",
+        "pure vision + pure mouse/keyboard mode (drops AX element tree; implies --async-llm-vision)",
+    )
     executor_style: Literal["line", "tools", "tick"] = option(
         "line",
         "executor",

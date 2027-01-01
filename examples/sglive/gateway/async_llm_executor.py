@@ -45,6 +45,136 @@ DEFAULT_INSTRUCTIONS = (
     "Act decisively in minimal steps, and call finish_task(answer='...') immediately once complete."
 )
 
+PURE_VISION_INSTRUCTIONS = (
+    "You are a fast, precise macOS desktop agent using PURE VISION and direct "
+    "mouse/keyboard control (no accessibility tree). Every user message and "
+    "every action result includes a fresh screenshot of the display. "
+    "All coordinates (x, y) are integers in [0, 1000], where (0, 0) is the "
+    "top-left corner of the screenshot and (1000, 1000) is the bottom-right corner. "
+    "Use open_app(app_name='Stickies') to launch/focus an app; "
+    "click(x=500, y=500, double=false) to move the mouse and click what you see; "
+    "move(x=..., y=...) to hover; drag(x=..., y=..., to_x=..., to_y=...) to drag; "
+    "scroll(dy=300, x=..., y=...) to scroll (positive dy scrolls down); "
+    "type_text(text='...') to type into the focused spot (newlines press Enter); "
+    "press_key(key='n', modifiers=['cmd']) for shortcuts "
+    "(pass `key` as a string like 'a', 'n', 'Enter', 'Escape' and `modifiers` as a list like ['cmd']); "
+    "wait(seconds=0.5) if an app is still loading. "
+    "Look closely at the screenshot, act decisively in minimal steps, and call "
+    "finish_task(answer='...') immediately when the task is done."
+)
+
+PURE_VISION_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "open_app",
+        "description": "Open or bring a macOS application to the front by name (e.g. 'Stickies', 'Calculator', 'Safari').",
+        "parameters": {
+            "type": "object",
+            "properties": {"app_name": {"type": "string"}},
+            "required": ["app_name"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "click",
+        "description": "Move the real mouse pointer to normalized screenshot coordinates (x, y) in [0, 1000] and click.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "double": {"type": "boolean"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "move",
+        "description": "Move the real mouse pointer to normalized screenshot coordinates (x, y) in [0, 1000].",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "drag",
+        "description": "Drag the real mouse from (x, y) to (to_x, to_y) in [0, 1000] coordinates.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "to_x": {"type": "integer"},
+                "to_y": {"type": "integer"},
+            },
+            "required": ["x", "y", "to_x", "to_y"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "scroll",
+        "description": "Scroll vertically by dy pixels (positive down, negative up) at optional (x, y) in [0, 1000].",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dy": {"type": "integer"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+            },
+            "required": ["dy"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "type_text",
+        "description": "Type text directly with the keyboard (newlines press Enter).",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "press_key",
+        "description": "Press a key or keyboard shortcut (e.g. key='Enter', or key='n' with modifiers=['cmd']).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "modifiers": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["key"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "wait",
+        "description": "Wait briefly for animations/loading and take a fresh screenshot.",
+        "parameters": {
+            "type": "object",
+            "properties": {"seconds": {"type": "number"}},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "finish_task",
+        "description": "Call when the user's request is finished with a short final summary.",
+        "parameters": {
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+        },
+    },
+]
+
 DESKTOP_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -287,7 +417,7 @@ class AsyncLLMExecutor:
             return f"(observe unavailable: {exc})"
 
     async def _capture_image_data_url(self) -> str | None:
-        if not settings.async_llm_vision:
+        if not (settings.async_llm_vision or settings.async_llm_pure_vision):
             return None
         shot_fn = getattr(self.tabs.page, "screenshot", None)
         if not callable(shot_fn):
@@ -325,6 +455,213 @@ class AsyncLLMExecutor:
         ny = round(max(0.0, min(1000.0, (y - top) * 1000.0 / height)))
         return int(nx), int(ny)
 
+    def _display_point_from_norm(self, target: Any, x: float, y: float) -> tuple[float, float]:
+        left, top, right, bottom = target.display
+        width = max(1.0, right - left)
+        height = max(1.0, bottom - top)
+        nx = max(0.0, min(1000.0, float(x)))
+        ny = max(0.0, min(1000.0, float(y)))
+        px = min(right - 1.0, left + nx * width / 1000.0)
+        py = min(bottom - 1.0, top + ny * height / 1000.0)
+        return px, py
+
+    def _check_pure_input_guard(self, target: Any) -> None:
+        if self.stopped.is_set() or self.is_superseded:
+            raise asyncio.CancelledError
+        monitor = getattr(self.tabs.page, "monitor", None)
+        if monitor is not None and hasattr(target, "generation"):
+            if target.generation != monitor.generation:
+                raise RuntimeError("User took control; action cancelled")
+
+    async def _execute_pure_vision_tool(
+        self, name: str, args: dict[str, Any], step_idx: int
+    ) -> tuple[dict[str, Any], str | None]:
+        """Pure-vision direct CGEvent mouse + keyboard execution (zero AX tree)."""
+        t0 = time.perf_counter()
+        page = self.tabs.page
+        action_desc: dict[str, Any] = {"action": name, **args}
+        try:
+            await self.may_act.wait()
+            await self._still_ours()
+            if name == "finish_task":
+                return {"ok": True, "finished": True}, str(args.get("answer") or "Done.")
+            if name == "open_app":
+                app_name = str(args.get("app_name") or args.get("app") or "").strip()
+                if not app_name:
+                    return {"error": "missing app_name"}, None
+                from gateway.desktop import macos
+
+                await macos.open_app(app_name, self._still_ours)
+                await asyncio.sleep(0.5)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "open_app", "app": app_name},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "app_name": app_name}, None
+            if name == "wait":
+                secs = max(0.1, min(5.0, float(args.get("seconds", 0.5))))
+                await asyncio.sleep(secs)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "wait", "seconds": secs},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "waited_s": secs}, None
+
+            from gateway.desktop import macos_input
+
+            target = page.foreground()
+
+            async def before_press() -> None:
+                self._check_pure_input_guard(target)
+
+            if name in ("click", "click_point"):
+                px, py = self._display_point_from_norm(target, args["x"], args["y"])
+                double = bool(args.get("double", False))
+                await macos_input.click(px, py, double, before_press, 0)
+                await asyncio.sleep(0.22)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {
+                            "action": "double_click" if double else "click",
+                            "x": int(round(float(args["x"]))),
+                            "y": int(round(float(args["y"]))),
+                            "px": round(px),
+                            "py": round(py),
+                            "method": "pure_pointer",
+                        },
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "clicked_at": [round(px), round(py)]}, None
+            if name == "move":
+                px, py = self._display_point_from_norm(target, args["x"], args["y"])
+                self._check_pure_input_guard(target)
+                await macos_input.hover(px, py)
+                await asyncio.sleep(0.12)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "move", "px": round(px), "py": round(py)},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "moved_to": [round(px), round(py)]}, None
+            if name == "drag":
+                sx, sy = self._display_point_from_norm(target, args["x"], args["y"])
+                ex, ey = self._display_point_from_norm(target, args["to_x"], args["to_y"])
+                await macos_input.drag(sx, sy, ex, ey, before_press)
+                await asyncio.sleep(0.2)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": action_desc,
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True}, None
+            if name == "scroll":
+                if "x" in args and "y" in args:
+                    px, py = self._display_point_from_norm(target, args["x"], args["y"])
+                    self._check_pure_input_guard(target)
+                    await macos_input.hover(px, py)
+                self._check_pure_input_guard(target)
+                macos_input.scroll(int(args["dy"]))
+                await asyncio.sleep(0.2)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": action_desc,
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "dy": int(args["dy"])}, None
+            if name == "type_text":
+                text = str(args.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
+                parts = text.split("\n")
+                for idx, chunk in enumerate(parts):
+                    if chunk:
+                        await macos_input.type_characters(
+                            chunk, lambda: self._check_pure_input_guard(target)
+                        )
+                    if idx + 1 < len(parts):
+                        self._check_pure_input_guard(target)
+                        macos_input.keypress("Enter")
+                        await asyncio.sleep(0.05)
+                await asyncio.sleep(0.15)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "type", "text": text[:60]},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "typed_len": len(text)}, None
+            if name == "press_key":
+                key = str(args.get("key", ""))
+                mods = args.get("modifiers")
+                combo = _format_key_combo(
+                    key, [str(m) for m in mods] if isinstance(mods, list) else None
+                )
+                self._check_pure_input_guard(target)
+                macos_input.keypress(combo)
+                await asyncio.sleep(0.2)
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "press_key", "key": combo},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "key": combo}, None
+            return {"error": f"unsupported pure-vision tool {name!r}"}, None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"[AsyncLLMExecutor] pure-vision tool {name} failed: {exc}")
+            await self.emit(
+                {
+                    "type": "action",
+                    "step": step_idx,
+                    "action": action_desc,
+                    "status": "failed",
+                    "message": str(exc)[:160],
+                    "model_ms": (time.perf_counter() - t0) * 1000,
+                    "prompt_tokens": 0,
+                }
+            )
+            return {"error": str(exc)[:240]}, None
+
     async def _execute_tool(
         self, name: str, args: dict[str, Any], step_idx: int
     ) -> tuple[dict[str, Any], str | None]:
@@ -332,6 +669,8 @@ class AsyncLLMExecutor:
 
         Returns ``(tool_output_dict, finished_answer_or_None)``.
         """
+        if settings.async_llm_pure_vision:
+            return await self._execute_pure_vision_tool(name, args, step_idx)
         t0 = time.perf_counter()
         page = self.tabs.page
         action_desc: dict[str, Any] = {"action": name, **args}
@@ -593,21 +932,36 @@ class AsyncLLMExecutor:
                 additional_headers=headers if headers else None,
                 max_size=16 * 1024 * 1024,
             ) as ws:
+                pure_vision = bool(settings.async_llm_pure_vision)
                 await ws.send(
                     json.dumps(
                         {
                             "type": "session.update",
                             "session": {
                                 "type": "realtime",
-                                "instructions": DEFAULT_INSTRUCTIONS,
-                                "tools": DESKTOP_TOOLS,
+                                "instructions": (
+                                    PURE_VISION_INSTRUCTIONS
+                                    if pure_vision
+                                    else DEFAULT_INSTRUCTIONS
+                                ),
+                                "tools": (
+                                    PURE_VISION_TOOLS
+                                    if pure_vision
+                                    else DESKTOP_TOOLS
+                                ),
                                 "tool_choice": "auto",
                             },
                         }
                     )
                 )
-                initial_snap = await self._safe_observe_snapshot()
-                initial_prompt = f"{task}\n\n[Current Screen]\n{initial_snap}"
+                if pure_vision:
+                    initial_prompt = (
+                        f"{task}\n\n[Pure Vision Mode] Use the attached screenshot. "
+                        "Coordinates (x, y) are in [0, 1000]."
+                    )
+                else:
+                    initial_snap = await self._safe_observe_snapshot()
+                    initial_prompt = f"{task}\n\n[Current Screen]\n{initial_snap}"
                 user_content: list[dict[str, Any]] = [
                     {"type": "input_text", "text": initial_prompt}
                 ]

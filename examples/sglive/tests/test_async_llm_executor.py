@@ -219,6 +219,68 @@ def test_click_element_falls_back_to_pointer_when_axgroup_covered() -> None:
         assert res["ok"] is True
         assert res["method"] == "pointer_fallback"
         assert page.calls == [True, False]
-        assert page.actions[0] == {"action": "click", "x": 150, "y": 275}
+        assert page.actions == [{"action": "click", "x": 150, "y": 275}]
+
+    asyncio.run(scenario())
+
+
+def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: list[tuple[str, object]] = []
+
+    async def fake_click(px: float, py: float, double: bool, before_press: object, flags: int = 0) -> None:
+        recorded.append(("click", (round(px), round(py), double)))
+
+    async def fake_type(text: str, check: object = None) -> None:
+        recorded.append(("type", text))
+
+    def fake_keypress(combo: str) -> None:
+        recorded.append(("key", combo))
+
+    from gateway.desktop import macos_input
+
+    monkeypatch.setattr(macos_input, "click", fake_click)
+    monkeypatch.setattr(macos_input, "type_characters", fake_type)
+    monkeypatch.setattr(macos_input, "keypress", fake_keypress)
+
+    class _NoAxPage(_FakePage):
+        async def elements(self, target: object) -> list[dict]:
+            raise AssertionError("elements() must NOT be called in pure-vision mode")
+
+    async def scenario() -> None:
+        cfg = config.from_command_line(
+            [
+                "--agent-backend",
+                "async_llm",
+                "--async-llm-ws",
+                "ws://127.0.0.1:1/v1/realtime",
+                "--desktop",
+                "--no-status-bar",
+                "--async-llm-pure-vision",
+            ]
+        )
+        monkeypatch.setattr(config, "settings", cfg)
+        import gateway.async_llm_executor as mod
+
+        monkeypatch.setattr(mod, "settings", cfg)
+        ex = AsyncLLMExecutor(
+            base_url="",
+            model="Qwen4-SharedCache-Agent",
+            tabs=SimpleNamespace(page=_NoAxPage()),  # type: ignore[arg-type]
+            emit=lambda ev: asyncio.sleep(0),
+            confirm=lambda *a, **k: asyncio.sleep(0, result=True),
+            ws_url="ws://127.0.0.1:1/v1/realtime",
+        )
+        ex.may_act.set()
+        res_c, _ = await ex._execute_tool("click", {"x": 500, "y": 250}, 1)
+        assert res_c["ok"] is True
+        assert res_c["clicked_at"] == [500, 200]
+        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 2)
+        assert res_t["ok"] is True
+        assert recorded == [
+            ("click", (500, 200, False)),
+            ("type", "line1"),
+            ("key", "Enter"),
+            ("type", "line2"),
+        ]
 
     asyncio.run(scenario())
