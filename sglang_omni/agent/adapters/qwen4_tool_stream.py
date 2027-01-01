@@ -355,6 +355,7 @@ def build_qwen4_messages(
     fallback_instructions: str = "",
     system_addendum: str = "",
     goal_recency_anchor: bool = False,
+    include_action_ledger: bool = False,
 ) -> list[dict[str, object]]:
     """Build canonical Qwen4 chat messages from live SessionStore items.
 
@@ -475,7 +476,9 @@ def build_qwen4_messages(
     if goal_recency_anchor:
         goal_text = extract_primary_user_goal(state)
         if goal_text:
-            ledger = build_completed_action_ledger(state)
+            ledger = (
+                build_completed_action_ledger(state) if include_action_ledger else ""
+            )
             reminder = (
                 "[Current Goal Reminder — continue acting with tools, "
                 "do not answer this reminder aloud]: " + goal_text
