@@ -246,6 +246,7 @@ func (a *app) closeSGLive() {
 
 // quitSGLive waits for the process and the last save before the library closes.
 func (a *app) quitSGLive() {
+	a.quitting = true // no spare process any more
 	a.closeSGLive()
 	a.dropSGLiveSpare()
 	if a.bar.gone != nil {

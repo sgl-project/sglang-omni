@@ -92,7 +92,15 @@ func TestSGLiveOpensWithTheSpareProcess(t *testing.T) {
 	if b.bar.spare.run != nil {
 		t.Error("a process waits although SGLive is off")
 	}
+	b.updateSGLive(func(s *settings.SGLive) { s.On = true })
+	spare()
+	b.press()
+	b.phase(sgliveOpen)
 	b.quit()
+	b.drain(300 * time.Millisecond) // the end of the bar asks for another one
+	if b.bar.spare.with != (sgliveOpening{}) {
+		t.Error("a process starts while Voxt quits")
+	}
 	b.noneLeft()
 }
 

@@ -93,7 +93,7 @@ type sgliveSpare struct {
 // if the bar is open or would not open.
 func (a *app) warmSGLive() {
 	phase := a.bar.view.Phase
-	if !a.prefs.Features.SGLive.On || !sgliveShipped() || phase == sgliveStarting || phase == sgliveOpen {
+	if !a.prefs.Features.SGLive.On || !sgliveShipped() || a.quitting || phase == sgliveStarting || phase == sgliveOpen {
 		a.dropSGLiveSpare()
 		return
 	}
