@@ -251,6 +251,50 @@ def test_a_paused_task_does_not_end(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(run())
 
 
+def test_a_new_request_drops_progress_waiting_for_resume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar announced Monday after the user resumed by asking about Wednesday."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch, "change") as gateway:
+            agent, prompts, _ = line_executor(
+                monkeypatch,
+                [
+                    "progress Checking Monday\ndone Monday is blue",
+                    'retain ["Wednesday"]\nprogress Checking Wednesday\ndone Wednesday is green',
+                ],
+            )
+            gateway.executor = agent
+            agent.may_act.speech = TaskSpeech()
+            agent.may_act.set()
+            paused = asyncio.Event()
+            deltas = agent.deltas
+
+            async def pause_during_reply(*args, **kwargs):
+                if not prompts:
+                    await gateway.handle_bar_command("pause")
+                    paused.set()
+                else:
+                    pass
+                async for delta in deltas(*args, **kwargs):
+                    yield delta
+
+            monkeypatch.setattr(agent, "deltas", pause_during_reply)
+            task = asyncio.create_task(agent.run("Read the color of Monday"))
+            await asyncio.wait_for(paused.wait(), 2)
+            await hear(gateway, "Read Wednesday instead.")
+            assert await asyncio.wait_for(task, 5) == "Wednesday is green"
+            assert "Read Wednesday instead." in prompts[-1]
+            assert [
+                call.args[0]["text"]
+                for call in agent.emit.await_args_list
+                if call.args[0]["type"] == "assistant_message"
+            ] == ["Checking Wednesday"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("paused_at", ["reply", "before the step"])
 def test_the_next_step_looks_again_with_all_of_its_context(
     monkeypatch: pytest.MonkeyPatch, paused_at: str
