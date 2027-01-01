@@ -502,6 +502,19 @@ def normalize_tool_arguments(
                 pass
     else:
         pass
+    for prop_name, spec_raw in props.items():
+        if isinstance(spec_raw, Mapping) and isinstance(spec_raw.get("enum"), list):
+            cur_val = args.get(prop_name)
+            if isinstance(cur_val, str) and cur_val not in spec_raw["enum"]:
+                trimmed = cur_val.strip()
+                if trimmed in spec_raw["enum"]:
+                    args[prop_name] = trimmed
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
     for text_key in ("value", "text"):
         if text_key in props and isinstance(args.get(text_key), str):
             val = str(args[text_key])

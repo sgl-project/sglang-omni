@@ -479,6 +479,9 @@ class _DecodeGraphBucket:
     gdn_worker_sigs: Optional[List[Optional[Tuple[Any, ...]]]] = None
     ple_stub_backend: Any = None
     forward_batch: Any = None
+    # Steady-state incremental slot staging cache (avoids copying full KV slot list every token)
+    last_slots_sig: Optional[Tuple[Tuple[int, ...], int, int]] = None
+    last_tail_slot: Optional[int] = None
 
 
 def _apply_rmsnorm(
@@ -2458,45 +2461,74 @@ class SharedCacheScheduler:
 
                 # Vectorized host staging -> bulk H2D copy (zero scalar NPU writes!)
                 m = bucket.max_segments
-                h_ids = bucket.host_input_ids.tolist()
-                h_loc = bucket.host_out_cache_loc.tolist()
-                h_kpos = bucket.host_key_rope_pos.tolist()
+                h_ids_t = bucket.host_input_ids
+                h_loc_t = bucket.host_out_cache_loc
+                h_kpos_t = bucket.host_key_rope_pos
+                h_qpos_t = bucket.host_sub_q_rope_pos
+                h_soff_t = bucket.host_slot_offsets
+                h_slen_t = bucket.host_slot_lens
                 for i in range(n_w):
-                    h_ids[i] = input_ids_list[i]
-                    h_loc[i] = out_cache_loc[i]
-                    h_kpos[i] = key_rope_pos[i]
+                    h_ids_t[i] = input_ids_list[i]
+                    h_loc_t[i] = out_cache_loc[i]
+                    h_kpos_t[i] = key_rope_pos[i]
 
-                n_sub = n_w * m
-                h_qpos = [0] * n_sub
-                h_soff = [0] * n_sub
-                h_slen = [0] * n_sub
+                if n_w * m > 0:
+                    h_qpos_t.zero_()
+                    h_soff_t.zero_()
+                    h_slen_t.zero_()
                 for qpos, soff, slen, pslot in zip(
                     sub_q_rope_pos, slot_offsets, slot_lens, sub_pad_slot
                 ):
                     w_i = pslot // max_segments
                     s_i = pslot % max_segments
                     flat = w_i * m + s_i
-                    h_qpos[flat] = qpos
-                    h_soff[flat] = soff
-                    h_slen[flat] = slen
+                    h_qpos_t[flat] = qpos
+                    h_soff_t[flat] = soff
+                    h_slen_t[flat] = slen
 
-                bucket.host_input_ids.copy_(torch.tensor(h_ids, dtype=torch.int64))
-                bucket.host_out_cache_loc.copy_(torch.tensor(h_loc, dtype=torch.long))
-                bucket.host_key_rope_pos.copy_(torch.tensor(h_kpos, dtype=torch.int32))
-                bucket.host_sub_q_rope_pos.copy_(torch.tensor(h_qpos, dtype=torch.int32))
-                bucket.host_slot_offsets.copy_(torch.tensor(h_soff, dtype=torch.int32))
-                bucket.host_slot_lens.copy_(torch.tensor(h_slen, dtype=torch.int32))
-
-                bucket.input_ids.copy_(bucket.host_input_ids, non_blocking=False)
-                bucket.plan.out_cache_loc.copy_(bucket.host_out_cache_loc, non_blocking=False)
-                bucket.plan.key_rope_pos.copy_(bucket.host_key_rope_pos, non_blocking=False)
-                bucket.plan.sub_q_rope_pos.copy_(bucket.host_sub_q_rope_pos, non_blocking=False)
-                bucket.plan.slot_offsets.copy_(bucket.host_slot_offsets, non_blocking=False)
-                bucket.plan.slot_lens.copy_(bucket.host_slot_lens, non_blocking=False)
+                bucket.input_ids.copy_(h_ids_t, non_blocking=False)
+                bucket.plan.out_cache_loc.copy_(h_loc_t, non_blocking=False)
+                bucket.plan.key_rope_pos.copy_(h_kpos_t, non_blocking=False)
+                bucket.plan.sub_q_rope_pos.copy_(h_qpos_t, non_blocking=False)
+                bucket.plan.slot_offsets.copy_(h_soff_t, non_blocking=False)
+                bucket.plan.slot_lens.copy_(h_slen_t, non_blocking=False)
                 n_slots = len(all_slots)
                 if n_slots > 0:
-                    slots_cpu = torch.tensor(all_slots, dtype=torch.int32)
-                    bucket.plan.slots[:n_slots].copy_(slots_cpu, non_blocking=False)
+                    # Fast path: during steady-state single-worker decode on the same
+                    # context blocks (including [prefix_blk, turn_blk]), only the last
+                    # physical slot changed since the previous step.
+                    ctx_blocks0 = gdn_requests[0][2]
+                    out_blk0 = gdn_requests[0][3]
+                    prev_sig = (
+                        tuple(b.block_id for b in ctx_blocks0),
+                        out_blk0.block_id,
+                        n_slots - 1,
+                    )
+                    if (
+                        n_w == 1
+                        and n_slots >= 2
+                        and ctx_blocks0
+                        and out_blk0 is ctx_blocks0[-1]
+                        and bucket.last_slots_sig == prev_sig
+                        and bucket.last_tail_slot == all_slots[-2]
+                    ):
+                        bucket.plan.slots[n_slots - 1].fill_(all_slots[-1])
+                    else:
+                        slots_cpu = torch.tensor(all_slots, dtype=torch.int32)
+                        bucket.plan.slots[:n_slots].copy_(slots_cpu, non_blocking=False)
+                    if n_w == 1 and ctx_blocks0 and out_blk0 is ctx_blocks0[-1]:
+                        bucket.last_slots_sig = (
+                            tuple(b.block_id for b in ctx_blocks0),
+                            out_blk0.block_id,
+                            n_slots,
+                        )
+                        bucket.last_tail_slot = all_slots[-1]
+                    else:
+                        bucket.last_slots_sig = None
+                        bucket.last_tail_slot = None
+                else:
+                    bucket.last_slots_sig = None
+                    bucket.last_tail_slot = None
                 bucket.graph.replay()
                 logits = bucket.logits_out
             else:

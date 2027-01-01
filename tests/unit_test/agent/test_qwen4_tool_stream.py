@@ -1058,3 +1058,21 @@ def test_compact_ax4_strips_hidden_menus_and_press_drops_value():
         "cursor": "cur1",
         "observation_id": "real_obs_9",
     }
+
+
+def test_normalize_enum_strips_trailing_whitespace():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import normalize_tool_arguments
+
+    el_schema = {
+        "type": "object",
+        "properties": {
+            "element_id": {"type": "integer"},
+            "action": {"type": "string", "enum": ["press", "set_value", "focus"]},
+        },
+        "required": ["element_id", "action"],
+        "additionalProperties": False,
+    }
+    norm = normalize_tool_arguments(
+        "element_action", {"element_id": 173, "action": "press\n"}, el_schema
+    )
+    assert norm["action"] == "press"

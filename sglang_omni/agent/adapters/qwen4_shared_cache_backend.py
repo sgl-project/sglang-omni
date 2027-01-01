@@ -193,6 +193,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         top_k: int = 20,
         reasoning_effort: str = "low",
         root_chunk_tokens: int = DEFAULT_ROOT_CHUNK_TOKENS,
+        enable_prefix_cache: bool = True,
     ) -> None:
         super().__init__(
             llm,
@@ -204,6 +205,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.model_path = model_path
         self.reasoning_effort = reasoning_effort
         self.root_chunk_tokens = max(256, root_chunk_tokens)
+        self.enable_prefix_cache = enable_prefix_cache
         self.sampling_params = SharedCacheSamplingParams(
             temperature=temperature,
             top_p=top_p,
@@ -246,6 +248,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.extra_instructions = ""
         self.snapshot_provider: SnapshotProvider | None = None
         self.last_root_ids: dict[str, list[int]] = {}
+        self.session_prefix_cache: dict[str, tuple[list[int], SharedCacheBlock]] = {}
         self.stats: dict[str, int] = {
             "root_prefills": 0,
             "root_blocks_reused": 0,
@@ -291,6 +294,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         }
         self.extra_instructions = instructions
         self.last_root_ids.pop(session_id, None)
+        await self.drop_session_prefix(session_id)
         logger.info(
             f"[Qwen4Backend] configure_tools session={session_id} "
             f"tools={len(self.chat_tools)} instructions_chars={len(instructions)} "
@@ -339,6 +343,99 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
     async def flush_committed_block(self, view_id: str, state_version: int) -> None:
         # Root KV is synchronized from canonical SessionStore.items per turn.
         return None
+
+    async def drop_session_prefix(self, session_id: str) -> None:
+        entry = self.session_prefix_cache.pop(session_id, None)
+        if entry is None:
+            return
+        else:
+            pass
+        _, blk = entry
+        self.allocated_blocks.get(session_id, {}).pop(id(blk), None)
+        try:
+            await self.llm.free_block(blk)
+        except RuntimeError:
+            self.track_block(blk, session_id)
+
+    async def close_session(self, session_id: str) -> None:
+        await self.drop_session_prefix(session_id)
+        await super().close_session(session_id)
+
+    async def ensure_system_prefix_block(
+        self,
+        session_id: str,
+        state: SessionState,
+        full_prompt_ids: list[int],
+    ) -> tuple[SharedCacheBlock | None, list[int]]:
+        if not self.enable_prefix_cache:
+            return None, full_prompt_ids
+        else:
+            pass
+        instructions = state.instructions or self.extra_instructions
+        if instructions and self.cua_system_addendum:
+            sys_content = (
+                instructions.rstrip() + "\n\n" + self.cua_system_addendum.strip()
+            )
+        else:
+            sys_content = instructions or self.cua_system_addendum
+        if not sys_content:
+            return None, full_prompt_ids
+        else:
+            pass
+        sys_ids = list(
+            self.encoder.render_tokens(
+                [{"role": "system", "content": sys_content}],
+                tools=self.chat_tools,
+                add_generation_prompt=False,
+                reasoning_effort=self.reasoning_effort,
+                preserve_thinking=True,
+            )
+        )
+        prefix_len = len(sys_ids)
+        if (
+            prefix_len < 64
+            or prefix_len >= len(full_prompt_ids)
+            or full_prompt_ids[:prefix_len] != sys_ids
+        ):
+            return None, full_prompt_ids
+        else:
+            pass
+        cached = self.session_prefix_cache.get(session_id)
+        if cached is not None and cached[0] == sys_ids:
+            self.stats["root_blocks_reused"] += 1
+            return cached[1], full_prompt_ids[prefix_len:]
+        else:
+            pass
+        if cached is not None:
+            await self.drop_session_prefix(session_id)
+        else:
+            pass
+        prefix_blk = await self.llm.create_block()
+        self.track_block(prefix_blk, session_id)
+        try:
+            for s_idx in range(0, prefix_len, self.root_chunk_tokens):
+                chunk = sys_ids[s_idx : s_idx + self.root_chunk_tokens]
+                await asyncio.wait_for(
+                    asyncio.shield(
+                        self.llm.prefill_block(
+                            chunk,
+                            cache_view=None,
+                            write_to=prefix_blk,
+                            return_logits=False,
+                        )
+                    ),
+                    timeout=120.0,
+                )
+        except Exception:
+            self.allocated_blocks.get(session_id, {}).pop(id(prefix_blk), None)
+            try:
+                await self.llm.free_block(prefix_blk)
+            except RuntimeError:
+                self.track_block(prefix_blk, session_id)
+            raise
+        self.session_prefix_cache[session_id] = (sys_ids, prefix_blk)
+        self.stats["root_prefills"] += 1
+        return prefix_blk, full_prompt_ids[prefix_len:]
 
     def root_token_ids(self, state: SessionState) -> list[int]:
         messages = build_qwen4_messages(
@@ -398,6 +495,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         last_draft_text = ""
         last_failed_preview = ""
         last_prompt_len = len(prompt_all)
+        last_prefix_len = 0
+        last_tail_len = len(prompt_all)
         raw_calls: list[tuple[str, dict[str, object]]] = []
 
         try:
@@ -412,7 +511,6 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     self.track_block(out_block, session_id)
                 else:
                     pass
-                decode_blocks = [out_block]
 
                 if attempt == 0:
                     cur_prompt = prompt_all
@@ -465,7 +563,23 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         )
                     )
                 last_prompt_len = len(cur_prompt)
-                logits, dt_pre = await self.prefill_prompt_tokens(cur_prompt, out_block)
+                t_pfx0 = time.perf_counter()
+                prefix_blk, tail_tokens = await self.ensure_system_prefix_block(
+                    session_id, snapshot, cur_prompt
+                )
+                if prefix_blk is not None:
+                    prefill_s += time.perf_counter() - t_pfx0
+                    decode_blocks = [prefix_blk, out_block]
+                    prefix_view = SharedCacheView([prefix_blk])
+                    last_prefix_len = last_prompt_len - len(tail_tokens)
+                else:
+                    decode_blocks = [out_block]
+                    prefix_view = None
+                    last_prefix_len = 0
+                last_tail_len = len(tail_tokens)
+                logits, dt_pre = await self.prefill_prompt_tokens(
+                    tail_tokens, out_block, cache_view=prefix_view
+                )
                 prefill_s += dt_pre
 
                 parser, raw_calls, steps = await self.run_decode_attempt(
@@ -687,7 +801,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             decode_s = (time.perf_counter() - t_pre0) - prefill_s
             logger.info(
                 f"[Qwen4Turn] session={session_id} epoch={epoch} steps={total_steps} "
-                f"prompt_tokens={last_prompt_len} prefill_s={prefill_s:.2f} "
+                f"prompt_tokens={last_prompt_len} prefix_tok={last_prefix_len} "
+                f"tail_tok={last_tail_len} prefill_s={prefill_s:.2f} "
                 f"decode_s={decode_s:.2f} actions={emitted_actions_this_turn} "
                 f"invalid_drafts={last_invalid_count} "
                 f"text={(''.join(emitted_text_parts) or last_draft_text)[:240]!r}"
@@ -707,7 +822,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
 
     async def prefill_prompt_tokens(
-        self, token_ids: list[int], out_block: SharedCacheBlock
+        self,
+        token_ids: list[int],
+        out_block: SharedCacheBlock,
+        cache_view: SharedCacheView | None = None,
     ) -> tuple[object, float]:
         t0 = time.perf_counter()
         logits: object = None
@@ -718,7 +836,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 asyncio.shield(
                     self.llm.prefill_block(
                         chunk,
-                        cache_view=None,
+                        cache_view=cache_view,
                         write_to=out_block,
                         return_logits=is_last,
                     )
