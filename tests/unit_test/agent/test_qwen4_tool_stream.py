@@ -212,9 +212,13 @@ def test_normalize_chat_tools_and_build_messages():
     assert msgs[0] == {"role": "system", "content": "You are CUA."}
     assert msgs[1] == {"role": "user", "content": "Open app"}
     assert msgs[2]["role"] == "assistant"
-    assert len(msgs[2]["tool_calls"]) == 2
+    assert len(msgs[2]["tool_calls"]) == 1
+    assert msgs[2]["tool_calls"][0]["id"] == "call_1"
     assert msgs[3]["role"] == "tool" and msgs[3]["tool_call_id"] == "call_1"
-    assert msgs[4]["tool_call_id"] == "call_2"
+    assert msgs[3]["content"] == "tree"
+    assert msgs[4]["role"] == "assistant" and len(msgs[4]["tool_calls"]) == 1
+    assert msgs[5]["role"] == "tool" and msgs[5]["tool_call_id"] == "call_2"
+    assert msgs[5]["content"] == "clicked"
 
     # Deleting out2 simulates fold/delete: message disappears from rebuilt history.
     state.delete_item("out2")
@@ -283,12 +287,12 @@ def test_validate_and_normalize_tool_calls():
             "additionalProperties": False,
         },
     }
-    # Wrapper {"observe": {"max_depth": 3}} unwrapped -> valid
+    # Wrapper {"observe": {"max_depth": 3}} unwrapped; max_depth stripped for full tree
     valid, err = validate_parsed_tool_calls(
         [("observe", {"observe": {"max_depth": 3}})], schemas
     )
     assert err is None
-    assert valid == [("observe", '{"max_depth": 3}')]
+    assert valid == [("observe", "{}")]
 
     # Alias element -> element_id
     valid2, err2 = validate_parsed_tool_calls(
@@ -508,9 +512,14 @@ def test_normalize_tool_arguments_never_raises_on_str_or_none():
     schema = {"type": "object", "properties": {}}
     assert normalize_tool_arguments("observe", "{}", schema) == {}
     assert normalize_tool_arguments("observe", None, schema) == {}
-    assert normalize_tool_arguments("observe", '{"max_depth": 2}', schema) == {
-        "max_depth": 2
+    assert normalize_tool_arguments("observe", '{"max_depth": 2}', schema) == {}
+    el_schema = {
+        "type": "object",
+        "properties": {"element_id": {"type": "integer"}},
     }
+    assert normalize_tool_arguments(
+        "element_action", '{"element_id": 2}', el_schema
+    ) == {"element_id": 2}
 
 
 def test_json_content_envelope_unwrap_and_obs_id_extraction():
@@ -668,3 +677,100 @@ def test_parser_monologue_cut_flag_default_and_finish():
 
     p = Qwen4StreamParser(Tok(), lambda ids: "x", lambda ids: [])
     assert p.monologue_cut is False
+
+
+def test_chronological_tool_pairs_and_observe_schema_pruning():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        build_model_facing_tools,
+        normalize_tool_arguments,
+    )
+
+    st = SessionState(session_id="s_chrono")
+    st.items.append(
+        ItemRecord(
+            item_id="u1",
+            item_type=ItemKind.MESSAGE,
+            role="user",
+            text="make a note",
+        )
+    )
+    for i, (nm, arg, out) in enumerate(
+        [
+            ("activate_app", '{"bundle_id":"com.apple.Stickies"}', "ok1"),
+            ("observe", "{}", "ax snapshot 1"),
+            ("element_action", '{"element_id":6,"action":"press"}', "ok2"),
+        ]
+    ):
+        st.items.append(
+            ItemRecord(
+                item_id=f"fc{i}",
+                item_type=ItemKind.FUNCTION_CALL,
+                tool_name=nm,
+                call_id=f"c{i}",
+                arguments_json=arg,
+            )
+        )
+        st.items.append(
+            ItemRecord(
+                item_id=f"o{i}",
+                item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+                call_id=f"c{i}",
+                text=out,
+            )
+        )
+    msgs = build_qwen4_messages(st, system_addendum="SYS")
+    roles = [m["role"] for m in msgs]
+    # system, user, then strict (assistant, tool) * 3 pairs
+    assert roles == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+    ]
+    assert msgs[2]["tool_calls"][0]["function"]["name"] == "activate_app"
+    assert msgs[3]["content"] == "ok1"
+    assert msgs[4]["tool_calls"][0]["function"]["name"] == "observe"
+    assert msgs[5]["content"] == "ax snapshot 1"
+    assert msgs[6]["tool_calls"][0]["function"]["name"] == "element_action"
+    assert msgs[7]["content"] == "ok2"
+
+    obs_schema = {
+        "type": "object",
+        "properties": {
+            "max_depth": {"type": "integer"},
+            "filters": {"type": "array"},
+            "expected_bundle_id": {"type": "string"},
+        },
+        "required": [],
+        "additionalProperties": False,
+    }
+    assert (
+        normalize_tool_arguments(
+            "observe", {"observe": "[][]", "max_depth": 1}, obs_schema
+        )
+        == {}
+    )
+    assert normalize_tool_arguments(
+        "observe",
+        {"max_depth": 2, "filters": ["a"], "expected_bundle_id": "x"},
+        obs_schema,
+    ) == {"expected_bundle_id": "x"}
+
+    model_tools = build_model_facing_tools(
+        [
+            {
+                "type": "function",
+                "name": "observe",
+                "description": "obs",
+                "parameters": obs_schema,
+            }
+        ]
+    )
+    mprops = model_tools[0]["function"]["parameters"]["properties"]
+    assert "max_depth" not in mprops and "filters" not in mprops
+    assert "expected_bundle_id" in mprops
+    assert "max_depth" in obs_schema["properties"]

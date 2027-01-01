@@ -196,6 +196,10 @@ def build_qwen4_messages(
 
     for item in state.items:
         if item.item_type == ItemKind.FUNCTION_CALL:
+            if turn_calls:
+                flush_assistant_turn()
+            else:
+                pass
             call_id = item.call_id or item.item_id
             turn_calls.append(
                 {
@@ -263,6 +267,11 @@ def normalize_tool_arguments(
     else:
         pass
     wrapper_keys = ("arguments", "parameters", "args")
+    if tool_name == "observe":
+        args.pop("max_depth", None)
+        args.pop("filters", None)
+    else:
+        pass
     for _ in range(2):
         unwrapped: dict[str, object] | None = None
         val_named = args[tool_name] if len(args) == 1 and tool_name in args else None
@@ -291,12 +300,7 @@ def normalize_tool_arguments(
             req = schema.get("required")
             req_empty = not isinstance(req, list) or not req
             val_n = args[tool_name]
-            if req_empty and (
-                val_n in ("", None)
-                or val_n == tool_name
-                or val_n == "{}"
-                or isinstance(val_n, (int, float))
-            ):
+            if req_empty and not isinstance(val_n, Mapping):
                 unwrapped = {}
             else:
                 pass
@@ -321,6 +325,11 @@ def normalize_tool_arguments(
         and not isinstance(args["element"], bool)
     ):
         args["element_id"] = args.pop("element")
+    else:
+        pass
+    if tool_name == "observe":
+        args.pop("max_depth", None)
+        args.pop("filters", None)
     else:
         pass
     return args
@@ -776,14 +785,21 @@ def build_model_facing_tools(
         )
         props_raw = params.get("properties")
         req_raw = params.get("required")
-        if isinstance(props_raw, dict) and runtime_bound_param in props_raw:
-            props = dict(props_raw)
-            props.pop(runtime_bound_param, None)
-            params["properties"] = props
+        props = dict(props_raw) if isinstance(props_raw, dict) else {}
+        props.pop(runtime_bound_param, None)
+        params["properties"] = props
+        if fn.get("name") == "observe":
+            props.pop("max_depth", None)
+            props.pop("filters", None)
         else:
             pass
-        if isinstance(req_raw, list) and runtime_bound_param in req_raw:
-            params["required"] = [r for r in req_raw if r != runtime_bound_param]
+        if isinstance(req_raw, list):
+            hidden = {runtime_bound_param}
+            if fn.get("name") == "observe":
+                hidden.update(("max_depth", "filters"))
+            else:
+                pass
+            params["required"] = [r for r in req_raw if r not in hidden]
         else:
             pass
         fn["parameters"] = params

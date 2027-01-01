@@ -83,7 +83,7 @@ press
 </parameter>
 </function>
 </tool_call>
-Write or replace text in a text field (set_value requires value with full text; real newlines between lines):
+Write or replace text in a text field (set_value replaces the ENTIRE field directly — never select text or press keys first). For a note headed H with items on separate lines below, put ONLY the exact phrases on their own lines (no connecting words, no periods, no quotes, no bullets):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -93,9 +93,21 @@ Write or replace text in a text field (set_value requires value with full text; 
 set_value
 </parameter>
 <parameter=value>
-Title Here
-Item One
-Item Two
+Heading Here
+First Item
+Second Item
+Third Item
+</parameter>
+</function>
+</tool_call>
+New note shortcut in Stickies (modifiers is REQUIRED for shortcuts — a bare letter key without modifiers types that letter into whatever field is focused!):
+<tool_call>
+<function=press_key>
+<parameter=key>
+n
+</parameter>
+<parameter=modifiers>
+["cmd"]
 </parameter>
 </function>
 </tool_call>
@@ -110,7 +122,7 @@ Finish with empty body when goal is verified:
 </function>
 </tool_call>
 4. Verify UI by reading the # AX4 BEGIN snapshot already attached at the end of the latest tool result (action results include a fresh snapshot). Act on that newest snapshot immediately within 15s. Only call observe when the latest tool result has no # AX4 snapshot or reports STALE_OBSERVATION. Never call observe twice in a row. Any element marked editable=true has a writable AXValue, so set_value works on it even if its actions list shows only AXShowMenu. Include value ONLY for set_value, never for press.
-5. To open/focus an app use activate_app with bundle_id (e.g. com.apple.Stickies). For a new note in Stickies: press_key with key="n" and modifiers=["cmd"] once (or click New Note once). Once an Untitled note with an empty AXTextArea (editable=true) is open, do NOT create or press New Note again — immediately set_value the complete exact multi-line text (heading on line 1, remaining items each on its own line). For window Float on Top: open the Window menu bar item, read items in the next snapshot, and press "Float on Top" only if not checked (value shows a checkmark when checked; keep Translucent unchecked).
+5. To open/focus an app use activate_app with bundle_id (e.g. com.apple.Stickies). NEVER type into or modify existing notes that are not the new note you created. Once a new Untitled note with an empty AXTextArea (editable=true) is open, do NOT create or press New Note again — immediately set_value the exact phrases on separate lines (title phrase on line 1 with natural Title Case, each listed item phrase on its own line below it). To fix text later, call set_value again with the full corrected text (no Cmd+A, no select). For window Float on Top: open the Window menu bar item via element_action press, read items in the next snapshot, and press "Float on Top" only if not checked (value shows a checkmark when checked; keep Translucent unchecked).
 6. Be silent while acting (no spoken preface). Speak briefly in English ONLY when answering a user's spoken question with no tool call. Call finish_task once done and keep working if its result does not say accepted=true."""
 
 
@@ -614,6 +626,14 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         while steps < self.max_new_tokens and tok not in self.stop_token_ids:
             steps += 1
             self.stats["tokens_decoded"] += 1
+            if parser.in_tool and (
+                tok == self.control_ids.tool_open or len(parser.buf) > 88
+            ):
+                self.stats["monologue_early_cuts"] += 1
+                parser.monologue_cut = True
+                break
+            else:
+                pass
             for seg in parser.feed(tok):
                 if isinstance(seg, ToolCallSegment):
                     try:
