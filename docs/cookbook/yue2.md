@@ -16,7 +16,7 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-For Intel Xeon CPU serving, follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then start the server. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
+For Intel Xeon CPU serving, follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
@@ -26,7 +26,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 Before generating a song, run `curl -fS http://localhost:8000/health` in another terminal. Retry until it returns HTTP 200.
 
-The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default. The same flag selects node 1 unless `SGLANG_OMNI_CPU_NUMA_MAP` overrides the acoustic stage's placement. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
+The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default. The same flag requests node 1. A matching `SGLANG_OMNI_CPU_NUMA_MAP` entry overrides the flag, and an explicit CPU list in `SGLANG_CPU_OMP_THREADS_BIND` overrides both. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
 
 The AR stage runs the BF16 transformer on the SGLang engine with continuous batching and paged KV cache. Decode graphs are enabled by default on accelerators that support them. The AR stage generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding.
 
@@ -87,7 +87,7 @@ Voice selection, reference-audio conditioning, speed changes and streaming outpu
 
 ## Optional acceleration
 
-AR decoding uses continuous batching and one-step lookahead. With lookahead, the next decode step launches before the host reads the current step's tokens. Decode graphs are enabled by default on accelerators that support them; the CPU recipe runs without graphs. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
+AR decoding uses continuous batching and, on accelerators, one-step lookahead. With lookahead, the next decode step launches before the host reads the current step's tokens; on CPU, each step finishes before the next one starts. Decode graphs are enabled by default on accelerators that support them; the CPU recipe runs without graphs. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
 
 On NVIDIA CUDA devices, enable the acoustic stage's fused kernels with:
 
