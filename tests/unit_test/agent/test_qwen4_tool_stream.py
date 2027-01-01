@@ -1099,7 +1099,7 @@ def test_completed_action_ledger_and_lenient_missing_gt():
             item_id="fo1",
             item_type=ItemKind.FUNCTION_CALL_OUTPUT,
             call_id="c1",
-            text='{"ok": true}',
+            text='# AX4 BEGIN {"ax4":2,"meta":{"ok":true}}\n- [214] AXMenuItem "Float on Top" [box=0,0,10,10]\n# AX4 END',
         )
     )
     st.items.append(
@@ -1121,7 +1121,7 @@ def test_completed_action_ledger_and_lenient_missing_gt():
     )
     ledger = build_completed_action_ledger(st)
     assert "activate_app(com.apple.Stickies)=ok" in ledger
-    assert "element_action(214,press)=ok" in ledger
+    assert 'element_action(214:"Float on Top",press)=ok' in ledger
 
     parsed = parse_tool_body_lenient(
         "<function=element_action>\n<parameter=element_id\n214\n</parameter>\n<parameter=action>\npress\n</parameter>\n</function>",

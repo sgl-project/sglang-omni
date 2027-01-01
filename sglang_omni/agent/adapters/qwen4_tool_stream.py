@@ -248,7 +248,24 @@ def extract_primary_user_goal(state: SessionState) -> str:
     return fallback[:600]
 
 
-def summarize_call_for_ledger(name: str, arguments_json: str) -> str:
+AX4_NODE_LABEL_RE = re.compile(
+    r'^\s*-\s*\[(\d+)\]\s+(\S+)(?:\s+"([^"]{1,40})")?', re.MULTILINE
+)
+
+
+def extract_ax4_labels(text: str) -> dict[int, str]:
+    labels: dict[int, str] = {}
+    for m in AX4_NODE_LABEL_RE.finditer(text):
+        eid = int(m.group(1))
+        role = m.group(2)
+        title = m.group(3)
+        labels[eid] = f'"{title}"' if title else role
+    return labels
+
+
+def summarize_call_for_ledger(
+    name: str, arguments_json: str, labels: Mapping[int, str]
+) -> str:
     try:
         parsed = json.loads(arguments_json)
     except (ValueError, TypeError):
@@ -257,11 +274,17 @@ def summarize_call_for_ledger(name: str, arguments_json: str) -> str:
     if name == "element_action":
         eid = args.get("element_id")
         act = args.get("action")
+        lbl = (
+            labels.get(eid)
+            if isinstance(eid, int) and not isinstance(eid, bool)
+            else None
+        )
+        eid_str = f"{eid}:{lbl}" if lbl else str(eid)
         if act == "set_value" and isinstance(args.get("value"), str):
             first_ln = str(args["value"]).splitlines()[0][:24] if args["value"] else ""
-            return f"element_action({eid},set_value,{first_ln!r})"
+            return f"element_action({eid_str},set_value,{first_ln!r})"
         else:
-            return f"element_action({eid},{act})"
+            return f"element_action({eid_str},{act})"
     elif name == "press_key":
         mods = args.get("modifiers")
         if isinstance(mods, list) and mods:
@@ -281,6 +304,7 @@ def summarize_call_for_ledger(name: str, arguments_json: str) -> str:
 def build_completed_action_ledger(state: SessionState, max_entries: int = 10) -> str:
     """Return a compact factual summary of recent tool calls and ok/err outcomes."""
     output_ok: dict[str, str] = {}
+    output_labels: dict[str, dict[int, str]] = {}
     for rec in state.items:
         if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
             txt = unwrap_tool_output_text(rec.text) if rec.text else ""
@@ -290,17 +314,32 @@ def build_completed_action_ledger(state: SessionState, max_entries: int = 10) ->
                 output_ok[rec.call_id] = "ok"
             else:
                 output_ok[rec.call_id] = "done"
+            if "# AX4 BEGIN" in txt:
+                output_labels[rec.call_id] = extract_ax4_labels(txt)
+            else:
+                pass
         else:
             pass
+    current_labels: dict[int, str] = {}
     entries: list[str] = []
     for item in state.items:
-        if item.item_type == ItemKind.FUNCTION_CALL and item.tool_name:
+        if item.item_type == ItemKind.MESSAGE and item.text:
+            ut = unwrap_tool_output_text(item.text)
+            if "# AX4 BEGIN" in ut:
+                current_labels.update(extract_ax4_labels(ut))
+            else:
+                pass
+        elif item.item_type == ItemKind.FUNCTION_CALL and item.tool_name:
             cid = item.call_id or item.item_id
             label = summarize_call_for_ledger(
-                item.tool_name, item.arguments_json or "{}"
+                item.tool_name, item.arguments_json or "{}", current_labels
             )
             status = output_ok.get(cid, "pending")
             entries.append(f"{label}={status}")
+            if cid in output_labels:
+                current_labels.update(output_labels[cid])
+            else:
+                pass
         else:
             pass
     if not entries:
@@ -308,9 +347,7 @@ def build_completed_action_ledger(state: SessionState, max_entries: int = 10) ->
     else:
         pass
     recent = entries[-max_entries:]
-    return "Recent actions already executed: " + "; ".join(
-        f"{i + 1}.{e}" for i, e in enumerate(recent)
-    )
+    return "Recent actions: " + "; ".join(f"{i + 1}.{e}" for i, e in enumerate(recent))
 
 
 def build_qwen4_messages(
@@ -448,7 +485,7 @@ def build_qwen4_messages(
                     reminder
                     + "\n["
                     + ledger
-                    + " — do NOT repeat completed toggles, edits, or shortcuts]"
+                    + " — use this history to avoid repeating completed actions; call finish_task only after EVERY requested step returned ok]"
                 )
             else:
                 pass
