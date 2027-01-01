@@ -137,6 +137,13 @@ APP_NOTES = {
     path.stem.replace("-", " "): "\n" + path.read_text(encoding="utf-8").strip()
     for path in sorted((Path(__file__).parent / "app_notes").glob("*.txt"))
 }
+CALENDAR_NOTE = (
+    "\nIn Calendar, a new event is saved only when its details close. Once the event is right, click an empty hour or "
+    "another day inside the Calendar window, never outside it, and write done only when Calendar is still in front and "
+    "the details are gone."
+)
+# note (Yanchuan Tang): by the exact name of the application, since a click on an empty day of a web calendar makes an event.
+MAC_APP_NOTES = dict.fromkeys(("Calendar", "日历", "行事曆", "日曆"), CALENDAR_NOTE)
 NO_ACTION_EXAMPLE = (
     "click #2\ndone Finished."
     if CLIENT
@@ -454,7 +461,8 @@ TOOLS.extend(
 
 def app_note(active_window: str) -> str:
     """The notes on the application whose name is in the description of the front window, or nothing."""
-    return "".join(
+    application = active_window.removeprefix("Active window: ").partition(" — ")[0]
+    return (MAC_APP_NOTES.get(application, "") if MACOS else "") + "".join(
         note
         for name, note in APP_NOTES.items()
         if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)

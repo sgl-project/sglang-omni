@@ -51,6 +51,21 @@ def test_any_other_window_keeps_the_prompt(
     assert system_prompt(monkeypatch, title) == prompts.SYSTEM_PROMPT
 
 
+@pytest.mark.parametrize(
+    ("title", "note"),
+    [
+        ("日历 — 工作", prompts.CALENDAR_NOTE),
+        ("Notion Calendar — January", ""),
+    ],
+)
+def test_only_the_calendar_of_the_mac_adds_its_note(
+    monkeypatch: pytest.MonkeyPatch, title: str, note: str
+) -> None:
+    """SGLive said done while the details of a new event were open, and Calendar had not saved the event."""
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    assert system_prompt(monkeypatch, title) == prompts.SYSTEM_PROMPT + note
+
+
 def test_the_shared_prompt_names_no_application_with_notes() -> None:
     assert prompts.APP_NOTES
     for name in prompts.APP_NOTES.keys() - {"2048"}:
