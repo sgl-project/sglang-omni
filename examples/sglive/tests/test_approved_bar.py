@@ -18,7 +18,8 @@ if sys.platform == "darwin":
     from gateway.bar import macos as bar_macos
 
 FIRST = "帮我把前两份报告整理一下"
-SECOND = "先不整理了，把第一份报告发给小林"
+# The executor judges each of the two sentences for itself.
+SECOND = "先不整理了。把第一份报告发给小林。"
 NOT_FOR_SGLIVE = "不是给 SGLive 的指令，跳过"
 LONG = "帮我把上个月猫咪看病的发票都找出来，按日期排好。" * 12 + "千万不要替我点提交"
 
@@ -164,7 +165,11 @@ def test_only_an_accepted_request_replaces_the_one_in_the_input_box(
         assert desktop.input_box.text == FIRST
         if is_running:
             desktop.event(
-                {"type": "speech_verdict", "accepted": [SECOND], "dismissed": []}
+                {
+                    "type": "speech_verdict",
+                    "accepted": ["先不整理了。", "把第一份报告发给小林。"],
+                    "dismissed": [],
+                }
             )
         else:
             desktop.event({"type": "task", "text": SECOND, "route": "look"})

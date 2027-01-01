@@ -180,7 +180,8 @@ class FirstWords(AsrPartials):
             gateway.hearing.partial = text
             gateway.hearing.readings.add(text)
         if gateway.bar is not None and not is_final:
-            await gateway.broadcast({"type": "speech_preview", "text": text})
+            shown = self.shown_text if text == self.heard_text else text
+            await gateway.broadcast({"type": "speech_preview", "text": shown})
         else:
             pass
         if gateway.locked_task() is None or not gateway.may_go_on():

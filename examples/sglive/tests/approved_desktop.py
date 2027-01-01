@@ -116,7 +116,7 @@ class Desktop(NativePanelSession):
         monkeypatch.setattr(bar_box, "BoxPanel", factory)
         monkeypatch.setattr(bar_macos.AppKit, "NSEvent", events)
         # Not the display of the machine that runs the tests.
-        self.screen.frame.return_value = AppKit.NSMakeRect(*screen_frame)
+        self.screen.frame.side_effect = lambda: AppKit.NSMakeRect(*screen_frame)
         screens = Mock(screens=lambda: [self.screen], mainScreen=lambda: self.screen)
         monkeypatch.setattr(bar_macos.AppKit, "NSScreen", screens)
         monkeypatch.setattr(bar_macos, "TaskBox", keep(TaskBox))

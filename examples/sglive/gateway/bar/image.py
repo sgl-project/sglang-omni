@@ -267,15 +267,13 @@ def command_line_height(scale: float, fonts: BarFonts) -> int:
     return sum(fonts.body.getmetrics()) + math.ceil(scale)
 
 
-def command_lines(
-    view: BarView, scale: float, fonts: BarFonts, max_lines: int = PREVIEW_LINES
-) -> list[str]:
-    """What the user is saying, in the capsule. It shows the newest words, as it does not scroll on Windows."""
+def command_lines(view: BarView, scale: float, fonts: BarFonts) -> list[str]:
+    """All that the user is saying, of which the capsule shows some lines."""
     if not view.preview:
         return []
     else:
         width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
-        return wrapped_lines(view.preview, fonts.body, width)[-max_lines:]
+        return wrapped_lines(view.preview, fonts.body, width)
 
 
 def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:
@@ -468,10 +466,15 @@ def draw_base(
     box: BoxLayout | None = None,
     capsule_left: float = 0,
     capsule_size: tuple[float, float] = (WIDTH, BAR_HEIGHT),
-    max_lines: int = PREVIEW_LINES,
+    words: list[str] | None = None,
 ) -> Image.Image:
-    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which long words make higher than this size."""
-    words = command_lines(view, scale, fonts, max_lines) if controls else []
+    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which long words make higher than this size. Without the lines of the live words it shows the newest."""
+    if not controls:
+        words = []
+    elif words is None:
+        words = command_lines(view, scale, fonts)[-PREVIEW_LINES:]
+    else:
+        pass
     capsule_width = capsule_size[0]
     bar_height = max(capsule_size[1], capsule_height(words, scale, fonts))
     if max_height is not None:

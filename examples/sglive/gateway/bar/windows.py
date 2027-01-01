@@ -331,12 +331,11 @@ class PictureWindow:
         gdi32.DeleteDC(self.memory)
 
 
-def scrolled_line(first_line: int, delta: int, layout: BoxLayout) -> int:
-    """The first line to show after a turn of the wheel."""
+def scrolled_line(first_line: int, delta: int, visible: int, last: int) -> int:
+    """The first line to show after a turn of the wheel, which goes as far as the last one of these."""
     lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
-    visible = layout.visible_lines
     wanted = first_line - max(-visible, min(lines, visible))
-    return max(0, min(wanted, layout.last_first_line))
+    return max(0, min(wanted, last))
 
 
 class RequestBox:
@@ -366,10 +365,11 @@ class RequestBox:
             return
         else:
             layout = request_layout(request, width, self.scale, self.fonts, max_height)
-        if request != self.request:
-            self.request, self.first_line = request, layout.last_first_line
-        elif layout == self.layout:
+        if layout == self.layout and request == self.request:
             return
+        elif request != self.request or self.first_line == self.layout.last_first_line:
+            # A reader at the end stays there when the capsule gets another width.
+            self.request, self.first_line = request, layout.last_first_line
         else:
             self.first_line = min(self.first_line, layout.last_first_line)
         self.layout = layout
@@ -385,7 +385,9 @@ class RequestBox:
             return False
         else:
             previous = self.first_line
-        self.first_line = scrolled_line(previous, delta, self.layout)
+        self.first_line = scrolled_line(
+            previous, delta, self.layout.visible_lines, self.layout.last_first_line
+        )
         if self.first_line != previous:
             self.draw()
             return True
@@ -460,7 +462,9 @@ class TextBox:
 
     def scroll(self, delta: int) -> bool:
         previous = self.first_line
-        self.first_line = scrolled_line(previous, delta, self.layout)
+        self.first_line = scrolled_line(
+            previous, delta, self.layout.visible_lines, self.layout.last_first_line
+        )
         return self.first_line != previous
 
     def edges_at(self, event: tkinter.Event) -> tuple[int, int] | None:
@@ -835,6 +839,10 @@ def main() -> None:
     # The height of the capsule in points, which long words add to.
     capsule_points: float = BAR_HEIGHT
     preview_lines = PREVIEW_LINES
+    # The lines of the live words in the capsule. Without a first line they are the newest.
+    shown_words: list[str] = []
+    first_word_line: int | None = None
+    last_first_word_line = 0
     step_text = ""
     step_picture: Image.Image | None = None
     step_place: tuple[object, ...] | None = None
@@ -856,11 +864,18 @@ def main() -> None:
     def fit_capsule() -> None:
         """Gives the capsule the room of what the user says, or of what the user types."""
         nonlocal capsule_width, capsule_points, preview_lines
+        nonlocal shown_words, first_word_line, last_first_word_line
         preview_lines = min(
             PREVIEW_LINES, most_lines(command_line_height(scale, fonts))
         )
-        words = command_lines(current, scale, fonts, preview_lines)
-        capsule_points = capsule_height(words, scale, fonts)
+        words = command_lines(current, scale, fonts)
+        last_first_word_line = max(0, len(words) - preview_lines)
+        if first_word_line is None or first_word_line >= last_first_word_line:
+            first_word_line = None
+            shown_words = words[last_first_word_line:]
+        else:
+            shown_words = words[first_word_line : first_word_line + preview_lines]
+        capsule_points = capsule_height(shown_words, scale, fonts)
         capsule_width = usual_width
         if field.is_open:
             line_height = field.font.metrics("linespace")
@@ -912,7 +927,7 @@ def main() -> None:
             box=box.layout,
             capsule_left=drawn_capsule,
             capsule_size=points(capsule_width, capsule_points * scale),
-            max_lines=preview_lines,
+            words=shown_words,
         )
         show_wave()
         if has_controls and field.is_open:
@@ -1036,7 +1051,20 @@ def main() -> None:
         step_panel.set_visible(True)
 
     def scroll(event: tkinter.Event) -> None:
-        if box.layout is not None and box.scroll(event.delta):
+        nonlocal first_word_line
+        if last_first_word_line and event.y >= height - capsule_points * scale:
+            shown = first_word_line
+            first_word_line = scrolled_line(
+                last_first_word_line if shown is None else shown,
+                event.delta,
+                preview_lines,
+                last_first_word_line,
+            )
+            if first_word_line != shown:
+                redraw()
+            else:
+                pass
+        elif box.layout is not None and box.scroll(event.delta):
             redraw()
         else:
             pass
