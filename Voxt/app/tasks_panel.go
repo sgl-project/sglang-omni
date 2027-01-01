@@ -1,7 +1,7 @@
 package main
 
 // The task panel: a task from its first word without the main window. A
-// new voice task uses the recording pill, then an editable preview.
+// new voice task records and edits in the same compact card.
 // Sending it folds the preview. Manually opened cards stay visible.
 // A capsule shows progress when folded. Questions can reopen the card.
 //
@@ -35,7 +35,6 @@ const panelRemind = 2 * time.Minute
 
 // taskPanel is the panel's state.
 type taskPanel struct {
-	pillID   string
 	fromList bool   // The user opened a conversation from the Tasks page.
 	selected bool   // The user chose a task over the normal conversation.
 	open     bool   // a card; else the capsule
@@ -396,7 +395,16 @@ func (a *app) panelOpenMain() {
 	a.overlaySync()
 }
 
-// Reserve the draft while the recording pill is up. Existing cards keep
+// Set the size before the first window sync, even if the recorder has
+// not delivered its first snapshot yet.
+func (a *app) listenForTaskShortcut() {
+	if a.tasks.heardFor == "" && a.tasks.to == "" && !a.hasTaskDraft() && !a.tasksWatched() && !a.tasks.sending && !a.answer.inserting {
+		a.tasks.quick = true
+	}
+	a.panelListen()
+}
+
+// Open the draft as recording starts. Existing cards keep
 // their editor. Leave focus in the source app until selection capture.
 func (a *app) panelListen() {
 	to := a.tasks.heardFor

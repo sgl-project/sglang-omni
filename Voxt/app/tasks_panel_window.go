@@ -55,15 +55,7 @@ func (a *app) panelVisible() bool {
 	return (a.panel.open || a.showTaskCapsule()) && a.panelAvailable()
 }
 
-// The first recording uses the voice pill until the draft is ready.
-func (a *app) taskPill() bool {
-	return a.sess.Task && a.sess.State.Live() && a.sess.ID != "" && a.panel.pillID == a.sess.ID
-}
-
 func (a *app) panelAvailable() bool {
-	if a.taskPill() {
-		return false
-	}
 	has := a.panel.draft || len(a.panelTasks()) > 0
 	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
 	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
@@ -267,11 +259,19 @@ func (a *app) panelFace() (int, int) {
 	}
 }
 
-// panelFrame is where the window goes: at the voice panel's place.
+// A new voice draft defaults to the lower centre until the user places the panel.
 func (a *app) panelFrame() mygo.Rectangle {
 	pw := &a.panel.win
 	w, h := a.panelFace()
 	frame := a.voiceFrame(pw.area, w, h)
+	if a.quickTaskPreview() && !a.hold.on && pw.area.Width > 0 && pw.area.Height > 0 {
+		if _, placed := a.prefs.Panel.Place(a.screens[pw.area]); !placed {
+			native := scaledCardFrame(frame, a.prefs.Appearance.Scale)
+			frame.X = pw.area.X + (pw.area.Width-native.Width)/2
+			frame.Y = pw.area.Y + 2*pw.area.Height/3 - native.Height/2
+			frame = a.onScreen(frame, pw.area)
+		}
+	}
 	if pw.resize.edges != 0 && a.panel.open {
 		return pw.resize.resizedFrame(frame) // on the screen once let go
 	}

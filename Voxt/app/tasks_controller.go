@@ -132,7 +132,7 @@ type taskSelection struct {
 }
 
 type tasksModel struct {
-	quick                  bool        // The current draft began in the recording pill.
+	quick                  bool        // The current draft began with the task shortcut.
 	items                  []*taskItem // the newest first
 	sending                bool
 	sendingTo              string            // A new task is not in items until its first send succeeds.
@@ -223,9 +223,6 @@ func (a *app) taskHeard(said taskSpeech, to string) {
 		}
 	}
 	next := a.currentTaskDraft()
-	if a.panel.pillID != "" && a.sess.ID == a.panel.pillID && to == "" {
-		next.quick = true
-	}
 	next.appendSpeech(said)
 	a.showTaskDraft(next)
 	if a.tasksWatched() {

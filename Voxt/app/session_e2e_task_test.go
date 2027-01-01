@@ -29,8 +29,8 @@ func TestSessionTask(t *testing.T) {
 	}, keys)
 	tap(a, hotkey.Task, textEditApp)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
-	if v := a.taskPanelModel(time.Now()); a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovRecording {
-		t.Fatal("the first task must use the recording pill without taking the source app's keyboard")
+	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Quick || v.Width != 508 || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden {
+		t.Fatal("the first task must record directly in the compact card without taking the source app's keyboard")
 	}
 	a.speak()
 	if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {

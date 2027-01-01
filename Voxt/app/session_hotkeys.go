@@ -325,10 +325,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.taskKeyPressed() // tasks_controller.go: whom the words are for
 			req.Task = true
 			if id, _ := a.startSessionID(req); id != "" {
-				if a.tasks.heardFor == "" && a.tasksUI.draft == "" && !a.tasksWatched() {
-					a.panel.pillID = id
-				}
-				a.panelListen()
+				a.listenForTaskShortcut()
 			}
 			return
 		}
