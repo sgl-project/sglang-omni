@@ -448,6 +448,28 @@ def write_short_clip_inputs(tmp_path: Path) -> Path:
     return tmp_path / "inputs"
 
 
+def test_soft_hi_offset_preserves_audio_and_event_timing(tmp_path: Path) -> None:
+    inputs = write_short_clip_inputs(tmp_path)
+    shifted = tmp_path / "shifted"
+    trials = write_inputs(tmp_path / "clips", shifted, soft_hi_offsets_ms=(250,))
+    original, _ = soundfile.read(inputs / "cold_soft_hi.wav", dtype="int16")
+    delayed, _ = soundfile.read(shifted / "cold_soft_hi_offset_250.wav", dtype="int16")
+    samples = SAMPLE_RATE // 4
+    np.testing.assert_array_equal(delayed[:samples], np.zeros(samples, dtype=np.int16))
+    np.testing.assert_array_equal(delayed[samples:], original[:-samples])
+    original_trial = next(trial for trial in trials if trial.name == "cold_soft_hi")
+    delayed_trial = trials[-1]
+    assert delayed_trial.name == "cold_soft_hi_offset_250"
+    assert delayed_trial.duration_s == original_trial.duration_s
+    assert [event.start_s for event in delayed_trial.events] == [
+        event.start_s + 0.25 for event in original_trial.events
+    ]
+    assert [event.end_s for event in delayed_trial.events] == [
+        event.end_s + 0.25 for event in original_trial.events
+    ]
+    assert hashlib.sha256(delayed.tobytes()).hexdigest() == delayed_trial.sha256
+
+
 def test_record_keeps_finished_runs_and_records_failed_and_cut_off_ones_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
