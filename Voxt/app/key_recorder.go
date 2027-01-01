@@ -34,6 +34,35 @@ var uiKeyNames = map[ui.Key]string{
 	ui.KeyBackslash: "\\", ui.KeyBackquote: "`",
 }
 
+var windowModifiers = []struct {
+	mod  ui.Modifiers
+	name string
+}{{ui.Ctrl, "Control"}, {ui.Alt, "Option"}, {ui.Shift, "Shift"}, {ui.Super, "Command"}}
+
+var windowKeys = func() map[string]ui.Key {
+	keys := make(map[string]ui.Key, len(uiKeyNames))
+	for k, name := range uiKeyNames {
+		keys[name] = k
+	}
+	return keys
+}()
+
+// windowShortcut translates a window accelerator back into MyGo keys.
+func windowShortcut(keys string) (ui.Modifiers, ui.Key) {
+	var mods ui.Modifiers
+	if rest, ok := strings.CutPrefix(keys, "CmdOrCtrl+"); ok {
+		mods = ui.Cmd
+		keys = rest
+	}
+	for _, m := range windowModifiers {
+		if rest, ok := strings.CutPrefix(keys, m.name+"+"); ok {
+			keys = rest
+			mods |= m.mod
+		}
+	}
+	return mods, windowKeys[keys]
+}
+
 // pressedKeys are the keys of a key press in the grammar's spelling
 // ("Control+Option+Space"), false for a key the grammar has no name for.
 // The key is where it sits on the keyboard, as the helper matches it.
@@ -47,10 +76,7 @@ func pressedKeys(ev ui.InputEvent) (string, bool) {
 		return "", false
 	}
 	var parts []string
-	for _, m := range []struct {
-		mod  ui.Modifiers
-		name string
-	}{{ui.Ctrl, "Control"}, {ui.Alt, "Option"}, {ui.Shift, "Shift"}, {ui.Super, "Command"}} {
+	for _, m := range windowModifiers {
 		if ev.Mods&m.mod != 0 {
 			parts = append(parts, m.name)
 		}

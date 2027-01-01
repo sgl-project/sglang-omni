@@ -187,7 +187,8 @@ func TestDefaultPaletteIsTheDesignGreen(t *testing.T) {
 }
 
 func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
-	a, _, _ := newTestApp(t)
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/appearance")
 	before := a.settings.Get()
 	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
 		s.Appearance.Palette = "#b25280"
@@ -207,8 +208,9 @@ func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
 		appearance.WindowTransparency != settings.MaxWindowTransparency || appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
 		t.Fatalf("late preview notifications changed appearance to %+v", appearance)
 	}
-	if a.scale != 3 || a.prefs.Privacy.KeepHistory || a.keepHistory {
-		t.Fatalf("late preview notifications reverted scale or privacy: scale index %d, keep history %v", a.scale, a.keepHistory)
+	frames(tt)
+	if !hasExact(tt, "125%") || a.prefs.Privacy.KeepHistory || a.keepHistory {
+		t.Fatalf("late preview notifications reverted size or privacy: controls %q, keep history %v", tt.Texts(), a.keepHistory)
 	}
 }
 

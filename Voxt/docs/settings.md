@@ -126,9 +126,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `general.keepOnTop` | bool | `false` | `true` keeps the main window above other apps | Menu bar → Window → Keep on Top |
 | `general.closeToTray` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `general.launchAtLogin` | bool | `false` | General → Open Voxt at login |
-| `general.scaleKeys.increase` | string | absent | Keyboard chord, `off` to clear, empty for ⌘+ and ⌘= | Main window shortcut, if available |
-| `general.scaleKeys.decrease` | string | absent | Keyboard chord, `off` to clear, empty for ⌘− | Main window shortcut, if available |
-| `general.scaleKeys.reset` | string | absent | Keyboard chord, `off` to clear, empty for ⌘0 | Main window shortcut, if available |
+| `general.scaleKeys.increase` | string | absent | Keyboard chord, `off` to clear, empty for ⌘+ and ⌘= | Shortcuts → Main window → Increase interface size |
+| `general.scaleKeys.decrease` | string | absent | Keyboard chord, `off` to clear, empty for ⌘− | Shortcuts → Main window → Decrease interface size |
+| `general.scaleKeys.reset` | string | absent | Keyboard chord, `off` to clear, empty for ⌘0 | Shortcuts → Main window → Reset interface size |
 | `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Legacy disabled features also lose their shortcuts. Turning their links back on in Appearance restores them |
 
 ### Appearance (Settings → Appearance)
@@ -139,7 +139,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.cardTint` | string | absent | Optional `#rrggbb` tint for floating recording, transcript, translation, rewrite and task cards | Card tint |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
-| `appearance.scale` | number | `1` | `0.9` to `1.25` in steps of `0.05` (snapped to the nearest) | Interface size |
+| `appearance.scale` | number | `1` | `0.9` to `1.25` in steps of `0.05` (snapped to the nearest) | Global font size scales the main window, Transcribe and Translate cards, the Rewrite box and meeting text. The main window shortcuts use ⌘ on macOS and Ctrl on Windows by default. A feature shortcut takes priority. |
 | `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
