@@ -82,8 +82,13 @@ type TranslationChat interface {
 }
 
 // ParseTranslationLines splits model output into per-segment translations.
+// A blank line is a segment's own only when the lines are as many as the
+// segments; otherwise the model set its lines apart with it.
 func ParseTranslationLines(batch []Segment, raw string) []string {
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	if len(lines) != len(batch) {
+		lines = slices.DeleteFunc(lines, func(line string) bool { return strings.TrimSpace(line) == "" })
+	}
 	out := make([]string, 0, len(batch))
 	for i := range batch {
 		if i >= len(lines) {
