@@ -16,7 +16,7 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-For Intel Xeon CPU serving, use the [Intel CPU installation guide](../other_platforms/installation_cpu.md) instead of the CUDA installation above. In a manual install, also set its [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload): on a Xeon 6980P, a 10-second clip took about 140 seconds without it and 14 with it. Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
+For Intel Xeon CPU serving, use the [Intel CPU installation guide](../other_platforms/installation_cpu.md) instead of the CUDA installation above. For a manual install, follow the guide's [tcmalloc and Intel OpenMP preload instructions](../other_platforms/installation_cpu.md#preload). Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
