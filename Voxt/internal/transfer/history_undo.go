@@ -26,7 +26,7 @@ func (b *builder) undoChanges(src, applied *local) {
 		if f.min > src.version || !has(f.section) {
 			continue
 		}
-		old, written, live := get(src.root, k), get(applied.root, k), get(b.l.root, k)
+		old, written, live := src.optionValue(k), applied.optionValue(k), b.l.optionValue(k)
 		if equalValue(old, written) || equalValue(old, live) {
 			continue
 		}
@@ -34,7 +34,7 @@ func (b *builder) undoChanges(src, applied *local) {
 			b.keepLater(f.section, "option", k)
 			continue
 		}
-		b.l.set(k, old)
+		b.l.set(k, get(src.root, k)) // Restore an omitted switch as omitted.
 	}
 	if has(Shortcuts) {
 		// Bindings are one unit. Restoring half a set can create a collision.
