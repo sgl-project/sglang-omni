@@ -250,7 +250,18 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
     monkeypatch.setattr(macos_input, "type_characters", fake_type)
     monkeypatch.setattr(macos_input, "keypress", fake_keypress)
 
+    class _FakeBar:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        def send(self, event: dict) -> None:
+            self.events.append(event)
+
     class _NoAxPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pointer_bar = _FakeBar()
+
         async def elements(self, target: object) -> list[dict]:
             raise AssertionError("elements() must NOT be called in pure-vision mode")
 
@@ -270,21 +281,25 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         import gateway.async_llm_executor as mod
 
         monkeypatch.setattr(mod, "settings", cfg)
+        page = _NoAxPage()
         ex = AsyncLLMExecutor(
             base_url="",
             model="Qwen4-SharedCache-Agent",
-            tabs=SimpleNamespace(page=_NoAxPage()),  # type: ignore[arg-type]
+            tabs=SimpleNamespace(page=page),  # type: ignore[arg-type]
             emit=lambda ev: asyncio.sleep(0),
             confirm=lambda *a, **k: asyncio.sleep(0, result=True),
             ws_url="ws://127.0.0.1:1/v1/realtime",
         )
         ex.may_act.set()
+        # First click at a new position moves white pointer first without clicking.
         res_c, _ = await ex._execute_tool("click", {"x": 500, "y": 250}, 1)
         assert res_c["ok"] is True
-        assert res_c["clicked_at"] == [500, 200]
-        res_c2, _ = await ex._execute_tool("click", {"coordinate": [250, 500]}, 2)
-        assert res_c2["ok"] is True
-        assert res_c2["clicked_at"] == [250, 400]
+        assert res_c["moved_only"] is True
+        # Confirm click at same position actually clicks.
+        res_c_confirm, _ = await ex._execute_tool("click", {}, 2)
+        assert res_c_confirm["ok"] is True
+        assert res_c_confirm["clicked_at"] == [500, 200]
+        # Explicit move -> click() clicks at exact white pointer position.
         res_m, _ = await ex._execute_tool("move", {"coordinate": [600, 500]}, 3)
         assert res_m["ok"] is True
         res_c3, _ = await ex._execute_tool("click", {}, 4)
@@ -294,9 +309,14 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         assert res_s["ok"] is True
         res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 6)
         assert res_t["ok"] is True
+        assert any(e.get("type") == "pointer" for e in page.pointer_bar.events)
+        assert page.pointer_bar.events[0] == {
+            "type": "pointer",
+            "desktop_point": (500.0, 200.0),
+        }
         assert recorded == [
+            ("hover", (500, 200)),
             ("click", (500, 200, False)),
-            ("click", (250, 400, False)),
             ("hover", (600, 400)),
             ("click", (600, 400, False)),
             ("hover", (500, 400)),

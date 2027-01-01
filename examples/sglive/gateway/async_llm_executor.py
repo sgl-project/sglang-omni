@@ -51,21 +51,22 @@ PURE_VISION_INSTRUCTIONS = (
     "every action result includes a fresh screenshot of the display. "
     "All coordinates are integers [x, y] in [0, 1000] ((0, 0) = top-left, "
     "(1000, 1000) = bottom-right). "
-    "After any move or click, the next screenshot marks the EXACT pointer position "
-    "with a bright RED crosshair ring. "
-    "For small or uncertain targets (icons, search bars, buttons, comment boxes), "
-    "first call move(coordinate=[x, y]) so you can verify the red crosshair covers "
-    "the exact target in the next screenshot; once aligned, call click() (with no "
-    "arguments) to click right there, or adjust coordinate and move again! "
+    "MANDATORY TWO-STEP CLICK RULE: "
+    "1) Always call move(coordinate=[x, y]) FIRST to move the SGLive white pointer "
+    "to your target. The next screenshot draws a bright RED crosshair ring at the "
+    "EXACT white pointer location. "
+    "2) Inspect the red crosshair in that screenshot: if it is off-target, call "
+    "move(coordinate=[new_x, new_y]) to adjust; ONLY when the red crosshair sits "
+    "directly on the target, call click() (with no coordinate) to click the white "
+    "pointer's exact position! "
     "Tools: open_app(app_name='Google Chrome'); move(coordinate=[x, y]); "
-    "click(coordinate=[x, y], double=false) (omit coordinate to click current pointer); "
+    "click(double=false) (clicks current white pointer position); "
     "drag(x=..., y=..., to_x=..., to_y=...); "
     "scroll(dy=500, coordinate=[500, 500]) (positive dy scrolls DOWN, negative UP); "
     "type_text(text='...') (newlines press Enter); "
     "press_key(key='n', modifiers=['cmd']) (key is string, modifiers is list); "
     "wait(seconds=0.5); finish_task(answer='...'). "
-    "Act decisively in minimal steps, check the red crosshair when unsure, and "
-    "call finish_task immediately once the goal is complete."
+    "Act decisively and call finish_task immediately once the goal is complete."
 )
 
 PURE_VISION_TOOLS: list[dict[str, Any]] = [
@@ -365,6 +366,7 @@ class AsyncLLMExecutor:
     _last_controls: list[dict[str, Any]] = field(default_factory=list, init=False)
     _last_obs_id: str = field(default="", init=False)
     _last_norm_xy: tuple[float, float] | None = field(default=None, init=False)
+    _pointer_confirmed_xy: tuple[float, float] | None = field(default=None, init=False)
 
     def _ws_endpoint(self) -> str:
         return self.ws_url or settings.async_llm_ws or self.base_url
@@ -447,7 +449,8 @@ class AsyncLLMExecutor:
         if not callable(shot_fn):
             return None
         try:
-            raw = await shot_fn(type="jpeg", quality=60, timeout=5.0)
+            # IMPORTANT: DesktopPage.screenshot timeout is in MILLISECONDS (0 = default 2000ms + retries).
+            raw = await shot_fn(type="jpeg", quality=60, timeout=0)
             if not raw:
                 return None
             from PIL import Image, ImageDraw
@@ -473,7 +476,12 @@ class AsyncLLMExecutor:
                 draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=(255, 255, 0))
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=72)
-            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            raw_jpg = buf.getvalue()
+            b64 = base64.b64encode(raw_jpg).decode("ascii")
+            print(
+                f"[PureVision] screenshot OK {img.size[0]}x{img.size[1]} ({len(raw_jpg)} bytes, crosshair={self._last_norm_xy})",
+                flush=True,
+            )
             return f"data:image/jpeg;base64,{b64}"
         except Exception as exc:
             print(f"[AsyncLLMExecutor] screenshot skipped: {exc}", flush=True)
@@ -506,6 +514,16 @@ class AsyncLLMExecutor:
         px = min(right - 1.0, left + nx * width / 1000.0)
         py = min(bottom - 1.0, top + ny * height / 1000.0)
         return px, py
+
+    def _update_white_pointer(self, px: float, py: float) -> None:
+        if self.show_pen is not None:
+            self.show_pen((px, py))
+        bar = getattr(self.tabs.page, "pointer_bar", None)
+        if bar is not None:
+            try:
+                bar.send({"type": "pointer", "desktop_point": (px, py)})
+            except Exception:
+                pass
 
     def _check_pure_input_guard(self, target: Any) -> None:
         if self.stopped.is_set() or self.is_superseded:
@@ -569,18 +587,68 @@ class AsyncLLMExecutor:
                 self._check_pure_input_guard(target)
 
             if name in ("click", "click_point"):
-                if (
-                    "coordinate" in args
-                    or ("x" in args and "y" in args)
-                    or self._last_norm_xy is None
-                ):
+                has_explicit = "coordinate" in args or ("x" in args and "y" in args)
+                if has_explicit:
                     nx, ny = self._parse_norm_xy(args)
+                elif self._pointer_confirmed_xy is not None:
+                    nx, ny = self._pointer_confirmed_xy
                 else:
-                    nx, ny = self._last_norm_xy
+                    return {
+                        "ok": False,
+                        "error": "No pointer position yet. Call move(coordinate=[x, y]) first.",
+                    }, None
+                # Enforce two-step move -> confirm -> click at the exact SGLive white pointer.
+                needs_confirm = self._pointer_confirmed_xy is None or (
+                    has_explicit
+                    and (
+                        abs(nx - self._pointer_confirmed_xy[0]) > 15
+                        or abs(ny - self._pointer_confirmed_xy[1]) > 15
+                    )
+                )
+                if needs_confirm:
+                    self._last_norm_xy = (nx, ny)
+                    self._pointer_confirmed_xy = (nx, ny)
+                    px, py = self._display_point_from_norm(target, nx, ny)
+                    self._update_white_pointer(px, py)
+                    print(
+                        f"[PureVision] step={step_idx} move-before-click "
+                        f"norm=[{round(nx)},{round(ny)}] -> px=({round(px)},{round(py)})",
+                        flush=True,
+                    )
+                    self._check_pure_input_guard(target)
+                    await macos_input.hover(px, py)
+                    await asyncio.sleep(0.15)
+                    await self.emit(
+                        {
+                            "type": "action",
+                            "step": step_idx,
+                            "action": {
+                                "action": "move",
+                                "x": int(round(nx)),
+                                "y": int(round(ny)),
+                                "px": round(px),
+                                "py": round(py),
+                            },
+                            "status": "ok",
+                            "model_ms": (time.perf_counter() - t0) * 1000,
+                            "prompt_tokens": 0,
+                        }
+                    )
+                    return {
+                        "ok": True,
+                        "moved_only": True,
+                        "pointer_norm": [round(nx), round(ny)],
+                        "message": (
+                            "Moved white pointer to target first (not clicked yet). "
+                            "Verify the red crosshair in the screenshot covers your target, "
+                            "then call click() to confirm, or move(coordinate=[...]) to adjust."
+                        ),
+                    }, None
+                # Click at the exact confirmed white pointer position.
+                nx, ny = self._pointer_confirmed_xy
                 self._last_norm_xy = (nx, ny)
                 px, py = self._display_point_from_norm(target, nx, ny)
-                if self.show_pen is not None:
-                    self.show_pen((px, py))
+                self._update_white_pointer(px, py)
                 double = bool(args.get("double", False))
                 print(
                     f"[PureVision] step={step_idx} {'double_click' if double else 'click'} "
@@ -614,9 +682,9 @@ class AsyncLLMExecutor:
             if name == "move":
                 nx, ny = self._parse_norm_xy(args)
                 self._last_norm_xy = (nx, ny)
+                self._pointer_confirmed_xy = (nx, ny)
                 px, py = self._display_point_from_norm(target, nx, ny)
-                if self.show_pen is not None:
-                    self.show_pen((px, py))
+                self._update_white_pointer(px, py)
                 print(
                     f"[PureVision] step={step_idx} move "
                     f"norm=[{round(nx)},{round(ny)}] -> px=({round(px)},{round(py)})",
@@ -667,9 +735,9 @@ class AsyncLLMExecutor:
                 if "coordinate" in args or ("x" in args and "y" in args):
                     nx, ny = self._parse_norm_xy(args)
                     self._last_norm_xy = (nx, ny)
+                    self._pointer_confirmed_xy = (nx, ny)
                     px, py = self._display_point_from_norm(target, nx, ny)
-                    if self.show_pen is not None:
-                        self.show_pen((px, py))
+                    self._update_white_pointer(px, py)
                     self._check_pure_input_guard(target)
                     await macos_input.hover(px, py)
                 self._check_pure_input_guard(target)
