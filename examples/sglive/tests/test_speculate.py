@@ -115,7 +115,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.running_at_check = [
             task
             for task in asyncio.all_tasks()
-            if task.get_coro().__name__ == "speculate" and not task.cancelling()
+            if task.get_coro().__name__ == "plan" and not task.cancelling()
         ]
 
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
