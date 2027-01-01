@@ -192,7 +192,7 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
         )
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[Yue2ARRequestData]:
-        # note (ruiling): the scheduler launches the next decode step before it reads this step's tokens.
+        # note (ruiling): except on CPU, the scheduler launches the next decode step before it reads this step's tokens.
         return {"enable_async_decode": not self.uses_cpu()}
 
 
