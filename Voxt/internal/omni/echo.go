@@ -248,9 +248,10 @@ func sharedLetters(a, b []string) int {
 // whole sentences of it anywhere (fromContext), then the dictionary's terms at
 // the end (trimTerms). The evidence for both is one more recognition of the
 // same audio without the context, made only when the text looks like an echo.
-// When the echo replaced everything that was said, the text is that
-// recognition's. The error is the recognition's, when nothing else is left and
-// the audio may have speech.
+// When the echo took the place of speech (that recognition has at least
+// contextWords words more than what is left), the text is that recognition's.
+// The error is the recognition's, when nothing else is left and the audio may
+// have speech.
 func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, terms []string) (string, error) {
 	listen := sync.OnceValues(func() (string, error) {
 		plainReq := req
@@ -287,7 +288,7 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	// The model echoed: the context's shorter sentences are no commands here.
 	left = dropUnheard(left, fromContext(left, req.context, terms, cutOff, 1), plain)
 	kept := a.trimTerms(strings.TrimSpace(strings.Join(left, "")), cutOff, terms, listen, silent)
-	if spokenTokens(kept) > 0 {
+	if n := spokenTokens(kept); n > 0 && (spokenTokens(plain) < n+contextWords || silent()) {
 		return kept, nil
 	}
 	if silent() {
