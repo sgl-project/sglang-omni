@@ -285,7 +285,7 @@ def parse_action(line: str) -> dict:
             return {**action, "ask": True}
     elif kind in ("type_json", "append_json"):
         # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
-        text = json.loads(payload)
+        text = json.loads(payload[:-1] if payload.endswith(('".', '"。')) else payload)
         if not isinstance(text, str):
             raise ValueError("encoded text must be a JSON string")
         else:

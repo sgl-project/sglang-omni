@@ -5410,6 +5410,34 @@ def test_plain_text_quotes_and_literal_backslashes_remain_literal(
     )
 
 
+def test_full_stop_after_a_json_string_keeps_the_text_inside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full stop after the closing quote made the executor reject a complete string."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("textarea").input_value() == 'First.\n"Second"。'
+
+    run_script(
+        monkeypatch,
+        [
+            'click 500 125 Body\ntype_json "First.".\n',
+            'append_json "\\n\\"Second\\"。"。',
+            "done Updated",
+        ],
+        check,
+        FIELDS,
+    )
+
+
+@pytest.mark.parametrize(
+    "payload", ['"unfinished.', '"text"..', '"text"。extra', "42."]
+)
+def test_a_full_stop_does_not_make_invalid_json_text_valid(payload: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(f"type_json {payload}")
+
+
 def test_truncated_json_feedback_recovers_with_complete_short_chunks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
