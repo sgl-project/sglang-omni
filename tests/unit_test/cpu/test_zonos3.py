@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -28,6 +29,11 @@ from sglang_omni.models.zonos3.sampling_kernels import (
     sample_code_rows,
 )
 from sglang_omni.models.zonos3.sglang_model import Zonos3SGLangModel
+from sglang_omni.pipeline.stage_workers import (
+    StageLaunchConfig,
+    StageWorkerProcessSpec,
+    patched_spawn_env,
+)
 from sglang_omni.utils import cpu as cpu_utils
 
 HIDDEN_SIZE = 64
@@ -313,10 +319,10 @@ def test_cpu_decode_gives_the_kernels_contiguous_rows(
 
 @pytest.mark.parametrize(
     ("node_cores", "expected"),
-    [(128, {"OMP_NUM_THREADS": "32"}), (8, {"OMP_NUM_THREADS": "2"}), (None, {})],
+    [(128, "32"), (8, "2"), (None, None)],
 )
 def test_cpu_stages_share_the_node_between_their_openmp_teams(
-    monkeypatch: pytest.MonkeyPatch, node_cores: int | None, expected: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, node_cores: int | None, expected: str | None
 ) -> None:
     monkeypatch.setattr(
         zonos3_config,
@@ -330,7 +336,20 @@ def test_cpu_stages_share_the_node_between_their_openmp_teams(
     config = Zonos3PipelineConfig(model_path="Zyphra/ZONOS3-Mini")
 
     for stage_name in ("preprocessing", "tts_engine", "vocoder"):
-        assert config.resolved_stage_env_defaults(stage_name) == expected
+        env_defaults = config.resolved_stage_env_defaults(stage_name)
+        assert env_defaults.get("OMP_NUM_THREADS") == expected
 
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     config.stage_named("vocoder").env = {"OMP_NUM_THREADS": "7"}
-    assert config.resolved_stage_env_defaults("vocoder")["OMP_NUM_THREADS"] == "7"
+    spec = StageWorkerProcessSpec(
+        process_name="pipeline",
+        stage_specs=[
+            StageLaunchConfig(
+                stage_name=stage.name,
+                env_defaults=config.resolved_stage_env_defaults(stage.name),
+            )
+            for stage in config.stages
+        ],
+    )
+    with patched_spawn_env(spec):
+        assert os.environ["OMP_NUM_THREADS"] == "7"
