@@ -197,7 +197,9 @@ def test_whisper_request_preserves_full_mel_window(
         monkeypatch.setattr(torch, "stft", transform)
         data = request_builder(make_payload())
     features = data.req.multimodal_inputs.mm_items[0].feature
-    torch.testing.assert_close(features, reference, atol=0, rtol=0)
+    # note (HaoyangPing0324): A shorter frame axis can change FP32 rounding in the mel projection.
+    tolerance = 1e-6 if expect_shorter else 0
+    torch.testing.assert_close(features, reference, atol=tolerance, rtol=tolerance)
     transformed_samples = transform.call_args.args[0].shape[-1]
     if expect_shorter:
         assert transformed_samples < extractor.n_samples
