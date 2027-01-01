@@ -130,6 +130,8 @@ sgl-omni config \
         "serve --thinker.next other",
         "serve --entry-stage thinker",
         "serve --config-cls custom",
+        "serve --services.tts.base_url http://x",
+        "serve --session_nodes.thinker.inputs.audio.source x",
     ],
 )
 def test_unsupported_overrides_and_positional_arguments(
