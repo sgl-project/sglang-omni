@@ -78,6 +78,7 @@ class Phase(Enum):
     FAILED = "ERROR"
     DICTATING = "DICTATION"
     STOPPED = "STOPPED"
+    PAUSED = "PAUSED"
 
 
 PHASE_COLORS = {
@@ -88,6 +89,7 @@ PHASE_COLORS = {
     Phase.FAILED: COLORS.danger,
     Phase.DICTATING: COLORS.dictation,
     Phase.STOPPED: COLORS.secondary,
+    Phase.PAUSED: COLORS.secondary,
 }
 
 
@@ -123,6 +125,9 @@ class BarView:
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
     chinese: bool = False
+    # Whether the button pauses the task that runs and does not end it, as inside Voxt.
+    can_pause: bool = False
+    is_paused: bool = False
     # The shortcut that stops a task, if it is not Esc.
     stop_keys: str = "Esc"
     # What the line beside the pointer says, and whether that is the pointer of the agent and not yet the one of the user.
@@ -457,7 +462,7 @@ class CursorMotion:
 
 def wave_heights(phase: Phase, seconds: float) -> list[float]:
     """Heights of the four bars of the wave, from 4 to 16 points: at rest when idle, quick while hearing."""
-    if phase in (Phase.IDLE, Phase.STOPPED):
+    if phase in (Phase.IDLE, Phase.STOPPED, Phase.PAUSED):
         speed, swing = 0.0, 0.35
     elif phase is Phase.HEARING:
         speed, swing = 10.0, 1.0
@@ -710,6 +715,7 @@ class Bar:
         self.outcome = ""
         self.reply_point: tuple[float, float] | None = None
         self.stop_keys = "Esc"
+        self.can_pause = self.is_paused = False
         self.annotations_json = ""
         self.annotate_revision = 0
         self.annotate_deadline: float | None = None
@@ -942,7 +948,7 @@ class Bar:
             )
             self.task = self.command
             self.has_acted = self.has_drawn = self.is_acting = False
-            self.is_drawing = False
+            self.is_drawing = self.is_paused = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -961,6 +967,10 @@ class Bar:
             self.tell_step(1, self.status)
         elif kind == "stop_keys":
             self.stop_keys = event["keys"]
+        elif kind == "can_pause":
+            self.can_pause = True
+        elif kind in ("paused", "resumed"):
+            self.is_paused = kind == "paused"
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):
@@ -1312,6 +1322,8 @@ class Bar:
             return "正在听" if chinese else "Listening to you"
         elif self.is_dictating:
             return "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
+        elif self.is_paused and self.is_running():
+            return "已暂停，说“继续”接着做" if chinese else 'Paused. Say "continue"'
         elif self.phase is Phase.WORKING and self.is_acting:
             # Note (Jiaxin Deng): it does not go back to thinking between two actions, which changed it every second.
             return "正在执行" if chinese else "Working"
@@ -1341,6 +1353,10 @@ class Bar:
         else:
             voice = one_line(self.heard)
             phase = Phase.WORKING if self.is_thinking() else self.phase
+            if phase is Phase.WORKING and self.is_paused:
+                phase = Phase.PAUSED
+            else:
+                pass
         status = self.pending_status if self.is_thinking() else one_line(self.status)
         # While a task runs, changing the width of its command would move Stop under the pointer.
         running = self.is_running()
@@ -1380,6 +1396,8 @@ class Bar:
             pointer_press_count=pointer_press_count,
             chinese=self.chinese,
             stop_keys=self.stop_keys,
+            can_pause=self.can_pause and running,
+            is_paused=self.is_paused and running,
             step=(
                 one_line(self.step)
                 if running
@@ -1439,9 +1457,14 @@ def button_command(view: BarView) -> str | None:
         Phase.CONFIRMING,
         Phase.HEARING,
         Phase.DICTATING,
+        Phase.PAUSED,
     )
     if not view.connected:
         return None
+    elif view.is_paused:
+        return "resume"
+    elif view.can_pause:
+        return "pause"
     elif active:
         return "stop"
     elif view.mic_pending:
@@ -1531,7 +1554,15 @@ class BarProcess:
             elif (
                 event_type == "bar_command"
                 and event.get("command")
-                in ("toggle_mic", "stop", "end", "compose", "cancel_compose")
+                in (
+                    "toggle_mic",
+                    "stop",
+                    "pause",
+                    "resume",
+                    "end",
+                    "compose",
+                    "cancel_compose",
+                )
                 and self.command is not None
             ):
                 self.control_loop.call_soon_threadsafe(self.command, event["command"])

@@ -37,6 +37,7 @@ from gateway.session.options import (
     VISION_MODEL,
     VISION_URL,
 )
+from gateway.session.pause import UserPause
 from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
@@ -158,7 +159,7 @@ class DictationTurn:
     cancelled: bool = False
 
 
-class Gateway(Speech, Routing, Questions, BarControl, Front):
+class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
         self.without_frames: set[WebSocket] = set()
@@ -247,6 +248,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.confirm_is_extra = False
         # A request during the task has failed, or typing cut off its verdict: the task waits until the user says how to go on.
         self.paused_change = False
+        self.begin_unpaused()
         self.resume_question = False
         self.pending_question: asyncio.Future[str] | None = None
         self.question_replying: asyncio.Future[str] | None = None
@@ -905,7 +907,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = self.task_request = self.task_event = None
-        self.paused_change = False
+        self.paused_change = self.user_paused = False
         self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None

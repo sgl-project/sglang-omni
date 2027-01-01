@@ -688,6 +688,7 @@ class Routing:
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
+        stays_paused = self.stays_paused()
         self.cancel_held_change()
         self.cancel_question()
         self.speakers.begin_task(
@@ -714,7 +715,7 @@ class Routing:
         self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task, self.task_text = asyncio.current_task(), text
         self.task_request = REQUEST_ID.get()
-        self.paused_change = False
+        self.paused_change, self.user_paused = False, stays_paused
         self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
@@ -729,7 +730,7 @@ class Routing:
             pass
         self.executor.click_count = click_count
         self.executor.chinese = self.speaks_chinese()
-        if self.composing:
+        if self.composing or self.user_paused:
             self.executor.may_act.clear()
         else:
             self.executor.may_act.set()
@@ -778,6 +779,7 @@ class Routing:
                 and self.pending is not asyncio.current_task()
             )
             or self.is_held_by_words()
+            or self.user_paused
             or (
                 not self.paused_change
                 and (
@@ -1740,6 +1742,24 @@ class Routing:
             ):
                 return
             partial = False
+        if self.asks_to_go_on(text):
+            await final.wait()
+            if self.pending is asyncio.current_task():
+                await self.commit_transcript(text, partial)
+                await self.resume_task()
+            else:
+                pass
+            return
+        elif self.user_paused and not answer_only:
+            await final.wait()
+            if self.pending is not asyncio.current_task():
+                return
+            elif await self.takes_request(text, from_text=from_text) is not None:
+                return
+            else:
+                pass
+        else:
+            pass
         if self.paused_change and self.locked_task() is not None:
             resume = RESUME_PREVIOUS_TASK.fullmatch(in_simplified(text.strip()))
             if resume or YES_WORDS.fullmatch(in_simplified(text)):
@@ -2437,6 +2457,10 @@ class Routing:
                     )
                     if look:
                         await self.broadcast({"type": "phase", "phase": "observing"})
+                    else:
+                        pass
+                    if self.user_paused:
+                        await self.broadcast({"type": "paused", "text": ""})
                     else:
                         pass
 
