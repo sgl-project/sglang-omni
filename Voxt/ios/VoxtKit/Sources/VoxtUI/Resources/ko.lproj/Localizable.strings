@@ -1284,3 +1284,7 @@
 "Tactile press" = "눌림 유리";
 "Liquid Glass" = "Liquid Glass";
 "Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "스트리밍과 비스트리밍 녹음 모두에서 눌림 유리와 기본 iOS 26 Liquid Glass를 비교합니다.";
+
+"Energy" = "에너지";
+"Unplugged battery drain" = "배터리 소모";
+" (avg %d mJ / run)" = " (평균 %d mJ / 회)";

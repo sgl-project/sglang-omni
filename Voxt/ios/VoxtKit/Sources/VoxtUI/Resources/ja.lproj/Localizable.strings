@@ -1284,3 +1284,7 @@
 "Tactile press" = "押し込みガラス";
 "Liquid Glass" = "Liquid Glass";
 "Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "ストリーミングと非ストリーミングの両方で、押し込みガラスと iOS 26 の Liquid Glass を比較できます。";
+
+"Energy" = "消費電力";
+"Unplugged battery drain" = "バッテリー消費";
+" (avg %d mJ / run)" = " (平均 %d mJ / 回)";

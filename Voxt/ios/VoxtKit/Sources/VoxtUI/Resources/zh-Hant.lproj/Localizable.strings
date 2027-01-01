@@ -1284,3 +1284,7 @@
 "Tactile press" = "壓平玻璃";
 "Liquid Glass" = "液態玻璃";
 "Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "在串流與非串流錄音下，即時比較上一版壓平玻璃與原生 iOS 26 液態玻璃。";
+
+"Energy" = "能耗";
+"Unplugged battery drain" = "未充電耗電";
+" (avg %d mJ / run)" = " (均 %d mJ / 次)";

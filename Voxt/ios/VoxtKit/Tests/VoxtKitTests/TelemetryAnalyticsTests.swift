@@ -797,4 +797,55 @@ import Testing
         let recorded = try #require(model.telemetryRuns(for: .hour1).first { $0.id == item.id })
         #expect(recorded.energyMJ == 315)
     }
+
+    @Test func developerTelemetryEnergySummaryRowFormatsEnergyFallbackAndEmpty() {
+        let now = Date()
+        let base: (Int, Int?, Int, Double) -> TelemetrySummary = { total, avg, count, drain in
+            TelemetrySummary(
+                window: .hour24,
+                generatedAt: now,
+                totalRuns: max(count, 1),
+                successCount: max(count, 1),
+                errorCount: 0,
+                errorRate: 0,
+                avgTotalMs: 500,
+                p50TotalMs: 500,
+                p95TotalMs: 900,
+                avgDspMs: nil,
+                avgAsrMs: nil,
+                avgLlmMs: nil,
+                totalUnpluggedBatteryDrainPct: drain,
+                totalEnergyMJ: total,
+                avgEnergyMJ: avg,
+                energySampleCount: count,
+                maxPeakMB: nil,
+                thermalCounts: [:],
+                avgModelLoadMs: nil,
+                coldLoadCount: 0,
+                utteranceGapCounts: [:],
+                stageBreakdown: [],
+                providerBreakdown: [],
+                buckets: []
+            )
+        }
+        let loc: (String) -> String = { $0 }
+        let avgLoc: (Int) -> String = { " (avg \($0) mJ / run)" }
+
+        let jouleRow = DeveloperTelemetryView.energySummaryRow(for: base(1100, 26, 42, 5.0), localize: loc, localizeAvgMJ: avgLoc)
+        #expect(jouleRow?.kind == .energyMJ)
+        #expect(jouleRow?.title == "Energy")
+        #expect(jouleRow?.value == "1.1 J (avg 26 mJ / run)")
+
+        let mjRow = DeveloperTelemetryView.energySummaryRow(for: base(420, 140, 3, 0), localize: loc, localizeAvgMJ: avgLoc)
+        #expect(mjRow?.kind == .energyMJ)
+        #expect(mjRow?.value == "420 mJ (avg 140 mJ / run)")
+
+        let legacyRow = DeveloperTelemetryView.energySummaryRow(for: base(0, nil, 0, 5.0), localize: loc, localizeAvgMJ: avgLoc)
+        #expect(legacyRow?.kind == .unpluggedBatteryDrain)
+        #expect(legacyRow?.title == "Unplugged battery drain")
+        #expect(legacyRow?.value == "5%")
+
+        let emptyRow = DeveloperTelemetryView.energySummaryRow(for: base(0, nil, 0, 0), localize: loc, localizeAvgMJ: avgLoc)
+        #expect(emptyRow == nil)
+    }
 }

@@ -1284,3 +1284,7 @@
 "Tactile press" = "Druckglas";
 "Liquid Glass" = "Liquid Glass";
 "Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "Vergleicht das eindrückbare Glas mit dem nativen iOS 26 Liquid Glass beim Streaming und ohne Streaming.";
+
+"Energy" = "Energie";
+"Unplugged battery drain" = "Akkuverbrauch";
+" (avg %d mJ / run)" = " (Ø %d mJ / Lauf)";

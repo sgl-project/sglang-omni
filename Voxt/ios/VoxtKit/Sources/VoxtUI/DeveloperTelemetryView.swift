@@ -15,6 +15,35 @@ struct DeveloperTelemetryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.voxtTheme) private var theme
 
+    enum EnergySummaryKind: Equatable {
+        case energyMJ
+        case unpluggedBatteryDrain
+    }
+
+    static func energySummaryRow(
+        for data: TelemetrySummary,
+        localize: ((String) -> String)? = nil,
+        localizeAvgMJ: ((Int) -> String)? = nil
+    ) -> (kind: EnergySummaryKind, title: String, value: String)? {
+        if data.energySampleCount > 0 {
+            var value = data.totalEnergyMJ >= 1000
+                ? String(format: "%.1f J", Double(data.totalEnergyMJ) / 1000.0)
+                : "\(data.totalEnergyMJ) mJ"
+            if let avg = data.avgEnergyMJ {
+                value += localizeAvgMJ?(avg) ?? L(" (avg %d mJ / run)", avg)
+            }
+            return (.energyMJ, localize?("Energy") ?? L("Energy"), value)
+        }
+        if data.totalUnpluggedBatteryDrainPct > 0 {
+            let v = data.totalUnpluggedBatteryDrainPct
+            let formatted = abs(v - v.rounded()) < 0.05
+                ? String(format: "%.0f%%", v)
+                : String(format: "%.1f%%", v)
+            return (.unpluggedBatteryDrain, localize?("Unplugged battery drain") ?? L("Unplugged battery drain"), formatted)
+        }
+        return nil
+    }
+
     static let displayWindows: [TelemetryTimeWindow] = [.hour1, .hour24, .day3, .day7]
     private static let displayStats: [PerformanceStatMode] = [.percentile(50), .percentile(95)]
 
@@ -69,6 +98,14 @@ struct DeveloperTelemetryView: View {
                     )
                     if let maxPeak = data.maxPeakMB, maxPeak > 0 {
                         VoxtSettingRow(title: L("Peak RAM"), value: String(format: "%.0f MB", maxPeak))
+                    }
+                    if let energyRow = Self.energySummaryRow(
+                        for: data,
+                        localize: { L($0) },
+                        localizeAvgMJ: { L(" (avg %d mJ / run)", $0) }
+                    ) {
+                        VoxtSettingRow(title: energyRow.title, value: energyRow.value)
+                            .accessibilityIdentifier("performance.energyRow")
                     }
                     if data.coldLoadCount > 0 {
                         VoxtSettingRow(title: L("Cold loads"), value: "\(data.coldLoadCount)")

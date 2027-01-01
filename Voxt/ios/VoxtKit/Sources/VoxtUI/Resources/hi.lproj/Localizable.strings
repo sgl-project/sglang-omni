@@ -1284,3 +1284,7 @@
 "Tactile press" = "टैक्टाइल प्रेस";
 "Liquid Glass" = "Liquid Glass";
 "Compare the tactile press-down glass with native iOS 26 Liquid Glass across both streaming and non-streaming recording." = "स्ट्रीमिंग और नॉन-स्ट्रीमिंग दोनों रिकॉर्डिंग में टैक्टाइल ग्लास और iOS 26 Liquid Glass की तुलना करें।";
+
+"Energy" = "ऊर्जा";
+"Unplugged battery drain" = "बैटरी खपत";
+" (avg %d mJ / run)" = " (औसत %d mJ / बार)";
