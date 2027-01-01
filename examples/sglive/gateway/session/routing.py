@@ -1102,7 +1102,7 @@ class Routing:
         """Whether these words, as all of what the user said, pause the task inside Voxt. To a confirmation they say no."""
         return (
             not VOICE_STOPS
-            and self.locked_task() is not None
+            and self.is_running()
             and (self.pending_confirm is None or self.pending_confirm.done())
             and is_only_pause(text, is_asked=self.pending_question is not None)
         )
@@ -1533,6 +1533,17 @@ class Routing:
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
+        if self.asks_to_go_on(text):
+            # Before the confirmation: it is no answer to that, and its question stays open.
+            await final.wait()
+            if self.pending is asyncio.current_task():
+                await self.commit_transcript(text, partial)
+                await self.resume_task()
+            else:
+                pass
+            return
+        else:
+            pass
         if self.pending_confirm and not self.pending_confirm.done():
             if (
                 question_id is not None
@@ -1738,15 +1749,7 @@ class Routing:
             ):
                 return
             partial = False
-        if self.asks_to_go_on(text):
-            await final.wait()
-            if self.pending is asyncio.current_task():
-                await self.commit_transcript(text, partial)
-                await self.resume_task()
-            else:
-                pass
-            return
-        elif self.user_paused and not answer_only:
+        if self.user_paused and not answer_only:
             await final.wait()
             if self.pending is not asyncio.current_task():
                 return

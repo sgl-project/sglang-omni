@@ -1145,6 +1145,8 @@ class PageChecks:
                 return False
             else:
                 self.confirmed = True
+                # The yes is newer than a pause that ended while the question was open.
+                resumed = may_act.resumed
         else:
             pass
         # Note (Jiaxin Deng): the reads and the question above take time, and the target is compared again below.

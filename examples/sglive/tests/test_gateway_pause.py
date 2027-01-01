@@ -177,6 +177,67 @@ def test_a_question_stays_open_and_its_answer_goes_on(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("from_text", [False, True])
+@pytest.mark.parametrize("verdict", ["change", "ignore"])
+def test_continue_is_no_answer_to_an_open_confirmation(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, from_text: bool
+) -> None:
+    """It declined the action, which ended the task with all of its context."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch, verdict) as gateway:
+            asked = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
+            await asyncio.sleep(0.01)
+            await gateway.pause_task()
+            gateway.held_confirmation_id = gateway.confirmation_id
+            await hear(gateway, "继续", from_text=from_text)
+            assert not gateway.user_paused
+            assert not gateway.pending_confirm.done()
+            gateway.pending_confirm.set_result(True)
+            assert await asyncio.wait_for(asked, 1)
+
+    asyncio.run(run())
+
+
+def test_a_yes_after_the_pause_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pause ended while the question was open, so the yes is the newer word."""
+
+    async def run() -> None:
+        agent, _, _ = line_executor(monkeypatch, ["click 100 100", "done ok"])
+
+        async def confirm(prompt: dict) -> bool:
+            agent.may_act.stand_still()
+            agent.may_act.go_on(look_again=True)
+            agent.may_act.set()
+            return True
+
+        agent.confirm = AsyncMock(side_effect=confirm)
+        monkeypatch.setattr(agent, "is_risky", AsyncMock(return_value=True))
+        agent.may_act.set()
+        assert await asyncio.wait_for(agent.run("Send it"), 5) == "ok"
+        agent.confirm.assert_awaited_once()
+        agent.execute.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_a_task_of_a_single_action_pauses_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opening an app or typing a text has no screen task that new words are judged against."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            gateway.task_words = []
+            await gateway.handle_bar_command("pause")
+            gateway.stop.assert_not_called()
+            assert gateway.user_paused
+            assert not gateway.executor.may_act.is_set()
+            await hear(gateway, "继续")
+            assert not gateway.user_paused
+            assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
 def test_a_paused_task_does_not_end(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with working_gateway(monkeypatch) as gateway:

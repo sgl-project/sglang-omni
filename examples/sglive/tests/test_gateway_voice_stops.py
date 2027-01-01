@@ -152,12 +152,15 @@ def test_a_stop_that_the_user_says_alone_pauses_the_task(
     asyncio.run(run())
 
 
+# A task of a single action, such as opening an app, has no words that new ones are judged against.
+@pytest.mark.parametrize("task_words", [["整理邮件"], []])
 @pytest.mark.parametrize("text", ["停下", "暂停", "取消任务", "算了，不用了"])
 def test_the_paused_task_goes_on_or_ends_by_the_shortcut(
-    monkeypatch: pytest.MonkeyPatch, text: str
+    monkeypatch: pytest.MonkeyPatch, text: str, task_words: list[str]
 ) -> None:
     async def run() -> None:
         async with pausable_gateway(monkeypatch) as gateway:
+            gateway.task_words = task_words
             await hear_to_the_end(gateway, text)
             assert gateway.user_paused and not gateway.task.done()
             assert not gateway.executor.may_act.is_set()

@@ -16,9 +16,13 @@ class UserPause:
         # The requests that were being judged or planned at the pause. It holds the task they turn into as well.
         self.said_before_pause: list[asyncio.Task | None] = []
 
+    def is_running(self) -> bool:
+        """Whether there is a task, also one of a single action, which new words are not judged against."""
+        return self.task is not None and not self.task.done()
+
     async def pause_task(self, text: str = "") -> bool:
         """Whether there was a task to pause."""
-        if self.locked_task() is None:
+        if not self.is_running():
             return False
         elif not self.user_paused:
             self.user_paused = True
@@ -44,7 +48,7 @@ class UserPause:
     def asks_to_go_on(self, text: str) -> bool:
         return (
             self.user_paused
-            and self.locked_task() is not None
+            and self.is_running()
             and self.pending_question is None
             and bool(CONTINUES.fullmatch(in_simplified(text)))
         )
