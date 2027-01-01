@@ -20,6 +20,8 @@ const (
 	// pick the relevant ones.
 	FollowUpWindowWords = 6000
 	followUpMaxWindows  = 3
+	// followUpPieceWords is how finely startAndEnd cuts.
+	followUpPieceWords = 100
 )
 
 // DefaultFollowUpPrompt is the meeting follow-up system template (Voxt 1.x transcript-follow-up.txt).
@@ -89,9 +91,7 @@ func RelevantFollowUpContext(transcript, question string) string {
 	}
 	terms := followUpSearchTerms(question)
 	if len(terms) == 0 || followUpGlobalQuestion(question) {
-		// Half the budget each, so that the start leaves room for the end.
-		halves := SummaryWindows(transcript, FollowUpWindowWords/2)
-		return halves[0] + "\n\n" + halves[len(halves)-1]
+		return startAndEnd(transcript, FollowUpWindowWords)
 	}
 	ranked := make([]followUpScoredWindow, len(windows))
 	for i, w := range windows {
@@ -125,6 +125,27 @@ func RelevantFollowUpContext(transcript, question string) string {
 	}
 	selected := ranked[:limit]
 	return joinFollowUpSelectedWindows(selected, FollowUpWindowWords)
+}
+
+// startAndEnd is the start and the end of a text longer than most words,
+// half of most each, cut between its lines (a long line at its sentences).
+func startAndEnd(text string, most int) string {
+	pieces := compose.PiecesOf(text, followUpPieceWords)
+	var start, end strings.Builder
+	first, left := 0, most/2
+	for ; first < len(pieces) && compose.Words(pieces[first].Text) <= left; first++ {
+		start.WriteString(pieces[first].Text + pieces[first].After)
+		left -= compose.Words(pieces[first].Text)
+	}
+	last := len(pieces)
+	left += most - most/2 // what the start left over goes to the end
+	for ; last > first && compose.Words(pieces[last-1].Text) <= left; last-- {
+		left -= compose.Words(pieces[last-1].Text)
+	}
+	for _, p := range pieces[last:] {
+		end.WriteString(p.Text + p.After)
+	}
+	return strings.TrimSpace(start.String()) + "\n\n" + strings.TrimSpace(end.String())
 }
 
 // joinFollowUpSelectedWindows merges ranked windows under max words, preferring high-score text when over budget.

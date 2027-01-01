@@ -128,9 +128,10 @@ func TestEncodeParseChatRoundTrip(t *testing.T) {
 }
 
 // TestFollowUpReadsTheEndOfALongMeeting: a question about the whole of a
-// meeting too long to send reads its start and its end, within the budget.
+// meeting too long to send reads its start and its end, with most of the
+// budget used.
 func TestFollowUpReadsTheEndOfALongMeeting(t *testing.T) {
-	for _, lines := range []int{400, 700, 2000} {
+	for _, lines := range []int{300, 400, 600, 700, 1000, 2000} {
 		var b strings.Builder
 		for i := range lines {
 			fmt.Fprintf(&b, "对方：第%04d行我们讨论了发布计划和训练数据。\n", i)
@@ -141,9 +142,21 @@ func TestFollowUpReadsTheEndOfALongMeeting(t *testing.T) {
 			if !strings.Contains(ctx, "第0000行") || !strings.Contains(ctx, "结论是周五发布") {
 				t.Errorf("%d lines, %q: start read %t, end read %t", lines, question, strings.Contains(ctx, "第0000行"), strings.Contains(ctx, "结论是周五发布"))
 			}
-			if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
-				t.Errorf("%d lines, %q: %d words", lines, question, n)
+			if n := compose.Words(ctx); n > meeting.FollowUpWindowWords || n < meeting.FollowUpWindowWords*9/10 {
+				t.Errorf("%d lines, %q: %d of %d words", lines, question, n, meeting.FollowUpWindowWords)
 			}
 		}
+	}
+}
+
+// One speaker's turn is one line, however long.
+func TestFollowUpReadsBothEndsOfOneLongLine(t *testing.T) {
+	line := "Me: We start with the budget. " + strings.Repeat("Then we went through the plan for the release once more. ", 1500) + "We ship on Friday."
+	ctx := meeting.RelevantFollowUpContext(line, "Give me an overall summary")
+	if !strings.HasPrefix(ctx, "Me: We start with the budget. Then") || !strings.HasSuffix(ctx, "once more. We ship on Friday.") {
+		t.Errorf("starts %q, ends %q", compose.Head(ctx, 10), ctx[max(0, len(ctx)-40):])
+	}
+	if n := compose.Words(ctx); n > meeting.FollowUpWindowWords || n < meeting.FollowUpWindowWords*9/10 {
+		t.Errorf("%d of %d words", n, meeting.FollowUpWindowWords)
 	}
 }
