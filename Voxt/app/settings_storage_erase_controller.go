@@ -192,7 +192,7 @@ func eraseFamily(fam *actnow.Family, del func(context.Context, string, fammodels
 }
 
 func (a *app) chooseStorageModelFolder() {
-	chooseDir(a, i18n.T("Keep the models in…"), i18n.T("Use this folder"), a.startModelMove)
+	chooseDir(a, i18n.T("Keep the models in"), i18n.T("Use this folder"), a.startModelMove)
 }
 
 func (a *app) cancelStorageModelMove() {

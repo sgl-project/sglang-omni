@@ -75,7 +75,7 @@ func TestTaskDeveloperResults(t *testing.T) {
 						t.Fatal("folder not collapsed")
 					}
 				case "shell":
-					click(t, tt, "Run…")
+					click(t, tt, "Run")
 					click(t, tt, "Cancel")
 				case "table":
 					if d.table[1][3] != "-34.4%" || d.table[2][3] != "+40.0%" {

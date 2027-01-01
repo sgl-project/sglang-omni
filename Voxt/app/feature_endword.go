@@ -23,7 +23,7 @@ func trEndWordRow(c *ui.Context, state *featureEndWordViewState, actions feature
 		local.custom, local.text = true, state.CustomText
 	}
 	if local.custom {
-		local.sel = i18n.T("Custom…")
+		local.sel = i18n.T("Custom")
 	} else {
 		local.sel = state.Value
 	}

@@ -108,16 +108,16 @@ func meetingPage(c *ui.Context, view *meetingsViewState, actions meetingsActions
 // meetingMoreMenu is what else can be done with a meeting.
 func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meetingsActions, local *meetingsLocalUI) {
 	moreMenu(c.Key("mt-more"), i18n.T("More"), func(menu *ui.Menu) {
-		if len(state.Voices) > 0 && menu.Item(i18n.T("Name speakers…")).Chosen() {
+		if len(state.Voices) > 0 && menu.Item(i18n.T("Name speakers")).Chosen() {
 			local.detail.tab, local.detail.names = meetingTranscriptTab, map[string]string{}
 		}
 		if state.Live { // the rest is for a meeting that ended
-			if menu.Item(i18n.T("Dictionary…")).Chosen() {
+			if menu.Item(i18n.T("Dictionary")).Chosen() {
 				actions.openMeetingDictionary()
 			}
 			return
 		}
-		if state.CanFillSpeakers && menu.Item(i18n.T("Fill missing speaker labels…")).Chosen() {
+		if state.CanFillSpeakers && menu.Item(i18n.T("Fill missing speaker labels")).Chosen() {
 			actions.meetingFillSpeakers(state.ID)
 		}
 		if state.CanUseLLM && menu.Item(i18n.T("Regenerate summary")).Chosen() {
@@ -135,19 +135,19 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 		if state.CanCorrect && menu.Item(i18n.T("Correct with the language model")).Chosen() {
 			actions.meetingCorrect(state.ID)
 		}
-		if menu.Item(i18n.T("Dictionary…")).Chosen() {
+		if menu.Item(i18n.T("Dictionary")).Chosen() {
 			actions.openMeetingDictionary()
 		}
 		menu.Separator()
 		if state.Summary.Present || state.HasTranscript {
-			menu.Submenu(i18n.T("Export…"), func(sub *ui.Menu) {
+			menu.Submenu(i18n.T("Export"), func(sub *ui.Menu) {
 				if state.Summary.Present && sub.Item(i18n.T("Export summary")).Chosen() {
 					actions.saveMeetingExport(state.ID, meetingExportSummary)
 				}
-				if state.HasTranscript && sub.Item(i18n.T("Export .txt…")).Chosen() {
+				if state.HasTranscript && sub.Item(i18n.T("Export .txt")).Chosen() {
 					actions.saveMeetingExport(state.ID, meetingExportText)
 				}
-				if state.HasTranscript && sub.Item(i18n.T("Export Markdown…")).Chosen() {
+				if state.HasTranscript && sub.Item(i18n.T("Export Markdown")).Chosen() {
 					actions.saveMeetingExport(state.ID, meetingExportMarkdown)
 				}
 			})
@@ -156,7 +156,7 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 			actions.showMeetingInFinder(state.ID)
 		}
 		menu.Separator()
-		if menu.Item(i18n.T("Delete meeting…")).Disabled(state.DeleteDisabled).Chosen() {
+		if menu.Item(i18n.T("Delete meeting")).Disabled(state.DeleteDisabled).Chosen() {
 			local.delID = state.ID
 		}
 	}).Shrink(0)
@@ -234,7 +234,7 @@ func meetingSummaryCard(c *ui.Context, state *meetingDetailViewState, actions me
 	case !state.CanUseLLM:
 		ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, i18n.T("Connect an LLM service to get a summary and ask questions")).TextColor(k.Text2).Grow(1).MinWidth(0)
-			if ui.Button(c.Key("mt-open-llm"), i18n.T("Set up…")).Shrink(0).Clicked() {
+			if ui.Button(c.Key("mt-open-llm"), i18n.T("Configure")).Shrink(0).Clicked() {
 				actions.openMeetingLanguageModels()
 			}
 		})

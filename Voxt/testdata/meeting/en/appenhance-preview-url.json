@@ -91,13 +91,13 @@
             "value": "Option+Return"
           },
           {
-            "label": "Custom…",
+            "label": "Custom",
             "value": ""
           }
         ],
         "value": "",
         "current_label": "Nothing",
-        "custom_label": "Custom…",
+        "custom_label": "Custom",
         "custom": false,
         "text": ""
       },
@@ -188,13 +188,13 @@
             "value": "Option+Return"
           },
           {
-            "label": "Custom…",
+            "label": "Custom",
             "value": ""
           }
         ],
         "value": "",
         "current_label": "Nothing",
-        "custom_label": "Custom…",
+        "custom_label": "Custom",
         "custom": false,
         "text": ""
       },

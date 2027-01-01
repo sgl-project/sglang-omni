@@ -144,7 +144,7 @@ func labTest(c *ui.Context, state *labTestViewState, form *llmDebugUI, setUp, ru
 				if len(state.Models) == 0 {
 					ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, i18n.T("Testing needs an LLM service")).TextColor(k.Text2).Grow(1).MinWidth(0)
-						if ui.Button(c.Key("lab-test-setup"), i18n.T("Set up…")).Clicked() {
+						if ui.Button(c.Key("lab-test-setup"), i18n.T("Configure")).Clicked() {
 							setUp()
 						}
 					})

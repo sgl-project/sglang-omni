@@ -274,9 +274,9 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	}
 	state.MoreItems = append(state.MoreItems,
 		meetingMoreOptionState{ID: "copy", Label: translator.T("Copy transcript"), Rule: len(state.MoreItems) > 0},
-		meetingMoreOptionState{ID: "context", Label: translator.T("Context for this meeting…"), Rule: true},
-		meetingMoreOptionState{ID: "dictionary", Label: translator.T("Dictionary…")},
-		meetingMoreOptionState{ID: "discard", Label: translator.T("Discard meeting…"), Danger: true, Rule: true},
+		meetingMoreOptionState{ID: "context", Label: translator.T("Context for this meeting"), Rule: true},
+		meetingMoreOptionState{ID: "dictionary", Label: translator.T("Dictionary")},
+		meetingMoreOptionState{ID: "discard", Label: translator.T("Discard meeting"), Danger: true, Rule: true},
 	)
 	if memo && !paused {
 		state.Levels = snapshot.Levels[meeting.SourceMic]
@@ -338,7 +338,7 @@ func meetingCardActionProblem(translator *i18n.Translator, action *meetingAction
 	case meetingStartAction(action.err) == actionPermissions:
 		// Allow… opens System Settings; after the grant, the same menu or
 		// Continue button retries the operation.
-		problem.Action = translator.T("Allow…")
+		problem.Action = translator.T("Allow")
 	case action.resume:
 		problem.Key, problem.ActionKind = "meeting.resume.failed", meetingProblemActionResume
 		problem.Action = translator.T("Retry")
@@ -359,7 +359,7 @@ func meetingCardProblem(translator *i18n.Translator, snapshot meeting.Snapshot, 
 	key := snapshot.Problem.Key
 	problem := &meetingProblemViewState{Key: key, Text: meetingOverlayStateProblemText(translator, key), Short: translator.T("Recording problem")}
 	if key == meeting.ProblemKeySystemSilent {
-		problem.Action = translator.T("Allow…")
+		problem.Action = translator.T("Allow")
 		if app == "" {
 			problem.Text = translator.T("No sound from the other apps for 30 seconds. If others are talking, Voxt needs permission to hear them")
 			problem.Short = translator.T("No sound from the other apps")

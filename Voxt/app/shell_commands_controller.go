@@ -108,7 +108,7 @@ func (a *app) commands() []command {
 	add("shortcuts", view, i18n.T("Keyboard shortcuts"), "Keyboard shortcuts", "?", true, func() { a.sheetOpen = true })
 	add("helper-restart", view, i18n.T("Restart helper"), "Restart helper", "", true, a.restartHelper)
 	if a.upd != nil {
-		add("check-updates", view, i18n.T("Check for Updates…"), "Check for Updates", "", true, a.checkForUpdates)
+		add("check-updates", view, i18n.T("Check for Updates"), "Check for Updates", "", true, a.checkForUpdates)
 	}
 
 	look := i18n.T("Appearance")
@@ -260,7 +260,7 @@ func (a *app) buildMenu() {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Voxt", Submenu: append(appItems,
 			mygo.Separator(),
-			&mygo.MenuItem{Label: i18n.T("Settings…"), Accelerator: "CmdOrCtrl+,", Click: act(func() { a.navigate("/settings") })},
+			&mygo.MenuItem{Label: i18n.T("Settings"), Accelerator: "CmdOrCtrl+,", Click: act(func() { a.navigate("/settings") })},
 			mygo.Separator(),
 			&mygo.MenuItem{Role: mygo.RoleServices, Label: i18n.T("Services")},
 			mygo.Separator(),
@@ -299,7 +299,7 @@ func (a *app) buildMenu() {
 		}},
 		{Label: i18n.T("Help"), Submenu: []*mygo.MenuItem{
 			{Label: i18n.T("Keyboard shortcuts"), Click: act(func() { a.sheetOpen = true })},
-			{Label: i18n.T("Report a problem…"), Click: act(func() { a.navigate("/settings/about"); a.openReport() })},
+			{Label: i18n.T("Report a problem"), Click: act(func() { a.navigate("/settings/about"); a.openReport() })},
 		}},
 	}))
 }

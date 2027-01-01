@@ -98,7 +98,7 @@ func TestSessionAddSharedHeader(t *testing.T) {
 	checkMenu := func(b *ui.Tester) {
 		t.Helper()
 		frames(b)
-		const clear = "Clear all sessions…"
+		const clear = "Clear all sessions"
 		if _, ok := b.Find(clear); ok {
 			t.Fatal("clear action outside More")
 		}

@@ -310,14 +310,14 @@ func TestGuideOnlyVADOnThisMac(t *testing.T) {
 
 func TestGuideChooseOther(t *testing.T) {
 	a, tt, _, _ := guideAt(t)
-	click(t, tt, "Choose another model…")
+	click(t, tt, "Choose another model")
 	if a.ob.open || a.shownPath() != modelsPath || !has(tt, "The setup guide is paused at the Models step.") || !has(tt, "Back to the setup guide") {
 		t.Fatalf("open %v, %s, %q", a.ob.open, a.shownPath(), tt.Texts())
 	}
 	// A model in use: the way to the others stays.
 	readyASROnly(a)
 	click(t, tt, "Back to the setup guide")
-	if !has(tt, "Ready: Qwen3-ASR 1.7B (8bit)") || !has(tt, "Choose another model…") || !hasExact(tt, "Continue") || hasPrefix(tt, "Download and continue") {
+	if !has(tt, "Ready: Qwen3-ASR 1.7B (8bit)") || !has(tt, "Choose another model") || !hasExact(tt, "Continue") || hasPrefix(tt, "Download and continue") {
 		t.Fatalf("with a model: %q", tt.Texts())
 	}
 }

@@ -25,7 +25,7 @@ func TestHomeDemoActionControls(t *testing.T) {
 		{name: "speech download", fixture: "en/home-speech-missing", steps: historySteps("Hears your voice: Download (2.5 GB)"), want: []string{"fixHomeReadiness download-speech"}},
 		{name: "speech on disk", fixture: "en/home-speech-on-disk", steps: historySteps("Hears your voice: Open Models"), want: []string{"fixHomeReadiness speech-models"}},
 		{name: "speech downloading", fixture: "en/home-speech-downloading", steps: historySteps("Hears your voice: Open Models"), want: []string{"fixHomeReadiness speech-models"}},
-		{name: "language models", fixture: "en/home-llm-missing", steps: historySteps("Polishes, translates and writes: Set up…"), want: []string{"fixHomeReadiness language-models"}},
+		{name: "language models", fixture: "en/home-llm-missing", steps: historySteps("Polishes, translates and writes: Configure"), want: []string{"fixHomeReadiness language-models"}},
 		{name: "microphone ask", fixture: "en/home-microphone-notdetermined", steps: historySteps("Microphone: Ask now"), want: []string{"fixHomeReadiness microphone"}},
 		{name: "microphone permissions", fixture: "en/home-microphone-denied", steps: historySteps("Microphone: Open Permissions"), want: []string{"fixHomeReadiness permissions"}},
 		{name: "accessibility permissions", fixture: "en/home-access-missing", steps: historySteps("Accessibility: Open Permissions"), want: []string{"fixHomeReadiness permissions"}},
@@ -166,7 +166,7 @@ func TestHomeModelButtonsFit(t *testing.T) {
 				if button.H > text.H && button.W < text.W-.5 {
 					t.Errorf("%s, %d wide: %q is squeezed to %.0f by %.0f points", fixture.name, width, model.Action, button.W, button.H)
 				}
-				if model.Action == "设置…" && button.Y >= text.Y+text.H && width > 500 {
+				if model.Action == "设置" && button.Y >= text.Y+text.H && width > 500 {
 					t.Errorf("%s, %d wide: the short %q left its place beside the text", fixture.name, width, model.Action)
 				}
 			}

@@ -103,7 +103,7 @@ func TestTranscribePageRenders(t *testing.T) {
 	_, tt := trTester(t)
 	for _, s := range []string{
 		"Transcribe",
-		"Transcribe needs a speech model", "Choose a model…",
+		"Transcribe needs a speech model", "Choose a model",
 		"LLM polish", "Speech model", "LLM service", "Rules for Transcribe", "Show the full text",
 	} {
 		if !has(tt, s) {
@@ -286,7 +286,7 @@ func TestTranscribeEndWord(t *testing.T) {
 		t.Fatalf("end word %q", w)
 	}
 	clickControl(t, tt, "Say a word to stop")
-	click(t, tt, "Custom…")
+	click(t, tt, "Custom")
 	click(t, tt, "Your word that stops the recording")
 	tt.Type(" that's  all ")
 	tt.Key(0, ui.KeyEnter)

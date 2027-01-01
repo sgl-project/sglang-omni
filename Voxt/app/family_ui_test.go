@@ -104,7 +104,7 @@ func TestOnboardingReuse(t *testing.T) {
 	a.models.Refresh()
 	a.obGo(obModels)
 	for _, s := range []string{"2 models are already on this Mac", "Installed by AudioSmith · 2.5 GB · no download needed",
-		"Qwen3-ASR 1.7B (8bit) · Silero VAD v6", "Use them", "Choose models…", "Installed · from AudioSmith",
+		"Qwen3-ASR 1.7B (8bit) · Silero VAD v6", "Use them", "Choose models", "Installed · from AudioSmith",
 		"Set up a language model"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -135,7 +135,7 @@ func TestOnboardingReuse(t *testing.T) {
 
 	// Choose models… opens the Speech models page.
 	reuseAgain(t, a)
-	click(t, tt, "Choose models…")
+	click(t, tt, "Choose models")
 	if a.ob.open || a.shownPath() != modelsPath {
 		t.Errorf("choose models: %v %s", a.ob.open, a.shownPath())
 	}

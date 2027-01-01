@@ -52,7 +52,7 @@ func TestNetworkSettings(t *testing.T) {
 	a.setProxyMode(proxyCustom)
 	frames(tt)
 	if !a.netOpen || a.prefs.Network.Proxy != famsettings.ProxyDirect {
-		t.Fatalf("Custom… open %v, proxy %q", a.netOpen, a.prefs.Network.Proxy)
+		t.Fatalf("Custom open %v, proxy %q", a.netOpen, a.prefs.Network.Proxy)
 	}
 	a.netForm.proxyURL = "ftp://127.0.0.1:21"
 	click(t, tt, "Save")
@@ -195,7 +195,7 @@ func TestProxyAuth(t *testing.T) {
 	// Automatic keeps them; Custom shows them again.
 	tt.SetSize(windowWidth, 2400)
 	chooseOption(t, tt, "Proxy", "Automatic")
-	chooseOption(t, tt, "Proxy", "Custom…")
+	chooseOption(t, tt, "Proxy", "Custom")
 	if a.netForm.proxyUser != "alice" || a.netForm.proxyPassword != password || keys.m["proxy.localhost"] != password {
 		t.Fatalf("after Automatic: form %+v, keys %v", a.netForm, keys.m)
 	}

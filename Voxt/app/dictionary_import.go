@@ -1,6 +1,6 @@
 package main
 
-// Importing terms into the dictionary. Dictionary → Import… (importTerms)
+// Importing terms into the dictionary. Dictionary → Import (importTerms)
 // and `Voxt dictionary import` (dictionary_socket.go) share the parsing
 // and the merge, so a file gives the same terms either way.
 

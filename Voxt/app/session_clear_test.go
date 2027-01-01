@@ -26,7 +26,7 @@ func TestClearSessionsKeepsHistory(t *testing.T) {
 		}
 		labels, items := menuLabels(a)
 		last := len(items) - 1
-		if labels[last] != "Clear all sessions…" {
+		if labels[last] != "Clear all sessions" {
 			t.Fatalf("menu: %q", labels)
 		}
 		a.box.text = "unfinished"

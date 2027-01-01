@@ -36,7 +36,7 @@ func permissionsSettings(c *ui.Context, state permissionsViewState, actions perm
 func permissionRows(c *ui.Context, state permissionsViewState, actions permissionsActions, row func(c *ui.Context, key, title, desc string, control func())) {
 	if state.AskRequired {
 		pageNotice(c, "perm-ask", noticeWarn, i18n.T("Voxt needs two permissions"), i18n.T("One to hear you, one to type for you"), func() {
-			if ui.Button(c.Key("perm-ask-required"), i18n.T("Allow…")).Label(i18n.T("Ask for the required permissions")).Clicked() {
+			if ui.Button(c.Key("perm-ask-required"), i18n.T("Allow")).Label(i18n.T("Ask for the required permissions")).Clicked() {
 				actions.askRequired()
 			}
 		})
@@ -58,7 +58,7 @@ func permissionRows(c *ui.Context, state permissionsViewState, actions permissio
 			// macOS has no public read for this permission.
 			permissionBadge(c, state.SystemAudio)
 			if state.SystemAudio.Ask {
-				if ghostButton(c.Key("perm-system-audio-ask"), i18n.T("Allow…")).Clicked() {
+				if ghostButton(c.Key("perm-system-audio-ask"), i18n.T("Allow")).Clicked() {
 					actions.requestPermission(state.SystemAudio.PermissionID)
 				}
 			}
@@ -68,7 +68,7 @@ func permissionRows(c *ui.Context, state permissionsViewState, actions permissio
 			row(c, "perm-screen", i18n.T("Screen recording"), i18n.T("Only to send a screenshot with a request"), func() {
 				permissionBadge(c, *screen)
 				if screen.Ask {
-					if ghostButton(c.Key("perm-screen-ask"), i18n.T("Allow…")).Clicked() {
+					if ghostButton(c.Key("perm-screen-ask"), i18n.T("Allow")).Clicked() {
 						actions.requestPermission(screen.PermissionID)
 						actions.openPrivacy(c.Services(), screen.SettingsURL)
 					}
@@ -78,7 +78,7 @@ func permissionRows(c *ui.Context, state permissionsViewState, actions permissio
 		row(c, "perm-speech", i18n.T("Speech recognition"), i18n.T("Only for Mac dictation"), func() {
 			permissionBadge(c, state.SpeechRecognition)
 			if state.SpeechRecognition.Ask {
-				if ghostButton(c.Key("perm-speech-ask"), i18n.T("Allow…")).Clicked() {
+				if ghostButton(c.Key("perm-speech-ask"), i18n.T("Allow")).Clicked() {
 					actions.requestPermission(state.SpeechRecognition.PermissionID)
 				}
 			}

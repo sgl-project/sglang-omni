@@ -15,8 +15,8 @@ func TestFeatureDemoActionControls(t *testing.T) {
 		check   func(*testing.T, *meetingDemoHost)
 	}{
 		{name: "permissions", fixture: "en/feature-no-accessibility", steps: historySteps("Open Permissions"), want: []string{"openFeaturePermissions"}},
-		{name: "speech models", fixture: "en/feature-models-none", steps: historySteps("Choose a model…"), want: []string{"openFeatureSpeechModels"}},
-		{name: "language models", fixture: "en/feature-models-none", steps: historySteps("Set up…"), want: []string{"openFeatureLanguageModels"}},
+		{name: "speech models", fixture: "en/feature-models-none", steps: historySteps("Choose a model"), want: []string{"openFeatureSpeechModels"}},
+		{name: "language models", fixture: "en/feature-models-none", steps: historySteps("Configure"), want: []string{"openFeatureLanguageModels"}},
 		{name: "enhance", fixture: "en/feature-normal", steps: historySteps("LLM polish"), want: []string{"setFeatureEnhance false"}},
 		{name: "target", fixture: "en/feature-translate-normal", steps: []historyDemoStep{{label: "Translate into"}, {label: "Japanese", click: true}}, want: []string{`selectFeatureTarget "ja"`}},
 		{name: "target warning", fixture: "en/feature-translate-target-warning", steps: historySteps("Add {{TARGET_LANGUAGE}} to the prompt"), want: []string{"addFeatureTargetVariable"}},

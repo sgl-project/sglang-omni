@@ -68,10 +68,10 @@ func historyPage(c *ui.Context, state *historyViewState, actions historyActions,
 				actions.setHistoryFilter(state.HideFailed, !state.OnlyRecordings)
 			}
 			menu.Separator()
-			if menu.Item(i18n.T("Export…")).Disabled(len(state.Rows) == 0).Chosen() {
+			if menu.Item(i18n.T("Export")).Disabled(len(state.Rows) == 0).Chosen() {
 				local.exporting = true
 			}
-			if state.SettingsAvailable && menu.Item(i18n.T("History settings…")).Chosen() {
+			if state.SettingsAvailable && menu.Item(i18n.T("History settings")).Chosen() {
 				actions.openHistorySettingsDialog()
 			}
 		}).Shrink(0)

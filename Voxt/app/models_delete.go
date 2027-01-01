@@ -66,7 +66,7 @@ func modelSharedDialog(c *ui.Context, state *modelSharedDeleteViewState, actions
 			if ui.Button(c.Key("model-shared-cancel"), i18n.T("Cancel")).Clicked() {
 				local.modelShared = nil
 			}
-			if ui.Button(c.Key("model-shared-all"), i18n.T("Delete for all apps…")).Clicked() {
+			if ui.Button(c.Key("model-shared-all"), i18n.T("Delete for all apps")).Clicked() {
 				next := *local.modelShared
 				next.forAll = true
 				local.modelShared = &next

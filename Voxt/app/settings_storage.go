@@ -89,10 +89,10 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 				if m.Item(i18n.T("The look")).Chosen() {
 					actions.resetLook()
 				}
-				if m.Item(i18n.T("All settings…")).Chosen() {
+				if m.Item(i18n.T("All settings")).Chosen() {
 					local.resetAsk = "settings"
 				}
-				if m.Item(i18n.T("Everything…")).Chosen() {
+				if m.Item(i18n.T("Everything")).Chosen() {
 					actions.askErase()
 				}
 			})
@@ -112,7 +112,7 @@ func networkRows(c *ui.Context, state settingsStorageNetworkViewState, actions s
 			}
 		})
 	}
-	pick("st-proxy", i18n.T("Proxy"), state.ProxyNote, []string{i18n.T("Automatic"), i18n.T("No proxy"), i18n.T("Custom…")}, state.Proxy, actions.setProxyMode)
+	pick("st-proxy", i18n.T("Proxy"), state.ProxyNote, []string{i18n.T("Automatic"), i18n.T("No proxy"), i18n.T("Custom")}, state.Proxy, actions.setProxyMode)
 	pick("st-source", i18n.T("Download models from"), state.SourceNote, state.SourceLabels, state.Source, actions.setDownloadSource)
 }
 
@@ -148,7 +148,7 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 			if ui.Button(c.Key("st-export-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 				exportOpen = false
 			}
-			if ui.Button(c.Key("st-export-ok"), i18n.T("Choose location…")).Clicked() {
+			if ui.Button(c.Key("st-export-ok"), i18n.T("Choose location")).Clicked() {
 				exportOpen = false
 				actions.exportLibrary(local.libraryKeys)
 			}
@@ -169,7 +169,7 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 			if ui.Button(c.Key("st-import-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 				importOpen = false
 			}
-			if ui.Button(c.Key("st-import-ok"), i18n.T("Choose file…")).Clicked() {
+			if ui.Button(c.Key("st-import-ok"), i18n.T("Choose file")).Clicked() {
 				importOpen = false
 				actions.importLibrary(local.libraryKeys)
 			}

@@ -15,7 +15,7 @@ type sharedDelete struct {
 	id    string
 	apps  []string // the other apps' names
 	bytes int64    // its files
-	// forAll: the second step, "Delete for all apps…" confirming.
+	// forAll: the second step, "Delete for all apps" confirming.
 	forAll bool
 }
 

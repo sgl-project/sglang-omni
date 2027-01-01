@@ -77,7 +77,7 @@ func appEnhancementRuleRows(c *ui.Context, state *appEnhancementEditorState, act
 		}
 	})
 	settingRowNote(c, "ae-apps-row", i18n.T("Apps and websites"), state.Where, func() {
-		if ui.Button(c.Key("ae-add-app"), i18n.T("Add…")).Label(i18n.T("Add apps and websites")).Clicked() {
+		if ui.Button(c.Key("ae-add-app"), i18n.T("Add")).Label(i18n.T("Add apps and websites")).Clicked() {
 			actions.openAppEnhancementApps()
 		}
 	})

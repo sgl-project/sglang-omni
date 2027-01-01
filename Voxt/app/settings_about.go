@@ -28,7 +28,7 @@ func aboutDiagnostics(c *ui.Context, state settingsAboutViewState, actions setti
 	settingGroup(c, i18n.T("Help"), func() {
 		title := i18n.T("Report a problem")
 		settingRow(c, "about-bug", title, i18n.T("Checks your microphone, models, permissions and LLM service. You see it all before it’s sent"), func() {
-			if ui.Button(c.Key("about-bug"), i18n.T("Report…")).Clicked() {
+			if ui.Button(c.Key("about-bug"), i18n.T("Report")).Clicked() {
 				actions.openReport()
 			}
 		})

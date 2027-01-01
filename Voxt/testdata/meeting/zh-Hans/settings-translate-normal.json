@@ -148,7 +148,7 @@
             "note": "仍可翻译选中的文字，要用语音，请下载语音识别模型",
             "warning": false,
             "action": "models",
-            "action_label": "选择模型…"
+            "action_label": "选择模型"
           },
           {
             "key": "tl-no-llm",
@@ -156,7 +156,7 @@
             "note": "连接一个，这里和听写都能用",
             "warning": true,
             "action": "language",
-            "action_label": "设置…"
+            "action_label": "设置"
           }
         ],
         "after": null,

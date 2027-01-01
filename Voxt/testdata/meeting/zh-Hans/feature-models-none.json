@@ -46,7 +46,7 @@
           "note": "下载一个，你的声音就不会离开这台设备",
           "warning": true,
           "action": "models",
-          "action_label": "选择模型…"
+          "action_label": "选择模型"
         }
       ],
       "after": [
@@ -56,7 +56,7 @@
           "note": "连接 LLM 服务后，可以去掉语气词和说错重来的部分",
           "warning": false,
           "action": "language",
-          "action_label": "设置…"
+          "action_label": "设置"
         }
       ],
       "asr_label": "转录使用的语音识别模型",

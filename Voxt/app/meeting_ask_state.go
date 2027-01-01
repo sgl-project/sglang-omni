@@ -36,7 +36,7 @@ func buildMeetingAskViewState(translator *i18n.Translator, app string, menuOpen 
 	}
 	menu = append(menu,
 		meetingMoreOptionState{ID: meetingAskDisable, Label: translator.T("Don’t ask again")},
-		meetingMoreOptionState{ID: meetingAskSettings, Label: translator.T("Meeting settings…")},
+		meetingMoreOptionState{ID: meetingAskSettings, Label: translator.T("Meeting settings")},
 	)
 	return meetingAskViewState{
 		Visible: true, Start: translator.X("a button", "Record"), Title: translator.T("Record this meeting?"), Detail: translator.T("%s is using your microphone", meetingAppNameFor(translator, app)),
@@ -50,7 +50,7 @@ func buildCaptionOfferViewState(translator *i18n.Translator, detail string, menu
 		Visible: true, Captions: true, Title: translator.T("Show live captions?"), Detail: detail, Start: translator.T("Show captions"),
 		MenuOpen: menuOpen, Menu: []meetingMoreOptionState{
 			{ID: meetingAskNoCaptions, Label: translator.T("Don’t offer captions again")},
-			{ID: meetingAskSettings, Label: translator.T("Meeting settings…")},
+			{ID: meetingAskSettings, Label: translator.T("Meeting settings")},
 		},
 	}
 }

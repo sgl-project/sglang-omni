@@ -396,7 +396,7 @@ func buildAppEnhancementAutoKey(translator *i18n.Translator, current string, inp
 		text = current
 	}
 	state := appEnhancementAutoKey{
-		Value: current, CurrentLabel: appEnhancementKeyLabel(translator, current), CustomLabel: translator.T("Custom…"),
+		Value: current, CurrentLabel: appEnhancementKeyLabel(translator, current), CustomLabel: translator.T("Custom"),
 		Custom: input.AutoKeyCustom, Text: text, Error: input.AutoKeyError,
 	}
 	if state.Error != "" {

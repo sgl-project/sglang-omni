@@ -24,9 +24,9 @@
       "fixture-model",
       "other-model",
       "upload-model",
-      "Other model…"
+      "Other model"
     ],
-    "other_model": "Other model…",
+    "other_model": "Other model",
     "can_test": true,
     "test": {
       "state": "empty"

@@ -40,13 +40,13 @@ func dictionaryProfilePicker(c *ui.Context, state *dictionaryViewState, actions 
 			}
 		}
 		menu.Separator()
-		if menu.Item(i18n.T("New profile…")).Chosen() {
+		if menu.Item(i18n.T("New profile")).Chosen() {
 			actions.openDictionaryProfileEdit("")
 		}
-		if menu.Item(i18n.T("Rename “%s”…", active.Name)).Disabled(!active.Active).Chosen() {
+		if menu.Item(i18n.T("Rename “%s”", active.Name)).Disabled(!active.Active).Chosen() {
 			actions.openDictionaryProfileEdit(active.ID)
 		}
-		if menu.Item(i18n.T("Delete “%s”…", active.Name)).Disabled(len(profiles) <= 1).Chosen() {
+		if menu.Item(i18n.T("Delete “%s”", active.Name)).Disabled(len(profiles) <= 1).Chosen() {
 			local.profileDeleteOpen, local.profileDeleteID = true, active.ID
 		}
 	})

@@ -54,7 +54,7 @@ func TestStorageModels(t *testing.T) {
 	defer func() { appRelaunch = old }()
 	tt.SetSize(windowWidth, 1400)
 	clickControl(t, tt, "Reset Voxt")
-	choose(t, tt, "Everything…")
+	choose(t, tt, "Everything")
 	if !has(tt, "Other apps also use these models, so they are kept: Qwen3-ASR 0.6B (4bit) (712.8 MB)") {
 		t.Fatalf("no kept models: %q", tt.Texts())
 	}

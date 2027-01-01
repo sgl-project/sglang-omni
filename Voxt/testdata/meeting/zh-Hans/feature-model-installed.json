@@ -113,7 +113,7 @@
             "kind": "delete",
             "model_id": "asr.accurate",
             "label": "删除",
-            "accessibility_label": "删除 Qwen3-ASR 1.7B (8bit)…"
+            "accessibility_label": "删除 Qwen3-ASR 1.7B (8bit)"
           }
         ]
       }

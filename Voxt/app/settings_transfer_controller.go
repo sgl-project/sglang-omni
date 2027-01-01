@@ -126,7 +126,7 @@ func (a *app) transferOptions() transfer.Options {
 var chooseSettingsFile = func(a *app, then func(string)) {
 	win := a.win
 	a.async(func() {
-		files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: i18n.T("Import settings…"),
+		files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: i18n.T("Import settings"),
 			Filters: []mygo.FileFilter{{Name: i18n.T("Voxt settings or library"), Extensions: []string{"voxtsettings", "voxtlibrary"}}}})
 		if err != nil {
 			a.post(func() { a.transferUI.message("", err) })
@@ -229,7 +229,7 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 		})
 	case "export":
 		name := "Voxt-" + time.Now().Format("2006-01-02") + ".voxtsettings"
-		chooseExportFile(a, i18n.T("Export settings…"), name, func(path string) { a.exportSettings(path, []byte(in.Password)) })
+		chooseExportFile(a, i18n.T("Export settings"), name, func(path string) { a.exportSettings(path, []byte(in.Password)) })
 	case "import", "import-unencrypted":
 		unencrypted := in.Op == "import-unencrypted"
 		if unencrypted && in.Password != "" {

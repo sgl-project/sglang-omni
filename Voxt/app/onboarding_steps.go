@@ -129,7 +129,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 		settingRow(c, key, title, description, func() {
 			badge(permission)
 			if permission.CanAsk {
-				button := ghostButton(c.Key(key+"-ask"), i18n.T("Allow…"))
+				button := ghostButton(c.Key(key+"-ask"), i18n.T("Allow"))
 				if permission.AskTooltip != "" {
 					button = button.Tooltip(permission.AskTooltip)
 				}

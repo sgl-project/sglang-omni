@@ -38,7 +38,7 @@
     "notice": {
       "text": "麦克风已静音",
       "action": "sound",
-      "action_label": "声音设置…",
+      "action_label": "声音设置",
       "tone": "mic"
     }
   },

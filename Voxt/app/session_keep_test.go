@@ -105,7 +105,7 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		t.Fatalf("restored: current %d, %+v", a.slot, a.slots)
 	}
 	labels, items := menuLabels(a)
-	if got := strings.Join(labels, " | "); got != "Sessions | 1 Docs status* | 2 My haiku | New session | Rename session | Clear all sessions…" {
+	if got := strings.Join(labels, " | "); got != "Sessions | 1 Docs status* | 2 My haiku | New session | Rename session | Clear all sessions" {
 		t.Fatalf("menu: %q", got)
 	}
 	// The current session's card waits in it until it is asked for.
@@ -355,7 +355,7 @@ func TestDeletedEntryUntitlesSession(t *testing.T) {
 		t.Fatal("the card on screen closed")
 	}
 	labels, _ := menuLabels(a)
-	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session | Clear all sessions…" {
+	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session | Clear all sessions" {
 		t.Fatalf("menu: %q", got)
 	}
 }

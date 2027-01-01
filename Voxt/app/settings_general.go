@@ -82,7 +82,7 @@ func generalSettings(c *ui.Context, state settingsGeneralViewState, actions sett
 	settingGroup(c, i18n.T("Getting started"), func() {
 		navRow(c, "setup-guide", i18n.T("Setup guide"), i18n.T("Go through the first steps again. Nothing is reset"), "", actions.openOnboarding)
 	})
-	if settingsTextMatches(settingsSearchQuery, i18n.T("Save diagnostics…")) && ghostButton(c.Key("save-diagnostics"), i18n.T("Save diagnostics…")).Tooltip(i18n.T("Version, logs and settings")).Clicked() {
+	if settingsTextMatches(settingsSearchQuery, i18n.T("Save diagnostics")) && ghostButton(c.Key("save-diagnostics"), i18n.T("Save diagnostics")).Tooltip(i18n.T("Version, logs and settings")).Clicked() {
 		actions.saveBundle()
 	}
 }

@@ -16,7 +16,7 @@ func TestSnippetsDemoActionControls(t *testing.T) {
 		check   func(*testing.T, *meetingDemoHost)
 	}{
 		{name: "retry", fixture: "en/snippets-error", steps: historySteps("Try again"), want: []string{"loadSnippets"}},
-		{name: "import", fixture: "en/snippets-normal", steps: append([]historyDemoStep{{label: "More actions"}, {label: "Import from a file…", menu: true}}, historySteps("Choose a .json file")...), want: []string{"importSnippets"}},
+		{name: "import", fixture: "en/snippets-normal", steps: append([]historyDemoStep{{label: "More actions"}, {label: "Import from a file", menu: true}}, historySteps("Choose a .json file")...), want: []string{"importSnippets"}},
 		{name: "import format", fixture: "en/snippets-import", steps: historySteps("File format"), check: func(t *testing.T, host *meetingDemoHost) {
 			if !host.snipUI.importExample {
 				t.Fatalf("format folded %+v", host.snipUI)

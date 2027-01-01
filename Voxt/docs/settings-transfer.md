@@ -1,19 +1,19 @@
 # Move settings between desktops
 
-For the command line, start with [the CLI instructions](#command-line-and-verification). The following controls are available in desktop builds that include both the settings controller and the Storage panel. Open **Settings → History and storage → Settings for another computer**. Use **Import settings…** to bring over a prompt or dictionary while keeping the receiving computer's history, meetings, recordings and credentials. Automatic sync starts off.
+For the command line, start with [the CLI instructions](#command-line-and-verification). The following controls are available in desktop builds that include both the settings controller and the Storage panel. Open **Settings → History and storage → Settings for another computer**. Use **Import settings** to bring over a prompt or dictionary while keeping the receiving computer's history, meetings, recordings and credentials. Automatic sync starts off.
 
 | Goal | File | What happens on the receiving computer |
 | --- | --- | --- |
 | Copy selected settings once | `.voxtsettings` | Review the differences, resolve conflicts and apply the selected changes. |
-| Recover settings from a library | `.voxtlibrary` via **Import unencrypted…** | Voxt reads a private copy and previews just the selected settings. |
+| Recover settings from a library | `.voxtlibrary` via **Import unencrypted** | Voxt reads a private copy and previews just the selected settings. |
 | Restore the whole library | `.voxtlibrary` via **Full library backup and restore** | Voxt replaces history, meetings, dictionaries and shared settings on restart. It keeps local device, privacy and provider preferences and stops sync. |
 | Keep selected categories in sync | One encrypted `.voxtsync` snapshot per sending device | Voxt checks a folder that you share between devices. It merges independent edits and asks you to resolve conflicts. |
 
 ## Copy settings once
 
 1. On the source device, select the categories you want. The defaults include prompts and speech context, language and cleanup preferences, dictionaries, app and website rules, and snippets. You can also select interface preferences, services without keys, model choices and shortcuts.
-2. Check prompts and snippets for private text. Enter a strong, unique transfer password and choose **Export settings…**. All new settings exports require encryption. A full library backup is **unencrypted** and contains private history. Keep it in protected storage.
-3. Move the file to the receiving device and send the password separately. Open **Settings for another computer**, select categories, enter the password and choose **Import settings…**. To recover from a trusted older JSON file or a library backup, leave the password empty and choose **Import unencrypted…** instead. Review the unencrypted file warning.
+2. Check prompts and snippets for private text. Enter a strong, unique transfer password and choose **Export settings**. All new settings exports require encryption. A full library backup is **unencrypted** and contains private history. Keep it in protected storage.
+3. Move the file to the receiving device and send the password separately. Open **Settings for another computer**, select categories, enter the password and choose **Import settings**. To recover from a trusted older JSON file or a library backup, leave the password empty and choose **Import unencrypted** instead. Review the unencrypted file warning.
 4. Compare each conflict and choose **Keep local** or **Use incoming**. Check the skipped items and mappings. If the file or the destination data changed during review, preview it again. **Cancel** leaves the library unchanged.
 5. Choose **Apply settings**. To reverse an import or a received change, select the categories, open **Version history** and choose **Review undo**. Review any deletions and skipped items before choosing **Undo selected changes**. An undo only reverses values that still match what the operation wrote. Later edits and unrelated additions stay on this device. A send alone creates no undo entry. Voxt keeps up to ten local restore points. Older snapshots without a record of the applied values cannot be undone safely.
 

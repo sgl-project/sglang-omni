@@ -148,7 +148,7 @@
             "note": "Download one, and your voice stays on this device",
             "warning": true,
             "action": "models",
-            "action_label": "Choose a model…"
+            "action_label": "Choose a model"
           },
           {
             "key": "rw-no-llm",
@@ -156,7 +156,7 @@
             "note": "Connect one, and it works here and for your dictation",
             "warning": true,
             "action": "language",
-            "action_label": "Set up…"
+            "action_label": "Configure"
           }
         ],
         "after": null,

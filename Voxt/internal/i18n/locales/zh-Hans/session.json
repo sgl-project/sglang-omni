@@ -1,7 +1,6 @@
 {
   "%d tokens": "%d 个 token",
   "Clear all %d sessions?": "清空全部 %d 个会话？",
-  "Clear all sessions": "清空所有会话",
   "Could not save the note, so the card shows it.": "笔记没能保存，内容显示在答案卡片里。",
   "History is off, so sessions end when Voxt quits.": "历史已关闭，退出 Voxt 后会话不保留。",
   "Near the upload size limit: Voxt will send the recording in pieces": "快到上传大小上限：Voxt 会分段发送录音",
@@ -31,7 +30,7 @@
   "Translation": "翻译",
   "Tab to switch mode": "按 Tab 切换模式",
   "Nothing here yet. Start a Rewrite, Translate or Transcribe and it runs in this session.": "这里还没有内容。开始一次改写、翻译或转录，它就在这个会话里进行。",
-  "Sound settings…": "声音设置…",
+  "Sound settings": "声音设置",
   "Your microphone is muted": "麦克风已静音",
   "From %s · %s": "原文 %s · %s"
 }

@@ -29,7 +29,7 @@ func obModelsStep(c *ui.Context, state onboardingModelsViewState, actions onboar
 		caption(c, i18n.T("The model downloads in the background, so you can continue. It is ready when the bar fills."))
 	}
 	ui.Row(c).Margin(px(t, sp1), 0, 0, 0).Children(func() {
-		if ghostButton(c.Key("ob-choose-other"), i18n.T("Choose another model…")).Clicked() {
+		if ghostButton(c.Key("ob-choose-other"), i18n.T("Choose another model")).Clicked() {
 			actions.obLeave(modelsPath)
 		}
 	})
@@ -80,7 +80,7 @@ func obReuseCard(c *ui.Context, state onboardingModelsViewState, actions onboard
 					if primaryButton(c.Key("ob-reuse-use"), i18n.T("Use them")).Clicked() {
 						actions.obUse(state.ReuseIDs...)
 					}
-					if ghostButton(c.Key("ob-reuse-choose"), i18n.T("Choose models…")).Clicked() {
+					if ghostButton(c.Key("ob-reuse-choose"), i18n.T("Choose models")).Clicked() {
 						actions.obLeave(modelsPath)
 					}
 				})

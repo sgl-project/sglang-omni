@@ -369,7 +369,7 @@ func (a *app) openStorageFolder(directory string) {
 }
 
 func (a *app) chooseStorageDataFolder() {
-	chooseDir(a, i18n.T("Move the data folder to…"), i18n.T("Move here"), a.startMove)
+	chooseDir(a, i18n.T("Move the data folder to"), i18n.T("Move here"), a.startMove)
 }
 
 func (a *app) cancelStorageDataMove() {

@@ -216,7 +216,7 @@ func (a *app) trayItems() []*mygo.MenuItem {
 		)
 	} else if v := a.availableUpdateVersion(); v != "" {
 		items = append(items,
-			&mygo.MenuItem{Label: i18n.T("Update available (%s)…", v), Click: act(a.checkForUpdates)},
+			&mygo.MenuItem{Label: i18n.T("Update available (%s)", v), Click: act(a.checkForUpdates)},
 			mygo.Separator(),
 		)
 	}
@@ -267,7 +267,7 @@ func (a *app) trayItems() []*mygo.MenuItem {
 	items = append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{Label: i18n.T("Open Voxt"), Click: act(a.showMainWindow)},
-		&mygo.MenuItem{Label: i18n.T("Settings…"), Click: act(func() { a.showMainWindow(); a.navigate("/settings") })},
+		&mygo.MenuItem{Label: i18n.T("Settings"), Click: act(func() { a.showMainWindow(); a.navigate("/settings") })},
 	)
 	items = append(items, a.updateMenuItems(act)...) // updates.go
 	return append(items,

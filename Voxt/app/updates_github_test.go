@@ -355,7 +355,7 @@ func TestReleaseAutoCheck(t *testing.T) {
 	if !has(tt, "Update 2.0.4") {
 		t.Fatalf("sidebar update button: %q", firstTexts(tt))
 	}
-	if top := a.trayItems()[0].Label; top != "Update available (2.0.4)…" {
+	if top := a.trayItems()[0].Label; top != "Update available (2.0.4)" {
 		t.Fatalf("tray top: %q", top)
 	}
 	click(t, tt, "Update 2.0.4")
@@ -381,7 +381,7 @@ func TestReleaseAutoCheck(t *testing.T) {
 		t.Fatalf("after restart: requests=%d (want %d) avail=%q", len(srv.requests), beforeRestart, a.updPrefs.AvailableVersion)
 	}
 	a.navigate("/home")
-	if !has(tt, "Update 2.0.4") || a.trayItems()[0].Label != "Update available (2.0.4)…" {
+	if !has(tt, "Update 2.0.4") || a.trayItems()[0].Label != "Update available (2.0.4)" {
 		t.Fatalf("after restart UI: tray=%q texts=%q", a.trayItems()[0].Label, firstTexts(tt))
 	}
 
@@ -469,7 +469,7 @@ func releaseAboutDiagnostic(t *testing.T, a *app, tt *ui.Tester, stage string) {
 }
 
 // TestReleaseAbout: Settings → About without an update feed: the last
-// check, Check for Updates…, the automatic check and Beta updates, no
+// check, Check for Updates, the automatic check and Beta updates, no
 // Install updates automatically, and how to install a new version; the
 // menus, the menu bar icon and ⌘K have Check for Updates….
 func TestReleaseAbout(t *testing.T) {
@@ -507,7 +507,7 @@ func TestReleaseAbout(t *testing.T) {
 		t.Error("beta updates not applied")
 	}
 
-	if !slices.ContainsFunc(a.trayItems(), func(it *mygo.MenuItem) bool { return it.Label == "Check for Updates…" }) {
+	if !slices.ContainsFunc(a.trayItems(), func(it *mygo.MenuItem) bool { return it.Label == "Check for Updates" }) {
 		t.Error("no tray item")
 	}
 	if !slices.ContainsFunc(a.commands(), func(c command) bool { return c.id == "check-updates" }) {

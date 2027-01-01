@@ -74,7 +74,7 @@ func snippetsPage(c *ui.Context, state *snippetsViewState, actions snippetsActio
 			local.open(snippetEdit{})
 		}
 		moreMenu(c.Key("snippet-more"), "", func(m *ui.Menu) {
-			if m.Item(i18n.T("Import from a file…")).Chosen() {
+			if m.Item(i18n.T("Import from a file")).Chosen() {
 				local.importOpen, local.importErr = true, ""
 			}
 		}).Shrink(0)

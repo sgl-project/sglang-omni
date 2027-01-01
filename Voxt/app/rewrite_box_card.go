@@ -465,7 +465,7 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 	}
 	ui.Popover(c, more, &local.moreOpen, func() {
 		ui.Column(c).MinWidth(180).Children(func() {
-			if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
+			if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions"), "", false, true) {
 				local.moreOpen = false
 				actions.card.askClearSessions()
 			}

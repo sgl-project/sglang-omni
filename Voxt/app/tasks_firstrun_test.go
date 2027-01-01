@@ -227,7 +227,7 @@ func TestTasksFolderAndDisk(t *testing.T) {
 	old := chooseFolder
 	chooseFolder = func(_ *app, _, _ string, then func(string)) { then(chosen) }
 	t.Cleanup(func() { chooseFolder = old })
-	click(t, tt, "Choose a folder…")
+	click(t, tt, "Choose a folder")
 	if view = a.tasksPageModel(time.Now()); a.tasksDir() != chosen || view.Problem != nil {
 		t.Errorf("after Choose: %q, %+v", a.tasksDir(), view.Problem)
 	}

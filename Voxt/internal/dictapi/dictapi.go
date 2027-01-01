@@ -1,7 +1,7 @@
 // Package dictapi is the socket of `Voxt dictionary import`
 // (docs/dictionary-import.md): the command sends a dictionary file's
 // name and bytes to the running app, which merges its terms as
-// Dictionary → Import… does and answers with the counts. The command
+// Dictionary → Import does and answers with the counts. The command
 // reads the file itself, so the app needs no access to the user's
 // folders; this package only carries the request and the answer.
 // `Voxt dictionary notes` reads and replaces the personal dictionary's
@@ -55,7 +55,7 @@ var ErrUnavailable = errors.New("dictapi: unavailable")
 type Request struct {
 	Op string `json:"op"`
 	// Name is the file's base name: its extension picks the format, as
-	// in Dictionary → Import… (.json a Voxt 1.x export, .txt text, else CSV).
+	// in Dictionary → Import (.json a Voxt 1.x export, .txt text, else CSV).
 	Name   string `json:"name"`
 	Bytes  int64  `json:"bytes"`
 	DryRun bool   `json:"dry_run,omitempty"` // count, save nothing

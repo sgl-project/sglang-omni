@@ -138,7 +138,7 @@ func TestDictionarySettingsTips(t *testing.T) {
 	if has(tt, "Let speech recognition use your dictionary terms") {
 		t.Fatalf("the switches show on the page: %q", firstTexts(tt))
 	}
-	chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
+	chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings"))
 	tips := func(wants ...string) {
 		t.Helper()
 		labels := strings.Join(tt.AccessLabels(), "\n")
@@ -197,10 +197,10 @@ func TestDictionaryControlExplanations(t *testing.T) {
 			i18n.SetLocale(test.locale)
 			frames(tt)
 			if test.dictionaryOff {
-				chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
+				chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings"))
 				clickControl(t, tt, i18n.T("Use the dictionary"))
 			} else {
-				chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
+				chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings"))
 			}
 			helpLabel := ""
 			for _, label := range tt.AccessLabels() {
@@ -240,7 +240,7 @@ func TestDictionarySearchAndSwitches(t *testing.T) {
 	if !has(tt, "No word matches “nothing”") {
 		t.Errorf("no empty search state %q", firstTexts(tt))
 	}
-	chooseDictionaryMenuItem(t, tt, "Dictionary settings…")
+	chooseDictionaryMenuItem(t, tt, "Dictionary settings")
 	for _, label := range []string{"Let speech recognition use your dictionary terms", "Glossary for the language model"} {
 		clickControl(t, tt, label)
 	}

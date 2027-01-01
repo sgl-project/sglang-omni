@@ -46,7 +46,7 @@
           "note": "Download one, and your voice stays on this device",
           "warning": true,
           "action": "models",
-          "action_label": "Choose a model…"
+          "action_label": "Choose a model"
         }
       ],
       "after": [
@@ -56,7 +56,7 @@
           "note": "Connect an LLM service to remove ums and false starts",
           "warning": false,
           "action": "language",
-          "action_label": "Set up…"
+          "action_label": "Configure"
         }
       ],
       "asr_label": "Speech model for Transcribe",

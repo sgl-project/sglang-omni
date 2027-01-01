@@ -225,7 +225,7 @@ func sameThinking(first, second *llm.Thinking) bool {
 }
 
 func resultMenu(card *sessionCardViewState) sessionMenuViewState {
-	options := []sessionMenuOption{{Label: i18n.T("Save as note")}, {Label: i18n.T("Add a word to Dictionary…")}}
+	options := []sessionMenuOption{{Label: i18n.T("Save as note")}, {Label: i18n.T("Add a word to Dictionary")}}
 	if card.CanThink {
 		options = append(options, sessionMenuOption{Label: i18n.T("Thinking level")})
 	}
@@ -233,7 +233,7 @@ func resultMenu(card *sessionCardViewState) sessionMenuViewState {
 		options = append(options, sessionMenuOption{Label: i18n.T("Hand to DeepSeek Harness")})
 	}
 	if canClearSessions(card.Sessions) {
-		options = append(options, sessionMenuOption{Label: i18n.T("Clear all sessions…")})
+		options = append(options, sessionMenuOption{Label: i18n.T("Clear all sessions")})
 	}
 	options = append(options, sessionMenuOption{Label: i18n.T("Reset position")})
 	return sessionMenuViewState{Kind: sessionMenuResult, Label: i18n.T("More"), Options: options, SelectedIndex: -1}

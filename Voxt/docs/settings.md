@@ -296,7 +296,7 @@ When a page redirects, the task learns only its new address, and reading it is a
 
 With task folder backups off, Voxt keeps the originals of a task's changes itself. Before a command or an edit it holds a copy of the files in the task folder, and puts the original of each file that the task changed or deleted in `.trash/<date and time>/`. Files that only moved are not copied. It does this for up to 5,000 files a turn. If a file cannot be kept, the task is told to copy it before changing it. `.git`, `node_modules`, `.venv`, `venv` and `__pycache__` are not kept. Until a turn ends the copies are in `harness/home/originals` of the data folder, and a later task finishes the work if DeepSeek Harness was killed.
 
-With task folder backups on, **Undo file changes…** lets you select one file from the latest turn on a task card. Review the path before confirming. The folder comparison can include changes from other apps. Voxt keeps the displaced file in `.trash` and refuses to overwrite later edits. After restarting Voxt, use the ZIP archives to recover files manually.
+With task folder backups on, **Undo file changes** lets you select one file from the latest turn on a task card. Review the path before confirming. The folder comparison can include changes from other apps. Voxt keeps the displaced file in `.trash` and refuses to overwrite later edits. After restarting Voxt, use the ZIP archives to recover files manually.
 
 Voxt saves previous versions for built-in edits and writes in the backed-up folder. It also saves an existing file before an individually approved edit or write outside that folder, even when folder backups are off. A failed copy blocks that edit. Shell commands do not create individual versions.
 
@@ -403,9 +403,9 @@ And their own fields:
 
 Voiceprint matching (CAM++) has no control in the app and is always off.
 
-For Chinese meetings, choose **Independent segments…** in the permission dialog to transcribe each segment without the preceding transcript. This can change the wording. Voxt aims for two-minute segments. If there is no quiet pause in the preceding ten seconds, it allows up to fifteen more seconds for the speaker to finish. If speech continues, it keeps a one-second overlap. A final segment of up to two minutes and fifteen seconds stays together unless the model runs out of output space. Voxt uses overlapping speech and local voice matching to connect speaker numbers across segments. If matching fails, later speakers without a confirmed connection to the first segment are left blank. Other languages use standard mode. Select **Choose local model…** to keep the preceding transcript as context. Both options require permission and a local model.
+For Chinese meetings, choose **Independent segments** in the permission dialog to transcribe each segment without the preceding transcript. This can change the wording. Voxt aims for two-minute segments. If there is no quiet pause in the preceding ten seconds, it allows up to fifteen more seconds for the speaker to finish. If speech continues, it keeps a one-second overlap. A final segment of up to two minutes and fifteen seconds stays together unless the model runs out of output space. Voxt uses overlapping speech and local voice matching to connect speaker numbers across segments. If matching fails, later speakers without a confirmed connection to the first segment are left blank. Other languages use standard mode. Select **Choose local model** to keep the preceding transcript as context. Both options require permission and a local model.
 
-For a finished meeting with a saved recording, open **More → Fill missing speaker labels…**.
+For a finished meeting with a saved recording, open **More → Fill missing speaker labels**.
 This action needs voiceprint matching, at least two suitable remote lines with
 the same number, a blank remote line of 0.8–12 seconds and no saved names.
 For lines shorter than two seconds, Voxt requires another numbered voice

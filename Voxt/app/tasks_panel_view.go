@@ -152,7 +152,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						local.sessionMoreOpen = false
 						actions.panelOpenMain()
 					}
-					if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
+					if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions"), "", false, true) {
 						local.sessionMoreOpen = false
 						actions.askClearSessions()
 					}

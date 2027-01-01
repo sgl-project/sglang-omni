@@ -20,7 +20,7 @@
                 "kind": "delete",
                 "model_id": "asr.qwen3-6bit",
                 "label": "Delete",
-                "accessibility_label": "Delete Qwen3-ASR 1.7B (6bit)…"
+                "accessibility_label": "Delete Qwen3-ASR 1.7B (6bit)"
               },
               {
                 "kind": "assign",

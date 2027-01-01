@@ -141,7 +141,7 @@ func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 	case actionUndo:
 		return translator.T("Undo")
 	case actionSound:
-		return translator.T("Sound settings…")
+		return translator.T("Sound settings")
 	case actionMeeting:
 		return translator.T("View meeting")
 	case actionSGLive:

@@ -18,7 +18,7 @@ func historyDetail(c *ui.Context, state *historyDetailViewState, actions history
 				if state.CanReveal && menu.Item(i18n.Platform("Show recording in Finder", "Show recording in File Explorer")).Chosen() {
 					actions.showHistoryRecording(state.ID)
 				}
-				if menu.Item(i18n.T("Add a word to Dictionary…")).Chosen() {
+				if menu.Item(i18n.T("Add a word to Dictionary")).Chosen() {
 					actions.addWordFromHistory()
 				}
 				menu.Separator()

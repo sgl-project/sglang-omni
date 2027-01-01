@@ -175,7 +175,7 @@ func TestHistoryRecordingsFolder(t *testing.T) {
 	chooseFolder = func(_ *app, _, _ string, then func(string)) { then(chosen) }
 	t.Cleanup(func() { chooseFolder = old })
 	openHistSettings(t, a, tt)
-	click(t, tt, "Choose…")
+	click(t, tt, "Choose")
 	if a.settings.Get().History.AudioDir != ext || h.AudioDir() != ext {
 		t.Fatalf("saved %q, in use %q", a.settings.Get().History.AudioDir, h.AudioDir())
 	}
@@ -230,7 +230,7 @@ func TestHistoryExportAndDelete(t *testing.T) {
 	chooseFolder = func(_ *app, _, _ string, then func(string)) { then(out) }
 	t.Cleanup(func() { chooseFolder = old })
 	openHistSettings(t, a, tt)
-	clickControl(t, tt, "Export…")
+	clickControl(t, tt, "Export")
 	got, _ := os.ReadDir(filepath.Join(out, "transcription"))
 	if len(got) != 2 {
 		t.Fatalf("exported %v", got)
@@ -244,11 +244,11 @@ func TestHistoryExportAndDelete(t *testing.T) {
 	click(t, tt, "All recordings")
 	click(t, tt, "Translate only")
 	out = t.TempDir()
-	click(t, tt, "Export…")
+	click(t, tt, "Export")
 	if got, _ := os.ReadDir(out); len(got) != 0 {
 		t.Errorf("the tab's: %v", got)
 	}
-	clickControl(t, tt, "Delete all…")
+	clickControl(t, tt, "Delete all")
 	if !has(tt, "Delete every recording?") {
 		t.Fatalf("no question: %q", firstTexts(tt))
 	}
@@ -284,7 +284,7 @@ func historySettingsShots(a *app, save func(string)) {
 func chooseHistorySettings(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	clickControl(t, tt, "More actions")
-	if err := tt.ChooseMenuItem("History settings…"); err != nil {
+	if err := tt.ChooseMenuItem("History settings"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
