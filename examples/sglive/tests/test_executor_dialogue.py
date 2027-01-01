@@ -1040,14 +1040,22 @@ def test_observed_wait_repeated_calendar_round_does_not_reach_step_cap(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("screen_changes", [True, False])
+@pytest.mark.parametrize(
+    "control,screen_changes,finishes",
+    [
+        ("Next", True, True),
+        ("Refresh rate", False, False),
+        # Reloading an order page until it had shipped ended after three rounds.
+        ("Reload", False, True),
+    ],
+)
 def test_observed_wait_counts_only_an_unchanged_screen(
-    monkeypatch: pytest.MonkeyPatch, screen_changes: bool
+    monkeypatch: pytest.MonkeyPatch, control: str, screen_changes: bool, finishes: bool
 ) -> None:
     """Jiaxin's review: six changing pages finish; a screen that stays put stops."""
 
     async def run() -> None:
-        reply = "click 500 500 Next\nwait\n"
+        reply = f"click 500 500 {control}\nwait\n"
         agent, prompts, closed = fake_browser_executor(
             monkeypatch, [reply] * 6 + ["done Finished\n"]
         )
@@ -1064,7 +1072,7 @@ def test_observed_wait_counts_only_an_unchanged_screen(
         )
         agent.may_act.set()
         answer = await agent.run("Visit all six pages")
-        if screen_changes:
+        if finishes:
             assert answer == "Finished"
             assert len(agent.metrics) == 12
         else:

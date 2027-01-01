@@ -44,28 +44,43 @@ type taskAnswerViewState struct {
 // the code were pasted too (2 of 4 real answers).
 func taskAnswer(s string) taskAnswerViewState {
 	var lead, give, rest []string
-	fences, open := 0, false
+	fences, ticks := 0, 0 // ticks are the open fence's backticks, 0 outside one
 	for line := range strings.SplitSeq(s, "\n") {
+		n, info := codeFence(line)
 		switch {
-		case strings.HasPrefix(strings.TrimSpace(line), "```"):
-			if open = !open; open {
-				fences++
-			}
+		case ticks == 0 && n > 0:
+			ticks = n
+			fences++
+		case ticks > 0 && n >= ticks && info == "":
+			ticks = 0
 		case fences == 0:
 			lead = append(lead, line)
-		case open && fences == 1:
+		case ticks > 0 && fences == 1:
 			give = append(give, line)
 		default:
 			rest = append(rest, line)
 		}
 	}
-	if fences == 0 || open {
+	if fences == 0 || ticks > 0 {
 		text := strings.TrimSpace(taskText(s))
 		result := parseTaskResult(text)
 		return taskAnswerViewState{Give: text, Result: result, inline: taskInlineParts(text, result)}
 	}
 	words := func(lines []string) string { return strings.TrimSpace(taskText(strings.Join(lines, "\n"))) }
 	return taskAnswerViewState{Lead: words(lead), Give: strings.Join(give, "\n"), Code: true, Rest: words(rest)}
+}
+
+// codeFence is how many backticks a code fence has and the words after
+// them, 0 when line is none. As in Markdown, a fence closes at one with at
+// least as many backticks and no words: a README in "````markdown" keeps
+// the "```bash" blocks inside it.
+func codeFence(line string) (ticks int, info string) {
+	line = strings.TrimSpace(line)
+	info = strings.TrimLeft(line, "`")
+	if ticks = len(line) - len(info); ticks < 3 || strings.Contains(info, "`") {
+		return 0, ""
+	}
+	return ticks, strings.TrimSpace(info)
 }
 
 // taskStepWords says what a step does as a person would: a command by

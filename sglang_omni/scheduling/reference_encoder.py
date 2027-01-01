@@ -462,6 +462,11 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         self.maybe_log()
         return self._hook.load_artifact(stored)  # noqa: leading-underscore
 
+    def is_cached(self, raw_input: RawInputT) -> bool:
+        """Whether an entry holds this input now, without counting a hit or a miss."""
+        key = self.hook.cache_key(self.hook.normalize_input(raw_input))
+        return key is not None and self.cache.get(key.to_string()) is not None
+
     def stats(self) -> dict[str, int]:
         with self.lock:
             return {

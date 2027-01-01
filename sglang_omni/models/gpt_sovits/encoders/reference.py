@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import math
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
@@ -16,11 +17,15 @@ from safetensors import safe_open
 from transformers import HubertModel
 
 from sglang_omni.models.gpt_sovits.attention import CUDNN_ATTENTION_OFF
+from sglang_omni.models.gpt_sovits.config import ENCODED_REQUESTS
 from sglang_omni.models.gpt_sovits.encoders.speaker_verification import (
     SPEAKER_SAMPLE_RATE,
     ERes2NetV2,
 )
-from sglang_omni.models.gpt_sovits.sovits.config import SoVITSConfig
+from sglang_omni.models.gpt_sovits.sovits.config import (
+    SEMANTIC_FRAME_STRIDE,
+    SoVITSConfig,
+)
 from sglang_omni.models.gpt_sovits.sovits.spectrogram import spectrogram
 from sglang_omni.models.gpt_sovits.sovits.synthesizer import SemanticCodec
 from sglang_omni.models.gpt_sovits.sovits_v5.mel import (
@@ -31,13 +36,15 @@ from sglang_omni.models.gpt_sovits.sovits_v5.mel import (
 from sglang_omni.models.gpt_sovits.sovits_v5.synthesizer import SoVITSV5Config
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
 from sglang_omni.scheduling.reference_encoder import KeyedReferenceEncodeHook
-from sglang_omni.utils.audio import load_with_torchaudio
+from sglang_omni.utils.audio import decode_audio, load_with_torchaudio
 
 HUBERT_SAMPLE_RATE = 16000
 MIN_REFERENCE_SECONDS = 3.0
 MAX_REFERENCE_SECONDS = 10.0
 # note (XXXXRT666): a long silent tail can make the semantic model stop before speech. Keep 10 ms at HuBERT's input rate.
 HUBERT_TRAILING_SILENCE_SAMPLES = HUBERT_SAMPLE_RATE * 10 // 1000
+# note (XXXXRT666): HuBERT gives 50 frames per second, so the largest graph holds the longest clip.
+HUBERT_GRAPH_FRAMES = (512, 352, 256)
 # note (XXXXRT666): a sinc kernel holds about (source / gcd) * (target / gcd) weights; 11025 Hz, the costliest standard rate, needs 564480
 MAX_SINC_KERNEL_WEIGHTS = 1 << 20
 # note (XXXXRT666): the HuBERT input gets the sharper kaiser_best low-pass (64 zero crossings, this rolloff); torchaudio's default Kaiser beta is already its beta
@@ -67,6 +74,16 @@ def hubert_resampler(
         lowpass_filter_width=HUBERT_LOWPASS_FILTER_WIDTH,
         rolloff=HUBERT_ROLLOFF,
     ).to(device)
+
+
+@dataclass(kw_only=True)
+class HubertGraph:
+    """The transformer and semantic codec for [rows, frames, hidden_size] projected features; valid_frames [rows, 1, 1, frames] is the key mask."""
+
+    inputs: torch.Tensor
+    valid_frames: torch.Tensor
+    semantic_ids: torch.Tensor
+    graph: torch.cuda.CUDAGraph
 
 
 @dataclass(kw_only=True)
@@ -100,6 +117,7 @@ class ReferenceEncoder:
         else:
             pass
         self.hubert = hubert
+        self.hubert_graphs: dict[tuple[int, int], HubertGraph] = {}
         self.semantic_codec = semantic_codec
         self.sovits_config = sovits_config
         self.speaker_encoder = speaker_encoder
@@ -154,8 +172,95 @@ class ReferenceEncoder:
 
     @CUDNN_ATTENTION_OFF
     @torch.no_grad()
+    def capture_graphs(self, stream: torch.cuda.Stream, pool: tuple[int, int]) -> None:
+        """Record the reference models on the frontend's serial stream, HuBERT for one clip and for a full batch."""
+        if self.speaker_encoder is not None:
+            self.speaker_encoder.capture_graphs(stream, pool)
+        else:
+            pass
+        self.hubert_graphs.clear()
+        with torch.cuda.stream(stream):
+            # note (XXXXRT666): all graphs read the same input storage, and the smaller ones reuse the workspace of the largest.
+            buffer = torch.zeros(
+                ENCODED_REQUESTS * HUBERT_GRAPH_FRAMES[0],
+                self.hubert.config.hidden_size,
+                device=self.device,
+                dtype=self.hubert.dtype,
+            )
+            for rows, frames in product((ENCODED_REQUESTS, 1), HUBERT_GRAPH_FRAMES):
+                inputs = buffer[: rows * frames].view(rows, frames, -1)
+                valid_frames = torch.ones(
+                    (rows, 1, 1, frames), dtype=torch.bool, device=self.device
+                )
+                self.hubert_semantic_ids(inputs, valid_frames)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(
+                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
+                ):
+                    semantic_ids = self.hubert_semantic_ids(inputs, valid_frames)
+                self.hubert_graphs[rows, frames] = HubertGraph(
+                    inputs=inputs,
+                    valid_frames=valid_frames,
+                    semantic_ids=semantic_ids,
+                    graph=graph,
+                )
+
+    def hubert_semantic_ids(
+        self, inputs: torch.Tensor, valid_frames: torch.Tensor | None
+    ) -> torch.Tensor:
+        """Projected features [batch, frames, hidden_size] to semantic ids [batch, frames // 2]."""
+        encoder = self.hubert.encoder
+        if valid_frames is None:
+            hidden_states = encoder(inputs).last_hidden_state
+        else:
+            # note (XXXXRT666): HubertEncoder builds its mask from [batch, frames], which synchronizes the GPU. The layers take the broadcast key mask directly.
+            hidden_states = encoder.layer_norm(inputs + encoder.pos_conv_embed(inputs))
+            for layer in encoder.layers:
+                hidden_states = layer(hidden_states, attention_mask=valid_frames)
+        return self.semantic_codec.extract_latent(hidden_states.transpose(1, 2))[:, 0]
+
+    def prompt_semantic_ids(self, inputs: list[torch.Tensor]) -> list[torch.Tensor]:
+        """Semantic ids of each clip's projected features [1, frames, hidden_size], from one replay when a graph has this many rows."""
+        longest = max(clip.shape[1] for clip in inputs)
+        frames = min(size for size in HUBERT_GRAPH_FRAMES if size >= longest)
+        captured = self.hubert_graphs.get((len(inputs), frames))
+        if captured is None:
+            return [self.hubert_semantic_ids(clip, None)[0] for clip in inputs]
+        else:
+            pass
+        # note (XXXXRT666): the positional convolution reads past a clip's end, so its padding must be zero as well as masked.
+        captured.inputs.zero_()
+        captured.valid_frames.zero_()
+        for row, clip in enumerate(inputs):
+            captured.inputs[row : row + 1, : clip.shape[1]].copy_(clip)
+            captured.valid_frames[row, :, :, : clip.shape[1]].fill_(True)
+        captured.graph.replay()
+        return [
+            captured.semantic_ids[row, : clip.shape[1] // SEMANTIC_FRAME_STRIDE].clone()
+            for row, clip in enumerate(inputs)
+        ]
+
     def encode(self, waveform: torch.Tensor, sample_rate: int) -> ReferenceFeatures:
         """Encode float32 audio shaped [samples] or [channels, samples] at its own sample rate."""
+        return self.encode_batch([(waveform, sample_rate)])[0]
+
+    @CUDNN_ATTENTION_OFF
+    @torch.no_grad()
+    def encode_batch(
+        self, clips: list[tuple[torch.Tensor, int]]
+    ) -> list[ReferenceFeatures]:
+        """encode for several clips, which share one HuBERT replay when they fill a graph."""
+        prepared = [self.prepare_audio(*clip) for clip in clips]
+        semantic_ids = self.prompt_semantic_ids([inputs for _, inputs in prepared])
+        return [
+            self.reference_features(sovits_audio, clip_ids)
+            for (sovits_audio, _), clip_ids in zip(prepared, semantic_ids, strict=True)
+        ]
+
+    def prepare_audio(
+        self, waveform: torch.Tensor, sample_rate: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The clip at the SoVITS rate [1, samples] and its projected HuBERT features [1, frames, hidden_size]."""
         reference_sample_rate = self.sovits_config.sampling_rate
         rate_divisor = math.gcd(sample_rate, reference_sample_rate)
         sinc_kernel_weights = (sample_rate // rate_divisor) * (
@@ -179,7 +284,7 @@ class ReferenceEncoder:
         else:
             pass
 
-        audio = waveform.to(device=self.device, dtype=torch.float32)
+        audio = waveform.to(device=self.device, dtype=torch.float32, non_blocking=True)
         if audio.ndim == 1:
             audio = audio.unsqueeze(0)
         else:
@@ -188,14 +293,17 @@ class ReferenceEncoder:
         hubert_audio = hubert_resampler(sample_rate, self.device)(audio)
         silence = torch.zeros(1, HUBERT_TRAILING_SILENCE_SAMPLES, device=self.device)
         hubert_input = torch.cat([hubert_audio, silence], dim=1)
-        hubert_features = self.hubert(
-            hubert_input.to(self.hubert.dtype)
-        ).last_hidden_state.transpose(1, 2)
-        prompt_semantic_ids = self.semantic_codec.extract_latent(hubert_features)[0, 0]
-
+        # note (XXXXRT666): GroupNorm in the convolutions normalizes over time, so each clip runs through them at its own length.
+        convolved = self.hubert.feature_extractor(hubert_input.to(self.hubert.dtype))
         sovits_audio = windowed_sinc_resampler(
             sample_rate, reference_sample_rate, self.device
         )(audio)
+        return sovits_audio, self.hubert.feature_projection(convolved.transpose(1, 2))
+
+    def reference_features(
+        self, sovits_audio: torch.Tensor, prompt_semantic_ids: torch.Tensor
+    ) -> ReferenceFeatures:
+        reference_sample_rate = self.sovits_config.sampling_rate
         # note (XXXXRT666): the V5 mel prompt is taken before the peak normalization the spectrogram gets
         if isinstance(self.sovits_config, SoVITSV5Config):
             reference_mel = normalize_mel(log_mel_spectrogram(sovits_audio))
@@ -227,10 +335,22 @@ class ReferenceEncoder:
 
 @dataclass(frozen=True, kw_only=True)
 class ReferenceAudio:
-    """One request's reference clip: a local path, or the bytes its base64 data URI carried."""
+    """One request's reference clip: a local path, or the bytes its base64 data URI carried; encoded holds its features when a batch of clips has produced them."""
 
     source: str
     audio_bytes: bytes | None
+    encoded: ReferenceFeatures | None = None
+
+    def load(self) -> tuple[torch.Tensor, int]:
+        """Float32 samples at the clip's own rate; WAV bytes skip the startup of the general decoder."""
+        source_name = "GPT-SoVITS reference"
+        if self.audio_bytes is not None:
+            return decode_audio(self.audio_bytes, source_name=source_name)
+        elif Path(self.source).is_file():
+            return decode_audio(Path(self.source).read_bytes(), source_name=source_name)
+        else:
+            # note (XXXXRT666): decode_audio would download a URL. The general decoder reports the missing file.
+            return load_with_torchaudio(self.source, source_name=source_name)
 
 
 class StoredReferenceFeatures(TypedDict):
@@ -272,15 +392,13 @@ class ReferenceFeaturesCacheHook(
             return reference_path_cache_key(reference_audio.source)
 
     def encode_one(self, reference_audio: ReferenceAudio) -> ReferenceFeatures:
-        waveform, sample_rate = load_with_torchaudio(
-            (
-                reference_audio.source
-                if reference_audio.audio_bytes is None
-                else reference_audio.audio_bytes
-            ),
-            source_name="GPT-SoVITS reference",
-        )
-        return self.reference_encoder.encode(waveform.to(torch.float32), sample_rate)
+        if reference_audio.encoded is not None:
+            return reference_audio.encoded
+        else:
+            return self.reference_encoder.encode(*reference_audio.load())
+
+    def encode_batch(self, clips: list[ReferenceAudio]) -> list[ReferenceFeatures]:
+        return self.reference_encoder.encode_batch([clip.load() for clip in clips])
 
     def store_artifact(self, features: ReferenceFeatures) -> StoredReferenceFeatures:
         return StoredReferenceFeatures(

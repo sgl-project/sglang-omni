@@ -251,8 +251,21 @@ func putRight(answer, final string, old []spokenWord, changes []headChange) (str
 		if at < 0 {
 			return "", false
 		}
+		n := c.i2 - c.i1
+		if c.i2 == len(old) {
+			// The live text often stops inside a word ("去北"), and the
+			// answer may have finished it ("去北京。"): putting 京 in again
+			// made it "去北京京。".
+			rest := slices.DeleteFunc(slices.Clone(words[at+n:]), markWord)
+			if n == 0 && len(rest) > 0 && slices.EqualFunc(rest, spokenWords(c.with), sameWord) {
+				continue
+			}
+			if len(rest) > 0 {
+				return "", false // it finished it otherwise
+			}
+		}
 		e := edit{with: c.with}
-		switch n := c.i2 - c.i1; {
+		switch {
 		case n > 0:
 			e.start, e.end = words[at].start, words[at+n-1].end
 		case at > 0:

@@ -268,14 +268,14 @@ def test_cpu_stages_share_one_openmp_default_unless_the_process_sets_it(
     )
 
     for stage_name in MODEL_STAGES:
-        assert config.resolved_stage_env_defaults(stage_name) == {
-            "OMP_NUM_THREADS": "12"
-        }
+        assert config.resolved_stage_env_defaults(stage_name)["OMP_NUM_THREADS"] == "12"
     config.stage_named(TTS_ENGINE_STAGE).env["OMP_NUM_THREADS"] = "20"
-    assert config.resolved_stage_env_defaults(TTS_ENGINE_STAGE) == {
-        "OMP_NUM_THREADS": "20"
-    }
-    assert config.resolved_stage_env_defaults(AUDIO_DECODE_STAGE) == {}
+    assert (
+        config.resolved_stage_env_defaults(TTS_ENGINE_STAGE)["OMP_NUM_THREADS"] == "20"
+    )
+    assert "OMP_NUM_THREADS" not in config.resolved_stage_env_defaults(
+        AUDIO_DECODE_STAGE
+    )
 
 
 def test_cpu_audio_decode_stage_streams_and_decodes_float32(

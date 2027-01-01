@@ -25,8 +25,6 @@ from sglang_omni.platforms.device_graph import DeviceGraphPool, ReplayableGraph
 
 # note (XXXXRT666): rectified flow sampling starts just below t = 1, as in training; MeanFlow starts at 1
 RECTIFIED_FLOW_START = 0.999
-# note (shichangs): cache two maximum-length schedules and allow extra rows only when concurrent clips need them
-MODULATION_CACHE_ROWS = 256
 GUIDED_CONDITIONS = ("text", "speaker", "voice", "style")
 SEGMENT_NAMES = ("text", "speaker", "voice", "style", "untagged", "latent")
 SEGMENT_IDS = {name: index for index, name in enumerate(SEGMENT_NAMES)}
@@ -248,7 +246,7 @@ class FlowBatcher:
         return start * (1.0 - step / num_steps)
 
     def table_offset(self, num_steps: int) -> int:
-        """Find or build a schedule's modulation rows, reclaiming inactive schedules when the cache fills."""
+        """Where the modulation rows of a step count start in the shared table, building them on first use."""
         offset = self.table_offsets.get(num_steps)
         if offset is not None:
             return offset
@@ -262,23 +260,10 @@ class FlowBatcher:
             torch.full_like(times, 1.0 / num_steps) if self.is_meanflow else None
         )
         rows = self.model.step_modulations(times, intervals)
-        if self.table is None:
-            offset = 0
-            self.table = rows
-        elif self.table.shape[1] + num_steps <= MODULATION_CACHE_ROWS:
-            offset = self.table.shape[1]
-            self.table = torch.cat((self.table, rows), dim=1)
-        else:
-            offset = 0
-            active_offsets: dict[int, int] = {}
-            active_rows = []
-            for steps in dict.fromkeys(request.num_steps for request in self.active):
-                start = self.table_offsets[steps]
-                active_rows.append(self.table[:, start : start + steps])
-                active_offsets[steps] = offset
-                offset += steps
-            self.table = torch.cat([*active_rows, rows], dim=1) if active_rows else rows
-            self.table_offsets = active_offsets
+        offset = 0 if self.table is None else self.table.shape[1]
+        self.table = (
+            rows if self.table is None else torch.cat((self.table, rows), dim=1)
+        )
         self.table_offsets[num_steps] = offset
         # note (XXXXRT666): captured steps read the table tensor they were captured with
         self.clear_captures()
@@ -470,16 +455,6 @@ class FlowBatcher:
             request.condition_start = 0
         if removed:
             self.layout_key = None
-        else:
-            pass
-        if (
-            not self.active
-            and self.table is not None
-            and self.table.shape[1] > MODULATION_CACHE_ROWS
-        ):
-            self.table = None
-            self.table_offsets.clear()
-            self.clear_captures()
         else:
             pass
         return removed

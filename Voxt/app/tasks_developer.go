@@ -54,7 +54,7 @@ func (a *taskAnswerViewState) developer(raw, id, dir string) {
 		var tag string
 		for line := range strings.SplitSeq(raw, "\n") {
 			if t, ok := strings.CutPrefix(strings.TrimSpace(line), "```"); ok {
-				tag = t
+				tag = strings.TrimLeft(t, "`")
 				break
 			}
 		}

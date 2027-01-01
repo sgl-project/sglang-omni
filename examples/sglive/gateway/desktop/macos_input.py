@@ -9,7 +9,7 @@ import os
 import threading
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from time import monotonic_ns
+from time import monotonic, monotonic_ns
 from typing import Protocol
 
 import AppKit
@@ -85,6 +85,11 @@ VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
+FAST_HOVER_S = 0.05
+FAST_HOLD_S = 0.04
+# Note (Jiaxin Deng): a page that replaces the button between press and release makes no click of them, and a web button
+# needs no hold.
+PAGE_HOLD_S = 0.005
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
@@ -217,6 +222,57 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             post(event)
 
 
+def has_keys(text: str) -> bool:
+    """Whether every character of a text is on the ANSI keyboard."""
+    return all(
+        character == " "
+        or character in SHIFTED_KEYS
+        or (character.isascii() and character.lower() in KEYS)
+        for character in text
+    )
+
+
+def press_character(character: str) -> None:
+    """Press the key of a character as a person does, with Shift down around it."""
+    if character == " ":
+        name = "space"
+    else:
+        name = SHIFTED_KEYS.get(character, character.lower())
+    # Note (Wenxiang Lyu): the iPhone gets the keys one by one, so Shift is a key of its own here and not only a flag.
+    shift = MODIFIER_KEY_CODES[Q.kCGEventFlagMaskShift]
+    if name != character and character != " ":
+        presses = [
+            (shift, True, Q.kCGEventFlagMaskShift),
+            (KEYS[name], True, Q.kCGEventFlagMaskShift),
+            (KEYS[name], False, Q.kCGEventFlagMaskShift),
+            (shift, False, 0),
+        ]
+    else:
+        presses = [(KEYS[name], True, 0), (KEYS[name], False, 0)]
+    for key_code, is_down, flags in presses:
+        event = Q.CGEventCreateKeyboardEvent(None, key_code, is_down)
+        Q.CGEventSetFlags(event, flags)
+        post(event)
+
+
+async def type_keys(text: str, check: Callable[[], None]) -> None:
+    """Type by the places of the keys, for an app that passes on the keys and not their text. See type_characters for the chunks."""
+    if not has_keys(text):
+        raise PlaywrightError(
+            f"Nothing was typed: this app takes only the letters, digits and symbols of a U.S. keyboard, not {text!r}. Tell the user to enter it on the phone."
+        )
+    else:
+        pass
+    for start in range(0, len(text), 16):
+        if start:
+            await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
+        else:
+            pass
+        check()
+        for character in text[start : start + 16]:
+            press_character(character)
+
+
 async def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
     """Type in small chunks, yielding so a queued Stop can run between them."""
     if "\n" in text or "\r" in text:
@@ -252,6 +308,9 @@ async def click(
     double: bool,
     before_press: Callable[[], Awaitable[None]],
     flags: int = 0,
+    *,
+    hover_s: float = HOVER_S,
+    hold_s: float = HOLD_S,
 ) -> None:
     """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
@@ -261,7 +320,7 @@ async def click(
     )
     # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one. A hover and
     # a held press make the click visible.
-    await asyncio.sleep(HOVER_S)
+    await asyncio.sleep(hover_s)
     await before_press()
 
     def button(kind: int, count: int) -> None:
@@ -275,7 +334,7 @@ async def click(
         for count in range(1, 3 if double else 2):
             button(Q.kCGEventLeftMouseDown, count)
             try:
-                await asyncio.sleep(HOLD_S)
+                await asyncio.sleep(hold_s)
             finally:
                 # A task cancelled during the hold must not leave the button down.
                 button(Q.kCGEventLeftMouseUp, count)
@@ -397,15 +456,25 @@ class OnInput(Protocol):
         pass
 
 
+def user_holds_button() -> bool:
+    """Whether a mouse button is down on the device itself, as while the user drags."""
+    return any(
+        Q.CGEventSourceButtonState(Q.kCGEventSourceStateHIDSystemState, button)
+        for button in (Q.kCGMouseButtonLeft, Q.kCGMouseButtonRight)
+    )
+
+
 class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
 
     # False while the user has another shortcut for stopping.
-    escape_stops = True
+    # Voxt has a shortcut of its own for it.
+    escape_stops = not settings.supervised
 
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
+        self.acted_at = 0.0
         self.ignored_process_id: int | None = None
         self.client_process_id: int | None = None
         # process_at returns nothing in a process that has not loaded AppKit.
@@ -459,10 +528,11 @@ class InputMonitor:
             # Note (Zihao Wang): macOS disables a tap whose callback ran slowly and expects the callback to re-enable it.
             Q.CGEventTapEnable(self.tap, True)
             self.generation += 1
-            self.callback(True)
+            # An Esc may have been missed.
+            self.callback(self.escape_stops)
         elif kind == Q.kCGEventTapDisabledByUserInput:
             self.generation += 1
-            self.callback(True)
+            self.callback(self.escape_stops)
         elif (
             mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
         ) != MARKER:
@@ -511,6 +581,7 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+                self.acted_at = monotonic()
             # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
             # but no finger is on the trackpad, so the task goes on.
             if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
