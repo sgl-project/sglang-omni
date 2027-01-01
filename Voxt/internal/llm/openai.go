@@ -268,6 +268,9 @@ relax:
 		resp, err = o.send(ctx, url, sent, model, req.Timeout)
 	}
 	if err != nil {
+		if req.Images != nil {
+			err = refusedImages(err)
+		}
 		return Response{}, err
 	}
 	defer resp.Body.Close()
@@ -320,9 +323,9 @@ func instructionOffset(text string) int {
 	return -1
 }
 
-// withImages is text and JPEGs as one message's content parts, in the
+// withImages is text and pictures as one message's content parts, in the
 // API's format. The box's own images go before the spoken instruction.
-func (o *OpenAI) withImages(text string, jpegs [][]byte, beforeInstruction bool) []map[string]any {
+func (o *OpenAI) withImages(text string, pictures [][]byte, beforeInstruction bool) []map[string]any {
 	before, after := text, ""
 	if beforeInstruction {
 		if offset := instructionOffset(text); offset >= 0 {
@@ -333,20 +336,20 @@ func (o *OpenAI) withImages(text string, jpegs [][]byte, beforeInstruction bool)
 	if o.responsesAPI() {
 		textType, imageType = "input_text", "input_image"
 	}
-	parts := make([]map[string]any, 0, len(jpegs)+2)
+	parts := make([]map[string]any, 0, len(pictures)+2)
 	if before != "" {
 		parts = append(parts, map[string]any{"type": textType, "text": before})
 	}
-	for _, jpeg := range jpegs {
+	for _, picture := range pictures {
 		if o.messagesAPI() {
-			parts = append(parts, messagesImage(jpeg))
+			parts = append(parts, messagesImage(picture))
 			continue
 		}
 		image := map[string]any{"type": imageType}
 		if o.responsesAPI() {
-			image["image_url"] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)
+			image["image_url"] = "data:" + mediaType(picture) + ";base64," + base64.StdEncoding.EncodeToString(picture)
 		} else {
-			image["image_url"] = map[string]any{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}
+			image["image_url"] = map[string]any{"url": "data:" + mediaType(picture) + ";base64," + base64.StdEncoding.EncodeToString(picture)}
 		}
 		parts = append(parts, image)
 	}

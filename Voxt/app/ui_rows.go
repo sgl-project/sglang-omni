@@ -20,7 +20,7 @@ func settingText(c *ui.Context, title, tip, note string) ui.Element {
 			}
 		})
 		if note != "" {
-			caption(c, note).LineHeight(1.4).Selectable()
+			settingsCaption(c, note).Selectable()
 		}
 	})
 }
@@ -28,7 +28,8 @@ func settingText(c *ui.Context, title, tip, note string) ui.Element {
 // settingRow is a setting: its name over what it does (desc, "" for none)
 // and its control on the right (formRow in ui_layout.go).
 func settingRow(c *ui.Context, key, title, desc string, control func()) {
-	if !settingsSearchShows(title, desc) {
+	under, _ := splitHelp(desc)
+	if !settingsSearchShowsWith([]string{desc}, title, under) {
 		return
 	}
 	formRow(c, key, title, desc, control)
@@ -53,7 +54,7 @@ func settingRowNoteTip(c *ui.Context, key, title, tip, note string, control func
 
 // settingRowWith is settingRowNoteTip with what under builds below the note.
 func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func()) {
-	if !settingsSearchShows(title, tip, note) {
+	if !settingsSearchShowsWith([]string{tip}, title, note) {
 		return
 	}
 	t := c.Theme()
@@ -94,14 +95,15 @@ func sectionTitleTip(c *ui.Context, title, tip string) {
 
 // navRow is a row of a group that leads somewhere: value ("" for none) and a chevron at its right.
 func navRow(c *ui.Context, key, title, note, value string, open func()) {
-	if !settingsSearchShows(title, note) {
-		return
-	}
 	navRowMark(c, key, title, note, value, nil, open)
 }
 
-// navRowMark is navRow with mark, when it is set, after the title.
-func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func()) {
+// navRowMark is navRow with mark, when it is set, after the title. extra holds
+// search-only texts, such as a model family name. It reports whether the row shows.
+func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func(), extra ...string) bool {
+	if !settingsSearchShowsWith(extra, title, note, value) {
+		return false
+	}
 	t := c.Theme()
 	k := tok(t)
 	row := inGroup(c, ui.ButtonBase(c.Key(key)).Label(title).Gap(px(t, sp3)).AlignItems(ui.Center).Justify(ui.Start))
@@ -117,15 +119,16 @@ func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, o
 				}
 			})
 			if note != "" {
-				caption(c, note).LineHeight(1.4)
+				settingsCaption(c, note)
 			}
 		})
 		if value != "" {
-			ui.Text(c, value).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).MaxWidth(px(t, 260))
+			settingsName(c, value).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).MaxWidth(px(t, 260))
 		}
 		ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
 	})
 	if row.Clicked() {
 		open()
 	}
+	return true
 }

@@ -22,7 +22,7 @@ import (
 var chooseLibraryFile = func(a *app, then func(string)) {
 	go func() {
 		files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: i18n.T("Import library"),
-			Filters: []mygo.FileFilter{{Name: i18n.T("Voxt library"), Extensions: []string{"voxtlibrary"}}}})
+			Filters: []mygo.FileFilter{{Name: i18n.T("Voxt library or settings"), Extensions: []string{"voxtlibrary", "voxtsettings"}}}})
 		if err != nil || len(files) == 0 {
 			return
 		}
@@ -59,6 +59,13 @@ func (a *app) importLibrary(withKeys bool) {
 			return
 		}
 		x := &a.transferUI
+		if strings.EqualFold(filepath.Ext(src), ".voxtsettings") {
+			x.defaults()
+			x.clearDraft()
+			x.legacyPath, x.expanded, x.needsPassword = src, true, false
+			a.importSettings(src, nil, true)
+			return
+		}
 		x.busy = true
 		dir := a.dataDir()
 		a.async(func() {

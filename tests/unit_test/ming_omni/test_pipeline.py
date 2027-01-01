@@ -698,8 +698,6 @@ def test_ming_init_model_config_registers_auto_config_before_loading(
         registration_module,
     )
 
-    model_config_module = ModuleType("sglang.srt.configs.model_config")
-
     class FakeModelConfig:
         @classmethod
         def from_server_args(cls, **kwargs):
@@ -717,14 +715,8 @@ def test_ming_init_model_config_registers_auto_config_before_loading(
                 )
             )
 
-    model_config_module.ModelConfig = FakeModelConfig
-    monkeypatch.setitem(sys.modules, "sglang", ModuleType("sglang"))
-    monkeypatch.setitem(sys.modules, "sglang.srt", ModuleType("sglang.srt"))
-    monkeypatch.setitem(
-        sys.modules, "sglang.srt.configs", ModuleType("sglang.srt.configs")
-    )
-    monkeypatch.setitem(
-        sys.modules, "sglang.srt.configs.model_config", model_config_module
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.model_worker.ModelConfig", FakeModelConfig
     )
 
     worker = object.__new__(ModelWorker)

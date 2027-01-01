@@ -7,13 +7,14 @@ import contextlib
 import queue
 import threading
 import time
+import weakref
 from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
-from sglang.srt.multimodal.modality import MultimodalInputFormat
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality, MultimodalInputFormat
 
 from sglang_omni.models.whisper_asr.encoder_service import (
     WhisperPreLMEncoderService,
@@ -353,6 +354,29 @@ def test_no_fingerprint_does_not_cache() -> None:
     assert len(service.cache) == 0
 
 
+def test_timeout_keeps_identical_audio_from_encoding_twice() -> None:
+    """A caller timeout queued a second encode while the first was still running."""
+    model = StubModel()
+    release_encoder = threading.Event()
+    model.encoder.encode_gate = release_encoder
+    service = make_service(model, cache_max_entries=0, max_batch_size=1)
+    timeout_seconds = service.ENCODE_TIMEOUT_S
+    service.ENCODE_TIMEOUT_S = 0
+    try:
+        for _ in range(2):
+            with pytest.raises(concurrent.futures.TimeoutError):
+                service.encode_item(make_item())
+    finally:
+        service.ENCODE_TIMEOUT_S = timeout_seconds
+        release_encoder.set()
+
+    # note (shichangs): A different clip drains the worker before we retry without a cache.
+    service.encode_item(make_item(fingerprint="other"))
+    assert model.encode_calls == 2
+    service.encode_item(make_item())
+    assert model.encode_calls == 3
+
+
 def test_close_rejects_new_encodes() -> None:
     service = make_service()
     service.close()
@@ -396,7 +420,7 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
     monkeypatch: pytest.MonkeyPatch,
     fail_multi_item: bool,
 ) -> None:
-    """Launching a later batch must not publish or cache unfinished encoder states."""
+    """A failed launch retained its batched input across the next launch and retries."""
     model = StubModel()
     service = make_service(model, max_batch_size=2 if fail_multi_item else 1)
     service.close()
@@ -404,6 +428,17 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
     service.pipeline_batches = True
     model.encoder.fail_multi_item = fail_multi_item
     order: list[str] = []
+
+    forward = model.encoder.forward
+
+    def track_input(features: torch.Tensor) -> torch.Tensor:
+        if features.shape[0] > 1:
+            weakref.finalize(features, order.append, "release-failed-input")
+        else:
+            order.append("encode-single")
+        return forward(features)
+
+    monkeypatch.setattr(model.encoder, "forward", track_input)
 
     class Stream:
         def synchronize(self) -> None:
@@ -428,7 +463,7 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
             item=make_item(fingerprint=f"pipeline-{i}", fill=float(i)),
             future=concurrent.futures.Future(),
         )
-        for i in range(2)
+        for i in range(3 if fail_multi_item else 2)
     ]
     for entry in entries:
         service.queue.put(entry)
@@ -441,7 +476,8 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
         )
         torch.testing.assert_close(cached_entry(service, f"pipeline-{i}"), actual)
     if fail_multi_item:
-        assert model.encode_calls == 3
+        assert model.encode_calls == 4
+        assert order[0] == "release-failed-input"
     else:
         assert order.index("record-1") < order.index("sync-0") < order.index("sync-1")
     assert service.worker_error is None

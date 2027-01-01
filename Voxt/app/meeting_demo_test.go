@@ -553,7 +553,7 @@ func TestMeetingDemoSwitchesFixtures(t *testing.T) {
 	if host.settingsRouter.Path() != "/general" {
 		t.Fatal("fixture switch kept settings router")
 	}
-	if host.settingsDialogUI.Open != &host.settingsOpen || host.settingsDialogUI.Router != host.settingsRouter ||
+	if host.settingsDialogUI.Router != host.settingsRouter ||
 		host.settingsDialogUI.Form != &host.settingsForm || host.settingsDialogUI.HistoryAccess != &host.historyAccessUI ||
 		host.settingsDialogUI.Storage != &host.settingsStorageUI || host.settingsDialogUI.Updates != &host.updatesUI {
 		t.Fatal("settings dialog pointers do not address the host's local state")

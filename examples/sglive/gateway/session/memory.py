@@ -8,6 +8,8 @@ from enum import Enum
 # Note (Yanchuan Tang): events leave the recent window in batches so that the folded lines change once per batch and a server that caches the prompt prefix can reuse it in between.
 FOLD_EVENTS = 8
 FOLDED_DICTATION_CHARACTERS = 200
+# A later line of an event that is not a request stands this far in, deeper than any prefix of the log.
+CONTINUATION = "\n      "
 
 
 class EventKind(Enum):
@@ -126,6 +128,11 @@ class SessionMemory:
             return
         elif kind is EventKind.REPLY and not self.retains(EventKind.QUESTION):
             return
+        else:
+            pass
+        if kind not in (EventKind.INSTRUCTION, EventKind.DICTATION):
+            # Only the first line gets the prefix, so a later line read from a page would stand in the log like a request of the user.
+            text = CONTINUATION.join(text.splitlines())
         else:
             pass
         self.events.append(

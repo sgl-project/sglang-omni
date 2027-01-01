@@ -278,6 +278,16 @@ func TestLLMWaitNoLimit(t *testing.T) {
 			})
 		}
 	}
+	t.Run("with a picture", func(t *testing.T) {
+		model := &fakeLLM{text: "A cat."}
+		h := newHarness(t, &fakeFile{}, model, func(_ *Config, s *settings.Settings) { s.Models.LLMWait = settings.WaitNoLimit })
+		if _, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack, Text: &TextInput{Raw: "what is it"}, Images: [][]byte{{0xff, 0xd8}}}); err != nil {
+			t.Fatal(err)
+		}
+		if end := h.rec.wait(t); end.State != Done || len(model.requests()) != 1 || model.requests()[0].Timeout != settings.NoLimit {
+			t.Errorf("end %s %+v after %d requests", end.State, end.Problem, len(model.requests()))
+		}
+	})
 	t.Run("skip", func(t *testing.T) {
 		h := newHarness(t, &fakeFile{text: "hello aura link"}, &fakeLLM{hang: true}, func(c *Config, s *settings.Settings) {
 			c.Select = &fakeSelector{}

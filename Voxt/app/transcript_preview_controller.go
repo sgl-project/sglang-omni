@@ -161,7 +161,7 @@ func (a *app) transcriptResult(c *uiContext, key, source string, transcript, str
 	t := c.Theme()
 	in := transcriptPreviewInput{key: key, source: source, font: settings.ResolveFont(a.prefs.Appearance.Font), size: t.FontSize, rightPadding: px(t, sp3-2), text: t.Text, link: tok(t).AccentInk,
 		background: sessionTextBackground(t, transcript), dark: t.Dark, streaming: streaming}
-	view := a.mainTranscript.place(c, a.win, in, px(t, 110), px(t, 510))
+	view := a.mainTranscript.place(c, a.win, in, px(t, 110), px(t, 510), 1)
 	if view.Valid() {
 		view.Margin(0, -in.rightPadding, 0, 0)
 	}

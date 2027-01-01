@@ -24,6 +24,7 @@ model you are serving.
 | [Qwen3-TTS CustomVoice](../cookbook/qwen3_tts.md#customvoice) | Yes | Built-in speakers; 1.7B supports instruction control |
 | [Qwen3-TTS VoiceDesign](../cookbook/qwen3_tts.md) | Yes | `task_type: "VoiceDesign"` and non-empty `instructions`; checkpoint `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` uses `examples/configs/qwen3_tts_1_7b_voicedesign.yaml` |
 | [Fun-CosyVoice3](../cookbook/fun_cosyvoice3.md) | Yes | One reference clip; cloning, cross-lingual and instruction modes |
+| [GLM-TTS](../cookbook/glm_tts.md) | No | One reference clip and its transcript, Chinese or English text, 24 kHz output |
 | [GPT-SoVITS](../cookbook/gpt_sovits.md) | Yes | One 3 to 10 second reference clip and its transcript are required; Chinese, English or mixed text; 32 kHz for v2, v2Pro and v2ProPlus, 48 kHz for V5 |
 | [VoxCPM](../cookbook/voxcpm.md) | Yes | VoxCPM 1.0, 1.5 and 2, each with its own config; optional reference; only VoxCPM2 clones without a transcript |
 | [MOSS-TTS](../cookbook/moss_tts.md) | Yes | Optional reference and model-specific duration control |
@@ -40,7 +41,7 @@ model you are serving.
 | [Irodori-TTS](../cookbook/irodori_tts.md) | No | Japanese; optional reference clip without transcript, or a Voice caption; `instructions` is the Style caption |
 | [Audar-TTS-V1 Turbo](https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md) | No | Arabic and English; one 5 to 15 second reference clip and its transcript; launch with `examples/configs/audar_tts_turbo.yaml` |
 | [MiniCPM-o](../cookbook/minicpm_o_4_5.md#text-to-speech) | No | Omni model with a default voice; optional `ref_audio` as a base64 data URI |
-| [AuK](../cookbook/auk.md) | No | Serial, non-streaming engine; `stage_params.auk_engine.gen_seconds` is required for speech |
+| [AuK and AuK-Flash](../cookbook/auk.md) | No | Torch supports dynamic batching; `stage_params.auk_engine.gen_seconds` is required without a reference clip; both Torch and native MLX infer duration from one reference clip and its transcript when `gen_seconds` is omitted |
 
 Ming-Omni-TTS sets its first and steady chunk cadence through the
 `audio_decode.factory.initial_chunk_patches` and `steady_chunk_patches` server

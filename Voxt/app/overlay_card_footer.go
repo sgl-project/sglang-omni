@@ -40,6 +40,25 @@ func cardMain(card *sessionCardViewState) (key, label string, enabled bool, run 
 	return "ov-card-insert", label, card.CanInsert, func(a sessionOverlayActions) { a.insertAnswer() }
 }
 
+// cardMainKey is the key cap after the main action key, and whether it shows.
+// The key shows while it works: Return waits for a Replace, the others bind
+// under the pointer (app.cardAwaitsReturn). The card's width reserves the cap
+// that shows without the pointer.
+func cardMainKey(card *sessionCardViewState, key string, hover bool) (shortcut string, show bool) {
+	if key != "ov-card-insert" && key != "ov-card-copy" {
+		return "", false
+	}
+	return card.MainKey, card.MainKey != "" && (hover || card.Replace && key == "ov-card-insert")
+}
+
+// cardKeyGap is the room between the main action's words and its key cap.
+const cardKeyGap = 6
+
+// cardKeyCapW is the key cap's width around its text.
+func cardKeyCapW(text float32) float32 {
+	return max(16, float32(math.Ceil(float64(text)))+2*(3+vLineWidth))
+}
+
 func cardCopyLabel(card *sessionCardViewState) string {
 	if card.Copied {
 		return i18n.T("Copied")
@@ -57,13 +76,8 @@ const hoverFade = 160 * time.Millisecond
 func cardFooter(c *ui.Context, card *sessionCardViewState, hover bool, actions sessionOverlayActions, local sessionOverlayLocal, top bool) {
 	ui.Row(c.Key("ov-card-foot")).Height(layout.CardFootH).Shrink(0).Margin(layout.CardFootGap, 0, 0, 0).Gap(4).AlignItems(ui.Center).Children(func() {
 		key, label, enabled, run := cardMain(card)
-		shortcut := ""
-		if key == "ov-card-insert" || key == "ov-card-copy" {
-			shortcut = card.MainKey
-		}
-		// The key shows while it works: Return waits for a Replace, the
-		// others bind under the pointer (app.cardAwaitsReturn).
-		if run != nil && cardGreen(c.Key(key), label, enabled, shortcut, hover || card.Replace && key == "ov-card-insert") {
+		shortcut, showKey := cardMainKey(card, key, hover)
+		if run != nil && cardGreen(c.Key(key), label, enabled, shortcut, showKey) {
 			run(actions)
 		}
 		ui.Box(c).Grow(1).MinWidth(0)
@@ -154,8 +168,8 @@ func cardGreen(c *ui.Context, label string, enabled bool, shortcut string, showK
 			ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(ink).SingleLine()
 			if shown > 0 {
 				text, _ := c.MeasureText(0, ui.Span{Text: shortcut, Size: 10, Weight: 500})
-				width := max(16, float32(math.Ceil(float64(text)))+2*(3+vLineWidth))
-				ui.Row(c.Key("key")).Width((6 + width) * shown).Justify(ui.End).Clip().Opacity(shown).Children(func() {
+				width := cardKeyCapW(text)
+				ui.Row(c.Key("key")).Width((cardKeyGap + width) * shown).Justify(ui.End).Clip().Opacity(shown).Children(func() {
 					ui.Box(c).Height(16).Width(width).Shrink(0).Center().Radius(4).Border(vLineWidth, ink.Alpha(.45)).Children(func() {
 						ui.Text(c, shortcut).FontSize(10).FontWeight(500).TextColor(ink.Alpha(.85)).SingleLine()
 					})

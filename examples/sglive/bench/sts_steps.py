@@ -19,7 +19,7 @@ import httpx  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 from gateway import config  # noqa: E402
 
-config.settings = config.Settings(desktop=True)
+config.settings = config.Settings(desktop=True, executor_notes=False)
 from gateway.executor.actions import is_command  # noqa: E402
 from gateway.executor.actions import parse_action  # noqa: E402
 from gateway.executor.prompts import GRID_COORDS  # noqa: E402

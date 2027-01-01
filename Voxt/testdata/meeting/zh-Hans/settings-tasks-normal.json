@@ -107,27 +107,65 @@
         {
           "feature": "transcribe",
           "title": "转录",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型"
         },
         {
           "feature": "translate",
           "title": "翻译",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "rewrite",
           "title": "改写",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "meetings",
           "title": "会议",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型。需要先设置一个 LLM 服务"
+        },
+        {
+          "feature": "notes",
+          "title": "笔记",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "语音识别模型：未设置。LLM：未设置。保存在笔记页"
         },
         {
           "feature": "tasks",
           "title": "Vocode",
+          "models": {
+            "asr": "",
+            "llm": "DeepSeek"
+          },
           "note": "在 ~/Voxt Tasks 里工作"
+        },
+        {
+          "feature": "sglive",
+          "title": "SGLive",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "语音识别模型：未设置。LLM：未设置"
         }
       ],
       "hears": [
@@ -147,6 +185,7 @@
       "hints": true
     },
     "tasks": {
+      "on": true,
       "shortcuts": {
         "prefix": "tr",
         "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
@@ -158,20 +197,22 @@
             "while_recording": false,
             "title": "快捷键",
             "icon": "transcribe",
-            "key_text": "未设置",
-            "trigger_text": "",
+            "key_text": "⌃⌥C",
+            "hint": "按一次开始录音，再按一次结束并查看任务草稿",
+            "trigger_text": "点按",
             "trigger": 0,
+            "triggers": true,
             "key": {
               "id": "task/0",
               "label": "快捷键",
-              "text": "未设置"
+              "text": "⌃⌥C"
             },
             "second": {
               "id": "task/0/second",
               "label": "快捷键 1: Vocode",
-              "text": "未设置"
+              "text": "⌃⌥C"
             },
-            "has_shortcut": false,
+            "has_shortcut": true,
             "needs_accessibility": false,
             "problems": null
           }

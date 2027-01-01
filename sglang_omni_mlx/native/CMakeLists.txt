@@ -112,6 +112,8 @@ add_library(common STATIC
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
+  src/common/repetition_penalty.cpp
+  src/common/sampling.cpp
   src/common/sanm_encoder.cpp
   src/common/text.cpp
   src/common/tokenizer.cpp
@@ -382,6 +384,12 @@ add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
 target_link_libraries(dflash_draft_test PRIVATE common)
 target_compile_options(dflash_draft_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(dflash_draft_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+add_executable(qwen3_decoder_test EXCLUDE_FROM_ALL tests/qwen3_decoder_test.cpp)
+target_link_libraries(qwen3_decoder_test PRIVATE common)
+target_compile_options(qwen3_decoder_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(qwen3_decoder_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)
@@ -791,4 +799,48 @@ add_executable(arkasr_probe EXCLUDE_FROM_ALL tests/arkasr_probe.cpp)
 target_link_libraries(arkasr_probe PRIVATE arkasr)
 target_compile_options(arkasr_probe PRIVATE ${OMNI_WARNINGS})
 set_target_properties(arkasr_probe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+# FireRedTTS3 acoustic components, model, CLI, and /v1/audio/speech server on
+# shared Qwen3 sliding-window attention.
+add_library(firered_tts3 STATIC
+  src/firered_tts3/firered_tts3_redae.cpp
+  src/firered_tts3/firered_tts3_dit.cpp
+  src/firered_tts3/firered_tts3_model.cpp)
+target_link_libraries(firered_tts3 PUBLIC common)
+target_compile_options(firered_tts3 PRIVATE ${OMNI_WARNINGS})
+
+add_executable(firered_tts3_server src/firered_tts3/firered_tts3_server.cpp)
+target_link_libraries(firered_tts3_server PRIVATE firered_tts3 speech_service)
+target_compile_options(firered_tts3_server PRIVATE ${OMNI_WARNINGS})
+
+add_executable(firered_tts3_synthesize tools/firered_tts3_synthesize.cpp)
+target_link_libraries(firered_tts3_synthesize PRIVATE firered_tts3)
+target_compile_options(firered_tts3_synthesize PRIVATE ${OMNI_WARNINGS})
+
+set_target_properties(firered_tts3_server firered_tts3_synthesize PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
+install(TARGETS firered_tts3_server firered_tts3_synthesize
+  RUNTIME DESTINATION bin)
+
+add_executable(firered_tts3_redae_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_redae_test.cpp)
+target_link_libraries(firered_tts3_redae_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_redae_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(firered_tts3_redae_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+add_executable(firered_tts3_dit_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_dit_test.cpp)
+target_link_libraries(firered_tts3_dit_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_dit_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(firered_tts3_dit_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+add_executable(firered_tts3_model_test EXCLUDE_FROM_ALL
+  tests/firered_tts3_model_test.cpp)
+target_link_libraries(firered_tts3_model_test PRIVATE firered_tts3)
+target_compile_options(firered_tts3_model_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(firered_tts3_model_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")

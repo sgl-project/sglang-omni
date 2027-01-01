@@ -288,27 +288,65 @@
         {
           "feature": "transcribe",
           "title": "转录",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型"
         },
         {
           "feature": "translate",
           "title": "翻译",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "rewrite",
           "title": "改写",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "meetings",
           "title": "会议",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
           "note": "需要语音识别模型。需要先设置一个 LLM 服务"
+        },
+        {
+          "feature": "notes",
+          "title": "笔记",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "语音识别模型：未设置。LLM：未设置。保存在笔记页"
         },
         {
           "feature": "tasks",
           "title": "Vocode",
+          "models": {
+            "asr": "",
+            "llm": "DeepSeek"
+          },
           "note": "在 ~/Voxt Tasks 里工作"
+        },
+        {
+          "feature": "sglive",
+          "title": "SGLive",
+          "models": {
+            "asr": "",
+            "llm": ""
+          },
+          "note": "语音识别模型：未设置。LLM：未设置"
         }
       ],
       "hears": [

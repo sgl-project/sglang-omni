@@ -6,11 +6,8 @@ from __future__ import annotations
 import time
 
 import torch
-from sglang.srt.managers.schedule_batch import (
-    FINISH_LENGTH,
-    FINISH_MATCHED_TOKEN,
-    ScheduleBatch,
-)
+from sglang.srt.managers.req_types import FINISH_LENGTH, FINISH_MATCHED_TOKEN
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 

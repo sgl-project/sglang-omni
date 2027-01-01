@@ -257,9 +257,7 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
         pending = asyncio.create_task(asyncio.Event().wait())
         active = asyncio.create_task(asyncio.Event().wait())
         gateway.speech = [b"partial"]
-        gateway.carried = b"previous utterance"
         gateway.pending_audio = b"still transcribing"
-        gateway.carried_bytes = len(gateway.carried)
         gateway.preroll.append(b"earlier")
         gateway.pending = pending
         gateway.utterance_final = final
@@ -274,8 +272,7 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
             assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
             assert not gateway.speech and not gateway.preroll
-            assert gateway.carried == gateway.pending_audio == b""
-            assert gateway.carried_bytes == 0
+            assert gateway.pending_audio == b""
             assert gateway.executor.may_act.is_set() == (not finished)
             assert "speech_stopped" in [
                 call.args[0]["type"] for call in gateway.broadcast.await_args_list
@@ -390,9 +387,9 @@ def test_the_stop_shortcut_reaches_the_monitor_and_the_bar() -> None:
         gateway.tabs = Mock(page=SimpleNamespace(monitor=monitor))
         gateway.bar = Mock()
         view = bar.Bar()
-        for keys in ("F6", ""):
+        for keys in ("F6", "", "Esc"):
             gateway.set_stop_keys(keys)
-            assert monitor.escape_stops is (keys == "")
+            assert monitor.escape_stops is (keys == "Esc")
             event = gateway.bar.send.call_args.args[0]
             assert view.apply(event).stop_keys == keys
         await gateway.http.aclose()
@@ -471,8 +468,7 @@ def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
             assert gateway.start_text.call_args.args[0] == "confirm"
             gateway.on_input(False)
             await asyncio.sleep(0)
-            gateway.stop.assert_awaited_once()
-            gateway.stop.reset_mock()
+            gateway.stop.assert_not_called()
             gateway.on_input(True, True)
             await asyncio.sleep(0)
             assert gateway.stop.await_args.args[0] == "key"
@@ -540,7 +536,6 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
-            assert gateway.stop.await_args.args[0] == "user input"
         finally:
             gateway.task.cancel()
             await asyncio.gather(gateway.task, return_exceptions=True)

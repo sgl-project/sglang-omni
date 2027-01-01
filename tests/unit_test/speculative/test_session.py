@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, FINISH_LENGTH, Req
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT, FINISH_LENGTH
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
@@ -315,7 +316,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
     pools.append("b", "b1", [4, 5, 6], 4)
     expected_refusal = "session KV capacity exhausted" if reserve_tokens else None
     assert pools.bridge.check_session_capacity("b1") == expected_refusal
-    assert pools.adapter.history_capacities == [58 - reserve_tokens] * 2
+    assert pools.adapter.history_capacities == [57 - reserve_tokens] * 2
 
 
 @pytest.mark.parametrize(
@@ -324,6 +325,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
         "enable_overlap",
         "enable_multi_layer_eagle",
         "speculative_draft_window_size",
+        "speculative_dflash_draft_kv_ring",
         "message",
     ),
     [
@@ -332,14 +334,24 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
             False,
             False,
             None,
+            False,
             "DFLASH and EAGLE3 drafts, not DSPARK$",
         ),
-        (SpeculativeAlgorithm.EAGLE3, True, False, None, "synchronous"),
+        (SpeculativeAlgorithm.EAGLE3, True, False, None, False, "synchronous"),
+        (
+            SpeculativeAlgorithm.DFLASH,
+            False,
+            False,
+            None,
+            True,
+            "one draft KV row per target token",
+        ),
         (
             SpeculativeAlgorithm.EAGLE3,
             False,
             True,
             None,
+            False,
             "single-runner EAGLE3 draft",
         ),
         (
@@ -347,6 +359,7 @@ def test_session_capacity_reserves_a_draft_block_for_each_pending_append(
             False,
             False,
             16,
+            False,
             "without draft windowing",
         ),
     ],
@@ -357,15 +370,17 @@ def test_a_session_stage_refuses_a_draft_it_cannot_keep(
     enable_overlap: bool,
     enable_multi_layer_eagle: bool,
     speculative_draft_window_size: int | None,
+    speculative_dflash_draft_kv_ring: bool,
     message: str,
 ) -> None:
-    """Other algorithms, overlap, multi-runner EAGLE and windowed drafts are refused at startup, each naming its cause."""
+    """Other algorithms, overlap, a draft KV ring, multi-runner EAGLE and windowed drafts are refused at startup, each naming its cause."""
     pools = SessionPools()
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.get_spec",
         lambda: SimpleNamespace(
             enable_multi_layer_eagle=enable_multi_layer_eagle,
             speculative_draft_window_size=speculative_draft_window_size,
+            speculative_dflash_draft_kv_ring=speculative_dflash_draft_kv_ring,
         ),
     )
     scheduler = object.__new__(OmniScheduler)
@@ -425,7 +440,10 @@ def test_a_session_stage_keeps_only_a_draft_its_history_cut_can_move(
     pools = SessionPools()
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.get_spec",
-        lambda: SimpleNamespace(speculative_draft_window_size=None),
+        lambda: SimpleNamespace(
+            speculative_draft_window_size=None,
+            speculative_dflash_draft_kv_ring=False,
+        ),
     )
     draft_pool = MHATokenToKVPool(
         64, draft_page_size, torch.float32, 1, HEAD_DIM, 1, "cpu", False

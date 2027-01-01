@@ -103,7 +103,7 @@ func TestOldHiddenFeatures(t *testing.T) {
 }
 
 // TestLabHasNoPagesLeft: ⌘K and the sheet of shortcuts name the sections,
-// not Lab, and Tasks' section goes with its feature.
+// not Lab, and Tasks' section stays to reopen the feature.
 func TestLabHasNoPagesLeft(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
@@ -122,7 +122,7 @@ func TestLabHasNoPagesLeft(t *testing.T) {
 	has := func(features settings.Features) bool {
 		return slices.ContainsFunc(settingsSections(features), func(s settingsSectionCatalogEntry) bool { return s.id == labTasks })
 	}
-	if !has(a.prefs.Features) || has(settings.Features{Hidden: []string{labTasks}}) {
-		t.Error("Tasks' section does not follow the feature")
+	if !has(a.prefs.Features) || !has(settings.Features{}) || !has(settings.Features{Hidden: []string{labTasks}}) {
+		t.Error("Tasks' section does not stay available to reopen the feature")
 	}
 }

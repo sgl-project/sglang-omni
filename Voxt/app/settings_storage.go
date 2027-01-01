@@ -26,7 +26,7 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		}
 	}
 	transfers, canTransfer := actions.(settingsTransferActions)
-	if canTransfer && state.Transfer != nil && state.Transfer.Expanded {
+	if canTransfer && state.Transfer != nil && state.Transfer.Expanded && state.Transfer.LegacyImport {
 		transferSettings(c, state.Transfer, transfers, local)
 		return
 	}
@@ -89,7 +89,7 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 				})
 			})
 		}
-		if canTransfer {
+		if canTransfer && state.Transfer != nil {
 			transferSettings(c, state.Transfer, transfers, local)
 		}
 	})

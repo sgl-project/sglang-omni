@@ -11,6 +11,7 @@ from gateway.desktop.system_prompts import (
     SYSTEM_PROMPT_MESSAGE,
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
 )
+from gateway.executor.browser import UserActed
 from gateway.executor.checks import Unanswered
 from gateway.executor.model import BrokenReply, FilteredReply
 from gateway.session import failures
@@ -67,6 +68,7 @@ def refusals(status_code: int) -> list[Exception]:
             "系统对话框",
         ),
         ([Unanswered("The app did not confirm AXPress")], "操作可能已完成"),
+        ([UserActed()], "再说一遍"),
         ([BrokenReply("abort")], "多次中断"),
         ([FilteredReply("content_filter")], "内容过滤"),
         ([ValueError("no such route"), PlaywrightError("No display")], "请重试"),

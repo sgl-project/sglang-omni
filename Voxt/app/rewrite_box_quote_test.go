@@ -37,7 +37,9 @@ func TestAskQuotesTextSelectedMeanwhile(t *testing.T) {
 		t.Errorf("the quote is from %q", got)
 	}
 	a.speak()
-	a.postQueue(func() { a.boxShortcutSend(notes) })
+	a.postQueue(func() { a.boxShortcutStop(notes) })
+	a.pump("the words", func() bool { return a.box.held != "" })
+	a.postQueue(a.boxSend)
 	a.pump("the answer", func() bool { return a.boxAnswered() && !a.sess.State.Live() })
 	if got := lastUserOf(chat.requests()[0]); !strings.Contains(got, "the plan for spring") {
 		t.Fatalf("the request lacks the quote: %q", got)

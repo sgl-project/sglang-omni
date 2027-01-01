@@ -18,7 +18,7 @@ from typing import Protocol
 
 import torch
 from safetensors import safe_open
-from sglang.srt.layers.moe.utils import draft_model_build_scope
+from sglang.srt.configs.model_execution import draft_model_scope, in_draft_model_scope
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.tp_worker import TpModelWorker
@@ -39,6 +39,7 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
 from sglang.srt.runtime_context import get_device, get_flags, get_spec
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker, EagleDraftWorkerBase
 from sglang.srt.speculative.dflash_info import DFlashVerifyInput
@@ -375,7 +376,7 @@ class ChainSampler:
     def __init__(self, batch: ScheduleBatch) -> None:
         sampling_info = batch.sampling_info
         self.logit_bias = sampling_info.logit_bias
-        self.is_all_greedy = bool(sampling_info.is_all_greedy)
+        self.is_all_greedy = sampling_info.facts.all_greedy
         self.greedy_rows = None if self.is_all_greedy else sampling_info.top_ks <= 1
         self.temperatures = sampling_info.temperatures.view(-1, 1)
         timestamp_rows: list[int] = []
@@ -429,8 +430,10 @@ class ChainSampler:
     def scores(self, logits: torch.Tensor) -> torch.Tensor:
         """Bias the draft or verify logits; logits is [batch, vocab] or [batch, rows, vocab]."""
         if self.logit_bias is not None:
-            bias = self.logit_bias if logits.dim() == 2 else self.logit_bias[:, None, :]
-            return logits + bias
+            scores = logits.clone()
+            rows_per_request = 1 if logits.dim() == 2 else logits.shape[1]
+            self.logit_bias.apply(scores.view(-1, scores.shape[-1]), rows_per_request)
+            return scores
         elif self.timestamp_rows is not None:
             return logits.clone()
         else:
@@ -574,7 +577,7 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
             )
         else:
             pass
-        with draft_pp_context(), draft_model_build_scope():
+        with draft_pp_context(), draft_model_scope():
             draft_tp_worker = TpModelWorker(
                 server_args=server_args,
                 gpu_id=gpu_id,
@@ -618,11 +621,13 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         memory_pool_config: MemoryPoolConfig,
         req_to_token_pool: ReqToTokenPool,
         token_to_kv_pool_allocator: BaseTokenToKVPoolAllocator,
+        sampling_params_pool: SamplingParamsPool,
     ) -> None:
         self.draft_worker.draft_worker.alloc_memory_pool(
             memory_pool_config=memory_pool_config,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+            sampling_params_pool=sampling_params_pool,
         )
         self.req_to_token_pool = req_to_token_pool
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator
@@ -632,6 +637,7 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
             device=self.device,
         )
 
+    @in_draft_model_scope
     def init_cuda_graphs(self) -> None:
         self.draft_worker.init_cuda_graphs()
         # note (Haoling Pu): the draft graphs follow the draft's decode graphs, so disable_cuda_graph turns them off too, and their attention reads the KV cache without scales, so it needs the model's dtype there.

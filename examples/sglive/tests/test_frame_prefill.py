@@ -189,7 +189,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         shots: Iterator[bytes] | None = None,
         **fields: str,
     ) -> tuple[list[dict], list[dict], list]:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.screenshot = AsyncMock(
             side_effect=lambda **kwargs: next(shots) if shots else jpeg(200)
         )
@@ -485,7 +485,7 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
                     pass
             return jpeg(next(shots))
 
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.screenshot = screenshot
         page.wait_for_load_state = AsyncMock()
         page.evaluate = AsyncMock(return_value=None)

@@ -85,8 +85,9 @@ type Opts struct {
 	// RecordAudio keeps each Final request's PCM (base64) in its Record,
 	// for tests that check what audio was recognised.
 	RecordAudio bool
-	// Older is a server from before --cache-limit-mb: it refuses the flag
-	// as an unknown argument (a newer one only refuses a value below -1).
+	// Older is a server from before --cache-limit-mb and
+	// --keep-weights-resident: it refuses the flags as unknown arguments
+	// (a newer one only refuses their invalid values).
 	Older bool
 	// LiveDrop: the realtime socket closes at transcription.done without
 	// its answer, as a server that crashed.

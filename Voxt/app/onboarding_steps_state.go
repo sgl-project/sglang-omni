@@ -31,7 +31,7 @@ func onboardingPermission(translator *i18n.Translator, state permission.State, a
 func buildOnboardingPermissions(translator *i18n.Translator, input onboardingViewStateInput) onboardingPermissionsViewState {
 	microphone := onboardingPermission(translator, input.PermissionMic, proto.PermissionMicrophone)
 	speech := onboardingPermission(translator, input.PermissionSpeech, proto.PermissionSpeechRecognition)
-	access := onboardingPermissionRowViewState{Code: "denied", Text: translator.T("Not allowed"), CanAsk: true, CanOpen: true, AskAction: proto.PermissionAccessibility, AskTooltip: translator.T("Adds Voxt to the list in System Settings")}
+	access := onboardingPermissionRowViewState{Code: "denied", Text: translator.T("Not allowed"), CanAsk: true, CanOpen: true, AskAction: proto.PermissionAccessibility, AskTooltip: translator.T("Open System Settings")}
 	if input.PermissionAccess {
 		access.Code, access.Text, access.OK, access.CanAsk, access.CanOpen = "granted", translator.T("Allowed"), true, false, false
 	}
