@@ -64,6 +64,10 @@ class BarControl:
             reply=self.submit_bar_reply,
             closed=lambda: self.schedule_bar_exit(process),
         )
+        if settings.supervised:
+            self.bar.send({"type": "stop_keys", "keys": ""})
+        else:
+            pass
 
     def connect_browser_bar(self) -> None:
         """Shows the bar with the first page. Only the bar is told: a page keeps its own buttons, as it can be on another computer."""
@@ -162,9 +166,9 @@ class BarControl:
             self.set_composing(False)
 
     def set_stop_keys(self, keys: str) -> None:
-        """What the user presses to stop, as the bar writes it; empty: Esc. The supervisor watches for any other shortcut."""
+        """What the user presses to stop, as the bar writes it; empty: nothing. The supervisor watches for all but Esc."""
         if self.tabs and hasattr(self.tabs.page, "monitor"):
-            self.tabs.page.monitor.escape_stops = not keys
+            self.tabs.page.monitor.escape_stops = keys == "Esc"
         else:
             pass
         if self.bar:

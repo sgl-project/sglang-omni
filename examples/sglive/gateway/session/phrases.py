@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from gateway.executor.options import VOICE_STOPS
 from gateway.session.options import VOCABULARY
 
 # A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
@@ -171,6 +172,15 @@ def is_stop(text: str) -> bool:
         lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
         sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
     return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
+
+
+def ends_task(text: str) -> bool:
+    return VOICE_STOPS and is_stop(text)
+
+
+def without_stop(verdict: str | None) -> str | None:
+    """Where words do not stop a task, a stop such as "别发了" still keeps back a step that sends, deletes or pays."""
+    return "unsure" if verdict == "stop" and not VOICE_STOPS else verdict
 
 
 def says_stop(sentence: str) -> bool:
