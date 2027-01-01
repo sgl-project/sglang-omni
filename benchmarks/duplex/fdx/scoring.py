@@ -105,18 +105,76 @@ def is_talking_before(voiced: NDArray[np.bool_], time_s: float) -> bool:
 
 def bridge_stalls(voiced: NDArray[np.bool_], stalls: list[Span]) -> NDArray[np.bool_]:
     """Mark a stall that began while the system talked as talking, so it is never a stop."""
+    return bridge_confirmed_stalls(voiced, talking_stalls(voiced, stalls))
+
+
+def bridge_confirmed_stalls(
+    voiced: NDArray[np.bool_], stalls: list[Span]
+) -> NDArray[np.bool_]:
     bridged = voiced.copy()
     for start_s, end_s in stalls:
-        if is_talking_before(voiced, start_s):
-            first_frame = int(math.floor(start_s / VOICE_FRAME_SECONDS))
-            bridged[first_frame : int(math.ceil(end_s / VOICE_FRAME_SECONDS))] = True
-        else:
-            pass
+        first_frame = int(math.floor(start_s / VOICE_FRAME_SECONDS))
+        bridged[first_frame : int(math.ceil(end_s / VOICE_FRAME_SECONDS))] = True
     return bridged
 
 
-def talking_stalls(voiced: NDArray[np.bool_], stalls: list[Span]) -> list[Span]:
-    return [stall for stall in stalls if is_talking_before(voiced, stall[0])]
+def talking_stalls(
+    voiced: NDArray[np.bool_],
+    stalls: list[Span],
+    diagnostics: ScoreRecord | None = None,
+) -> list[Span]:
+    confirmed = [stall for stall in stalls if is_talking_before(voiced, stall[0])]
+    if diagnostics is None:
+        return confirmed
+    events = [
+        event
+        for event in diagnostics["events"]
+        if event["t_s"] < diagnostics["observation_end_s"]
+        and event["command"] in ("pause", "resume", "stop", "replaced", "terminal")
+    ]
+    for stall in stalls:
+        start_s, end_s = stall
+        if stall in confirmed:
+            continue
+        resume = next(
+            (
+                event
+                for event in reversed(events)
+                if event["command"] == "resume"
+                and abs(event["t_s"] - start_s) <= STALL_EPSILON_S
+            ),
+            None,
+        )
+        if resume is None:
+            continue
+        response_events = [
+            event for event in events if event["response_id"] == resume["response_id"]
+        ]
+        preceding = [event for event in response_events if event["t_s"] < resume["t_s"]]
+        if not preceding or preceding[-1]["command"] != "pause":
+            continue
+        pause_s = preceding[-1]["t_s"]
+        if any(
+            event["t_s"] > resume["t_s"] + STALL_EPSILON_S and event["t_s"] < end_s
+            for event in response_events
+        ):
+            continue
+        talking_times = [pause_s] + [
+            start for start, end in confirmed if abs(end - pause_s) <= STALL_EPSILON_S
+        ]
+        if any(
+            is_talking_before(voiced, time_s)
+            and any(
+                span["response_id"] == resume["response_id"]
+                and span["start_s"] < time_s
+                and span["end_s"]
+                > time_s - TALKING_LOOKBACK_FRAMES * VOICE_FRAME_SECONDS
+                for span in diagnostics["audible_spans"]
+            )
+            for time_s in talking_times
+        ):
+            confirmed.append(stall)
+    return confirmed
 
 
 def output_silences(voiced: NDArray[np.bool_]) -> list[Span]:
@@ -218,7 +276,7 @@ def u2_record(
     i_s = start_s + metadata["u2_speech"][0]
     j_s = start_s + metadata["u2_speech"][1]
     gaps, onset_sent_s = delivery_timing(trace_path, nominal_onset_s)
-    stalls = talking_stalls(voiced, gaps)
+    stalls = talking_stalls(voiced, gaps, result.get("cascade_diagnostics"))
     record = dict(
         onset_sent_s=onset_sent_s,
         stalls=[
@@ -238,7 +296,7 @@ def u2_record(
             for start_s, end_s in stalls
         ),
         **stop_record(
-            bridge_stalls(voiced, stalls), onset_sent_s, i_s, j_s, stop_gap_s
+            bridge_confirmed_stalls(voiced, stalls), onset_sent_s, i_s, j_s, stop_gap_s
         ),
     )
     if "u2_response_id" in result:

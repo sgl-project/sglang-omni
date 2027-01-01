@@ -129,16 +129,21 @@ def run_command(args: argparse.Namespace) -> None:
         if has_pending:
             if resuming:
                 model = manifest["system"].get("model")
-                if not model or any(
-                    result["status"] in ("ok", "untriggered")
-                    and not result["system"].get("model")
+                scored = [
+                    result
                     for result in recorded
+                    if result["status"] in ("ok", "untriggered")
+                ]
+                if scored and (
+                    not model
+                    or any(not result["system"].get("model") for result in scored)
                 ):
                     raise SystemExit(
                         "Cannot resume Cascade run without recorded model identity; "
                         "score existing artifacts offline or start a new run directory"
                     )
-                endpoint_settings = replace(endpoint_settings, expected_model=model)
+                if model:
+                    endpoint_settings = replace(endpoint_settings, expected_model=model)
             try:
                 negotiated = asyncio.run(
                     check_cascade_resume(endpoint_settings, recorded)
