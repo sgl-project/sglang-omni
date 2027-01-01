@@ -1,0 +1,18 @@
+# Single-device placement measured on an Ascend910_9362 with 64 GiB HBM.
+# Native layerwise offload also needs approximately 26 GiB pinned host RAM.
+config_cls: Cosmos3UMMPipelineConfig
+model_path: nvidia/Cosmos3-Nano
+stages:
+  reasoner:
+    gpu: 0
+    gpu_memory_fraction: 0.50
+  generation:
+    gpu: 0
+    gpu_memory_fraction: 0.40
+    factory:
+      server_args_overrides:
+        layerwise_offload_components: [dit]
+        dit_offload_prefetch_size: 0.0
+        dit_layerwise_resident_layers: 0.0
+        warmup_sampling_params:
+          quality: exact

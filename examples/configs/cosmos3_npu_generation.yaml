@@ -1,0 +1,10 @@
+# Standalone generation on one visible Ascend NPU.
+config_cls: Cosmos3PipelineConfig
+model_path: nvidia/Cosmos3-Nano
+stages:
+  generation:
+    gpu: 0
+    factory:
+      server_args_overrides:
+        warmup_sampling_params:
+          quality: exact
