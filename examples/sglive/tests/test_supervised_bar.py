@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from gateway import child_process, native_client
+from gateway.session.bar_control import STARTED_S
 from gateway.session.failures import LOG_PREFIX
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS")
@@ -209,6 +210,19 @@ def test_ready_waits_for_a_bar_that_answers(launch) -> None:
         time.sleep(0.3)
     gateway.begin()
     wait_for(lambda: '"native_controls": true' in gateway.read("bar.events"))
+
+
+def test_the_bar_says_that_sglive_has_started(launch) -> None:
+    """Chenyang chose this. test_approved_start.py locks the words."""
+    gateway = launch()
+    gateway.begin()
+
+    def started() -> list[bool]:
+        events = [json.loads(line) for line in gateway.read("bar.events").splitlines()]
+        return [event["shown"] for event in events if event["type"] == "started"]
+
+    wait_for(lambda: started() == [True], 1)
+    wait_for(lambda: started() == [True, False], STARTED_S + 2)
 
 
 def test_the_microphone_follows_the_supervisor_and_the_bar(launch) -> None:

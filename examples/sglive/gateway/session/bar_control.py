@@ -19,6 +19,8 @@ from gateway.session.progress import CurrentProgress, TaskProgress
 
 # Voxt copies these lines on standard error to its log (Voxt/internal/sglive/process.go).
 MIC_LOG_PREFIX = "SGLive microphone: "
+# How long the bar says that SGLive has started.
+STARTED_S = 3.0
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
@@ -68,6 +70,14 @@ class BarControl:
             self.bar.send({"type": "stop_keys", "keys": ""})
         else:
             pass
+
+    def show_started(self) -> None:
+        """The bar says for a moment that SGLive has started."""
+        bar = self.bar
+        bar.send({"type": "started", "shown": True})
+        asyncio.get_running_loop().call_later(
+            STARTED_S, bar.send, {"type": "started", "shown": False}
+        )
 
     def connect_browser_bar(self) -> None:
         """Shows the bar with the first page. Only the bar is told: a page keeps its own buttons, as it can be on another computer."""

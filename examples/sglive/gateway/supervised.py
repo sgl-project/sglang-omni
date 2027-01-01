@@ -338,6 +338,7 @@ class SupervisedServer(uvicorn.Server):
                 )
                 await self.bar_shown.wait()
             self.announce()
+            self.gateway.show_started()
             while True:
                 await self.perform(await self.commands.get())
         except Exception as error:
