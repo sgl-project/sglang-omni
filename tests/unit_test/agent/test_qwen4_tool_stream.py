@@ -461,3 +461,42 @@ def test_model_facing_tools_strip_obs_id_and_repair_click_element_id():
     # real pixel click with x/y untouched
     rn2, ra2 = repair_tool_call_by_args("click", {"screen_id": "s", "x": 10, "y": 20})
     assert rn2 == "click" and ra2["x"] == 10
+
+
+def test_extended_tool_wrapper_unwrap_variants():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import validate_parsed_tool_calls
+
+    schemas = {
+        "observe": {"type": "object", "properties": {}, "additionalProperties": False},
+        "element_action": {
+            "type": "object",
+            "properties": {
+                "observation_id": {"type": "string"},
+                "element_id": {"type": "integer"},
+                "action": {"type": "string"},
+            },
+            "required": ["observation_id", "element_id", "action"],
+            "additionalProperties": False,
+        },
+    }
+    v1, e1 = validate_parsed_tool_calls([("observe", {"observe": "observe"})], schemas)
+    assert e1 is None and v1 == [("observe", "{}")]
+
+    v2, e2 = validate_parsed_tool_calls(
+        [("element_action", {"parameters": {"element_id": 4, "action": "press"}})],
+        schemas,
+        default_observation_id="obs_42",
+    )
+    assert e2 is None and '"observation_id": "obs_42"' in v2[0][1]
+
+    v3, e3 = validate_parsed_tool_calls(
+        [
+            (
+                "element_action",
+                {"element_action": '{"element_id": 9, "action": "press"}'},
+            )
+        ],
+        schemas,
+        default_observation_id="obs_43",
+    )
+    assert e3 is None and '"element_id": 9' in v3[0][1]

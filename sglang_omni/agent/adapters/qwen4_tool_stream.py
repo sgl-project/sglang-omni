@@ -166,17 +166,38 @@ def normalize_tool_arguments(
 ) -> dict[str, object]:
     """Normalize safe structural slips before JSON schema validation."""
     args = {str(k): v for k, v in arguments.items()}
+    wrapper_keys = ("arguments", "parameters", "args")
     for _ in range(2):
         unwrapped: dict[str, object] | None = None
         val_named = args[tool_name] if len(args) == 1 and tool_name in args else None
-        val_args = args.get("arguments") if set(args.keys()) == {"arguments"} else None
+        val_wrap = None
+        val_wrap = (
+            next((args[wk] for wk in wrapper_keys if wk in args), None)
+            if len(args) == 1
+            else None
+        )
         if isinstance(val_named, Mapping):
             unwrapped = {str(k): v for k, v in val_named.items()}
-        elif isinstance(val_args, Mapping):
-            unwrapped = {str(k): v for k, v in val_args.items()}
-        elif len(args) == 1 and tool_name in args and args[tool_name] in ("", None):
+        elif isinstance(val_wrap, Mapping):
+            unwrapped = {str(k): v for k, v in val_wrap.items()}
+        elif isinstance(val_named, str) and val_named.strip().startswith("{"):
+            try:
+                parsed_named = json.loads(val_named)
+            except json.JSONDecodeError:
+                parsed_named = None
+            if isinstance(parsed_named, dict):
+                unwrapped = {str(k): v for k, v in parsed_named.items()}
+            else:
+                pass
+        else:
+            pass
+        if unwrapped is None and len(args) == 1 and tool_name in args:
             req = schema.get("required")
-            if not isinstance(req, list) or not req:
+            req_empty = not isinstance(req, list) or not req
+            val_n = args[tool_name]
+            if req_empty and (
+                val_n in ("", None) or val_n == tool_name or val_n == "{}"
+            ):
                 unwrapped = {}
             else:
                 pass

@@ -42,7 +42,7 @@ from sglang_omni.agent.adapters.qwen4_tool_stream import (
 )
 from sglang_omni.agent.adapters.shared_cache_backend import SharedCacheAgentBackend
 from sglang_omni.agent.backend import AgentStreamSink
-from sglang_omni.agent.session import SessionState
+from sglang_omni.agent.session import ItemKind, SessionState
 from sglang_omni.agent.tool_parser import ToolCallSegment
 from sglang_omni.scheduling.shared_cache_async_frontend import SharedCacheAsyncLLM
 from sglang_omni.scheduling.shared_cache_scheduler import (
@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
+0. User text often comes from ASR speech recognition and may contain phonetic/homophone mistakes on item names in lists. Use context and sound similarity to infer the intended English words rather than copying obvious mishearings literally.
 1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use exact tool names from <tools>.
 2. The runtime automatically binds the latest observation_id for you. NEVER write observation_id in your tool calls. Only give element_id and action (and value for set_value).
 3. Exact format (follow tags and newlines literally):
@@ -205,6 +206,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "tool_names_normalized": 0,
             "internal_schema_retries": 0,
             "schema_rejected_after_retries": 0,
+            "forced_initial_observe": 0,
+            "empty_turn_fallbacks": 0,
         }
 
     async def configure_tools(
@@ -398,10 +401,30 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 self.stats["invalid_drafts"] += last_invalid_count
 
                 clean_calls = []
+                force_initial_observe = False
                 for n, args in raw_calls:
                     resolved_name = resolve_tool_name(n, sorted(self.tool_schemas))
                     r_name, r_args = repair_tool_call_by_args(resolved_name, args)
+                    if (
+                        latest_obs_id is None
+                        and r_name in self.tool_schemas
+                        and isinstance(self.tool_schemas[r_name].get("required"), list)
+                        and "observation_id" in self.tool_schemas[r_name]["required"]
+                        and "observation_id" not in r_args
+                        and "observe" in self.tool_schemas
+                    ):
+                        force_initial_observe = True
+                    else:
+                        pass
                     clean_calls.append((r_name, r_args))
+                if force_initial_observe and "observe" in self.tool_schemas:
+                    clean_calls = [("observe", "{}")]
+                    self.stats["forced_initial_observe"] += 1
+                    logger.info(
+                        f"[Qwen4Gate] no snapshot yet; replaced observation-less call with observe() on {session_id}"
+                    )
+                else:
+                    pass
                 validated: list[tuple[str, str]] = []
                 err: str | None = None
                 if clean_calls:
@@ -460,6 +483,36 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             f"{(err or '')[:200]}"
                         )
                         break
+
+            if (
+                emitted_actions_this_turn == 0
+                and not "".join(emitted_text_parts).strip()
+            ):
+                self.stats["empty_turn_fallbacks"] += 1
+                has_prior_tools = any(
+                    it.item_type == ItemKind.FUNCTION_CALL for it in snapshot.items
+                )
+                if has_prior_tools and "observe" in self.tool_schemas:
+                    logger.warning(
+                        f"[Qwen4Guard] empty turn after retries -> safe observe() fallback on {session_id}"
+                    )
+                    await sink.emit_action(
+                        "observe",
+                        "{}",
+                        f"act_{uuid4().hex}",
+                        f"call_{uuid4().hex}",
+                        epoch,
+                    )
+                    emitted_actions_this_turn = 1
+                else:
+                    fallback_line = "Let me check the current window first."
+                    logger.warning(
+                        f"[Qwen4Guard] empty turn -> spoken fallback line on {session_id}"
+                    )
+                    await sink.emit_text(fallback_line, epoch)
+                    emitted_text_parts.append(fallback_line)
+            else:
+                pass
 
             self.stats["turns_generated"] += 1
             decode_s = (time.perf_counter() - t_pre0) - prefill_s
