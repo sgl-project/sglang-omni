@@ -126,7 +126,8 @@ MISFORMATTED = re.compile(
 )
 # A line of the page's list about a control that takes text.
 LISTED_FIELD = re.compile(
-    r"^(\d+ \d+) ((?:field|textbox|searchbox|combobox|spinbutton) .*)$", re.M
+    r'^(\d+ \d+) (field|textbox|searchbox|combobox|spinbutton) ("(?:[^"\\]|\\.)*")',
+    re.M,
 )
 # A longer text is typed in parts of at least this many characters while the model is still writing it.
 TEXT_PART_CHARS = 40
@@ -192,7 +193,7 @@ def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
     if not typed:
         return action, call
     elif action["action"] == "unreadable":
-        if call.startswith(("type_json ", "append_json ")):
+        if call.lstrip(" `").startswith(("type_json ", "append_json ")):
             action["message"] = (
                 "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
                 f"Its text is entered up to {typed[-60:]!r}. Do not type that again; continue after it with append_json."
@@ -1797,16 +1798,21 @@ class ModelCalls:
 
         Gemma and small Qwen models do this, and a calendar entry got the title "Room 2 533 411".
         """
-        for place, field in LISTED_FIELD.findall(self.last_list):
-            found = re.search(rf"(?:^|\s){place}(?!\S)(.*)$", text)
-            if found is None:
-                continue
-            elif found.start() == 0:
-                is_place = bool(found[1].strip())
-            else:
-                # Other words after the numbers make them a part of the text.
-                is_place = found[1].strip().lower() in field.lower()
-            if is_place:
+        for place, role, name in LISTED_FIELD.findall(self.last_list):
+            before = re.match(rf"{place}\s+\S", text)
+            # Only the name of the field may follow. Other words make the numbers a part of the text.
+            labels = [
+                label.replace('"', "").lower()
+                for label in (json.loads(name), f"{role} {json.loads(name)}")
+            ]
+            after = re.search(rf"(?s:.*)\s{place}(?!\S)(.*)$", text)
+            if before or (
+                after
+                and any(
+                    label.startswith(after[1].replace('"', "").strip().lower())
+                    for label in labels
+                )
+            ):
                 return place
             else:
                 pass

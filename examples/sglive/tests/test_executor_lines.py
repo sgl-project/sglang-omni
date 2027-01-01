@@ -6332,6 +6332,8 @@ READ_PLACES = "[title.value, place.value, window.saved || 0]"
         ("type Room 2    156 400 Place", ""),
         ('type "Room 2" into 156 400 field "Place"', ""),
         ("type 156 400 Room 2", ""),
+        ("type 156 400\nRoom 2", ""),
+        ("type Lot 156 400 was sold; Room 2 156 400", ""),
         ("append Room 2 156 400 Place", ""),
         ("type Room 2 156 400 Place", "role=combobox"),
         ("type Room 2 156 400 Place", "role=searchbox"),
@@ -6365,6 +6367,8 @@ def test_the_place_of_a_field_is_not_typed(
         ("type Lot 156 4001", "Lot 156 4001"),
         ("type 156 400", "156 400"),
         ("type Lot 156 400 was sold to Ann", "Lot 156 400 was sold to Ann"),
+        # The list says "(empty)" after the field.
+        ("type Lot 156 400 empty", "Lot 156 400 empty"),
         ("type Lot 156 650", "Lot 156 650"),
         ('type_json "Lot 156 400"', "Lot 156 400"),
     ],

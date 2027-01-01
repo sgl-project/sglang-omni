@@ -104,6 +104,17 @@ def test_a_short_or_refused_text_is_one_action(
     )
 
 
+@pytest.mark.parametrize("quote", ["", "`"])
+def test_a_json_text_that_is_cut_off_goes_on_with_append_json(
+    monkeypatch: pytest.MonkeyPatch, quote: str
+) -> None:
+    reply = f"{quote}type_json " + json.dumps(FIRST + REST)[:-1]
+    *parts, (action, _) = read_reply(monkeypatch, reply, in_parts=True)
+    assert parts and action["action"] == "unreadable"
+    assert "continue after it with append_json" in action["message"]
+    assert "No text was entered" not in action["message"]
+
+
 def run_typing(
     monkeypatch: pytest.MonkeyPatch,
     replies: list[list[str]],
