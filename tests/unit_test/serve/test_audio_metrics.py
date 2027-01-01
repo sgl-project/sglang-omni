@@ -485,6 +485,23 @@ def test_scrape_preserves_negotiation(
     assert response.text.endswith("# EOF\n") == openmetrics
 
 
+def test_metrics_mount_leaves_sibling_routes_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A route registered after the scrape returned Prometheus output instead of its own response."""
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
+    app = FastAPI()
+    create_omni_metrics().mount(app)
+
+    @app.get("/metrics-summary")
+    def summary() -> dict[str, int]:
+        return {"requests": 3}
+
+    response = TestClient(app).get("/metrics-summary", follow_redirects=False)
+    assert response.status_code == 200
+    assert response.json() == {"requests": 3}
+
+
 def test_multiprocess_host_exports_audio_once(tmp_path: Path) -> None:
     """A server started with PROMETHEUS_MULTIPROC_DIR already set exported each audio family twice, which Prometheus rejects."""
     script = """
