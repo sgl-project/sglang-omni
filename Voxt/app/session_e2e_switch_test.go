@@ -38,8 +38,8 @@ func TestSessionSwitchedApp(t *testing.T) {
 			if end.State != session.Done || end.Target.Name != "Slack" {
 				t.Fatalf("end %+v", end)
 			}
-			if tc.into == "" { // the card is off: the app copies it and says so
-				if end.Inserted || end.Card || end.Delivery != tc.reason || len(a.pasted()) != 0 || a.answer.open || a.notice == nil || a.notice.text != copiedNotice {
+			if tc.into == "" { // the card has it, copied
+				if end.Inserted || !end.Card || end.Delivery != tc.reason || len(a.pasted()) != 0 || !a.answer.open || !a.answer.copied || a.notice != nil {
 					t.Errorf("not inserted: end %+v, pasted %+v, card %v, notice %+v", end, a.pasted(), a.answer.open, a.notice)
 				}
 				return

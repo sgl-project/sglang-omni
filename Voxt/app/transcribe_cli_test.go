@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/fileasr"
@@ -35,6 +36,11 @@ func transcribeServer(t *testing.T, rec fileasr.Recognize) string {
 
 func transcribeServerOpen(t *testing.T, open func(context.Context, string) (fileasr.Recognize, error)) string {
 	t.Helper()
+	return transcribeServe(t, &fileasr.Server{Open: open})
+}
+
+func transcribeServe(t *testing.T, srv *fileasr.Server) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "tcli")
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +53,6 @@ func transcribeServerOpen(t *testing.T, open func(context.Context, string) (file
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	srv := &fileasr.Server{Open: open}
 	go srv.Serve(ctx, ln)
 	return path
 }
@@ -167,5 +172,52 @@ func TestTranscribeUsesTranscribesSpeechModel(t *testing.T) {
 	code, _, stderr = runTranscribe(sock, func(string) ([]byte, error) { return tone(1), nil }, "a.m4a")
 	if code != exitInterrupted || !strings.Contains(stderr, "no speech model is installed for Transcribe") {
 		t.Fatalf("no model: code %d, stderr %q", code, stderr)
+	}
+}
+
+// transcribeDiarizerFake is MOSS-Transcribe-Diarize: one line per voice.
+type transcribeDiarizerFake struct{ fakeTranscriptions }
+
+func (f *transcribeDiarizerFake) Diarize(context.Context, asr.FileRequest) (asr.Result, error) {
+	return asr.Result{Segments: []asr.SpeakerSegment{
+		{Start: 0, End: time.Second, Speaker: "S01", Text: "Shall we start"},
+		{Start: time.Second, End: 1500 * time.Millisecond, Speaker: "S02", Text: "Yes please"},
+	}}, nil
+}
+
+// TestTranscribeSpeakersNeedsTheDiarizingModel: --speakers fails, before
+// any recognition, when Transcribe's speech model is not
+// MOSS-Transcribe-Diarize; with it, each cue starts with its speaker, and
+// without the option the output has none.
+func TestTranscribeSpeakersNeedsTheDiarizingModel(t *testing.T) {
+	a, _, tr := retryApp(t, "Hello from the file")
+	sock := transcribeServe(t, &fileasr.Server{Open: a.fileRecognizer, OpenSpeakers: a.fileDiarizer})
+	decode := func(string) ([]byte, error) { return tone(1.5), nil }
+	out := filepath.Join(t.TempDir(), "a.srt")
+	code, _, stderr := runTranscribe(sock, decode, "--speakers", "-o", out, "a.m4a")
+	if code != exitInterrupted || !strings.Contains(stderr, "--speakers needs MOSS-Transcribe-Diarize as Transcribe's speech model") || strings.Count(strings.TrimSpace(stderr), "\n") != 0 || tr.count() != 0 {
+		t.Fatalf("another model: code %d, stderr %q, calls %d", code, stderr, tr.count())
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatalf("a failed run wrote %s", out)
+	}
+
+	moss := &transcribeDiarizerFake{fakeTranscriptions{text: "Shall we start yes please"}}
+	a.local = &meetingMTDLocal{provider: moss}
+	code, stdout, stderr := runTranscribe(sock, decode, "a.m4a", "--speakers")
+	want := "1\n00:00:00,000 --> 00:00:01,000\nSpeaker 1: Shall we start\n\n2\n00:00:01,000 --> 00:00:01,500\nSpeaker 2: Yes please\n"
+	if code != exitOK || stdout != want || moss.count() != 0 || !strings.Contains(stderr, "0:00:01 of 0:00:01") {
+		t.Fatalf("speakers: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = runTranscribe(sock, decode, "--format", "txt", "a.m4a")
+	if code != exitOK || stdout != "Shall we start yes please\n" {
+		t.Fatalf("no option: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// An app from before --speakers refuses the request.
+	older := transcribeServerOpen(t, a.fileRecognizer)
+	code, stdout, stderr = runTranscribe(older, decode, "--speakers", "a.m4a")
+	if code != exitInterrupted || stdout != "" || !strings.Contains(stderr, "older than --speakers") {
+		t.Fatalf("older app: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

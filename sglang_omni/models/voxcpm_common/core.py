@@ -134,19 +134,22 @@ class MiniCPMLongRoPE(nn.Module):
         self.register_buffer(
             "sin_cached", (emb.sin() * amplitude).to(cache_dtype), persistent=False
         )
-        self.register_buffer("cos_fp32", None, persistent=False)
-        self.register_buffer("sin_fp32", None, persistent=False)
+        self.register_buffer("fused_cos", None, persistent=False)
+        self.register_buffer("fused_sin", None, persistent=False)
 
     def prepare_fused_cache(self) -> None:
-        if (self.dim & (self.dim - 1)) != 0 or not self.cos_cached.is_cuda:
+        if (self.dim & (self.dim - 1)) != 0 or self.cos_cached.device.type not in (
+            "cuda",
+            "xpu",
+        ):
             return
         else:
             pass
         self.register_buffer(
-            "cos_fp32", self.cos_cached.detach().float().contiguous(), persistent=False
+            "fused_cos", self.cos_cached.detach().contiguous(), persistent=False
         )
         self.register_buffer(
-            "sin_fp32", self.sin_cached.detach().float().contiguous(), persistent=False
+            "fused_sin", self.sin_cached.detach().contiguous(), persistent=False
         )
 
     def forward(
@@ -154,17 +157,17 @@ class MiniCPMLongRoPE(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if (
             HAS_TRITON
-            and query.is_cuda
+            and query.device.type in ("cuda", "xpu")
             and positions.numel() > 0
-            and self.cos_fp32 is not None
-            and self.sin_fp32 is not None
+            and self.fused_cos is not None
+            and self.fused_sin is not None
         ):
             return apply_fused_causal_rotary_embedding(
                 positions,
                 query,
                 key,
-                self.cos_fp32,
-                self.sin_fp32,
+                self.fused_cos,
+                self.fused_sin,
                 num_heads=query.shape[-1] // self.dim,
                 num_kv_heads=key.shape[-1] // self.dim,
                 head_dim=self.dim,
@@ -307,7 +310,7 @@ class CausalMiniCPMMLP(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         gate_up, _ = self.gate_up_proj(hidden_states)
-        if self.act_fn is not None and gate_up.is_cuda:
+        if self.act_fn is not None and gate_up.device.type in ("cuda", "xpu"):
             activated = self.act_fn(gate_up)
         else:
             gate, up = gate_up.chunk(2, dim=-1)

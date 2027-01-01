@@ -74,6 +74,12 @@ public enum PasteChecker {
         return PasteCheck.unchanged
     }
 
+    /// The outcome where the element tells nothing: unchanged when no app
+    /// asked for the text while it was on the clipboard, else unknown.
+    public static func blindOutcome(asked: Bool, ours: Bool) -> String {
+        asked || !ours ? PasteCheck.unknown : PasteCheck.unchanged
+    }
+
     public static let minimumRestoreMs = 150.0
 
     /// A caret can move before the editor reads ⌘V. Only a value change allows early restoration.

@@ -101,4 +101,7 @@ async def main(url: str, out: str, *requests: str) -> None:
         print(json.dumps(event.get("summary"), ensure_ascii=False))
 
 
+# The lines echo Chinese requests and events; written to a file or a pipe on Windows, stdout would otherwise use the
+# locale encoding and the first such line would end the log with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

@@ -51,20 +51,21 @@ type sheetGroupViewState struct {
 
 // sheetViewState is the "?" sheet's display data.
 type sheetViewState struct {
+	Window *sheetGroupViewState  `json:"window,omitempty"`
 	Groups []sheetGroupViewState `json:"groups"`
 }
 
 // buildSheetViewState lists the keyboard shortcuts: the features' first
 // ones anywhere on the Mac, and the window's.
-func buildSheetViewState(translator *i18n.Translator, features settings.Features) sheetViewState {
+func buildSheetViewState(translator *i18n.Translator, features settings.Features, sizes []scaleShortcut) sheetViewState {
 	first := func(hs []settings.Hotkey) string {
 		if len(hs) == 0 {
 			return "—"
 		}
 		return uitext.HotkeyGlyphs(hs[0].Keys)
 	}
-	return sheetViewState{Groups: []sheetGroupViewState{
-		{translator.T("Anywhere on the Mac"), []sheetRowViewState{
+	state := sheetViewState{Groups: []sheetGroupViewState{
+		{i18n.PlatformFor(translator, "Anywhere on the Mac", "Anywhere in Windows"), []sheetRowViewState{
 			{first(features.Transcribe.Hotkeys), translator.T("Transcribe")},
 			{first(features.Translate.Hotkeys), translator.T("Translate")},
 			{first(features.Rewrite.Hotkeys), translator.T("Rewrite")},
@@ -72,8 +73,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		}},
 		{translator.T("Navigation"), []sheetRowViewState{
 			{"⌘K", translator.T("Command palette")},
-			{"⌘1  ⌘2", translator.T("Home, History")},
-			{"⌘3 … ⌘6", translator.T("Transcribe, Translate, Rewrite, App enhancement")},
+			{"⌘1 … ⌘5", translator.T("Home, History, Notes, Meetings, Dictionary")},
 			{"⌘,", translator.T("Settings")},
 			{"⌘[  ⌘]", translator.T("Back, forward")},
 			{"⇧⌘L", translator.T("Show or hide the logs panel")},
@@ -81,4 +81,14 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 			{"Esc", translator.T("Close a dialog or popover")},
 		}},
 	}}
+	group := sheetGroupViewState{Title: translator.T("Main window")}
+	for _, size := range sizes {
+		if len(size.bindings) > 0 {
+			group.Rows = append(group.Rows, sheetRowViewState{size.text, size.title})
+		}
+	}
+	if len(group.Rows) > 0 {
+		state.Window = &group
+	}
+	return state
 }

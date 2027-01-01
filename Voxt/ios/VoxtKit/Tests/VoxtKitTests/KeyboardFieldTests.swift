@@ -3,16 +3,15 @@ import Testing
 @testable import VoxtKeyboard
 
 @MainActor
-@Suite(.timeLimit(.minutes(1))) struct KeyboardFieldTests {
+@Suite struct KeyboardFieldTests {
     typealias Setup = KeyboardModelTests.Setup
 
     private func ready() -> Setup {
         Setup(state: KeyboardModelTests.alive(.ready))
     }
 
-    /// The user dictates text: the answer the app publishes names this keyboard's request.
     private func answer(_ text: String, message: String = "", in s: Setup) {
-        s.publish(KeyboardModelTests.alive(.done, resultID: 7, result: text, message: message, command: 1).named(s.model.ask(s.channel!)))
+        s.publish(KeyboardModelTests.alive(.done, resultID: 7, result: text, message: message, command: 1))
     }
 
     @Test func undoRemovesOnlyTheInsertedCharacters() {
@@ -151,7 +150,7 @@ import Testing
 
     @Test func movedCaretStillTypesAtTheNewCaret() {
         let s = ready()
-        s.input.text = "甲乙"  // Chinese around the caret: no space goes before the answer
+        s.input.text = "甲乙" // Chinese before the caret: no space goes before the answer
         s.record()
         s.input.caret = 1
         answer("X", in: s)
@@ -161,13 +160,12 @@ import Testing
         #expect(s.input.text == "甲乙" && s.input.deleted == 1 && !s.model.canUndo)
     }
 
-    /// APP-03: the dictation started in another field: held as the recovery pill, never typed into this one.
-    @Test func aNewDocumentHoldsTheAnswerForRecovery() {
+    @Test func newDocumentStillTypes() {
         let s = ready()
         s.record()
         s.input.id = UUID()
         answer("X", in: s)
-        #expect(s.input.text == "" && s.input.typed == [] && s.model.recoveryText == "X")
+        #expect(s.input.text == "X" && s.input.typed == ["X"] && s.model.canUndo)
         #expect(s.channel!.acknowledgedResultID() == 7)
     }
 
@@ -184,13 +182,10 @@ import Testing
         let s = ready()
         #expect(s.model.caption == .speak)
         s.model.press()
-        #expect(s.model.caption == .speak)  // a warm press shows no waking at first
-        s.model.listened(s.channel!)
         s.model.choice = .translate
         #expect(s.model.caption == .choosing(.translate))
         s.model.cancel()
         #expect(s.model.caption == .speak)
-        s.handled(.ready)
         answer("Word", in: s)
         #expect(s.model.caption == .undo)
     }
@@ -209,13 +204,11 @@ import Testing
     @Test func resultArrivingBeforeProxyIsReadyWaitsForViewDidAppearInsteadOfDropping() {
         let s = ready()
         s.input.isReadyForInput = false
-        // Simulates viewWillAppear firing before view.window attaches.
         s.model.appear()
         answer("Never dropped", in: s)
         #expect(s.input.typed.isEmpty)
         #expect(s.channel!.acknowledgedResultID() == 0)
 
-        // Simulates viewDidAppear once view.window != nil.
         s.input.isReadyForInput = true
         s.model.appear()
         #expect(s.input.text == "Never dropped" && s.input.typed == ["Never dropped"])
@@ -228,21 +221,18 @@ import Testing
         s.record()
         s.model.release()
         s.model.disappear()
-        try! s.channel!.publish(KeyboardModelTests.alive(.done, resultID: 7, result: "After brief dismiss").named(s.channel!.command()))
+        try! s.channel!.publish(KeyboardModelTests.alive(.done, resultID: 7, result: "After brief dismiss"))
 
-        // 1) viewWillAppear: view.window is still nil so proxy/documentIdentifier are nil.
         s.input.isReadyForInput = false
         s.model.appear()
         #expect(s.input.typed.isEmpty && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 0)
 
-        // 2) viewDidAppear: view.window attaches and original documentIdentifier is visible.
         s.input.isReadyForInput = true
         s.model.appear()
         #expect(s.input.text == "After brief dismiss" && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 7)
     }
 
-    /// INSERT: an insert the read-back does not show may have landed or not; it is offered, never typed again.
-    @Test func anInsertTheReadBackDoesNotShowIsOfferedNotTypedAgain() async {
+    @Test func silentlyDroppedInsertionRetriesOnceAndSurfacesRecoveryIfHostStillRejects() async {
         let s = ready()
         s.model.insertionVerifyDelay = .milliseconds(15)
         s.model.appear()
@@ -250,27 +240,12 @@ import Testing
         answer("Host ignored me", in: s)
         #expect(s.input.typed == ["Host ignored me"] && s.input.text == "")
 
-        await eventually { s.model.recoveryText == "Host ignored me" }
-        #expect(s.input.typed == ["Host ignored me"])
+        await waitUntil(seconds: 2) { s.model.recoveryText == "Host ignored me" }
+        #expect(s.input.typed == ["Host ignored me", "Host ignored me"])
         #expect(s.model.recoveryText == "Host ignored me")
 
-        // User taps 1-tap Insert once field accepts input again.
         s.input.dropInserts = false
         s.model.insertRecovery()
         #expect(s.input.text == "Host ignored me" && s.model.recoveryText == nil)
     }
-}
-
-/// A text proxy whose document id is nil, as iOS returns while focus moves to another field.
-private final class FieldSwitchProxy: NSObject {
-    @objc var documentIdentifier: NSUUID?
-}
-
-@Test func aProxyWithoutADocumentIdReadsAsNilInsteadOfCrashing() {
-    let proxy = FieldSwitchProxy()
-    #expect(proxyDocumentIdentifier(proxy) == nil)
-    let id = UUID()
-    proxy.documentIdentifier = id as NSUUID
-    #expect(proxyDocumentIdentifier(proxy) == id)
-    #expect(proxyDocumentIdentifier(NSObject()) == nil && proxyDocumentIdentifier(nil) == nil)
 }

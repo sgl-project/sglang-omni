@@ -184,7 +184,7 @@ A DFlash2 draft supports greedy text generation. The server downloads the pinned
 ```bash
 sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000 \
     --tts_engine.engine.speculative_algorithm DFLASH \
-    --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/Zonos3-Small-DFlash2-draft
+    --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/ZONOS3-Small-dflash2
 ```
 
 Speculative decoding is **off by default** because a drafted server serves only greedy text:
@@ -194,7 +194,7 @@ Speculative decoding is **off by default** because a drafted server serves only 
 - **Concurrency:** a drafted engine runs at most 4 requests at once on one H200, 12 on two H100s and 32 on two H200s. Further requests wait in the queue.
 - **Answers:** greedy answers can differ slightly between ordinary and speculative decoding, as they already do across batch sizes.
 
-On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:
+On one H200, the default limit makes chat slower than no draft at 16 clients. On a dedicated H200, append both flags below to run up to 12 requests at once. This uses more GPU memory:
 
 ```bash
 --tts_engine.gpu_memory_fraction 0.91 --tts_engine.engine.max_running_requests 12
@@ -231,19 +231,13 @@ The original runs did not record an immutable checkpoint revision. Treat these f
 
 ### ZONOS3-Small with a DFlash draft
 
-The measurements below are historical. They do not establish performance on the released NVFP4 checkpoint with its own wave encoder.
+The Apache-2.0 DFlash2 draft [wilsonzheng0327/ZONOS3-Small-dflash2](https://huggingface.co/wilsonzheng0327/ZONOS3-Small-dflash2) is trained on the released checkpoint. Measured on one H200 with sglang-omni `c3b49b0b5`, `Zyphra/ZONOS3-Small` at revision `39209811e793187767dc8cd633aee2314c5b44ae`, CUDA graphs and `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, none of them used in training, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine's limit, extra requests wait in the queue. Each cell is output tokens per second with the draft, averaged over one run on each of two GPUs, and in parentheses the speedup over a server without a draft at its default settings:
 
-The DFlash2 draft [wilsonzheng0327/Zonos3-Small-DFlash2-draft](https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft) with CUDA graphs and `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips, after one warm pass. Column headers are the number of closed-loop clients, not running requests: above the engine's limit (4 on one H200 by default, 12 on two H100s), extra requests wait in the queue. Each cell is output tokens per second with the draft, and in parentheses the speedup over the same GPUs without one:
+| Workload | Draft setting | 1 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| Chat | 4 requests (default) | 254 (1.71x) | 605 (1.50x) | 612 (0.99x) | 616 (0.69x) |
+| Chat | 12 requests | 254 (1.70x) | 610 (1.51x) | 842 (1.36x) | 1105 (1.24x) |
+| ASR | 4 requests (default) | 353 (2.70x) | 663 (2.11x) | 714 (1.59x) | 713 (1.17x) |
+| ASR | 12 requests | 356 (2.72x) | 673 (2.14x) | 899 (2.00x) | 1134 (1.85x) |
 
-| Workload | GPUs | 1 | 4 | 8 | 16 | 32 |
-|---|---|---|---|---|---|---|
-| Chat | 1x H200, 4 requests (default) | 299 (2.09x) | 664 (1.81x) | 678 (1.29x) | 674 (1.17x) | - |
-| Chat | 1x H200, 12 requests | 297 (2.07x) | 660 (1.80x) | 884 (1.68x) | 1102 (1.91x) | - |
-| ASR | 1x H200, 4 requests (default) | 350 (2.62x) | 672 (2.05x) | 729 (1.54x) | 722 (1.14x) | - |
-| ASR | 1x H200, 12 requests | 344 (2.58x) | 669 (2.04x) | 896 (1.90x) | 1127 (1.77x) | - |
-| Chat | 2x H200 | 372 (2.36x) | 917 (2.11x) | 1356 (2.10x) | 1950 (2.06x) | 2389 (3.18x) |
-| ASR | 2x H200 | 404 (2.89x) | 852 (2.34x) | 1163 (2.18x) | 1575 (2.10x) | 1934 (1.97x) |
-| Chat | 2x H100 | 333 (2.22x) | 779 (1.96x) | 1081 (1.89x) | 1411 (1.77x) | 1300 (1.63x) |
-| ASR | 2x H100 | 361 (2.64x) | 764 (2.22x) | 1076 (2.10x) | 1355 (1.92x) | 1349 (1.54x) |
-
-Without the draft, chat on two H200s at 32 clients runs slower than at 16 (752 and 947 tokens per second), which inflates that speedup. LibriSpeech WER is 2.2-2.3% with and without the draft on two GPUs.
+With the 12-request setting, GSM8K accuracy over all 1,319 test questions is 85.7% with the draft and 85.2% without, and WER on the 200 clips is 1.2-1.3% with and without the draft. The draft has not been measured on two GPUs or on H100.

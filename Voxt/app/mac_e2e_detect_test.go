@@ -174,8 +174,8 @@ func TestMacE2EMeetingDetectLive(t *testing.T) {
 	} else {
 		started := time.Now()
 		s.pump("the real meeting's card", func() bool { return s.ask.view.Visible })
-		if s.ask.view.App != want {
-			t.Fatalf("%s: card for %q, want %q", scenario, s.ask.view.App, want)
+		if s.ask.view.Detail != want+" is using your microphone" {
+			t.Fatalf("%s: card for %q, want %q", scenario, s.ask.view.Detail, want)
 		}
 		t.Logf("%s detected in %s after the initial mic snapshot", scenario, time.Since(started).Round(time.Millisecond))
 	}

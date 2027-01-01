@@ -1,10 +1,21 @@
 import Foundation
 
-// screen.look, screen.watch, screen.target and screen.act on the wire: internal/helper/proto/screen_act.go field for field.
+// screen.look, screen.watch, screen.follow, screen.target and screen.act on the wire: internal/helper/proto/screen_act.go field for field.
 
 public struct ScreenLookParams: Codable, Sendable {
     /// Voxt's process: the picture leaves its windows out.
     public var hide: Int
+    /// The process that must be in front, or nothing is looked at.
+    public var front: Int?
+
+    /// Why the app in front must not be looked at. The list would offer
+    /// Voxt's own buttons, which the picture leaves out.
+    public func refuses(_ pid: Int) -> RPCError? {
+        if pid <= 0 { return RPCError(Code.internal, "No app is in front") }
+        if pid == hide { return RPCError(Code.internal, "Voxt itself is in front") }
+        guard let front, front != 0, front != pid else { return nil }
+        return RPCError(Code.internal, "Another app is in front than the one the user spoke in", data: .object(["reason": .string(ScreenReason.anotherApp)]))
+    }
 }
 
 /// A control as the model sees it: entry N-1 of the list is number N.
@@ -58,13 +69,27 @@ public struct ScreenLookResult: Codable, Sendable {
     }
 }
 
-// screen.watch, screen.target and screen.act.
+// screen.watch, screen.follow, screen.target and screen.act.
 
 public struct ScreenWatchParams: Codable, Sendable {
     /// On again starts a new watch, which forgets the input seen before.
     public var on: Bool
     /// Voxt's process: input on its windows does not count.
     public var ignore: Int?
+}
+
+public struct ScreenFollowParams: Codable, Sendable {
+    /// A process that posts events of its own.
+    public var pid: Int
+    /// Off releases what it still holds.
+    public var on: Bool
+}
+
+public struct ScreenFollowResult: Codable, Equatable, Sendable {
+    /// Keys and mouse buttons.
+    public var released: Int
+
+    public init(released: Int) { self.released = released }
 }
 
 public struct ScreenTargetParams: Codable, Sendable {
@@ -80,17 +105,37 @@ public enum ScreenAction {
     public static let click = "click"
 }
 
+/// What a press does in a web page.
+public struct ScreenPressed: Codable, Hashable, Sendable {
+    public static let button = "button"
+
+    /// Only button so far.
+    public var control: String
+    /// Its full name, which may be empty.
+    public var name: String
+    /// The addresses of the page and of those around it, as PageRules.address cuts them.
+    public var pages: [String]
+
+    public init(control: String, name: String, pages: [String]) {
+        self.control = control
+        self.name = name
+        self.pages = pages
+    }
+}
+
 /// Without target, result says why not.
 public struct ScreenTargetResult: Codable, Sendable {
     public var target: String?
     public var labels: [String]?
+    public var presses: [ScreenPressed]?
     /// ScreenOutcome.viewChanged or failed.
     public var result: String?
     public var message: String?
 
-    public init(target: String, labels: [String]) {
+    public init(target: String, _ found: PressFound) {
         self.target = target
-        self.labels = labels
+        labels = found.labels
+        presses = found.presses.isEmpty ? nil : found.presses
     }
 
     public init(_ miss: ScreenMiss) {
@@ -134,6 +179,12 @@ public enum ScreenOutcome {
 public enum ScreenReason {
     public static let cancelled = "cancelled"
     public static let userInput = "user_input"
+    /// The user spoke in another app than the one in front. In the data of
+    /// screen.look's error.
+    public static let anotherApp = "another_app"
+    /// macOS asks the user something (SystemPrompts). In the data of the
+    /// error of screen.look.
+    public static let systemPrompt = "system_prompt"
 }
 
 public enum ScreenVia {

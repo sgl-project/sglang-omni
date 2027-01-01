@@ -13,15 +13,9 @@ The model weights are released under the Apache-2.0 license, and the audio codec
 
 ### Installation requirements
 
-Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs, then install the `haru` extra (`haru-speech==0.1.1`):
+Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Native source installs need no Haru extra; older released wheels still require the `haru` extra. Run the commands below from the repository root when referencing `examples/haru/session_122b_h100.yaml` or `playground/realtime/app.py`.
 
-```bash
-pip install "sglang-omni[haru]"
-```
-
-For a source install from the repository root, run `uv pip install --prerelease=allow -e '.[haru]'`. Run the commands below from the repository root when referencing `examples/haru/session_122b_h100.yaml` or `playground/realtime/app.py`.
-
-On Intel XPU the commands above would pull CUDA torch; follow [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu) instead.
+On Intel XPU, follow [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu) instead.
 
 ### Start the server and check readiness
 
@@ -119,6 +113,7 @@ Server-side pipeline settings are passed as CLI flags to `sgl-omni serve` or set
 | Flag | Default | Usage |
 |---|---|---|
 | `--max_sessions` | `1` | Maximum concurrent conversations. Extra connections receive HTTP 503. Warmup exercises every batch size up to this value. |
+| `--reference_cache_bytes` | `67108864` (64 MiB) | Per-rank LRU budget for the deterministic codec means of voice references, keyed by WAV SHA-256 and counted in device bytes; oversized entries are not retained. Set `0` to disable retention. Noise is sampled separately for each session. |
 | `--codec_backend` | `auto` | VibeVoice codec backend: `auto`, `triton`, or `torch`. |
 | `--instructions` | `""` | Default character card when a session omits `instructions`. |
 | `--haru.engine.mem_fraction_static` | auto on CUDA (`0.85` in `session_122b_h100.yaml`); `0.85` on XPU | Static GPU memory fraction for the `haru` stage (`--mem-fraction-static` also sets it). |

@@ -47,15 +47,16 @@ dependencies = [
     "soxr>=0.3.7",
     "pandas",
     "tabulate",
-    "typer>=0.9.0",
+    "typer>=0.19.0",
     "openai==2.6.1",
     "openai-harmony==0.0.4",
     "soundfile>=0.12.0",
     "mistral_common[audio]>=1.11.0",
     # silero-vad 6.2.2 requires torchaudio<2.10, which conflicts with the
-    # torchaudio 2.11 MUSA stack inherited from SGLang v1.0.0.
+    # torchaudio 2.11 MUSA stack inherited from SGLang v1.0.1.
     "silero-vad==6.2.1",
-    "onnxruntime>=1.17",
+    # Note (XXXXRT): before 1.29.0 the CPU AveragePool divides CAM++'s partial last window by the full kernel.
+    "onnxruntime>=1.29.0",
     "websockets>=12.0",
     "scipy>=1.10.0",
     # S2-Pro

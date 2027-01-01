@@ -26,9 +26,11 @@ import (
 const exitUnreadable = 5
 
 const transcribeUsage = `usage:
-  Voxt transcribe [--format srt|txt] [-o OUT] [--lang CODE] FILE
+  Voxt transcribe [--format srt|txt] [-o OUT] [--lang CODE] [--speakers] FILE
 FILE is an audio file or a video (m4a, mp3, wav, aiff, caf, mp4, mov…);
-OUT "-" or none writes to standard output.`
+OUT "-" or none writes to standard output. --speakers starts each cue
+with its speaker ("Speaker 1: "); it needs MOSS-Transcribe-Diarize as
+Transcribe's speech model.`
 
 func runTranscribeCLI(args []string) int {
 	return transcribeCLI(args, os.Stdout, os.Stderr, filepath.Join(filepath.Dir(historySocketPath()), fileasr.SocketName), decodeAudio)
@@ -40,6 +42,7 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 	format := fs.String("format", fileasr.FormatSRT, "")
 	out := fs.String("o", "-", "")
 	lang := fs.String("lang", "", "")
+	speakers := fs.Bool("speakers", false, "")
 	// Options may come after FILE too: flag stops at the first argument.
 	var files []string
 	for {
@@ -68,12 +71,23 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 	}
 	total := time.Duration(len(pcm)/2) * time.Second / asr.SampleRate
 	var segs []fileasr.Segment
-	err = fileasr.Transcribe(socket, *lang, pcm, func(s fileasr.Segment) error {
+	shown := false
+	progress := func(at time.Duration) {
+		shown = true
+		fmt.Fprintf(stderr, "\r%s of %s", hms(at), hms(total))
+	}
+	each := func(s fileasr.Segment) error {
 		segs = append(segs, s)
-		fmt.Fprintf(stderr, "\r%s of %s", hms(s.End), hms(total))
+		progress(s.End)
 		return nil
-	})
-	if len(segs) > 0 {
+	}
+	if *speakers {
+		// The segments come together at the end: the parts done say how far it is.
+		err = fileasr.TranscribeSpeakers(socket, *lang, pcm, each, func(done float64) { progress(time.Duration(done * float64(total))) })
+	} else {
+		err = fileasr.Transcribe(socket, *lang, pcm, each)
+	}
+	if shown {
 		fmt.Fprintln(stderr)
 	}
 	switch {

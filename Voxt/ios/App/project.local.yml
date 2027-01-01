@@ -26,6 +26,8 @@ targets:
           done
           # P0 UI: where the models download from; empty: the app says downloads are not available in this build
           /usr/libexec/PlistBuddy -c "Add :VoxtModelBaseURL string $VOXT_MODEL_BASE_URL" "$out"
+          # which commit made this build, for the lines TakeLog writes
+          /usr/libexec/PlistBuddy -c "Add :VoxtBuildCommit string ${VOXT_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null)}" "$out"
         inputFiles:
           - $(SRCROOT)/Support/Voxt-Info.plist
         outputFiles:

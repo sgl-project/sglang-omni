@@ -23,6 +23,7 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLive9BPipelineConfig,
     AmphionLive17BPipelineConfig,
     AmphionLivePipelineConfig,
+    AmphionLiveWindow,
 )
 from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_DURATION_MS,
@@ -105,9 +106,9 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
         clipped_pcm = load_pcm16_16khz_input(None) + bytes(FRAME_BYTES // 2)
         total_frames = (len(clipped_pcm) + FRAME_BYTES - 1) // FRAME_BYTES
     assert total_frames > 0
-    expected_unit_ids = [f"unit_{index}" for index in range(total_frames)]
 
     spec = AmphionLiveSpec.from_model_dir(model_dir_env)
+    silent_frames = 0
     pipeline_config: AmphionLivePipelineConfig
     if spec.is_hybrid_backbone:
         pipeline_config = AmphionLive9BPipelineConfig(
@@ -115,6 +116,19 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
             max_sessions=2,
             idle_pause=False,
         )
+        if speech:
+            # note (wangzihao): Without a cut, 256 frames plus the reserved decode burst exceed 768 tokens before the question.
+            pipeline_config.stage_named("thinker").engine.context_length = 768
+            pipeline_config.window = AmphionLiveWindow(
+                sliding_window_mode="basic",
+                window_high_tokens=128,
+                window_low_tokens=64,
+            )
+            silent_frames = 256
+            clipped_pcm = bytes(silent_frames * FRAME_BYTES) + clipped_pcm
+            total_frames += silent_frames
+        else:
+            pass
     elif spec.hidden_size >= MIN_4B_HIDDEN_SIZE:
         pipeline_config = AmphionLive4BPipelineConfig(
             model_path=model_dir_env,
@@ -128,6 +142,8 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
             idle_pause=False,
         )
 
+    expected_unit_ids = [f"unit_{index}" for index in range(total_frames)]
+    question_units = set(expected_unit_ids[silent_frames:])
     startup_timeout_s = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
 
     async def run_live_check() -> None:
@@ -178,7 +194,13 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
                 if event_type == "response.output_audio.delta":
                     audio_delta = event["delta"]
                     assert isinstance(audio_delta, str), event
-                    realtime_audio.extend(base64.b64decode(audio_delta))
+                    if (
+                        not silent_frames
+                        or event["sglang"]["unit_id"] in question_units
+                    ):
+                        realtime_audio.extend(base64.b64decode(audio_delta))
+                    else:
+                        pass
                 elif event_type == "response.output_audio_transcript.delta":
                     transcript_delta = event["delta"]
                     assert isinstance(transcript_delta, str), event
@@ -295,7 +317,7 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
             assert completed_unit_ids == expected_unit_ids
             if speech:
                 assert "".join(realtime_text_parts).strip()
-                assert len(realtime_audio) > 0
+                assert any(realtime_audio) if silent_frames else len(realtime_audio) > 0
             else:
                 pass
         finally:

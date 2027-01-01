@@ -1,0 +1,32 @@
+{
+  "name": "meeting-card-keep",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "fixture-live",
+    "state": "asking",
+    "mode": "meeting",
+    "dot": "off",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
+    "mode_title": "Meeting",
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "question": {
+      "id": "keep",
+      "title": "Keep this meeting?",
+      "detail": "Only a few words were recorded",
+      "no": "Discard",
+      "yes": "Keep"
+    },
+    "rows": null
+  }
+}

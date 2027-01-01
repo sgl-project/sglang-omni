@@ -35,7 +35,9 @@ SECBOT_GATE_WORKFLOW = "./.github/workflows/_secbot-gate.yml"
 STATUS_FUNCTIONS = frozenset({"always", "success", "failure", "cancelled"})
 # note (0xtoward): Omni CI stages run in parallel after setup even when pr-test fails,
 # and cleanup reclaims the ephemeral run directory even when test stages fail.
+# note (onedaydayy): the CPU coverage check also runs after a failed shard, because a passing shard can still be missing tests.
 ALLOWED_FAILED_DEPENDENCIES: Mapping[tuple[str, str], frozenset[str]] = {
+    ("omni-ci.yaml", "unit-test-cpu-coverage"): frozenset({"unit-test-cpu"}),
     ("omni-ci.yaml", "asr-ci"): frozenset({"pr-test"}),
     ("omni-ci.yaml", "tts-ci"): frozenset({"pr-test"}),
     ("omni-ci.yaml", "mps-ci"): frozenset({"pr-test"}),
@@ -45,6 +47,11 @@ ALLOWED_FAILED_DEPENDENCIES: Mapping[tuple[str, str], frozenset[str]] = {
         {"pr-test", "asr-ci", "tts-ci", "mps-ci", "qwen3-omni-ci", "duplex-ci"}
     ),
 }
+# note (0xtoward): PR-only failure hint jobs intentionally skip on non-PR events
+# and only run on pull_request_target when an upstream test job fails.
+PR_ONLY_FAILURE_HINT_JOBS: frozenset[tuple[str, str]] = frozenset(
+    {("omni-ci.yaml", "stale-branch-hint")}
+)
 
 TOKEN_PATTERN = re.compile(
     r"""
@@ -493,6 +500,66 @@ def find_secbot_non_pr_regressions(
             base_results = {gate: "skipped" for gate in gate_jobs}
             for dep in non_gate_deps:
                 base_results[dep] = "success"
+
+            if (filename, job_name) in PR_ONLY_FAILURE_HINT_JOBS:
+                test_deps = [dep for dep in non_gate_deps if dep != "preflight"]
+                failed_results = (
+                    {**base_results, test_deps[0]: "failure"}
+                    if test_deps
+                    else dict(base_results)
+                )
+                for event in non_pr_events:
+                    if (
+                        evaluate_condition(
+                            condition,
+                            ConditionContext(event, failed_results, False, True, False),
+                        )
+                        is not False
+                    ):
+                        issues.append(f"{job_name} must skip on non-PR event {event}")
+                    else:
+                        pass
+                if (
+                    evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            "pull_request_target", failed_results, False, True, True
+                        ),
+                    )
+                    is not False
+                ):
+                    issues.append(
+                        f"{job_name} runs while cancelled on pull_request_target"
+                    )
+                else:
+                    pass
+                if (
+                    evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            "pull_request_target", failed_results, False, True, False
+                        ),
+                    )
+                    is False
+                ):
+                    issues.append(f"{job_name} skips on failed pull_request_target run")
+                else:
+                    pass
+                if (
+                    evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            "pull_request_target", base_results, True, False, False
+                        ),
+                    )
+                    is not False
+                ):
+                    issues.append(f"{job_name} runs on green pull_request_target run")
+                else:
+                    pass
+                continue
+            else:
+                pass
 
             for event in non_pr_events:
                 value = evaluate_condition(

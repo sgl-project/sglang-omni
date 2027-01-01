@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftUI
 import VoxtKit
 import VoxtUI
@@ -9,8 +10,9 @@ import VoxtLocal
 /// shared core Go's (ios/README.md).
 @main
 struct VoxtApp: App {
-    @StateObject private var model = AppModel.live()
+    @StateObject private var model = VoxtSystemIntentBridge.shared.resolveOrCreateLiveModel()
     @Environment(\.scenePhase) private var phase
+    @State private var didInitialSpotlightRefresh = false
     @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     #if canImport(VoxtLocal)
     private let models = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -18,75 +20,98 @@ struct VoxtApp: App {
     #endif
 
     init() {
+        CoreAICompile.useOneCopy()
         #if canImport(VoxtLocal)
-        // Experimental (project.local.yml): the local models, downloaded in the app (P0 UI), copied into Documents/Models
-        // with the Files app, or (H3) into Documents/Import; they install checked, file by file.
+        // Experimental (project.local.yml): the local models, downloaded in the app, copied into Documents/Models with
+        // the Files app, or into Documents/Import; they install checked, file by file.
+        TakeLog.shared = .forApp(documents: models.deletingLastPathComponent())
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true  // the state is unknown right after turning it on
+        #endif
+        Task { @MainActor in
+            while true {
+                try? await Task.sleep(for: .seconds(180))
+                TakeLog.shared?.status("timer")
+            }
+        }
         let catalog = Bundle.main.url(forResource: "catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }
-        let downloader = Self.modelDownloader(catalog, reuse: models)
+        // nil without a catalog and a base URL: the app says downloads are not available in this build
+        let downloader = ModelDownloader.forBuild(
+            catalog: catalog, baseURL: Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String, models: models)
         AppDelegate.downloader = downloader
         LocalInstall.checkCompileCache(models: models)
         LocalInstall.register(models: models, incoming: models.deletingLastPathComponent().appendingPathComponent("Import", isDirectory: true),
                               downloaded: downloader?.readyFolder, compileCache: LocalInstall.compileCache,
                               refused: { [models] in ModelDownloader.refusedCleanup(in: models, catalog: catalog) })
         #endif
-    }
-
-    #if canImport(VoxtLocal)
-    /// The build's model catalog (catalog.json in the app) and download base URL (VoxtModelBaseURL, from the
-    /// VOXT_MODEL_BASE_URL build setting); nil without both: the app says downloads are not available in this build.
-    private static func modelDownloader(_ catalog: Data?, reuse models: URL) -> ModelDownloader? {
-        ModelDownloader.forBuild(catalog: catalog,
-                                 baseURL: Bundle.main.object(forInfoDictionaryKey: "VoxtModelBaseURL") as? String, models: models)
-    }
-    #endif
-
-    /// Loads the local models at launch when they are chosen, so the first recording does not wait minutes for them.
-    /// (onChange(of: scenePhase) does not fire for the launch itself.)
-    private func preloadLocalModels() {
-        #if canImport(VoxtLocal)
-        if let downloader = AppDelegate.downloader { model.attach(downloader, models: models) }
-        LocalEngines.preload(model.settings.speech)
-        #endif
+        if #available(iOS 18.0, *) {
+            VoxtSystemIntentBridge.shared.onSpotlightIndexUpdated = {
+                Task { await VoxtSpotlightIndexer.refreshAll() }
+            }
+        }
     }
 
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
+                #if canImport(VoxtLocal)
                 .task {
-                    // diagnostics (off by default): whether Voxt was on screen when a keyboard press reached it
-                    model.dictation?.appState = {
-                        MainActor.assumeIsolated {
-                            switch UIApplication.shared.applicationState {
-                            case .active: "active"
-                            case .inactive: "inactive"
-                            default: "background"
-                            }
-                        }
-                    }
-                    preloadLocalModels()
+                    // loads at launch when chosen, so the first recording does not wait minutes for the models
+                    if let downloader = AppDelegate.downloader { model.attach(downloader, models: models) }
+                    LocalEngines.preload(model.settings.speech)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                    model.memoryWarning()  // M2: the models live in the app; the keyboard extension holds none
-                }
+                #endif
                 .onOpenURL { url in
-                    Task { await model.dictation?.open(url) } // the keyboard turning its session on
+                    Task { await model.handleExternalURL(url) } // keyboard session & voxt://summary|recording deep links
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    if let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
+                        _ = model.openSpotlightItem(identifier: identifier)
+                    }
                 }
         }
-        .onChange(of: phase) { _, phase in
+        .onChange(of: phase, initial: true) { _, phase in
+            // not in front from .inactive on: iOS holds back transfers that start once the app is in the background
+            model.aneModelManager.setForeground(phase == .active)
+            #if canImport(VoxtLocal)
+            AppDelegate.downloader?.setForeground(phase == .active)
+            if phase != .inactive { TakeLog.shared?.status(phase == .active ? "foreground" : "background") }
+            #endif
             if phase == .active {
+                model.noteScenePhaseActive()
                 Task { await model.cameToForeground() } // the keyboard then works in other apps
+                Task { await model.checkForAppUpdatesIfNeeded() }
+                if model.pendingForegroundRecordFeature != nil {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        await model.consumePendingForegroundAutoStartRecording()
+                    }
+                }
+                if #available(iOS 18.0, *), !didInitialSpotlightRefresh {
+                    didInitialSpotlightRefresh = true
+                    Task { await VoxtSpotlightIndexer.refreshAll() }
+                }
             } else {
+                model.keyboardJustWoken = false
                 model.saveNow() // settings typed just before leaving
+                if phase == .background {
+                    model.noteScenePhaseBackground()
+                }
             }
-            // The Voice screen's session does not record in the background (the keyboard's has its own).
-            if phase == .background && (model.session.state == .starting || model.session.state == .recording) {
-                model.session.cancel()
+            // Keep active Voice screen recordings running across screen lock / background
+            // (UIBackgroundModes=audio + TakeStore periodic flush preserve the raw audio).
+        }
+        .onChange(of: model.pendingForegroundRecordFeature) { _, next in
+            guard next != nil, phase == .active else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                await model.consumePendingForegroundAutoStartRecording()
             }
         }
     }
 }
 
-/// Hands the model download's background session events to its downloader (FETCH).
+/// Hands a model download's background session events to its downloader.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     #if canImport(VoxtLocal)
     nonisolated(unsafe) static var downloader: ModelDownloader?
@@ -94,9 +119,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        #if canImport(VoxtLocal)
-        if let downloader = Self.downloader { return downloader.handleBackgroundEvents(completionHandler) }
-        #endif
-        completionHandler()
+        _ = VoxtSystemIntentBridge.shared.resolveOrCreateLiveModel()  // it makes the 1.7B's downloader
+        ModelDownloader.handleBackgroundEvents(of: identifier, completionHandler)
     }
 }

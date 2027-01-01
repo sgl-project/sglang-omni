@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from threading import RLock
 from types import SimpleNamespace
 
 import pytest
@@ -12,10 +13,14 @@ from sglang.srt.beam_search import batch_tail
 from sglang.srt.beam_search.beam_group import BeamResult
 from sglang.srt.beam_search.fork import collect_orphan_slots
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
-from sglang.srt.managers import schedule_policy
 from sglang.srt.managers import scheduler as upstream_scheduler
-from sglang.srt.managers.schedule_batch import ReqKvInfo
-from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.managers.req import ReqKvInfo
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.scheduler_components import prefill_admission
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import (
@@ -41,6 +46,10 @@ from sglang_omni.scheduling.beam_search import (
     strip_encoder_beam_tail,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.state_slot_admission import (
+    StateSlotPrefillAdder,
+    StateSlotSessionPrefillAdder,
+)
 from sglang_omni.scheduling.types import BeamLogitRules, BeamSearchSettings
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
@@ -54,19 +63,40 @@ HUGGING_FACE_UNREACHED_SCORE = -1e8
 
 
 def make_coordinator(
-    *, spec_algorithm: SpeculativeAlgorithm = SpeculativeAlgorithm.NONE
+    *,
+    spec_algorithm: SpeculativeAlgorithm = SpeculativeAlgorithm.NONE,
+    req_to_token_pool: SimpleNamespace | None = None,
+    supports_mamba: bool = False,
 ) -> OmniBeamCoordinator:
     return OmniBeamCoordinator(
         model_config=DenseModelConfig(vocab_size=16),
         spec_algorithm=spec_algorithm,
         dllm_enabled=False,
         max_req_len=64,
-        req_to_token_pool=SimpleNamespace(size=8, device=torch.device("cpu")),
+        req_to_token_pool=req_to_token_pool
+        or SimpleNamespace(size=8, device=torch.device("cpu")),
         token_to_kv_pool_allocator=None,
         tree_cache=SimpleNamespace(
-            supports_swa=lambda: False, supports_mamba=lambda: False
+            supports_swa=lambda: False, supports_mamba=lambda: supports_mamba
         ),
         future_map=None,
+    )
+
+
+def make_mamba_pool(
+    *, available_state_slots: int, capacity: int | None = None
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        size=8,
+        device=torch.device("cpu"),
+        holds_state_slots=True,
+        state_sub_pool="mamba",
+        state=SimpleNamespace(
+            slots=SimpleNamespace(
+                size=capacity if capacity is not None else available_state_slots,
+                available_size=lambda: available_state_slots,
+            )
+        ),
     )
 
 
@@ -856,6 +886,9 @@ def test_beam_logits_capture_matches_sglang_and_survives_sampling(
                 SimpleNamespace(beam_group=None),
                 SimpleNamespace(beam_group=groups[1]),
             ],
+            forward_mode=SimpleNamespace(
+                is_extend=lambda: not is_decode, is_mixed=lambda: False
+            ),
         )
         forward_batch = SimpleNamespace(
             positions=torch.arange(num_rows),
@@ -916,9 +949,8 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
     )
     group.prompt_len = 4
     group.all_rows = torch.tensor([0, 5, 6])
-    group.leader = SimpleNamespace(
-        kv=SimpleNamespace(kv_committed_len=7), output_ids=[]
-    )
+    leader = RunningRequest(kv=SimpleNamespace(kv_committed_len=7), output_ids=[])
+    group.leader = leader
     expected: list[list[int]] = []
     for tick, parent_rows in enumerate(([0, 0, 1], [2, 2, 2])):
         coordinator._apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
@@ -928,7 +960,7 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
         expected.append(
             collect_orphan_slots(remap.old_mapping, remap.new_mapping).tolist()
         )
-        group.leader.kv.kv_committed_len += 1
+        leader.kv.kv_committed_len += 1
 
     coordinator._reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
         group, 0
@@ -941,12 +973,12 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
     assert group.slots_freed == sum(len(slots) for slots in expected)
 
 
-def make_leader() -> SimpleNamespace:
+def make_leader() -> RunningRequest:
     sampling_params = SamplingParams(
         max_new_tokens=20, temperature=0.0, stop_token_ids=[EOS_TOKEN_ID]
     )
     sampling_params.normalize(tokenizer=None)
-    return SimpleNamespace(
+    return RunningRequest(
         sampling_params=sampling_params,
         origin_input_ids=list(range(10)),
         session_id=None,
@@ -970,7 +1002,11 @@ def single_gpu_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         beam_search,
         "get_memory",
-        lambda: SimpleNamespace(enable_hierarchical_cache=False, enable_hisparse=False),
+        lambda: SimpleNamespace(
+            enable_hierarchical_cache=False,
+            enable_hisparse=False,
+            disable_radix_cache=True,
+        ),
     )
 
 
@@ -985,6 +1021,47 @@ def test_beam_requests_are_rejected_on_a_speculative_server_as_a_caller_error(
     assert error == "beam_width > 1 does not support speculative decoding."
     assert generation_error_status_code(ValueError(error)) == 400
     assert make_coordinator().beam_request_error(make_leader(), settings) is None
+
+
+def test_beam_requests_reject_mamba_when_the_radix_cache_is_enabled(
+    single_gpu_runtime: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        beam_search,
+        "get_memory",
+        lambda: SimpleNamespace(
+            enable_hierarchical_cache=False,
+            enable_hisparse=False,
+            disable_radix_cache=False,
+        ),
+    )
+    settings = BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    coordinator = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=16),
+        supports_mamba=True,
+    )
+
+    error = coordinator.beam_request_error(make_leader(), settings)
+
+    assert error is not None and "mamba caches" in error
+    assert generation_error_status_code(ValueError(error)) == 400
+
+
+def test_beam_requests_need_recurrent_state_slots_for_members_and_scratch(
+    single_gpu_runtime: None,
+) -> None:
+    settings = BeamSearchSettings(beam_width=5, diversity_rate=0.0, logit_rules=None)
+    coordinator = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=8),
+        supports_mamba=True,
+    )
+
+    error = coordinator.beam_request_error(make_leader(), settings)
+
+    assert error is not None
+    assert "needs 10 recurrent state slots" in error
+    assert "holds only 8" in error
+    assert generation_error_status_code(ValueError(error)) == 400
 
 
 @pytest.mark.parametrize(
@@ -1110,18 +1187,12 @@ def admission_candidate(beam_width: int | None) -> SimpleNamespace:
     ],
 )
 def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
-    monkeypatch: pytest.MonkeyPatch,
     single_gpu_runtime: None,
     free_rows: int,
     running_widths: list[int],
     candidate_widths: list[int | None],
     admitted: int,
 ) -> None:
-    monkeypatch.setattr(
-        upstream_scheduler,
-        "get_parallel",
-        lambda: SimpleNamespace(pp_max_micro_batch_size=64),
-    )
     coordinator = make_coordinator()
     coordinator.attach_group(
         make_leader(),
@@ -1134,6 +1205,7 @@ def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
         enable_plain_fallback=False,
         session_bridge=None,
         beam_coordinator=coordinator,
+        get_admission_cap=lambda: 64,
         running_batch=running_batch,
         req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows),
     )
@@ -1185,11 +1257,11 @@ def test_priority_preemption_skips_beam_leaders(
 ) -> None:
     """Priority preemption that releases a running beam leader leaves its member rows held and requeues a group that cannot be rebuilt."""
     monkeypatch.setattr(
-        schedule_policy,
+        prefill_admission,
         "get_schedule",
         lambda: SimpleNamespace(schedule_low_priority_values_first=False),
     )
-    released_indices: list[int] = []
+    retracted_requests: list[RunningRequest] = []
     # The newest request is preempted first, so the leader would be the first pick.
     leader = running_request(
         beam_group=SimpleNamespace(
@@ -1198,23 +1270,21 @@ def test_priority_preemption_skips_beam_leaders(
         wait_queue_entry_time=2.0,
     )
     greedy = running_request(beam_group=None, wait_queue_entry_time=1.0)
-    request_retirer = SimpleNamespace()
 
-    def release_req(index: int, remaining: int, retirer: SimpleNamespace) -> None:
-        assert retirer is request_retirer
-        released_indices.append(index)
+    def retract(
+        request: RunningRequest, *, evict_for_req_count: int, offload_kv: bool
+    ) -> bool:
+        retracted_requests.append(request)
+        return True
 
     def filter_batch(keep_indices: list[int]) -> None:
         running_batch.reqs = [running_batch.reqs[index] for index in keep_indices]
 
-    running_batch = SimpleNamespace(
-        reqs=[leader, greedy], release_req=release_req, filter_batch=filter_batch
-    )
+    running_batch = SimpleNamespace(reqs=[leader, greedy], filter_batch=filter_batch)
     adder = object.__new__(PrefillAdder)
     adder.chunked_req_waits = False
     adder.preempt_list = []
     adder.running_batch = running_batch
-    adder.request_retirer = request_retirer
     adder.token_to_kv_pool_allocator = SimpleNamespace(
         request_slot_reserve=lambda **kwargs: 0
     )
@@ -1230,9 +1300,9 @@ def test_priority_preemption_skips_beam_leaders(
         kv=SimpleNamespace(holds_kv=False, req_pool_idx=None),
     )
 
-    assert adder.preempt_to_schedule(urgent)
+    assert adder.preempt_to_schedule(urgent, SimpleNamespace(retract=retract))
 
-    assert released_indices == [1]
+    assert retracted_requests == [greedy]
     assert running_batch.reqs == [leader]
     assert adder.preempt_list == [greedy]
 
@@ -1271,3 +1341,317 @@ def test_aborting_a_group_frees_its_member_rows_before_the_leader_releases(
     assert sorted(freed_slots) == decode_slots.flatten().tolist()
     assert leader.kv.kv_allocated_len == group.prompt_len == 10
     assert group.retired and not coordinator.has_live_groups
+
+
+def test_hybrid_beam_spawn_exhaustion_aborts_the_leader_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator = make_coordinator()
+    leader = make_leader()
+    coordinator.attach_group(
+        leader, BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    )
+    group = leader.beam_group
+
+    def select_step(self, group, logits, tick):
+        del self, group, logits, tick
+        return torch.zeros(1, dtype=torch.long), None
+
+    def exhausted_spawn(self, group, leader):
+        del self, group, leader
+        raise beam_search.BeamStateSlotsExhausted(
+            "no recurrent state slots"
+        )  # noqa: leading-underscore
+
+    monkeypatch.setattr(OmniBeamCoordinator, "select_group_step", select_step)
+    monkeypatch.setattr(OmniBeamCoordinator, "_spawn_member_rows", exhausted_spawn)
+    logits_output = SimpleNamespace(
+        beam=SimpleNamespace(leader_logits=torch.zeros(1, 16))
+    )
+
+    coordinator.select_leader_prefill(leader, 0, logits_output, tick=0)
+
+    assert isinstance(leader.to_finish, FINISH_ABORT)
+    assert "no recurrent state slots" in leader.to_finish.message
+    assert isinstance(
+        leader.omni_abort_error,  # noqa: leading-underscore
+        beam_search.BeamStateSlotsExhausted,
+    )
+    assert group.all_rows is None
+
+
+class FakeStateSlotAllocator:
+    """Free-list state slots shared by the hybrid beam and admission tests."""
+
+    def __init__(self, capacity: int) -> None:
+        self.size = capacity
+        self.free = list(range(1, capacity + 1))
+        self.allocated: set[int] = set()
+
+    def available_size(self) -> int:
+        return len(self.free)
+
+    def alloc(self, count: int) -> torch.Tensor | None:
+        if count <= 0:
+            return torch.empty(0, dtype=torch.int64)
+        if count > len(self.free):
+            return None
+        slots = self.free[:count]
+        del self.free[:count]
+        self.allocated.update(slots)
+        return torch.tensor(slots, dtype=torch.int64)
+
+    def free_slots(self, slots: torch.Tensor) -> None:
+        ids = [int(slot) for slot in slots.reshape(-1).tolist()]
+        for slot in ids:
+            assert slot in self.allocated, f"double free of state slot {slot}"
+            self.allocated.remove(slot)
+        self.free.extend(ids)
+
+
+class FakeMambaState:
+    def __init__(self, allocator: FakeStateSlotAllocator) -> None:
+        self.slots = allocator
+
+    def pending_request_slots(self, table, req) -> int:
+        del table
+        kv = getattr(req, "kv", None)
+        if kv is not None and getattr(kv, "holds_mamba", False):
+            return 0
+        return 1
+
+
+def make_hybrid_pool(
+    capacity: int, *, free: int | None = None
+) -> tuple[SimpleNamespace, FakeStateSlotAllocator]:
+    allocator = FakeStateSlotAllocator(capacity)
+    if free is not None:
+        allocator.free = list(range(1, free + 1))
+    pool = SimpleNamespace(
+        size=8,
+        device=torch.device("cpu"),
+        holds_state_slots=True,
+        state_sub_pool="mamba",
+        state=FakeMambaState(allocator),
+        req_to_token=torch.zeros(8, 16, dtype=torch.int32),
+        req_index_to_mamba_index_mapping=torch.zeros(8, dtype=torch.int32),
+    )
+    return pool, allocator
+
+
+@pytest.fixture
+def fake_base_add_one_req(monkeypatch: pytest.MonkeyPatch) -> None:
+    def add_one_req(self, req, has_chunked_req, truncation_align_size):
+        del has_chunked_req, truncation_align_size
+        self.can_run_list.append(req)
+        return AddReqResult.CONTINUE
+
+    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
+
+
+def make_admission_adder(
+    pool: SimpleNamespace, coordinator: OmniBeamCoordinator | None = None
+) -> StateSlotPrefillAdder:
+    adder = object.__new__(StateSlotPrefillAdder)
+    adder.can_run_list = []
+    adder.tree_cache = SimpleNamespace(req_to_token_pool=pool)
+    adder.request_retirer = SimpleNamespace(beam_coordinator=coordinator)
+    adder.omni_init_state_slot_admission()  # noqa: leading-underscore
+    return adder
+
+
+def make_gate_request(
+    rid: str, *, beam_width: int | None = None, owns_state: bool = False
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        rid=rid,
+        kv=SimpleNamespace(holds_mamba=owns_state),
+        beam_group=(
+            None
+            if beam_width is None
+            else SimpleNamespace(beam_width=beam_width, owned_state_slots=None)
+        ),
+    )
+
+
+def test_scheduler_uses_state_slot_aware_prefill_adders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.session_bridge = None
+    monkeypatch.setattr(
+        upstream_scheduler.Scheduler,
+        "get_prefill_adder_class",
+        lambda self: PrefillAdder,
+    )
+
+    assert scheduler.get_prefill_adder_class() is StateSlotPrefillAdder
+
+    scheduler.session_bridge = SimpleNamespace()
+    assert scheduler.get_prefill_adder_class() is StateSlotSessionPrefillAdder
+
+
+def test_beam_request_error_uses_static_state_slot_capacity(
+    single_gpu_runtime: None,
+) -> None:
+    settings = BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    busy = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=5, capacity=16),
+        supports_mamba=True,
+    )
+
+    assert busy.beam_request_error(make_leader(), settings) is None
+
+    too_small = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=5, capacity=5),
+        supports_mamba=True,
+    )
+    error = too_small.beam_request_error(make_leader(), settings)
+
+    assert error is not None
+    assert "needs 6 recurrent state slots" in error
+    assert "holds only 5" in error
+
+
+def test_state_slot_admission_queues_beam_while_slots_are_busy(
+    fake_base_add_one_req: None,
+) -> None:
+    pool, _ = make_hybrid_pool(6, free=5)
+    adder = make_admission_adder(pool)
+    beam = make_gate_request("beam", beam_width=3)
+
+    assert adder.add_one_req(beam, False, None) == AddReqResult.NO_TOKEN
+    assert adder.can_run_list == []
+
+
+def test_state_slot_admission_handles_two_beam3_groups(
+    fake_base_add_one_req: None,
+) -> None:
+    both_pool, _ = make_hybrid_pool(12)
+    both = make_admission_adder(both_pool)
+    first = make_gate_request("first", beam_width=3)
+    second = make_gate_request("second", beam_width=3)
+    assert both.add_one_req(first, False, None) == AddReqResult.CONTINUE
+    assert both.add_one_req(second, False, None) == AddReqResult.CONTINUE
+
+    one_short_pool, _ = make_hybrid_pool(11)
+    one_short = make_admission_adder(one_short_pool)
+    first = make_gate_request("first", beam_width=3)
+    second = make_gate_request("second", beam_width=3)
+    assert one_short.add_one_req(first, False, None) == AddReqResult.CONTINUE
+    assert one_short.add_one_req(second, False, None) == AddReqResult.NO_TOKEN
+    assert one_short.can_run_list == [first]
+
+
+def test_aborted_beam_request_reports_its_state_slot_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.request_admission_lock = RLock()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    events: list[tuple[str, str, object]] = []
+    scheduler.run_abort_callback = lambda rid: events.append(("cleanup", rid, None))
+    scheduler.emit_model_path_end_once = lambda rid, *, status: events.append(
+        ("end", rid, status)
+    )
+    scheduler.emit_request_error = lambda rid, error: events.append(
+        ("error", rid, error)
+    )
+    error = beam_search.BeamStateSlotsExhausted("no recurrent state slots")
+    request = SimpleNamespace(
+        rid="beam-1",
+        finished=lambda: True,
+        finished_reason=FINISH_ABORT("no recurrent state slots"),
+        omni_data=None,
+    )
+    request.omni_abort_error = error  # noqa: leading-underscore
+
+    scheduler.stream_output([request])
+
+    assert ("end", "beam-1", "error") in events
+    assert ("error", "beam-1", error) in events
+    assert ("end", "beam-1", "aborted") not in events
+
+
+def test_capture_beam_logits_keeps_member_hidden_rows_and_selects_the_winner() -> None:
+    """A member row winning the step must supply the leader's emitted hidden state."""
+    hidden = torch.arange(6, dtype=torch.float32).view(3, 2)
+    logits_output = SimpleNamespace(
+        next_token_logits=torch.zeros(3, 4),
+        hidden_states=hidden,
+        beam=None,
+        beam_normalizer=None,
+    )
+    batch = SimpleNamespace(
+        beam_tail=batch_tail.BeamTail(
+            num_base_rows=2,
+            entries=[batch_tail.BeamTailEntry(SimpleNamespace(), 0, 0, 1)],
+        ),
+        reqs=[SimpleNamespace(beam_group=None), SimpleNamespace(beam_group=None)],
+    )
+    forward_batch = SimpleNamespace(
+        positions=torch.arange(3),
+        forward_mode=SimpleNamespace(is_extend=lambda: False),
+    )
+
+    capture_beam_logits(batch, forward_batch, logits_output)
+
+    assert torch.equal(logits_output.hidden_states, hidden[:2])
+    assert torch.equal(logits_output.beam_hidden_tail, hidden[2:])
+    entry = SimpleNamespace(leader_idx=0, start=0, end=1)
+    OmniBeamCoordinator.select_leader_hidden(entry, logits_output, torch.tensor([1]))
+    assert torch.equal(logits_output.hidden_states[0], hidden[2])
+    assert torch.equal(logits_output.hidden_states[1], hidden[1])
+
+
+def test_beam_tail_extends_and_strips_multimodal_inputs_with_member_rows() -> None:
+    """Co-batched decode hands _compute_mrope_positions_decode one mm input per row."""
+    group = SimpleNamespace(
+        member_rows=torch.tensor([5, 6]),
+        member_rows_cpu=torch.tensor([5, 6]),
+        retired=False,
+        num_member_rows=2,
+    )
+    multimodal = object()
+    batch = SimpleNamespace(
+        reqs=[
+            SimpleNamespace(beam_group=group, multimodal_inputs=multimodal),
+            SimpleNamespace(beam_group=None, multimodal_inputs=None),
+        ],
+        beam_tail=None,
+        device=torch.device("cpu"),
+        model_config=SimpleNamespace(is_encoder_decoder=False),
+        req_pool_indices=torch.tensor([1, 2]),
+        req_pool_indices_cpu=torch.tensor([1, 2]),
+        seq_lens=torch.tensor([5, 6]),
+        seq_lens_cpu=torch.tensor([5, 6]),
+        orig_seq_lens=torch.tensor([5, 6]),
+        seq_lens_sum=11,
+        input_ids=None,
+        out_cache_loc=None,
+        multimodal_inputs=[multimodal, None],
+    )
+
+    append_encoder_beam_tail(batch)
+
+    assert batch.multimodal_inputs == [multimodal, None, multimodal, multimodal]
+    assert batch.seq_lens.tolist() == [5, 6, 5, 5]
+    strip_encoder_beam_tail(batch)
+    assert batch.multimodal_inputs == [multimodal, None]
+    assert batch.seq_lens.tolist() == [5, 6]
+
+
+def test_state_slot_admission_queues_a_second_beam2_request(
+    fake_base_add_one_req: None,
+) -> None:
+    """Instantaneous availability queues a concurrent beam2 request instead of rejecting it."""
+    pool, allocator = make_hybrid_pool(4)
+    allocator.alloc(1)  # the running request holds one of four state slots
+    adder = make_admission_adder(pool)
+    first = make_gate_request("first", beam_width=2)
+    second = make_gate_request("second", beam_width=2)
+
+    assert adder.add_one_req(first, False, None) == AddReqResult.NO_TOKEN
+    assert adder.can_run_list == []
+    assert adder.add_one_req(second, False, None) == AddReqResult.NO_TOKEN

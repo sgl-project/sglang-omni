@@ -46,6 +46,8 @@ MASK_TOKEN_ID = TOTAL_VOCAB_SIZE - 1
 DRAFT_TOKENS_PER_STEP = 7
 # The anchor and its drafts: one verify window, and the checkpoint's block size.
 VERIFY_TOKENS_PER_STEP = DRAFT_TOKENS_PER_STEP + 1
+# The rounds a batch decodes on CUDA before the host reads its tokens.
+DECODE_BURST_ROUNDS = 4
 
 DRAFT_CONFIG_FIELDS = (
     "hidden_size",

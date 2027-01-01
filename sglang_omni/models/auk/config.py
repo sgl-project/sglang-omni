@@ -17,12 +17,14 @@ from sglang_omni.scheduling.stage_residency import (
     OFFLOAD_DEVICE_TYPES,
     offload_environment,
 )
+from sglang_omni.utils.cpu import bounded_intraop_threads
 
 _PKG = "sglang_omni.models.auk"
 PREPROCESSING_STAGE = "preprocessing"
 CONDITIONING_STAGE = "conditioning"
 ENGINE_STAGE = "auk_engine"
 DECODE_STAGE = "decode"
+CPU_MAX_INTRAOP_THREADS = 64  # measured on Xeon 6980P: a compiled AuK DiT step takes 105 ms with 64 threads and 160 ms with the 128 a NUMA node offers
 
 
 class AuKFactoryArgs(FactoryArgs):
@@ -191,6 +193,17 @@ class AuKPipelineConfig(PipelineConfig):
 
     def resolved_env_defaults(self) -> dict[str, str]:
         environment = super().resolved_env_defaults()
+        if current_platform.is_cpu():
+            environment.setdefault(
+                "OMP_NUM_THREADS",
+                str(
+                    bounded_intraop_threads(
+                        worker_count=1, max_threads=CPU_MAX_INTRAOP_THREADS
+                    )
+                ),
+            )
+        else:
+            pass
         if any(
             isinstance(stage.factory, AuKFactoryArgs)
             and stage.factory.enable_serial_offload

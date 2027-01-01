@@ -452,8 +452,8 @@ type Window interface {
 	SetIgnoreMouseEvents(v bool)
 	SetContentProtection(v bool)
 	SetVibrancy(material string)
-	// SetVibrancyStyle shapes the material (macOS; elsewhere it does
-	// nothing).
+	// SetVibrancyStyle shapes the material (macOS; Windows shows none
+	// while it is inset, elsewhere it does nothing).
 	SetVibrancyStyle(s VibrancyStyle)
 	// SetProgressBar shows progress on the taskbar button, Dock icon or
 	// launcher entry: state is "" (none), "normal", "indeterminate",

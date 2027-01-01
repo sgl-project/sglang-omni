@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Voxt</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><strong>Voxt</strong><button id="connect"></button></header>
+  <main>
+    <p id="status" role="status"></p>
+    <p id="setup"><span data-i18n="extensionId"></span> <code id="extensionId"></code></p>
+    <section id="task" hidden>
+      <div id="sites"></div>
+      <div class="controls"><button id="stop" data-i18n="stop"></button></div>
+    </section>
+    <p id="error" role="alert" hidden></p>
+    <p data-i18n="scope"></p>
+  </main>
+  <script type="module" src="popup.mjs"></script>
+</body>
+</html>

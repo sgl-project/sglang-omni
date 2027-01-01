@@ -22,14 +22,13 @@ const (
 )
 
 type problemState struct {
-	clock              func() time.Time
-	systemQuietSince   time.Time
-	systemSilentWarned bool
-	micHasText         bool
-	liveBacklog        time.Duration
-	diskLow            bool
-	helperOld          bool
-	trackProblem       *Problem
+	clock            func() time.Time
+	systemQuietSince time.Time
+	micHasText       bool
+	liveBacklog      time.Duration
+	diskLow          bool
+	helperOld        bool
+	trackProblem     *Problem
 }
 
 func newProblemState(now func() time.Time) problemState {
@@ -41,7 +40,6 @@ func newProblemState(now func() time.Time) problemState {
 
 func (p *problemState) reset() {
 	p.systemQuietSince = time.Time{}
-	p.systemSilentWarned = false
 	p.micHasText = false
 	p.liveBacklog = 0
 	p.diskLow = false
@@ -91,7 +89,8 @@ func (p *problemState) pick(mode Mode, track *Problem) *Problem {
 	if p.liveBacklog >= liveBacklogThreshold {
 		return &Problem{Key: ProblemKeyLiveBacklog}
 	}
-	if p.systemSilentWarned || !p.micHasText || !modeNeedsSource(mode, SourceSystem) {
+	// It stays until a sound comes: the card says it while it lasts.
+	if !p.micHasText || !modeNeedsSource(mode, SourceSystem) {
 		return nil
 	}
 	if p.systemQuietSince.IsZero() {
@@ -100,6 +99,5 @@ func (p *problemState) pick(mode Mode, track *Problem) *Problem {
 	if p.clock().Sub(p.systemQuietSince) < systemSilenceDuration {
 		return nil
 	}
-	p.systemSilentWarned = true
 	return &Problem{Key: ProblemKeySystemSilent}
 }

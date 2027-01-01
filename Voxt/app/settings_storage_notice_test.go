@@ -8,13 +8,16 @@ import (
 
 func TestStorageLibraryExportNotice(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
-	if !has(tt, "This file contains unencrypted history and meetings. Keep it private.") || !has(tt, "Export…") {
+	clickControl(t, tt, "Library")
+	clickControl(t, tt, "Export library")
+	if !has(tt, "The file includes your history and meetings. It is not encrypted.") || !has(tt, "Choose location…") {
 		t.Fatal("show the unencrypted library notice before the file picker opens")
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.applyLocale()
-	if !has(tt, "此文件包含未加密的历史记录和会议内容，请妥善保管。") || !has(tt, "导出…") {
+	if !has(tt, "导出文件包含历史和会议记录，文件未经加密") || !has(tt, "选择保存位置…") {
 		t.Fatal("missing Chinese library notice or export action")
 	}
 }

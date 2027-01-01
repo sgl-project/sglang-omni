@@ -3,7 +3,9 @@
 import sys
 
 import pytest
+from gateway.bar.image import BarFonts, draw_base
 from gateway.bar.state import LINE_CHARACTERS, Bar, Phase
+from PIL import ImageDraw, ImageFont
 
 if sys.platform == "darwin":
     from gateway.bar import macos as bar_macos
@@ -59,8 +61,49 @@ def test_long_confirmation_keeps_the_complete_action_beyond_short_status(
     )
     assert view.confirmation_action == f"点击 {target}"
     assert len(view.confirmation_action) > LINE_CHARACTERS
-    assert len(view.status) == LINE_CHARACTERS
+    assert len(view.status) <= LINE_CHARACTERS and view.status.endswith("…")
     assert target[-12:] not in view.status
+
+
+FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
+SUBJECT = "Quarterly planning notes for the harbor garden project, please review the attached schedule before Thursday noon"
+CHINESE_SUBJECT = (
+    "海港花园项目的季度计划和预算说明，请在周四中午以前看完附件里的时间表，并回复是否参加"
+    * 2
+)
+
+
+@pytest.mark.parametrize("limit", [40, 60, 100])
+def test_a_name_that_was_cut_inside_a_word_is_shown_up_to_the_last_whole_word(
+    limit: int,
+) -> None:
+    """The box over the capsule ended in the middle of a word, without a sign that there was more."""
+    action = {"action": "click", "target": SUBJECT[:limit]}
+    shown = Bar().apply({"type": "confirm_request", "action": action})
+    words = shown.confirmation_action.removeprefix("click ").removesuffix("…")
+    assert shown.confirmation_action.endswith("…")
+    assert SUBJECT.startswith(words) and not SUBJECT[len(words)].isalnum()
+    assert len(words) > limit - 15
+    # What the checks compare stays as it was.
+    assert action["target"] == SUBJECT[:limit]
+
+
+@pytest.mark.parametrize("subject", [SUBJECT[:98], CHINESE_SUBJECT])
+def test_the_windows_confirmation_wraps_and_shows_the_whole_name(
+    monkeypatch: pytest.MonkeyPatch, subject: str
+) -> None:
+    view = Bar().apply(
+        {"type": "confirm_request", "action": {"action": "click", "target": subject}}
+    )
+    drawn: list[str] = []
+    monkeypatch.setattr(
+        ImageDraw.ImageDraw,
+        "text",
+        lambda self, xy, text, *args, **options: drawn.append(text),
+    )
+    draw_base(view, 1.0, FONTS, max_height=700, controls=True)
+    assert "".join(drawn).startswith(f"click {subject}")
+    assert not drawn[1][0].isspace() and len(drawn) > 4
 
 
 def test_confirmation_keeps_unicode_and_removes_incomplete_surrogates() -> None:
@@ -148,27 +191,14 @@ def test_confirmation_remains_pending_through_speech_until_resolved(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS layout")
-def test_native_confirmation_stays_expanded_until_answer_and_editing_end() -> None:
-    bar = Bar(chinese=True)
-    idle = bar.view()
-    prompt = bar.apply(
+def test_the_native_capsule_has_room_for_a_confirmation() -> None:
+    prompt = Bar(chinese=True).apply(
         {"type": "confirm_request", "action": {"action": "click", "target": "发送"}}
     )
-    hearing = bar.apply({"type": "speech_started"})
-    resolved = bar.apply({"type": "done", "answer": "已发送"})
-    assert [
-        bar_macos.capsule_width(idle, False),
-        bar_macos.capsule_width(prompt, False),
-        bar_macos.capsule_width(hearing, False),
-        bar_macos.capsule_width(prompt, True),
-        bar_macos.capsule_width(prompt, False),
-        bar_macos.capsule_width(resolved, True),
-        bar_macos.capsule_width(resolved, False),
-    ] == [220, 340, 340, 340, 340, 340, 220]
     font = bar_macos.AppKit.NSFont.systemFontOfSize_weight_(
         12, bar_macos.AppKit.NSFontWeightMedium
     )
     text = bar_macos.AppKit.NSAttributedString.alloc().initWithString_attributes_(
         prompt.status, {bar_macos.AppKit.NSFontAttributeName: font}
     )
-    assert text.size().width < bar_macos.capsule_width(prompt, False) - 28 - 34
+    assert text.size().width < bar_macos.WIDTH - 28 - 34

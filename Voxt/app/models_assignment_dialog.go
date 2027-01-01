@@ -20,7 +20,7 @@ func modelAssignmentDialog(c *ui.Context, state *modelAssignmentViewState, actio
 		}
 		for _, row := range state.Rows {
 			ui.Column(c.Key("assignment-row-" + row.Key)).Gap(px(t, sp1)).Children(func() {
-				ui.Checkbox(c.Key("assignment-check-"+row.Key), local.check(row.Key), row.Title).Label(row.Label).Disabled(row.Disabled)
+				checkbox(c.Key("assignment-check-"+row.Key), local.check(row.Key), row.Title).Label(row.Label).Disabled(row.Disabled)
 				caption(c, row.Current)
 				if row.Note != "" {
 					caption(c, row.Note)

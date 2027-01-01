@@ -19,12 +19,14 @@ for (const kind of ["channels", "people"])
 
 // Note (Jiaxin Deng): never reuse the id of a deleted message, or changes() shows one of two new messages.
 let posted = 0;
+let lastSend = null, identicalChatSends = 0;
 const judged = () => state.messages.map(({id, conversation, parent, author, text, reactions, kept}) => ({id, conversation, parent, author, text, reactions, kept}));
 const START = structuredClone(judged());
 
 function appState() {
   const editing = document.querySelector("#edited");
   return {
+    identicalChatSends,
     changes: changes(START, judged()), current: state.current, drafts: {...state.drafts, [state.current]: find("text").value},
     thread: state.thread && {id: state.thread, text: find("answerText").value, also: find("also").checked},
     editing: state.editing && {id: state.editing, text: editing.value}, menu: state.menu, picker: state.picker,
@@ -50,6 +52,9 @@ function open(conversation) {
 
 function post(text, parent) {
   const id = `new${++posted}`;
+  const send = JSON.stringify([state.current, parent, text]);
+  if (send === lastSend) identicalChatSends++;
+  lastSend = send;
   state.messages.push({id, conversation: state.current, parent, author: "me", time: TEXT.now, text, original: text, reactions: {}, kept: false});
 }
 

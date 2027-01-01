@@ -24,7 +24,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -44,6 +43,10 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	draft         askDraft
+	// sent is the turn being answered when this tab was parked. The composer
+	// keeps only the next turn, so it must be restored separately.
+	sent *boxTurn
 	// conv is the conversation of the card it last closed: switching
 	// back, or a restart, rebuilds that card from History (wall 164).
 	conv string
@@ -80,14 +83,15 @@ func (a *app) cardsForSlot() (answerCard, answerCard) {
 // answer finishes in the background in its own session. An open Rewrite
 // box belongs to the session being left: it closes, as it does for
 // another feature's session, and its recording ends with it; its
-// answered card parks with the session. A session without a card shows
-// the empty card, so that the session row stays in reach.
-func (a *app) switchSlot(id int) {
+// answered card parks with the session, except with keepBox (a new tab
+// of the open box), which keeps the window and only parks its content.
+// A session without a card shows the empty card, so that the session row
+// stays in reach.
+func (a *app) switchSlot(id int, keepBox bool) {
 	n := a.slotIndex(id)
 	if id == a.slot || n < 0 || a.answer.inserting {
 		return // an insert pastes: its callback must find its card in place
 	}
-	pin, pinned := a.cardWindowFrame()
 	wasBox, boxTarget := a.box.open, a.box.target
 	if a.box.open && a.sess.State.Live() && a.sess.ID == a.boxSessionID() && !a.answerBackgroundable() {
 		a.closeBox() // which cancels its session
@@ -106,10 +110,12 @@ func (a *app) switchSlot(id int) {
 		a.sess = session.Snapshot{State: session.Idle, Rev: a.sess.Rev}
 	}
 	if a.box.open {
-		a.closeBox()
-	}
-	if pinned {
-		a.slotPin = &pin
+		if keepBox {
+			a.rememberAskDraft()
+			a.cancelBoxDictation()
+		} else {
+			a.closeBox()
+		}
 	}
 	from := &a.slots[a.slotIndex(a.slot)]
 	if from.answer.open && a.answer.open && !a.under.open {
@@ -120,15 +126,30 @@ func (a *app) switchSlot(id int) {
 		from.followUp = a.followUp
 	}
 	to := &a.slots[n]
+	// Only the active session owns the shared Ask editor and its restart draft.
+	from.sent = a.box.sent
+	from.draft, a.askDraft, to.draft = a.askDraft, to.draft, askDraft{}
 	a.slot = id
+	a.persistAskDraft()
 	a.answer, a.under, a.followUp = to.answer, to.under, to.followUp
 	to.answer, to.under, to.followUp = answerCard{}, answerCard{}, ""
 	a.notice, a.renaming = nil, false
 	a.resurface()
 	a.emptyCard = a.prefs.Features.SessionsOn && !a.answer.open && !a.bgVisible()
-	a.boxForAnswer()
-	if wasBox && !a.answer.open && !a.bgVisible() {
-		a.boxIn(boxTarget) // a new session goes on in the Rewrite card
+	if keepBox {
+		target := boxTarget
+		if a.answer.open {
+			target = a.answer.target
+		} else if a.bgVisible() {
+			target = a.bgSess.Target
+		}
+		a.boxInKeepWindow(target) // a new session goes on in the same box window
+		a.box.sent = to.sent
+	} else {
+		a.boxForAnswer()
+		if wasBox && !a.answer.open && !a.bgVisible() {
+			a.boxIn(boxTarget) // a new session goes on in the Rewrite card
+		}
 	}
 	if !a.answer.open && !a.bgVisible() {
 		a.restoreAnswer(to.conv) // its card was closed: History still has it
@@ -166,7 +187,7 @@ func (a *app) switchSession(id int) {
 		}
 	}
 	from := a.slot
-	a.switchSlot(id)
+	a.switchSlot(id, false)
 	if a.slot == from {
 		return
 	}
@@ -196,22 +217,24 @@ func (a *app) newSession() {
 // freshSession gives a new Rewrite conversation a session of its own when
 // the current one has been used (wall 144): each Rewrite shortcut press
 // is a new session, titled after its own instruction, and the last one
-// keeps its card. It is not the user's switch: the use counts stay. undo,
-// nil when nothing changed, goes back and drops the new session, for a
-// start that fails.
+// keeps its card. A new session from an open box is a new tab of that
+// window (keepBox), and the box's running session is never "still new".
+// It is not the user's switch: the use counts stay. undo, nil when
+// nothing changed, goes back and drops the new session, for a start that
+// fails.
 func (a *app) freshSession() (undo func()) {
 	n := a.slotIndex(a.slot)
 	if !a.prefs.Features.SessionsOn || n < 0 {
 		return nil
 	}
-	if p := a.slots[n]; p.title == "" && p.name == "" && p.conv == "" && !a.answer.open {
+	if p := a.slots[n]; p.title == "" && p.name == "" && p.conv == "" && !a.answer.open && a.boxSessionID() == "" {
 		return nil // still new: the conversation starts here
 	}
-	prev := a.slot
+	prev, keepBox := a.slot, a.box.open
 	a.slotSeq++
 	id := a.slotSeq
 	a.slots = append(a.slots, parkedSlot{id: id})
-	if a.switchSlot(id); a.slot != id {
+	if a.switchSlot(id, keepBox); a.slot != id {
 		a.slots = a.slots[:len(a.slots)-1] // a recording or a paste holds the session
 		return nil
 	}
@@ -219,7 +242,7 @@ func (a *app) freshSession() (undo func()) {
 		if a.slot != id {
 			return
 		}
-		if a.switchSlot(prev); a.slot == prev {
+		if a.switchSlot(prev, keepBox); a.slot == prev {
 			a.slots = slices.DeleteFunc(a.slots, func(p parkedSlot) bool { return p.id == id })
 		}
 	}
@@ -244,7 +267,7 @@ func (a *app) deleteSession(id int) {
 		if next == len(a.slots) {
 			next = n - 1
 		}
-		if a.switchSlot(a.slots[next].id); a.slot == id {
+		if a.switchSlot(a.slots[next].id, false); a.slot == id {
 			if last {
 				a.slots = a.slots[:1]
 			}
@@ -269,13 +292,15 @@ func (a *app) sessionChips() []sessionChipViewState {
 	}
 	list := a.sessions() // one session too: the row's "+" adds the next
 	chips := make([]sessionChipViewState, len(list))
+	// Keep the selected chip the same width when switching to a task.
+	hasTaskTabs := a.prefs.Features.TasksOn && (len(a.panel.ids) > 0 || a.panel.draft || a.tasks.newDraft != nil)
 	for i, p := range list {
 		chip := sessionChipViewState{ID: p.id, Title: cmpOr(p.name, p.title), Current: p.id == a.slot, Renaming: a.renaming && p.id == a.renameID}
 		if chip.Renaming {
 			chip.Title = p.title // the field's placeholder: what an empty name gives
 		}
 		most := sessionShortMax
-		if chip.Current {
+		if chip.Current && !hasTaskTabs {
 			most = sessionTitleMax // a name the user typed can be longer
 		}
 		if short := cutTitle(chip.Title, most); !chip.Renaming && short != chip.Title {
@@ -364,7 +389,7 @@ func (a *app) titleSession(s session.Snapshot) {
 	}
 	n := a.slotIndex(id)
 	text := strings.TrimSpace(cmpOr(cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Typed)), s.Selection))
-	if !a.prefs.Features.SessionsOn || !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
+	if !a.prefs.Features.SessionsOn || !a.inSession(s.Kind) || besideGuestKind(s.Kind) && a.box.open || n < 0 || a.slots[n].title != "" || text == "" {
 		return
 	}
 	a.slots[n].title, a.slots[n].titled = sessionTitle(text), text
@@ -411,18 +436,24 @@ func (a *app) boxForAnswer() {
 // boxIn opens the Rewrite card for target with nothing running: an
 // answer restored in it, or a new session's first instruction to come.
 func (a *app) boxIn(target proto.App) {
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, dragged: a.ov.cardDragged}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true}
+	unread := a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
+	a.boxTake(unread)
 }
 
-// cardWindowFrame is the frame of the card window on screen, if any.
-func (a *app) cardWindowFrame() (mygo.Rectangle, bool) {
-	switch {
-	case a.box.open && a.box.winShown:
-		return a.box.frame, true
-	case a.ov.shown && a.ov.mode == ovAnswer:
-		return a.ov.frame, true
-	}
-	return mygo.Rectangle{}, false
+// boxInKeepWindow is boxIn for a tab of an already open box: it resets the
+// box for the switched tab's card and draft without closing or recreating
+// its window.
+func (a *app) boxInKeepWindow(target proto.App) {
+	b := a.box
+	ui := b.ui
+	ui.segmentText = nil
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: b.win, winShown: b.winShown, panel: b.panel, style: b.style, area: b.area, frame: b.frame, front: b.front, looked: b.looked, ui: ui, last: b.last}
+	a.endBoxLife()
+	unread := a.restoreAskDraft()
+	a.boxShare.reset()
+	a.boxSync()
+	a.boxTake(unread)
 }

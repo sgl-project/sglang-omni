@@ -38,10 +38,15 @@ class OmniCiThresholdPreset:
 
 @dataclass(frozen=True, kw_only=True)
 class OmniCiModelPreset:
-    name: Literal["qwen3-omni", "minicpmo"]
+    name: Literal["qwen3-omni", "minicpmo", "minicpmo5"]
     model_path: str
     reference_audio_field: Literal["audios", "audio.ref_audio"]
     thresholds: dict[str, OmniCiThresholdPreset]
+
+    @property
+    def is_minicpmo(self) -> bool:
+        """Whether the preset serves a MiniCPM-o checkpoint."""
+        return self.name in ("minicpmo", "minicpmo5")
 
 
 QWEN3_OMNI_TTS_P95 = {
@@ -347,6 +352,72 @@ OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
                 wer=apply_wer_slack(MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX),
                 n_above_50=MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX,
                 calibrated=True,
+            ),
+        },
+    ),
+    # MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse
+    # the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders, so the
+    # Omni CI stages collect and report metrics without gating on them.
+    "minicpmo5": OmniCiModelPreset(
+        name="minicpmo5",
+        model_path="openbmb/MiniCPM-o-5_5",
+        reference_audio_field="audio.ref_audio",
+        thresholds={
+            "tts": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_TTS_P95),
+                wer=apply_wer_slack(MINICPMO_TTS_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO_TTS_N_ABOVE_50_MAX,
+                similarity=MINICPMO_TTS_SIMILARITY_MEAN_MIN,
+                utmos=apply_mos_slack(MINICPMO_TTS_UTMOS_MEAN_REFERENCE),
+                calibrated=False,
+            ),
+            "mmmu": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_MMMU_P95),
+                accuracy=MINICPMO_MMMU_MIN_ACCURACY,
+                calibrated=False,
+            ),
+            "mmmu_talker": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_MMMU_TALKER_P95),
+                accuracy=MINICPMO_MMMU_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO_MMMU_TALKER_N_ABOVE_50_MAX,
+                calibrated=False,
+            ),
+            "mmsu": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_MMSU_P95),
+                accuracy=MINICPMO_MMSU_MIN_ACCURACY,
+                calibrated=False,
+            ),
+            "mmsu_talker": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_MMSU_TALKER_P95),
+                accuracy=MINICPMO_MMSU_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO_MMSU_TALKER_N_ABOVE_50_MAX,
+                calibrated=False,
+            ),
+            "videomme": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_VIDEOMME_P95),
+                accuracy=MINICPMO_VIDEOMME_MIN_ACCURACY,
+                calibrated=False,
+            ),
+            "videomme_talker": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_VIDEOMME_TALKER_P95),
+                accuracy=MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX,
+                calibrated=False,
+            ),
+            "videoamme": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_VIDEOAMME_P95),
+                accuracy=MINICPMO_VIDEOAMME_MIN_ACCURACY,
+                calibrated=False,
+            ),
+            "videoamme_talker": OmniCiThresholdPreset(
+                speed=apply_slack(MINICPMO_VIDEOAMME_TALKER_P95),
+                accuracy=MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX,
+                calibrated=False,
             ),
         },
     ),

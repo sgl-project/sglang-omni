@@ -31,6 +31,7 @@ public enum Method {
     public static let captureSystem = "capture.system"
     public static let hotkeyConfigure = "hotkey.configure"
     public static let hotkeyStatus = "hotkey.status"
+    public static let hotkeyPause = "hotkey.pause"
     public static let hotkeyRecord = "hotkey.record"
     public static let hotkeyCancelRecord = "hotkey.cancelRecord"
     public static let appFrontmost = "app.frontmost"
@@ -46,6 +47,7 @@ public enum Method {
     public static let screenWindow = "screen.window"
     public static let screenLook = "screen.look"
     public static let screenWatch = "screen.watch"
+    public static let screenFollow = "screen.follow"
     public static let screenTarget = "screen.target"
     public static let screenAct = "screen.act"
     public static let clipboardImage = "clipboard.image"
@@ -76,9 +78,9 @@ public enum Method {
     /// Every request, in the order hello lists them.
     public static let requests = [
         hello, shutdown, jobCancel, permissionsStatus, permissionsRequest,
-        captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
+        captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyPause, hotkeyRecord, hotkeyCancelRecord,
         appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textWaitForRestore, textRead,
-        browserURL, screenWindow, screenLook, screenWatch, screenTarget, screenAct, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
+        browserURL, screenWindow, screenLook, screenWatch, screenFollow, screenTarget, screenAct, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
         speechRecognize, speechAudio, micWatch,
     ]
     public static let notifications = [
@@ -235,8 +237,21 @@ public struct Incoming: Sendable {
         do {
             return try JSONDecoder().decode(T.self, from: params ?? Data("{}".utf8))
         } catch {
-            throw RPCError(Code.badRequest, "Bad params for \(method ?? "?"): \(error)")
+            throw RPCError(Code.badRequest, "Bad params for \(method ?? "?"): \(Self.reason(error))")
         }
+    }
+
+    /// Which field is wrong, without its value: that can be what the user types.
+    private static func reason(_ error: Error) -> String {
+        let why: String, path: [any CodingKey]
+        switch error as? DecodingError {
+        case .keyNotFound(let key, let context)?: (why, path) = ("missing", context.codingPath + [key])
+        case .valueNotFound(_, let context)?: (why, path) = ("empty", context.codingPath)
+        case .typeMismatch(_, let context)?: (why, path) = ("of another type", context.codingPath)
+        case .dataCorrupted(let context)?: (why, path) = ("wrong", context.codingPath)
+        default: return "they cannot be read"
+        }
+        return path.isEmpty ? "they are \(why)" : "\(path.map(\.stringValue).joined(separator: ".")) is \(why)"
     }
 
     public func decodeResult<T: Decodable>(_ type: T.Type) throws -> T {

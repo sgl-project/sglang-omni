@@ -50,10 +50,10 @@ func TestCardThinkingLevel(t *testing.T) {
 	a.answer.llmID = "deepseek"
 	a.overlaySync()
 	frames(tt)
-	if v := a.cachedCard(); !v.ShowThinking || !v.CanThink || v.Thinking != (sessionThinkingValue{}) || !has(tt, "Thinking level") {
+	if v := a.cachedCard(); !v.ShowThinking || !v.CanThink || v.Thinking != (sessionThinkingValue{}) {
 		t.Fatalf("no button: %+v %q", v, firstTexts(tt))
 	}
-	click(t, tt, "Thinking level")
+	a.toggleThinkMenu() // More, Thinking level
 	if !a.answer.ui.langOpen || !a.answer.ui.thinkMenu || !a.ov.lang.shown {
 		t.Fatalf("menu: open %v think %v shown %v", a.answer.ui.langOpen, a.answer.ui.thinkMenu, a.ov.lang.shown)
 	}
@@ -79,7 +79,7 @@ func TestCardThinkingLevel(t *testing.T) {
 	chat.delay = 150 * time.Millisecond
 	chat.mu.Unlock()
 	first := a.sess.ID
-	click(t, tt, "Thinking level")
+	a.toggleThinkMenu() // More, Thinking level
 	frames(mt)
 	if err := mt.Click("Low"); err != nil {
 		t.Fatal(err)
@@ -139,7 +139,7 @@ func TestRewriteCardThinkingLevel(t *testing.T) {
 	set, keys, tr := fileSetup(t, "summarize", chat)
 	keys.LLMModel = fakeLLMModel
 	keys.LLMModel.ID = "deepseek"
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) { set(s); s.Features.Rewrite.ShowCard = true }, keys)
 	a.pump("the first answer", func() bool { return a.sess.State.Ended() })
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{{ID: "deepseek"}} })

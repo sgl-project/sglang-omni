@@ -85,7 +85,6 @@ type dictionaryViewState struct {
 	Enabled           bool                            `json:"enabled"`
 	ASRHints          bool                            `json:"asr_hints"`
 	Glossary          bool                            `json:"glossary"`
-	AutoAdd           bool                            `json:"auto_add,omitempty"`
 	Learn             bool                            `json:"learn"`
 	CanScan           bool                            `json:"can_scan"`
 	LegacyImport      bool                            `json:"legacy_import"`
@@ -171,7 +170,7 @@ func buildDictionaryViewState(translator *i18n.Translator, input dictionaryViewS
 	state := dictionaryViewState{
 		Read: input.Read, Loading: input.Loading, Error: input.Error, Query: input.Query, ListFor: input.ListFor,
 		Enabled: input.Settings.Dictionary.Enabled, ASRHints: input.Settings.Dictionary.ASRHints,
-		Glossary: input.Settings.Dictionary.Glossary, Learn: input.Settings.Dictionary.Learn, AutoAdd: input.Settings.Dictionary.AutoAdd,
+		Glossary: input.Settings.Dictionary.Glossary, Learn: input.Settings.Dictionary.Learn,
 		CanScan: canScan, LegacyImport: input.LegacyImport, Tab: input.Tab, ScanOpen: input.ScanOpen, SettingsOpen: input.SettingsOpen,
 		Scan: buildDictionaryScanViewState(translator, input.Scan), Edit: buildDictionaryTermEditViewState(translator, input.Edit),
 		NotesText: input.NotesText, NotesQuery: input.NotesQuery, NotesFindCurrent: input.NotesFind,
@@ -274,7 +273,7 @@ func buildDictionaryScanViewState(translator *i18n.Translator, input dictionaryS
 	switch {
 	case input.Running:
 		state.Stage = "running"
-		state.Body = translator.N(input.Found, "Scanned %d/%d · %d suggestion", "Scanned %d/%d · %d suggestions", input.Read, input.Total, input.Found)
+		state.Body = translator.N(input.Found, "Scanned %d of %d, %d suggestion so far", "Scanned %d of %d, %d suggestions so far", input.Read, input.Total, input.Found)
 	case input.Ended:
 		state.Stage = "ended"
 		state.Body = dictionaryScanFoundTextFor(translator, input.Found)

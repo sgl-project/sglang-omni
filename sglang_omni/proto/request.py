@@ -28,6 +28,7 @@ class RequestInfo:
     terminal_stages: set[str] | None = None
     # Note (Junnan Li): A session's close and its persistent read bypass admission and hold no in-flight slot.
     counts_toward_admission: bool = True
+    replica_bindings: dict[str, int] = field(default_factory=dict)
     result: object = None
     error: str | None = None
 

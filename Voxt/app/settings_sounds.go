@@ -11,60 +11,71 @@ package main
 // resources/sounds) plays as Pop or Tink.
 
 import (
+	"math"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-// soundsRow is the Sound row, and under it what its source offers.
 func soundsRow(c *ui.Context, state settingsSoundsViewState, actions settingsSoundsActions) {
 	t := c.Theme()
-	settingRow(c, "audio-sounds", i18n.T("Sound"), "", func() {
-		sourceIndex := state.SourceIndex
-		if ui.Segmented(c.Key("audio-sound-source"), &sourceIndex, state.SourceOptions...).Label(i18n.T("Sound")).Changed() {
-			actions.chooseSoundSource(state.SourceValues[sourceIndex])
+	on := state.SourceID != soundNoneID
+	title := i18n.T("Start and stop sounds")
+	settingRow(c, "audio-sounds", title, "", func() {
+		if toggle(c.Key("audio-sounds-on"), &on).Label(title).Changed() {
+			source := soundNoneID
+			if on {
+				source = state.SourceValues[0]
+			}
+			actions.chooseSoundSource(source)
 		}
 	})
-	switch {
-	case state.SourceID == soundSystemID:
-		systemCueRows(c, state.SystemCues, actions) // settingRows: the search finds them by their own names
-	case state.SourceID == soundBuiltInID && settingsSearchShows(i18n.T("Sound")):
-		ui.Column(c.Key("audio-cues")).Gap(px(t, sp1)).Padding(0, 0, 0, px(t, sp4)).Children(func() { soundPairRows(c, state.Pairs, actions) })
+	if !on {
+		return
 	}
-	if state.SourceID != soundNoneID {
-		soundVolumeRow(c, state, actions)
-	}
-}
-
-// tryButton is Try sound: iconButton's face, its note in the accent while
-// the cue's preview plays.
-func tryButton(c *ui.Context, state settingsSystemCueViewState) ui.Element {
-	t := c.Theme()
-	k := tok(t)
-	b := ghostBase(c).Size(px(t, 28), px(t, 28)).Center().Label(state.TryLabel).Tooltip(state.TryLabel).Shrink(0)
-	b.Children(func() {
-		col := k.Text2
-		switch {
-		case state.TryAccent:
-			col = k.Accent
-		case b.Hovered():
-			col = k.Text
+	system := i18n.Platform("macOS sounds", "Windows sounds")
+	labels, selected := []string{}, system
+	var chosen *settingsSoundPairViewState
+	for i := range state.Pairs {
+		pair := &state.Pairs[i]
+		labels = append(labels, pair.Name)
+		if pair.Chosen && state.SourceID == soundBuiltInID {
+			selected, chosen = pair.Name, pair
 		}
-		ui.Icon(c, icons.TurntableMusicNoteLineDuotone.Linear).Size(px(t, 16), px(t, 16)).TextColor(col)
+	}
+	if state.SourceID == soundSystemID { // the settings file's own
+		labels = append(labels, system)
+	}
+	note := ""
+	if chosen != nil {
+		note = chosen.Sounds
+	}
+	settingRowNote(c, "audio-sound", i18n.T("Sound"), note, func() {
+		if chosen != nil {
+			soundPlayButton(c, *chosen, actions)
+		}
+		if ui.Select(c.Key("audio-sound-select"), &selected, labels).Label(i18n.T("Sound")).Width(px(t, 176)).Shrink(1).MinWidth(px(t, 120)).Changed() {
+			if index := slices.Index(labels, selected); index < len(state.Pairs) {
+				actions.chooseSoundPair(state.Pairs[index].Start, state.Pairs[index].Stop)
+			}
+		}
 	})
-	return b
+	soundVolumeRow(c, state, actions)
 }
 
-// soundVolumeRow is Volume: the step nearest to the cues' volume.
+// soundVolumeRow is Volume; a volume of the settings file's own shows as the nearest.
 func soundVolumeRow(c *ui.Context, state settingsSoundsViewState, actions settingsSoundsActions) {
-	t := c.Theme()
-	settingRow(c, "audio-volume", i18n.T("Volume"), "", func() {
-		selection := state.VolumeSelection
-		if ui.Select(c.Key("audio-volume-sel"), &selection, state.VolumeOptions).Label(i18n.T("Volume")).Width(px(t, 96)).Changed() {
-			volume := state.VolumeValues[max(0, slices.Index(state.VolumeOptions, selection))]
-			actions.setSoundVolume(volume)
+	title := i18n.T("Volume")
+	settingRow(c, "audio-volume", title, "", func() {
+		choice := 0
+		for i, volume := range soundVolumes {
+			if math.Abs(float64(volume-state.Volume)) < math.Abs(float64(soundVolumes[choice]-state.Volume)) {
+				choice = i
+			}
+		}
+		if segmented(c.Key("audio-volume-seg"), &choice, i18n.X("volume", "Quiet"), i18n.X("volume", "Medium"), i18n.X("volume", "Loud")).Label(title).Changed() {
+			actions.setSoundVolume(soundVolumes[choice])
 		}
 	})
 }

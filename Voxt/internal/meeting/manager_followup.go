@@ -53,6 +53,5 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 	if err != nil {
 		return err
 	}
-	mt.Chat = blob
-	return m.cfg.Store.UpdateMeeting(ctx, mt)
+	return m.cfg.Store.SetMeetingChat(ctx, meetingID, blob)
 }

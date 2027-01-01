@@ -243,3 +243,17 @@ func TestTaskResultScroll(t *testing.T) {
 		t.Fatal("scrolled row did not open")
 	}
 }
+
+func TestTaskNoticeWithoutFinalReply(t *testing.T) {
+	r := newPanelRig(t)
+	r.a.setTaskCapsule(false)
+	item := r.begin("check the report")
+	r.change(item, func(s *harness.Snapshot) {
+		s.State = harness.Waiting
+		s.Said = []harness.Said{{Text: "Still checking"}}
+	})
+	rows := r.a.panel.result.rows
+	if len(rows) != 1 || !rows[0].empty || rows[0].failed || rows[0].detail != "No final reply" {
+		t.Fatalf("unexpected result notice: %+v", rows)
+	}
+}

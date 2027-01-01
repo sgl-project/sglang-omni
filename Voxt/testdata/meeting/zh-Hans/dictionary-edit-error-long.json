@@ -66,7 +66,7 @@
       "aliases": "",
       "note": "",
       "enabled": true,
-      "error": "词条最多 80 个字符。",
+      "error": "词条最多 80 个字符",
       "error_code": "long",
       "saving": false,
       "original": "Voxt",
@@ -77,7 +77,8 @@
     "notes_find_current": 0,
     "notes": {
       "enabled": true,
-      "notes_off": false
+      "notes_off": false,
+      "in_use": false
     },
     "glossary_all_up_to": 30,
     "max_glossary_terms": 60,

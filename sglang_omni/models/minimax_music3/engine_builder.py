@@ -24,6 +24,7 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import build_default_cuda_graph_bs
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.stage_residency import require_offload_memory_saver
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
@@ -109,7 +110,7 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
         return str(paths.language_model_dir)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        defaults: GenerationDefaults = {
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
@@ -123,6 +124,13 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
             "dtype": dtype,
             "trust_remote_code": False,
         }
+        if current_platform.is_cpu():
+            # SGLang has no deterministic CPU attention backend, and the GPU colocation fraction refuses hosts whose NUMA nodes are half used.
+            defaults["enable_deterministic_inference"] = False
+            defaults.pop("mem_fraction_static")
+        else:
+            pass
+        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if int(overrides.get("tp_size", 1)) != 1:
@@ -164,6 +172,14 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
         overrides["cuda_graph_bs"] = build_default_cuda_graph_bs(rows)
         overrides["disable_radix_cache"] = True
         overrides["chunked_prefill_size"] = 0
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = rows * self.context_length
+        else:
+            pass
         if not bool(overrides.get("disable_cuda_graph", False)):
             overrides["enable_return_hidden_states"] = True
         else:

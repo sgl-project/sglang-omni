@@ -83,7 +83,7 @@ def stages(*, acoustic_gpu: int) -> list[StageConfig]:
                 dit_cfg_scale=DEFAULT_DIT_CFG_SCALE,
                 attention_backend="torch_sdpa",
                 cache_dit=False,
-                compile_acoustic=True,
+                compile_acoustic=not current_platform.is_cpu(),
                 breakable_cuda_graph=False,
             ),
             gpu=acoustic_gpu,

@@ -16,6 +16,8 @@
 
 namespace cohere_transcribe {
 
+using omni_common::DecoderLayerCache;
+
 struct CohereConfig {
   int encoder_width = 0;
   int encoder_head_count = 0;
@@ -27,14 +29,6 @@ struct CohereConfig {
   int decoder_head_count = 0;
   int decoder_layer_count = 0;
   int max_sequence_length = 0;
-};
-
-// Self-attention keys and values grow by one token per step; cross-attention
-// keys and values are projected once from the encoder output.
-struct DecoderLayerCache {
-  omni_common::KVCache self_attention;
-  std::optional<mlx::core::array> cross_keys;
-  std::optional<mlx::core::array> cross_values;
 };
 
 class CohereModel {

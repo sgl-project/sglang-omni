@@ -14,6 +14,7 @@
             "default": false,
             "installed": true,
             "size_text": "占用 3.3 GB",
+            "status_text": "已安装",
             "languages": "200 多种语言，中文和英语效果最好",
             "actions": [
               {
@@ -64,25 +65,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "自动",
-        "只用 Hugging Face",
-        "只用 hf-mirror.com"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false

@@ -1,0 +1,2 @@
+# Applied with git apply; line endings must stay LF on Windows checkouts.
+*.patch -text

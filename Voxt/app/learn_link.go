@@ -2,7 +2,7 @@ package main
 
 // Learning from the user's corrections: after a Transcribe result went
 // into another app's field, internal/learn watches for corrections and either
-// suggests a term or saves an opted-in alias. A new
+// saves the term with what was heard as its alias, or suggests it. A new
 // session ends the watch; turning learning off drops it.
 
 import (
@@ -46,18 +46,14 @@ func (a *app) learnFromSession(s session.Snapshot) {
 		return
 	}
 	ins := learn.Insertion{Text: s.Result, Landing: *s.Landing}
-	if d.AutoAdd {
-		ins.ProfileID = a.activeDictionaryProfile().ID
-		ins.LearnedNote = i18n.T("Auto-learned · Delete to undo")
-	}
+	ins.ProfileID = a.activeDictionaryProfile().ID
+	ins.LearnedNote = i18n.T("Learned from your fixes. Delete it to undo")
 	learner, ctx := a.learner, a.learnCtx
 	go func() {
 		if learner.Learn(ctx, ins) > 0 {
 			a.post(func() {
 				a.loadSuggestions()
-				if ins.ProfileID != "" {
-					a.loadDict()
-				}
+				a.loadDict()
 			})
 		}
 	}()

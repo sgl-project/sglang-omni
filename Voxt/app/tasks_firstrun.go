@@ -49,7 +49,7 @@ func (a *app) fixTask(id, action string) {
 		if a.tasks.setup.cancel != nil {
 			a.tasks.setup.cancel()
 		}
-	case taskFixModel:
+	case taskFixModel, taskFixBrowser:
 		a.panelOpenMain()
 		a.navigate(tasksSettingsPath)
 	case taskFixService:
@@ -65,7 +65,7 @@ func (a *app) fixTask(id, action string) {
 		a.tasks.problem = nil
 		a.chooseTasksFolder()
 	case taskFixStorage:
-		openExternal(storageSettingsURL)
+		openExternal(systemSettingsURL(storageSettingsURL))
 	case taskFixTopUp:
 		openExternal(deepseekTopUpURL)
 	case taskFixContinue:

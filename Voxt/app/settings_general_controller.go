@@ -1,26 +1,28 @@
 package main
 
 import (
+	"strings"
+
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type generalSettingsCacheKey struct {
-	revision  uint64
-	locale    string
-	tasksBusy bool
+	reads    string // readingLanguages
+	revision uint64
+	locale   string
 }
 
 func (a *app) generalSettingsModel() settingsGeneralViewState {
-	key := generalSettingsCacheKey{revision: a.settingsRevision, locale: i18n.Locale(), tasksBusy: a.prefs.Features.TasksOn && a.tasksBusy()}
+	key := generalSettingsCacheKey{revision: a.settingsRevision, locale: i18n.Locale(), reads: strings.Join(readingLanguages(), " ")}
 	if a.generalCache.valid && a.generalCache.key == key {
 		return a.generalCache.state
 	}
-	state := buildSettingsGeneralViewState(i18n.CurrentTranslator(), a.prefs)
-	state.TasksBusy = key.tasksBusy
+	state := buildSettingsGeneralViewState(i18n.CurrentTranslator(), a.prefs, readingLanguages())
 	a.generalCache.key, a.generalCache.state, a.generalCache.valid = key, state, true
 	return state
 }
@@ -38,6 +40,17 @@ func (a *app) setMainLanguage(languageCode string) {
 	})
 }
 
+// setChineseScript writes Chinese speech in script, "zh-Hans" or
+// "zh-Hant"; "" lets Voxt pick it (session.SpeechScript). The main
+// language's tag holds it.
+func (a *app) setChineseScript(script string) {
+	main := lang.Canonical(session.MainLanguage(a.prefs, i18n.Locale()))
+	if script != "" {
+		main += strings.TrimPrefix(script, "zh")
+	}
+	a.setMainLanguage(main)
+}
+
 func (a *app) addOtherLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) {
 		if !slices.Contains(current.General.OtherLanguages, languageCode) {
@@ -50,10 +63,6 @@ func (a *app) removeOtherLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) {
 		current.General.OtherLanguages = withoutLanguage(current.General.OtherLanguages, languageCode)
 	})
-}
-
-func (a *app) setCopyResult(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.General.CopyResult = on })
 }
 
 func (a *app) setMenuBar(on bool) {
@@ -74,23 +83,6 @@ func (a *app) setDock(on bool) {
 	})
 }
 
-func (a *app) setCloseToTray(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.General.CloseToTray = on })
-}
-
 func (a *app) setOpenAtLogin(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.General.LaunchAtLogin = on })
-}
-
-func (a *app) setFeatureShown(featureID string, shown bool) {
-	if featureID == "tasks" {
-		a.setTasksOn(shown)
-		return
-	}
-	a.updateSettings(func(current *settings.Settings) {
-		current.Features.Hidden = slices.DeleteFunc(current.Features.Hidden, func(hidden string) bool { return hidden == featureID })
-		if !shown {
-			current.Features.Hidden = append(current.Features.Hidden, featureID)
-		}
-	})
 }

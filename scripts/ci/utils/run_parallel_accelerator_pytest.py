@@ -251,6 +251,14 @@ def build_common_pytest_command(
             f"cache_dir={cache_dir}",
         ]
     )
+    if trace_directory := os.environ.get("OMNI_GPU_TRACE_DIR"):
+        trace_path = (
+            Path(trace_directory)
+            / f"{configuration.partition_id}-{junit_path.stem}.json"
+        )
+        command.extend(
+            ["-p", "scripts.ci.utils.pytest_gpu_trace", "--gpu-trace", str(trace_path)]
+        )
     return command
 
 

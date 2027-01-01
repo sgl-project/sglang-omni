@@ -9,6 +9,7 @@ import io
 import os
 import threading
 import time
+from array import array
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -19,7 +20,7 @@ import numpy as np
 import soundfile
 import torch
 import torchaudio
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import LlamaTokenizerFast, PretrainedConfig, PreTrainedTokenizerBase
 
@@ -45,6 +46,7 @@ from sglang_omni.utils.json import JsonValue
 MAX_AUDIO_TEXT_RATIO = 6
 MAX_AUDIO_TEXT_SLACK = 10
 REFERENCE_LATENT_CACHE_CAPACITY = 64
+XPU_DECODE_BUCKET_FRAMES = 64  # 2.56 s of audio
 
 ReferenceCacheKey = tuple[str, str, str, int, int]
 
@@ -526,7 +528,7 @@ def make_voxcpm_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids.tolist(),
+            origin_input_ids=array("q", input_ids.tolist()),
             sampling_params=sampling,
             eos_token_ids={stop_id},
             vocab_size=vocab_size,
@@ -591,8 +593,21 @@ def make_voxcpm_scheduler_adapters(
                 else:
                     prefix_samples = 0
                 device = next(vae.parameters()).device
+                # note (siju-samuel): XPU builds conv kernels per decode width; the causal decoder keeps the padding out of earlier samples.
+                padding_frames = (
+                    -latents.size(0) % XPU_DECODE_BUCKET_FRAMES
+                    if device.type == "xpu"
+                    else 0
+                )
+                if padding_frames > 0:
+                    latents = torch.nn.functional.pad(
+                        latents, (0, 0, 0, padding_frames)
+                    )
+                else:
+                    pass
                 decoded = vae.decode(latents.to(device).transpose(0, 1).unsqueeze(0))
-                waveform = decoded.flatten()[prefix_samples:].cpu()
+                kept_samples = decoded.numel() - padding_frames * vae.decoder_chunk_size
+                waveform = decoded.flatten()[prefix_samples:kept_samples].cpu()
             elif data.generated_pcm16:
                 pcm_bytes = b"".join(data.generated_pcm16)
                 sample_rate = int(vae.out_sample_rate)

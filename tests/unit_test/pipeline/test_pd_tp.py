@@ -37,6 +37,11 @@ from tests.unit_test.pipeline.test_pd_lifecycle import (
     bind_request_lists,
     configure_prebuilt_decode,
     decode_scheduler,
+)
+from tests.unit_test.pipeline.test_pd_lifecycle import (
+    kv_release_server_args as kv_release_server_args,
+)
+from tests.unit_test.pipeline.test_pd_lifecycle import (
     prefill_handoff_batch,
     prefill_scheduler_for_handoff,
 )
@@ -148,6 +153,7 @@ def test_delayed_shard_does_not_block_another_request():
         assert [request.rid for request in scheduler.waiting_queue] == ["b", "a"]
 
 
+@pytest.mark.usefixtures("kv_release_server_args")
 @pytest.mark.parametrize(
     "reason",
     ["timeout", "cancel", "copy", "restore", "identity", "generation", "late_cancel"],
@@ -220,6 +226,7 @@ def test_stale_callback_cannot_release_live_reservation():
     assert not scheduler.pd_receiver.tp_prepares
 
 
+@pytest.mark.usefixtures("kv_release_server_args")
 def test_shutdown_releases_prepared_rows_once_and_waits_for_inflight_copy():
     pair = [decoder(rank) for rank in range(2)]
     for scheduler in pair:
@@ -391,6 +398,7 @@ async def run_stage(process, group, endpoints, cuda, directory):
         scheduler = decoder(rank)
         bind_request_lists(scheduler)
         streamed = configure_prebuilt_decode(scheduler)
+    scheduler.device = device
     scheduler.tp_rank = rank
     scheduler.tp_size = 2
     scheduler.tp_cpu_group = group
@@ -476,7 +484,11 @@ def run_rank(process, directory, endpoints, cuda):
         with ExitStack() as stack:
             stack.enter_context(
                 get_context().override_server_args(
-                    speculative_algorithm=None, strip_thinking_cache=False
+                    speculative_algorithm=None,
+                    strip_thinking_cache=False,
+                    disable_overlap_schedule=True,
+                    disaggregation_mode="prefill" if process < 2 else "decode",
+                    disaggregation_decode_retraction_backup="none",
                 )
             )
             if not cuda:

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The CAM++ speaker encoder CosyVoice3 and Ming-Omni-TTS share: Kaldi log-mel
-// filterbank features of 16 kHz audio to a 192-dim speaker embedding.
+// The CAM++ speaker encoder CosyVoice3, Ming-Omni-TTS and FireRedTTS3 share:
+// Kaldi log-mel filterbank features of 16 kHz audio to a speaker embedding,
+// 192-dim but for FireRedTTS3's 512.
 #pragma once
 
 #include <array>
@@ -31,7 +32,7 @@ public:
   // norm folded into its .bias, as an ONNX export stores it. Evaluates them.
   explicit CamPlusEncoder(WeightMap weights);
 
-  // The speaker embedding of 16 kHz samples, float32 [1, 192].
+  // The speaker embedding of 16 kHz samples, float32 [1, width].
   mlx::core::array Embed(const std::vector<float> &samples_16k) const;
 
 private:

@@ -47,6 +47,7 @@ func openingView(c *ui.Context, state *openingViewState) {
 	attribution := openingProgress(elapsed, 1600*time.Millisecond, 600*time.Millisecond)
 	orange := openingProgress(elapsed, 750*time.Millisecond, 440*time.Millisecond)
 	peach := openingProgress(elapsed, 970*time.Millisecond, 420*time.Millisecond)
+	hat := openingProgress(elapsed, 300*time.Millisecond, 380*time.Millisecond)
 	tilt := -4 * (openingProgress(elapsed, 450*time.Millisecond, 280*time.Millisecond) - openingProgress(elapsed, 1000*time.Millisecond, 300*time.Millisecond))
 	microphone := openingMicrophone
 	if elapsed >= 730*time.Millisecond && elapsed < 830*time.Millisecond {
@@ -56,7 +57,10 @@ func openingView(c *ui.Context, state *openingViewState) {
 		ui.Row(c).Gap(32).AlignItems(ui.Center).Translate(8, 0).Children(func() {
 			ui.Box(c).Size(190, 190).Radius(45.6).Background(ui.Hex("#151515")).
 				Opacity(entrance).Scale(.96+.04*entrance, .96+.04*entrance).Translate(0, 8*(1-entrance)).Children(func() {
-				ui.Image(c, microphone).Absolute().Left(45).Top(24).Size(100, 142).Rotate(tilt)
+				ui.Box(c.Key("mascot")).Absolute().Left(45).Top(24).Size(100, 142).Rotate(tilt).Children(func() {
+					ui.Image(c, microphone).Absolute().Left(0).Top(0).Size(100, 142)
+					openingHat(c, state.Outfit, hat)
+				})
 				ui.Image(c, openingOrange).Absolute().Left(131).Top(22).Size(38, 38).Opacity(orange).Scale(.35+.65*orange, .35+.65*orange)
 				ui.Image(c, openingPeach).Absolute().Left(152).Top(63).Size(24, 24).Opacity(peach).Scale(.35+.65*peach, .35+.65*peach)
 			})
@@ -66,4 +70,17 @@ func openingView(c *ui.Context, state *openingViewState) {
 			})
 		})
 	})
+}
+
+// openingUnit is a mascot unit in DIPs: the picture of the microphone is
+// 400 units wide.
+const openingUnit = 100.0 / 400
+
+// openingHat drops the day's hat onto the microphone as progress goes
+// to 1.
+func openingHat(c *ui.Context, outfit string, progress float32) {
+	for i, piece := range mascotPieces(outfit) {
+		ui.Image(c.Key(i), piece.SVG).Absolute().Left(piece.Box[0]*openingUnit).Top(piece.Box[1]*openingUnit).
+			Size(piece.Box[2]*openingUnit, piece.Box[3]*openingUnit).Opacity(progress).Translate(0, -18*(1-progress))
+	}
 }

@@ -8,7 +8,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
-	"slices"
 )
 
 func (a *app) remoteCardsStateInput(kind local.Kind) remoteCardsStateInput {
@@ -35,8 +34,10 @@ func (a *app) prepareRemoteDialog() {
 		a.cancelChatGPTLogin()
 		return
 	}
-	setup := a.provDlg.setup()
-	a.provDlg.gen.fit(providers.Capabilities(a.provDlg.id, setup.Model))
+	if a.provDlg.kind == local.LLM {
+		setup := a.provDlg.setup()
+		a.provDlg.gen.fit(providers.Capabilities(a.provDlg.id, setupModel(a.provDlg.kind, setup)))
+	}
 }
 
 func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
@@ -45,10 +46,12 @@ func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
 		return nil
 	}
 	setup := d.setup()
+	model := setupModel(d.kind, setup)
 	account := providers.Account(d.kind, d.id)
 	return &remoteDialogStateInput{
-		Dialog: d, Service: lookupService(d.kind, d.id), Model: setupModel(d.kind, setup),
-		Capabilities: providers.Capabilities(d.id, setup.Model), Mask: a.keyMasks[account],
+		Dialog: d, Service: lookupService(d.kind, d.id), Model: model,
+		Streaming:    d.kind == local.ASR && providers.SpeechStreaming(setup),
+		Capabilities: providers.Capabilities(d.id, model), Mask: a.keyMasks[account],
 		KeySpaced: a.keySpaced[account], ChatEmail: a.keyMasks[chatgptAccount()], ChatLogin: a.chatLogin, Unsaved: d.unsaved(),
 	}
 }
@@ -80,42 +83,20 @@ func (a *app) testRemoteProvider(kind, id string) {
 	a.testProvider(modelKind, setup, func() (string, error) { return keys.Get(account) })
 }
 
-func (a *app) chooseLLMWait(value string) {
-	a.llmWaitFor = value + "\x00" + i18n.Locale()
-	a.updateSettings(func(s *settings.Settings) { s.Models.LLMWait = value })
-}
-
-func (a *app) setLLMSwitch(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Models.LLMSwitch = on })
-}
-
-// moveLLM moves language model id by places (-1 up, 1 down) in the order
-// Switch models when one fails tries them, and keeps the whole order.
-func (a *app) moveLLM(id string, by int) {
-	a.updateSettings(func(s *settings.Settings) {
-		s.Models.LLMOrder = movedOrder(a.installed(local.LLM), s.Models.LLMOrder, id, by)
-	})
-}
-
-// movedOrder is the ids of models in order's order, with id moved by
-// places (an arrow: 1, a drag: any); unchanged when it cannot move.
-func movedOrder(models []local.Model, order []string, id string, by int) []string {
-	ids := make([]string, 0, len(models))
-	for _, m := range orderedModels(models, order) {
-		ids = append(ids, m.ID)
+func (a *app) setRemoteSpeechStreaming(id string, on bool) {
+	setup, _ := providers.SpeechSetup(a.prefs, id)
+	stream, file := providers.SpeechRoutes(setup)
+	if on && !stream || !on && !file {
+		return
 	}
-	i := slices.Index(ids, id)
-	if i < 0 || i+by < 0 || i+by >= len(ids) {
-		return order
-	}
-	return slices.Insert(slices.Delete(ids, i, i+1), i+by, id)
+	setup.Stream = &on
+	a.updateSettings(func(s *settings.Settings) { providers.PutSpeech(s, setup) })
+	a.syncRemote()
 }
 
 // addCustomProvider opens the dialog of another custom server, saved
 // beside the first with its own address, model and key.
 func (a *app) addCustomProvider() { a.openProviderDialog(local.LLM, providers.NextCustom(a.prefs)) }
-
-func (a *app) openLLMDebug() { a.navigate(llmDebugPath) }
 
 func (a *app) openRemoteKeyURL() {
 	if url := lookupService(a.provDlg.kind, a.provDlg.id).keyURL; url != "" {

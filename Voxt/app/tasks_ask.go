@@ -16,23 +16,31 @@ import (
 )
 
 type taskAskViewState struct {
-	ID string `json:"id"`
+	Mail   *taskMailDraft `json:"-"`
+	SignIn bool           `json:"-"`
+	ID     string         `json:"id"`
 	// Questions are what it asks, Answered how many have an answer.
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
 	// Or a permission: Sentence is what it would do, Where the folder,
-	// Writes the first lines of what a write puts in its file or Command
+	// Preview the proposed changes or message, Command
 	// the command itself, Reason why (Harness's words), and Warning what
 	// allowing it risks, when that is more than one file.
-	Sentence    string `json:"sentence"`
-	Where       string `json:"where"`
-	Writes      string `json:"writes"`
-	Command     string `json:"command"`
-	Reason      string `json:"reason"`
-	Warning     string `json:"warning"`
-	ToolDetails bool   `json:"toolDetails,omitempty"`
-	ShowCommand bool   `json:"showCommand,omitempty"`
-	Checking    bool   `json:"checking,omitempty"`
+	Confirm     string             `json:"confirm,omitempty"`
+	Impact      string             `json:"impact,omitempty"`
+	Sentence    string             `json:"sentence"`
+	Where       string             `json:"where"`
+	Preview     []taskPreviewField `json:"preview,omitempty"`
+	Command     string             `json:"command"`
+	Reason      string             `json:"reason"`
+	Warning     string             `json:"warning"`
+	File        bool               `json:"file,omitempty"`
+	ToolDetails bool               `json:"toolDetails,omitempty"`
+	Checking    bool               `json:"checking,omitempty"`
+	ShowCommand bool               `json:"showCommand,omitempty"`
+	OfferMore   string             `json:"-"` // the button that allows more than this step, "" for none
+	ForFolder   bool               `json:"-"`
+	Reusable    bool               `json:"reusable,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -47,8 +55,11 @@ type taskOptionViewState struct {
 	Chosen bool   `json:"chosen"`
 }
 
-// taskWritesLines is how many lines of what a write puts in its file show.
-const taskWritesLines = 8
+type taskPreviewField struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+	Short string `json:"short,omitempty"`
+}
 
 // taskStepArgs are the arguments of a step that its words come from.
 type taskStepArgs struct {
@@ -60,16 +71,27 @@ type taskStepArgs struct {
 	URL     string          `json:"url"`
 	Query   string          `json:"query"`
 
-	Action        string `json:"action"`
-	Target        string `json:"target"`
-	Command       string `json:"command"`
-	Description   string `json:"description"`
-	Justification string `json:"justification"`
-	Path          string `json:"path"`
-	FilePath      string `json:"file_path"`
-	Permissions   string `json:"sandbox_permissions"`
-	Content       string `json:"content"`
-	NewString     string `json:"new_string"`
+	ApprovedBuilds json.RawMessage `json:"approvedBuilds"`
+	RuntimeVersion string          `json:"runtimeVersion"`
+	App            string          `json:"app"`
+	Label          string          `json:"label"`
+	Element        string          `json:"element"`
+	Value          string          `json:"value"`
+	Pattern        string          `json:"pattern"`
+	Subject        string          `json:"subject"`
+	Action         string          `json:"action"`
+	Target         string          `json:"target"`
+	Command        string          `json:"command"`
+	Description    string          `json:"description"`
+	Justification  string          `json:"justification"`
+	Path           string          `json:"path"`
+	FilePath       string          `json:"file_path"`
+	Permissions    string          `json:"sandbox_permissions"`
+	Body           string          `json:"body"`
+	OldString      string          `json:"old_string"`
+	ReplaceAll     bool            `json:"replace_all"`
+	Content        *string         `json:"content"`
+	NewString      *string         `json:"new_string"`
 }
 
 func stepArgs(step harness.Step) taskStepArgs {
@@ -109,6 +131,39 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		return view
 	}
 	switch {
+	case step.Tool == "voxt_browser":
+		if ask.Op == "read" { // of the page that an open loaded
+			args.Action = "read"
+		}
+		if ask.Control != "" { // the page's own words: the task can leave them out or write them in another way
+			args.Label = ask.Control
+		}
+		view.describeBrowser(translator, step, args)
+		view.describeMailBrowser(translator, ask)
+		if ask.Op == "open" { // the read that follows has no card of its own
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + translator.T("Your task model gets the page’s text and controls."))
+		}
+		if ask.Verdict.Offer {
+			if ask.Facts.Clear {
+				view.Warning = ""
+			}
+			view.OfferMore = translator.T("Allow this site for this task")
+			impact := siteImpact(translator, ask.Origin)
+			if ask.Verdict.Page {
+				view.OfferMore, impact = translator.T("Allow typing on this page for this task"), ""
+			}
+			if ask.Facts.Page.Key != "" {
+				impact = translator.T("This page can save text as it is typed. If you allow more than this step, the task can type here again without asking. Sending, submitting and deleting still ask.") + "\n" + impact
+			}
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + impact)
+			view.Confirm = translator.T("Allow once")
+		}
+	case step.Tool == "voxt_computer":
+		view.describeComputer(translator, ask, args)
+		if ask.Verdict.Offer {
+			view.OfferMore = translator.T("Allow reads for this turn")
+			view.Impact = translator.T("If you allow reads for this turn, the task model can see text and controls in Apple Mail, including other messages you open.")
+		}
 	case file && args.FilePath != "":
 		// The file by its name in the title, its folder in the line under it.
 		path := args.FilePath
@@ -128,17 +183,16 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		} else if folder == in.Home {
 			view.Where = translator.T("Outside the task folder, in your home folder") // "~" alone says nothing to most
 		}
-		lines := strings.Split(strings.TrimRight(args.Content+args.NewString, "\n"), "\n")
-		if len(lines) > taskWritesLines {
-			lines = append(lines[:taskWritesLines], "…")
-		}
-		view.Writes = plainText(strings.Join(lines, "\n"))
+		view.describeFile(translator, step, args)
 	case step.Tool == "bash" && strings.TrimSpace(args.Command) != "":
-		view.Sentence = translator.T("It wants to run a command")
+		view.Sentence = commandPurpose(translator, strings.Trim(args.Command, " "))
 		if d := oneLine(args.Description); d != "" {
-			view.Sentence = translator.T("It wants to run a command: %s", requestLabel(d))
+			view.Impact = translator.T("The task says its goal is “%s”.", requestLabel(d))
 		}
-		view.Where = requestLabel(strings.TrimSpace(args.Command))
+		view.Where = translator.T("Allow once runs the entire command, including all chained steps.")
+		if args.Permissions != "danger-full-access" {
+			view.Where += "\n" + requestLabel(strings.TrimSpace(args.Command))
+		}
 		view.Command = plainText(strings.TrimSpace(args.Command))
 	default:
 		view.describeTool(translator, step, args)
@@ -148,14 +202,28 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	case !file || args.FilePath == "":
 		// Allowing a request allows that one call of that one tool: a
 		// command or a patch then has no limits; a write is one file.
-		view.Warning = translator.T("Runs once with no limits. It can change or delete anything your account can.")
+		warning := translator.T("Runs once with no limits. It can change or delete anything your account can.")
+		if view.Warning != "" {
+			warning = view.Warning + "\n" + warning
+		}
+		view.Warning = warning
 	case in.PathChecks[ask.ID] == nil || !in.PathChecks[ask.ID].ready:
 		view.Checking = true
 		view.Warning = translator.T("Checking the file location…")
+	case in.PathChecks[ask.ID].file.Path != "":
+		view.Reusable = true
+		view.ForFolder = filepath.Dir(in.PathChecks[ask.ID].file.Path) != in.Home
+		if view.ForFolder {
+			view.Impact += "\n" + translator.T("Folder access allows this operation on other text documents in this folder for this turn, including overwrites. Subfolders are excluded.")
+		}
 	case in.PathChecks[ask.ID].runs:
-		view.Warning = translator.T("This file runs by itself later, and can then do anything your account can.")
+		view.Warning = translator.T("This file may run automatically or control other programs. Changes could affect your account.")
 	}
 	return view
+}
+
+func siteImpact(translator *i18n.Translator, site string) string {
+	return translator.T("If you allow this site for this task, it can open pages at %s, read them, type and click there. Sending, submitting, buying, deleting, other changes and signing in still ask.", site)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user
@@ -164,6 +232,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 // commands on the PATH. Compared without case, as APFS names are.
 var taskRunsPlaces = []string{
 	"library/launchagents/", ".ssh/", ".config/autostart/", ".config/fish/", ".config/git/", "bin/", ".local/bin/",
+	".cargo/bin/", "go/bin/", ".nvm/versions/node/", ".pyenv/versions/",
 	".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".gitconfig",
 }
@@ -243,8 +312,9 @@ func taskRealPath(path string) string {
 // Only a new file approval needs filesystem access. Keep rendering both
 // cards from memory while a slow volume is being checked.
 type taskPathCheck struct {
-	step        harness.Step
-	ready, runs bool
+	step                  harness.Step
+	ready, runs, answered bool
+	file                  harness.FilePermission
 }
 
 func (a *app) checkTaskPaths(item *taskItem) {
@@ -269,19 +339,55 @@ func (a *app) checkTaskPaths(item *taskItem) {
 		}
 		check := &taskPathCheck{step: ask.Step}
 		checks[ask.ID] = check
-		dir, home := item.dir, a.homeDir
+		dir, home, live := item.dir, a.homeDir, item.sglive
 		a.async(func() {
 			runs := taskRunsPath(args.FilePath, dir, home)
+			var file harness.FilePermission
+			var create bool
+			if !runs && !live {
+				file, create = ask.Document(home)
+			}
 			a.post(func() {
-				if item.pathChecks[ask.ID] == check {
-					check.runs, check.ready = runs, true
+				if item.pathChecks[ask.ID] != check || a.quitting {
+					return
+				}
+
+				check.runs, check.ready = runs, true
+				if file.Path != "" && !check.answered && item.snap.State == harness.Asking && item.run != nil {
+					check.file = file
+					if item.permissions.allows(file, create) {
+						check.answered = item.run.Allow(ask.ID, true) == nil
+					}
+				}
+				if !check.answered && item.snap.State == harness.Asking {
+					a.panelChanged(item, item.snap)
 				}
 			})
 		})
 	}
 }
 
-func (item *taskItem) pathReady(id string) bool {
+// A folded panel waits for the path check. An automatic reply should
+// never pull the user back into the task.
+func (item *taskItem) needsTaskReply(id string) bool {
 	check := item.pathChecks[id]
-	return check == nil || check.ready
+	return check == nil || check.ready && !check.answered
+}
+
+// Do not redirect attention or voice input during a file check or while
+// waiting for the SDK to reflect a decision. The real request stays intact.
+func (item *taskItem) visibleSnapshot() harness.Snapshot {
+	s := item.snap
+	if s.State != harness.Asking || len(s.Asks) != 1 {
+		return s
+	}
+	id := s.Asks[0].ID
+	if !item.needsTaskReply(id) {
+		s.State = harness.Working
+		// An open card can still show the file check in progress.
+		if check := item.pathChecks[id]; check == nil || check.ready {
+			s.Asks = nil
+		}
+	}
+	return s
 }

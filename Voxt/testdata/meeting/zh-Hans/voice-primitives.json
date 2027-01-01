@@ -1,0 +1,9 @@
+{
+  "name": "voice-primitives",
+  "kind": "voice-primitives",
+  "voice_primitives": {
+    "title": "Voice surfaces: building blocks",
+    "level": 0.6,
+    "progress": 0.4
+  }
+}

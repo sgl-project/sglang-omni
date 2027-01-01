@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -20,6 +23,8 @@ const (
 	// pick the relevant ones.
 	FollowUpWindowWords = 6000
 	followUpMaxWindows  = 3
+	// followUpPieceWords is how finely startAndEnd cuts.
+	followUpPieceWords = 100
 )
 
 // DefaultFollowUpPrompt is the meeting follow-up system template (Voxt 1.x transcript-follow-up.txt).
@@ -71,14 +76,9 @@ func EncodeChatMessages(msgs []ChatMessage) (string, error) {
 	return string(b), err
 }
 
-func trimFollowUpContext(text string) string {
-	text = strings.TrimSpace(text)
-	return compose.Head(text, FollowUpWindowWords)
-}
-
 type followUpScoredWindow struct {
 	idx    int
-	score  int
+	score  float64
 	window string
 }
 
@@ -94,17 +94,31 @@ func RelevantFollowUpContext(transcript, question string) string {
 	}
 	terms := followUpSearchTerms(question)
 	if len(terms) == 0 || followUpGlobalQuestion(question) {
-		parts := []string{windows[0], windows[len(windows)-1]}
-		return trimFollowUpContext(strings.Join(parts, "\n\n"))
+		return startAndEnd(transcript, FollowUpWindowWords)
 	}
 	ranked := make([]followUpScoredWindow, len(windows))
+	lower := make([]string, len(windows))
 	for i, w := range windows {
-		lower := strings.ToLower(w)
-		score := 0
-		for term := range terms {
-			score += strings.Count(lower, term)
+		ranked[i] = followUpScoredWindow{idx: i, window: w}
+		lower[i] = strings.ToLower(w)
+	}
+	// In order, so that equal windows add up to equal scores.
+	for _, term := range slices.Sorted(maps.Keys(terms)) {
+		counts := make([]float64, len(windows))
+		holders := 0
+		for i := range lower {
+			counts[i] = float64(strings.Count(lower[i], term))
+			if counts[i] > 0 {
+				holders++
+			}
 		}
-		ranked[i] = followUpScoredWindow{idx: i, score: score, window: w}
+		// As BM25 weighs words: one that every window has ("the", "什么") says
+		// little about which to read, and many of one word are not many words.
+		n, h := float64(len(windows)), float64(holders)
+		rarity := math.Log(1 + (n-h+0.5)/(h+0.5))
+		for i, count := range counts {
+			ranked[i].score += rarity * count / (count + 1)
+		}
 	}
 	for i := 0; i < len(ranked); i++ {
 		for j := i + 1; j < len(ranked); j++ {
@@ -120,6 +134,9 @@ func RelevantFollowUpContext(transcript, question string) string {
 			}
 		}
 	}
+	if ranked[0].score == 0 { // a question in another language, or in other words
+		return startAndEnd(transcript, FollowUpWindowWords)
+	}
 	limit := followUpMaxWindows
 	if limit < 1 {
 		limit = 1
@@ -129,6 +146,27 @@ func RelevantFollowUpContext(transcript, question string) string {
 	}
 	selected := ranked[:limit]
 	return joinFollowUpSelectedWindows(selected, FollowUpWindowWords)
+}
+
+// startAndEnd is the start and the end of a text longer than most words,
+// half of most each, cut between its lines (a long line at its sentences).
+func startAndEnd(text string, most int) string {
+	pieces := compose.PiecesOf(text, followUpPieceWords)
+	var start, end strings.Builder
+	first, left := 0, most/2
+	for ; first < len(pieces) && compose.Words(pieces[first].Text) <= left; first++ {
+		start.WriteString(pieces[first].Text + pieces[first].After)
+		left -= compose.Words(pieces[first].Text)
+	}
+	last := len(pieces)
+	left += most - most/2 // what the start left over goes to the end
+	for ; last > first && compose.Words(pieces[last-1].Text) <= left; last-- {
+		left -= compose.Words(pieces[last-1].Text)
+	}
+	for _, p := range pieces[last:] {
+		end.WriteString(p.Text + p.After)
+	}
+	return strings.TrimSpace(start.String()) + "\n\n" + strings.TrimSpace(end.String())
 }
 
 // joinFollowUpSelectedWindows merges ranked windows under max words, preferring high-score text when over budget.
@@ -232,11 +270,18 @@ func RenderFollowUpSystem(mainLanguage string, summary *Summary, transcriptConte
 }
 
 func formatFollowUpSummary(summary *Summary) string {
-	if summary == nil || (strings.TrimSpace(summary.Body) == "" && len(summary.Todos) == 0 && strings.TrimSpace(summary.Title) == "") {
+	if summary == nil || (strings.TrimSpace(summary.Body) == "" && len(summary.Takeaways) == 0 && len(summary.Todos) == 0 && strings.TrimSpace(summary.Title) == "") {
 		return "No generated summary is available yet."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Title: %s\nBody:\n%s\n\nTODO:\n", summary.Title, summary.Body)
+	fmt.Fprintf(&b, "Title: %s\nBody:\n%s\n", summary.Title, summary.Body)
+	if len(summary.Takeaways) > 0 {
+		b.WriteString("\nTakeaways:\n")
+		for i, item := range summary.Takeaways {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, item)
+		}
+	}
+	b.WriteString("\nTODO:\n")
 	if len(summary.Todos) == 0 {
 		b.WriteString("None")
 	} else {

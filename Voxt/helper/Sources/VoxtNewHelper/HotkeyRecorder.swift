@@ -23,7 +23,7 @@ final class HotkeyRecorder: Sendable {
 /// One recording's event tap, on a thread of its own: key downs, modifier
 /// changes and other mouse buttons go to the handler, which swallows them
 /// while it records.
-private final class RecordTap: KeyRecordTap, @unchecked Sendable {
+final class RecordTap: KeyRecordTap, @unchecked Sendable {
     private let handler: @Sendable (KeyRecordInput) -> Bool
     private let lock = NSLock()
     // Under lock.
@@ -31,7 +31,7 @@ private final class RecordTap: KeyRecordTap, @unchecked Sendable {
     private var loop: CFRunLoop?
     private var stopped = false
 
-    private init(handler: @escaping @Sendable (KeyRecordInput) -> Bool) {
+    init(handler: @escaping @Sendable (KeyRecordInput) -> Bool) {
         self.handler = handler
     }
 
@@ -96,18 +96,22 @@ private final class RecordTap: KeyRecordTap, @unchecked Sendable {
         if let l { CFRunLoopStop(l) }
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let p = lock.withLock({ port }) { CGEvent.tapEnable(tap: p, enable: true) }
             return pass
         }
+        if InjectedEvent.skipsShortcuts(event.getIntegerValueField(.eventSourceUserData)) { return pass }
         let flags = event.flags.rawValue
         let input: KeyRecordInput
         switch type {
         case .flagsChanged:
             input = .flagsChanged(flags: flags)
         case .keyDown:
+            // A refused key still held repeats: the next recording waits for
+            // a press.
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
             input = .keyDown(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: flags)
         case .otherMouseDown:
             input = .mouseDown(button: Int(event.getIntegerValueField(.mouseEventButtonNumber)), flags: flags)

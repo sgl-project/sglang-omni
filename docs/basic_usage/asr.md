@@ -3,12 +3,14 @@
 This guide uses [Qwen3-ASR](../cookbook/qwen3_asr.md) as the example. The same
 `/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
-Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Every ASR pipeline accepts one
-uploaded audio file per request and returns text.
+Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Three multi-task models transcribe
+through it too: Index-Translate Omni, Ming-3.0-audio-flash, and ZONOS3-Small.
+Every pipeline accepts one uploaded audio file per request and returns text.
 
 Speech translation is a separate route. `/v1/audio/translations` is served only
-by pipelines that declare audio-translation capability: Whisper ASR translates
-source speech to English, and Hy-SimulMT translates Chinese to English. The
+by pipelines that declare audio-translation capability: Whisper ASR and
+ZONOS3-Small translate source speech to English, Hy-SimulMT translates Chinese
+to English, and Index-Translate Omni translates between Chinese and English. The
 other ASR models return HTTP 400 instead of silently transcribing. See
 [Audio Translations](audio_translations.md) for the support matrix and the
 response formats.
@@ -45,6 +47,9 @@ packages a pipeline imports beyond the base installation.
 | [MOSS-Transcribe-Diarize](../cookbook/moss_transcribe_diarize.md) | `--model-path` only | Multi-speaker transcription, diarization and timestamps in one pass; up to ~90 minutes; `verbose_json` speaker segments and `srt`/`vtt` from real timestamps |
 | [Whisper ASR](../cookbook/whisper_asr.md) | `--model-path` only | Experimental transcription and speech-to-English translation; `srt` and `vtt` subtitles with model-derived timestamps |
 | [Cohere Transcribe 2 Nano](../cookbook/cohere_asr_v2.md) | `--model-path` only | Verbatim transcription in 14 languages with language detection; splits uploads longer than 30 s; `srt` and `vtt` rejected |
+| [Index-Translate Omni](../cookbook/index_translate.md) | `--model-path` only | Chinese and English; set `language` to the spoken language, which defaults to Chinese; uploads up to 300 s by default; `srt` and `vtt` rejected |
+| [Ming-3.0-audio-flash](../cookbook/ming3_audio.md) | `--model-path` with `--thinker.tp_size 2` | Audio model that also answers questions and synthesizes speech; needs two GPUs; ignores `language`; `srt` and `vtt` rejected |
+| [ZONOS3-Small](../cookbook/zonos3.md#zonos3-small) | `--model-path` only | Speech model that also translates and chats; needs two H100s or one H200; ignores `language`; `srt` and `vtt` rejected |
 
 ## Launch the Server
 
@@ -233,7 +238,8 @@ The field is model-specific in both its values and its effect: Qwen3-ASR takes
 Cohere Transcribe 2 Nano takes its 14 checkpoint languages,
 Fun-ASR-Nano uses it to select the output language, ARK-ASR records it without
 changing its fixed prompt, Nemotron 3.5 ASR takes `auto` or a checkpoint locale,
-and Nemotron Transcribe exposes no language field at all. Unsupported values
+Index-Translate Omni takes `en` and `zh`, Ming-3.0-audio-flash and ZONOS3-Small
+ignore it, and Nemotron Transcribe exposes no language field at all. Unsupported values
 fail the request rather than falling back to English.
 
 ## Long Audio

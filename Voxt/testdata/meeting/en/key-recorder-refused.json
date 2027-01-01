@@ -1,0 +1,13 @@
+{
+  "name": "key-recorder-refused",
+  "kind": "key-recorder",
+  "key_recorder": {
+    "id": "note/0",
+    "label": "Notes",
+    "text": "Used by Transcribe",
+    "listening": true,
+    "refused": true,
+    "press": 1,
+    "still": true
+  }
+}

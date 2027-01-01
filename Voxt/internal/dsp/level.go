@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp/gtcrn"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
@@ -109,7 +110,10 @@ func Measure(pcm []byte, rate int, an vad.Analysis, vp vad.Params) (speechDB, pe
 
 // File is a whole recording processed for a file transcription.
 type File struct {
-	PCM []byte // the processed audio, as long as the original
+	PCM []byte // the processed audio for ASR, as long as the original
+	// VADPCM is the Split-Bus audio for neural VAD: full w=1.0 denoised audio
+	// when the environment is noisy, or PCM when quiet/whispered.
+	VADPCM []byte
 	// Analysis is the speech vad.Analyze found in the original or in the
 	// filtered audio (vad.Merge): what to keep when trimming PCM. The
 	// filter lowers a hum's floor, so it may find speech the original
@@ -123,12 +127,13 @@ type File struct {
 }
 
 // ProcessFile processes a whole recording (PCM16 mono at rate Hz;
-// rate <= 0: 16 kHz): the high-pass filter, the voice activity detection
-// on the filtered audio (and on the original: File.Analysis), one gain
-// for the whole recording from its speech (Params.GainFor; none without
-// speech) and the limiter. pcm is not changed. A whole recording gets one
-// gain rather than a following one: the speech model hears it at once,
-// so the gain can be measured on all of it and cannot pump.
+// rate <= 0: 16 kHz): the high-pass filter, automatic SNR-gated neural
+// denoising (bypassed cleanly on quiet/whisper recordings), voice activity
+// detection (using the denoised VAD sidechain when noisy), one gain for the
+// whole recording from its speech (Params.GainFor; none without speech) and
+// the limiter. pcm is not changed. A whole recording gets one gain rather than
+// a following one: the speech model hears it at once, so the gain can be
+// measured on all of it and cannot pump.
 func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 	if rate <= 0 {
 		rate = DefaultRate
@@ -141,9 +146,28 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 		out = hp.Process(pcm)
 		rep.HighPass, rep.Clipped = true, hp.Clipped
 	}
-	an := vad.Analyze(out, rate, vp)
+
+	preFloorDB := minDB
+	vadBus := out
+	vadSidechain := false
+	if !p.DenoiseOff && (!p.HighPassOff || !p.LevelOff) && rate == gtcrn.SampleRate {
+		preFloorDB = gtcrn.EstimateFloorDB(out)
+		cfg := gtcrn.DefaultAdaptiveConfig()
+		if p.DenoiseMaxWet > 0 && p.DenoiseMaxWet <= 1.0 {
+			cfg.MaxWet = p.DenoiseMaxWet
+		}
+		if asrOut, vOut, drep, err := gtcrn.ProcessSplitPCM16(out, cfg); err == nil && !drep.Bypassed {
+			out = asrOut
+			vadBus = vOut
+			vadSidechain = drep.VADSidechain
+			rep.Denoise = drep.WetMix > 0
+			rep.DenoiseWetMix = drep.WetMix
+		}
+	}
+
+	an := vad.Analyze(vadBus, rate, vp)
 	both := an
-	if rep.HighPass {
+	if rep.HighPass || rep.Denoise {
 		both = vad.Merge(an, vad.Analyze(pcm, rate, vp))
 	}
 	rep.FloorDB = an.FloorDB
@@ -153,7 +177,11 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 	}
 	if !p.LevelOff {
 		rep.Level = true
-		rep.GainDB = p.GainFor(rep.SpeechDB, an.FloorDB, rep.PeakDB)
+		gateFloor := an.FloorDB
+		if rep.Denoise && preFloorDB > gateFloor {
+			gateFloor = preFloorDB
+		}
+		rep.GainDB = p.GainFor(rep.SpeechDB, gateFloor, rep.PeakDB)
 		rep.MinGainDB, rep.MaxGainDB = rep.GainDB, rep.GainDB
 		g := dbToGain(rep.GainDB)
 		lim := newLimiter(rate, p.CeilingDB, p.ReleaseMS)
@@ -166,7 +194,10 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 	if !rep.HighPass && !rep.Level {
 		out = append([]byte(nil), pcm[:len(pcm)/2*2]...)
 	}
-	return File{PCM: out, Analysis: both, Filtered: an, Report: rep}
+	if !vadSidechain {
+		vadBus = out
+	}
+	return File{PCM: out, VADPCM: vadBus, Analysis: both, Filtered: an, Report: rep}
 }
 
 // Leveler is the level stage of a stream (the speech model hears the

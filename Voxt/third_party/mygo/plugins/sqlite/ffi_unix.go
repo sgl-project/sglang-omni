@@ -1,4 +1,4 @@
-//go:build (darwin || linux) && (amd64 || arm64)
+//go:build ((darwin && !ios) || linux) && (amd64 || arm64)
 
 package sqlite
 
@@ -8,7 +8,10 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-const supported = true
+const (
+	supported      = true
+	builtinLibrary = false
+)
 
 func openLibrary(path string) (uintptr, error) {
 	flags := purego.RTLD_NOW | purego.RTLD_LOCAL

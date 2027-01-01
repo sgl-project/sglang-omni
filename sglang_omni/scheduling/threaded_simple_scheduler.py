@@ -147,6 +147,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.speculative_aborts: dict[str, None] = {}
         self.aborted_futures: set[Future] = set()
         self.running = False
+        self.stopped = False
         self.abort_callback = abort_callback
 
     def initialize_worker(self) -> None:
@@ -160,44 +161,51 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         pass
 
     def start(self) -> None:
-        self.running = True
         try:
+            with self.capacity_freed:
+                if self.stopped:
+                    return
+                else:
+                    self.running = True
             while self.running:
                 self.wait_for_capacity()
                 if not self.running:
                     break
                 else:
                     pass
-                msg = self.inbox.get()
-                if msg.type != "new_request":
-                    continue
-                else:
-                    pass
-                request_id = msg.request_id
-                with self.lock:
-                    try:
-                        if self.consume_reachable_tombstone(request_id):
-                            continue
-                        else:
-                            pass
-                        if self.dispatch_fn is not None:
-                            future = self.dispatch_fn(msg.data)
-                        else:
-                            future = self.executor.submit(self.run_one, msg.data)
-                        self.pending[request_id] = future
-                    finally:
-                        self.inbox.release_claim(request_id)
-                future.add_done_callback(
-                    lambda fut, request_id=request_id: self.finish(request_id, fut)
-                )
+                self.dispatch_message(self.inbox.get())
         finally:
+            with self.capacity_freed:
+                self.running = False
+                self.capacity_freed.notify_all()
             if self.executor is not None:
                 self.executor.shutdown(wait=False, cancel_futures=True)
             else:
                 pass
 
+    def dispatch_message(self, message: IncomingMessage) -> None:
+        """Keep the payload and future out of the idle inbox wait, including on early returns."""
+        if message.type != "new_request":
+            return
+        else:
+            pass
+        request_id = message.request_id
+        with self.lock:
+            try:
+                if not self.running or self.consume_reachable_tombstone(request_id):
+                    return
+                elif self.dispatch_fn is not None:
+                    future = self.dispatch_fn(message.data)
+                else:
+                    future = self.executor.submit(self.run_one, message.data)
+                self.pending[request_id] = future
+            finally:
+                self.inbox.release_claim(request_id)
+        future.add_done_callback(lambda completed: self.finish(request_id, completed))
+
     def stop(self) -> None:
         with self.capacity_freed:
+            self.stopped = True
             self.running = False
             self.capacity_freed.notify_all()
         self.inbox.put(IncomingMessage(request_id="", type="wakeup"))

@@ -24,8 +24,8 @@ stages:
 services:
   - name: chat
     # inkling_chat_service.sh serves sglang_omni.models.streaming_cascade.chat_service from a venv with the SGLang commit that serves Inkling-2-Mini (install it first with inkling_chat_service.sh install); it streams the arguments of a tts_start call, so the first sentence is spoken while the model writes the rest.
-    # The prefill CUDA graphs cover the 16 to 512 tokens a cascade turn adds, so no turn waits for a Triton compile, and the decode graphs cover up to 16 replies at once, as many as the FDB CI's sessions; the guide explains the sizes.
-    command: [bash, examples/streaming_cascade/inkling_chat_service.sh, serve, --model-path, thinkingmachines/Inkling-2-Mini, --revision, b85c3cfa615fc413cc9af3379f491b963f3b586a, --reasoning-parser, inkling, --tool-call-parser, inkling2, --enable-multimodal, --speculative-algorithm, DSPARK, --tp, "1", --port, "8003", --mem-fraction-static, "0.85", --cuda-graph-bs-prefill, "16", "32", "64", "128", "256", "512", --cuda-graph-bs-decode, "1", "2", "4", "8", "12", "16"]
+    # Prefill steps and their CUDA graphs cover 2,048 tokens of 16 requests, so no turn waits for a Triton compile; checkpoint level 3 lets a turn after an interruption reuse its prompt; the decode graphs cover 16 replies. The full-duplex guide has the measurements.
+    command: [bash, examples/streaming_cascade/inkling_chat_service.sh, serve, --model-path, thinkingmachines/Inkling-2-Mini, --revision, b85c3cfa615fc413cc9af3379f491b963f3b586a, --reasoning-parser, inkling, --tool-call-parser, inkling2, --enable-multimodal, --speculative-algorithm, DSPARK, --tp, "1", --port, "8003", --mem-fraction-static, "0.85", --hybrid-cache-checkpoints-level, "3", --chunked-prefill-size, "2048", --prefill-max-requests, "16", --cuda-graph-config, '{"prefill":{"full_prefill_max_req":16}}', --cuda-graph-bs-prefill, "16", "32", "64", "128", "256", "512", "1024", "2048", --cuda-graph-bs-decode, "1", "2", "4", "8", "12", "16"]
     port: 8003
     env: {CUDA_VISIBLE_DEVICES: "0"}
   - name: asr

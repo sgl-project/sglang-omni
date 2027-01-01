@@ -14,28 +14,6 @@ type shortcutPromptServices interface {
 	OpenURL(url string)
 }
 
-// usedByLines are the lines of the other apps whose shortcuts are on keys
-// (VoxtNew's notation): the recorder's, from the last discovery (memory
-// only).
-func (a *app) usedByLines(keys string) []string {
-	if a.fam == nil || keys == "" {
-		return nil
-	}
-	normalized, err := shortcuts.Normalize(keys)
-	if err != nil {
-		return nil
-	}
-	translator := i18n.CurrentTranslator()
-	var lines []string
-	for _, holder := range a.fam.UsedBy(normalized) {
-		if line := alsoUsedByFor(translator, holder.App, holder.Shortcut); !slices.Contains(lines, line) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-// scPromptState is the one-time prompt of a shortcut conflict.
 type scPromptState struct {
 	scPrompt *shortcuts.Conflict
 }
@@ -88,7 +66,7 @@ func (a *app) openShortcutPromptLink(services shortcutPromptServices, link strin
 
 func (a *app) changeShortcutPrompt(path string) {
 	a.answerShortcutPrompt()
-	a.navigate(path)
+	a.openShortcutFeature(path)
 }
 
 // conflictsSeen marks as prompted the conflicts of the keys the user just

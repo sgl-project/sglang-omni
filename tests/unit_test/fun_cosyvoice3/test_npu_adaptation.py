@@ -18,6 +18,9 @@ class FakePlatform:
     def is_npu(self) -> bool:
         return self.device_type == "npu"
 
+    def is_cuda(self) -> bool:
+        return self.device_type == "cuda"
+
 
 def npu_config(monkeypatch: pytest.MonkeyPatch) -> FunCosyVoice3PipelineConfig:
     monkeypatch.setattr(config_module, "current_platform", FakePlatform("npu"))

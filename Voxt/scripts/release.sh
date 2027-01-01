@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The release build of VoxtNew, on an Apple silicon Mac (docs/release.md):
-# the helper and the Omni runtime (speech) are built and staged into
-# resources/darwin-arm64/, then go tool mygo build makes
-# build/darwin-arm64/Voxt.app and its disk image with both inside, and
+# the helper, the Omni runtime (speech) and the SGLive gateway are built and
+# staged into resources/darwin-arm64/, then go tool mygo build makes
+# build/darwin-arm64/Voxt.app and its disk image with all inside, and
 # scripts/release-verify.sh checks the result.
 #
 #   scripts/release.sh                                  # ad hoc: a release-style test build
@@ -14,7 +14,9 @@
 #   --runtimes DIR       take the Omni runtime prebuilt from DIR/omni
 #                        (scripts/build-omni.sh --out DIR/omni; mac-air:
 #                        ~/voxtnew-runtime) instead of building it (a few
-#                        minutes and 1 GB of build tree)
+#                        minutes and 1 GB of build tree), and the SGLive
+#                        gateway from DIR/sglive if it is there
+#                        (scripts/build-sglive.sh --out DIR/sglive)
 #   --notarize PROFILE   notarize with notarytool's keychain profile PROFILE
 #                        (xcrun notarytool store-credentials PROFILE …), then
 #                        staple the app and the disk image; needs the identity
@@ -24,7 +26,7 @@
 #                        a notarized Developer ID build with update files.
 #                        Without it, a build with update files gets the
 #                        script's --dry-run
-#   --keep-runtimes      leave the staged Omni runtime in resources/darwin-arm64
+#   --keep-runtimes      leave both runtimes in resources/darwin-arm64
 #
 # With VOXTNEW_SIGN_IDENTITY (a Developer ID Application identity of the
 # team 779M533DL5, its SHA-1: scripts/release-identity.sh) the helper and
@@ -158,7 +160,7 @@ restore() {
   cp "$saved/mygo.json" "$ROOT/mygo.json"
   rm -rf "$saved"
   if ((KEEP == 0)); then
-    rm -rf "$RES/omni"
+    rm -rf "$RES/omni" "$RES/sglive"
   else
     :
   fi
@@ -185,6 +187,16 @@ fi
 # A runtime built before silero_vad_server (Silero VAD's copy of
 # qwen3_asr_server, internal/omni Spec.Binary) gets it here.
 [[ -x "$RES/omni/bin/silero_vad_server" ]] || cp -c "$RES/omni/bin/qwen3_asr_server" "$RES/omni/bin/silero_vad_server"
+
+if [[ -n "$RUNTIMES" && -d "$RUNTIMES/sglive" ]]; then
+  echo "== SGLive gateway from $RUNTIMES"
+  rm -rf "${RES:?}/sglive"
+  cp -Rc "$RUNTIMES/sglive" "$RES/sglive"
+else
+  echo "== SGLive gateway"
+  # It runs third-party code, which gets none of the build's secrets.
+  env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" scripts/build-sglive.sh
+fi
 
 echo "== configuration"
 if [[ -n "$IDENTITY" ]]; then

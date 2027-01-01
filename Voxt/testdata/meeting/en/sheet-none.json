@@ -5,6 +5,23 @@
     "sheet_open": true
   },
   "shell_sheet": {
+    "window": {
+      "title": "Main window",
+      "rows": [
+        {
+          "keys": "⌘+",
+          "title": "Increase interface size"
+        },
+        {
+          "keys": "⌘-",
+          "title": "Decrease interface size"
+        },
+        {
+          "keys": "⌘0",
+          "title": "Reset interface size"
+        }
+      ]
+    },
     "groups": [
       {
         "title": "Anywhere on the Mac",
@@ -35,12 +52,8 @@
             "title": "Command palette"
           },
           {
-            "keys": "⌘1  ⌘2",
-            "title": "Home, History"
-          },
-          {
-            "keys": "⌘3 … ⌘6",
-            "title": "Transcribe, Translate, Rewrite, App enhancement"
+            "keys": "⌘1 … ⌘5",
+            "title": "Home, History, Notes, Meetings, Dictionary"
           },
           {
             "keys": "⌘,",

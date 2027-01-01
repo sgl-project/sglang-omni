@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/egoist/mygo/internal/text"
+import (
+	"slices"
+
+	"github.com/egoist/mygo/internal/text"
+)
 
 // formBuild is a Form being built: the boxes of its fields' labels, which
 // its layout makes as wide as the widest.
@@ -274,6 +278,11 @@ func inputBorder(t *Theme, box, in *node) {
 	switch {
 	case in.invalid:
 		box.borderC = t.Danger
+	case in.Focused() && t.Field.A > 0:
+		ring := shadow{spread: 3, color: t.Focus}
+		if !slices.Contains(box.shadows, ring) { // painted again without a build
+			box.Shadow(0, 0, 0, 3, t.Focus)
+		}
 	case in.Focused():
 		box.borderC = t.Accent
 	case box.Hovered():

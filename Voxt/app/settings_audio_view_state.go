@@ -75,7 +75,7 @@ func buildSettingsAudioViewState(translator *i18n.Translator, input settingsAudi
 			notes = append(notes, translator.T("System default"))
 		}
 		state.Devices = append(state.Devices, settingsAudioDeviceViewState{
-			ID: id, Name: name, Notes: strings.Join(notes, " · "), InUse: id == inUse, Present: present || !input.DevicesRead,
+			ID: id, Name: name, Notes: strings.Join(notes, translator.T(", ")), InUse: id == inUse, Present: present || !input.DevicesRead,
 		})
 	}
 	for _, device := range input.Devices {
@@ -90,7 +90,7 @@ func buildSettingsAudioViewState(translator *i18n.Translator, input settingsAudi
 			notes = append(notes, translator.T("System default"))
 		}
 		state.OtherDevices = append(state.OtherDevices, settingsAudioDeviceViewState{
-			ID: device.ID, Name: device.Name, Notes: strings.Join(notes, " · "), InUse: device.ID == inUse, Present: true,
+			ID: device.ID, Name: device.Name, Notes: strings.Join(notes, translator.T(", ")), InUse: device.ID == inUse, Present: true,
 		})
 	}
 	return state

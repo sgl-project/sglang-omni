@@ -14,11 +14,11 @@ func (a *app) overlayTranscriptResult(context *uiContext, request sessionOverlay
 	if a.ov.win == nil || request.text.text == "" {
 		return false
 	}
-	input := request.previewInput()
+	scale := a.prefs.Appearance.Scale
+	input := request.previewInput(scale)
 	if request.blockIndex < 0 {
-		input.rightPadding = layout.CardInset // the page's scroller, as the native body's
 		a.overlayTranscript.restyle = a.overlayRestyle
-		preview := a.overlayTranscript.place(context, a.ov.win, input, request.bodyHeight, request.bodyHeight)
+		preview := a.overlayTranscript.place(context, a.ov.win, input, request.bodyHeight, request.bodyHeight, scale)
 		if !preview.Valid() {
 			return false
 		}
@@ -27,7 +27,7 @@ func (a *app) overlayTranscriptResult(context *uiContext, request sessionOverlay
 		// (streamHeadroom), and a page as high as its text had no room for
 		// the next line, so it scrolled to its end and flashed its scroll
 		// bar until the card caught up (#3836 feedback).
-		preview.Height(request.bodyHeight).Margin(layout.CardRuleGap, -layout.CardInset, 0, 0)
+		preview.Height(request.bodyHeight).Margin(0, resultCloseSpace-layout.CardInset, 0, 0)
 		return true
 	}
 	for len(a.bubbleTranscripts) <= request.blockIndex {
@@ -39,7 +39,7 @@ func (a *app) overlayTranscriptResult(context *uiContext, request sessionOverlay
 		a.bubbleTranscripts[request.blockIndex] = preview
 	}
 	measured, _ := a.ovText(request.text)
-	return preview.place(context, a.ov.win, input, measured.h, math.MaxFloat32).Valid()
+	return preview.place(context, a.ov.win, input, measured.h, math.MaxFloat32, scale).Valid()
 }
 
 // Conversation previews keep their identity when a live answer becomes a
@@ -116,6 +116,7 @@ func (a *app) sessionOverlayPreviewHeights(state *sessionOverlayViewState) map[s
 		return nil
 	}
 	var heights map[string]int
+	scale := a.prefs.Appearance.Scale
 	for index := 0; index < sessionCardBlockCount(card); index++ {
 		if !card.Conversation && (card.Failed || index > 0) {
 			continue
@@ -139,6 +140,7 @@ func (a *app) sessionOverlayPreviewHeights(state *sessionOverlayViewState) map[s
 		if !ok {
 			continue
 		}
+		height = cardUnits(height, scale)
 		if heights == nil {
 			heights = map[string]int{}
 		}

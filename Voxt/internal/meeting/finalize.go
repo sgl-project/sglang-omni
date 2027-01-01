@@ -11,6 +11,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
@@ -237,7 +238,9 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				return nil, err
 			}
 			if d != nil {
-				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script, ta.Spoken}, req, rate, pcm, speech, onProgress)
+				independent := voices != nil && voices.model != nil && voices.model.independentChinese &&
+					voices.model.consent.Err() == nil && rate == asr.SampleRate && ts.kept == nil && lang.Canonical(req.Lang) == "zh"
+				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script, ta.Spoken}, req, rate, pcm, speech, independent, onProgress)
 				if err != nil {
 					return nil, err
 				}
@@ -248,10 +251,13 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 					segs = []Segment{}
 				}
 				if voices != nil && voices.model != nil && rate == asr.SampleRate {
-					voices.labels, err = voices.model.match(ctx, segs, pcm)
-					if err != nil && cfg.Warn != nil && voices.model.consent.Err() == nil {
-						cfg.Warn("Voice matching failed. Kept the original speaker labels.")
+					match := voices.model.match
+					if independent {
+						voices.independent = true
+						match = voices.model.matchIndependent
 					}
+					voices.labels, err = match(ctx, segs, pcm)
+					voices.matchFailed = err != nil && voices.model.consent.Err() == nil
 				}
 				return segs, nil
 			}
@@ -300,7 +306,9 @@ func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, r
 		}
 		recognised += ch.End - ch.Start
 		text := sanitizeSegmentText(res.Text, req, true)
-		if i > 0 {
+		// Only a hard cut makes chunks share audio; after a pause, the same
+		// words were said again.
+		if i > 0 && ch.Start < chunks[i-1].End {
 			text = DedupeOverlapText(prevText, text)
 		}
 		text = collapseLoops(text)

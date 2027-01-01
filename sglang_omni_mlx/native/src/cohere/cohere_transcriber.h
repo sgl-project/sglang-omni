@@ -20,16 +20,20 @@
 namespace cohere_transcribe {
 
 struct CohereOptions {
-  // An ISO code or an English name; unknown is English.
+  // As CohereLanguageCode takes it; the model does not detect the language.
   std::string language = "en";
   // Punctuation and casing.
   bool use_punctuation = true;
-  // One budget shared by every chunk; zero is the decoder's context.
+  // One budget the chunks share in order; zero gives each chunk the decoder's
+  // context, so audio of any length is transcribed to its end.
   int max_new_tokens = 0;
   // Zero decodes greedily.
   float temperature = 0.0f;
-  // The energy-cut chunk length for long audio and the shortest chunk.
-  float chunk_duration_seconds = 1200.0f;
+  // Longer audio is cut into chunks of about this, each at the quietest point
+  // within 5 s of its end. Without it, chunks are at most the model's 35 s
+  // window, and the last at least 4 s.
+  std::optional<float> chunk_duration_seconds;
+  // Shorter chunks are padded with silence.
   float min_chunk_duration_seconds = 1.0f;
   // Long audio cut at speech with this Silero VAD instead of at the quietest
   // point, as Voxt's voice-activity strategy does; no speech is no text.
@@ -47,19 +51,8 @@ public:
              const std::atomic<bool> &cancel) const;
 
 private:
-  struct ChunkResult {
-    std::vector<int> token_ids;
-    bool reached_token_limit = false;
-  };
-
   // Text of generated ids: special ids dropped, SentencePiece pieces joined.
   std::string DecodeText(const std::vector<int> &token_ids) const;
-  // Each chunk's generated ids, the chunks decoded as rows of one batch.
-  std::vector<ChunkResult>
-  TranscribeChunks(const std::vector<std::vector<float>> &chunks,
-                   const std::vector<int> &prompt_ids, int max_new_tokens,
-                   float temperature, const std::atomic<bool> &cancel) const;
-
   CohereModel model_;
   swift_port::SentencePieceVocabulary vocabulary_;
   std::map<std::string, int> special_token_ids_;

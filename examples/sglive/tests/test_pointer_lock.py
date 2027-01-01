@@ -19,6 +19,7 @@ from patching import patch_all
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer")
 def test_click_does_not_wait_for_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     page.monitor = Mock(generation=1)
     page.check = Mock()
     target = Mock(generation=1, point=Mock(return_value=(50, 60)))
@@ -123,7 +124,6 @@ def test_panel_is_on_screen_ignores_overlay_windows_and_other_pids(
     windows = [
         {"kCGWindowOwnerPID": 99, "kCGWindowName": ""},
         {"kCGWindowOwnerPID": 42, "kCGWindowName": "SGLive Agent Pointer"},
-        {"kCGWindowOwnerPID": 42, "kCGWindowName": "SGLive Agent Subtitle"},
     ]
     monkeypatch.setattr(
         bar_macos.Quartz, "CGWindowListCopyWindowInfo", lambda *args: windows

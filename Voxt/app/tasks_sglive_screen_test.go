@@ -239,7 +239,7 @@ func TestSGLiveEndsBeforeItTypes(t *testing.T) {
 	}{
 		"another card": {nil, func(t *testing.T, run *sgliveRun) {
 			other := &sgliveRun{link: run.link, changes: make(chan struct{}, 1)}
-			if err := other.SayWithBackup("开始听写，明天下雨", "", ""); err != nil {
+			if err := other.SayWithBackup("开始听写，明天下雨", "", "", ""); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -292,7 +292,7 @@ func TestSGLiveDictatesAgain(t *testing.T) {
 		t.Error("the words went out again")
 	}
 	// A try that began while the paste was still checked.
-	late := sgliveScreen{a: a.app, item: item, target: item.target, field: "test-field"}
+	late := sgliveScreen{a: a.app, item: item, target: item.target, field: "test-field", did: &sgliveDid{}}
 	results := make(chan sglive.Result, 1)
 	go func() { results <- late.Type(context.Background(), "今天天气不错") }()
 	a.pump("the answer", func() bool { return len(results) == 1 })

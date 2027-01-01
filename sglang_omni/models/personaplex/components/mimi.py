@@ -315,6 +315,12 @@ class MimiEncodeState:
     transformer: TransformerState
     downsample: ConvState
 
+    def reset(self) -> None:
+        """Back to a fresh stream, in place, so a captured graph keeps its addresses."""
+        reset_stack(self.encoder)
+        self.transformer.reset()
+        self.downsample.reset()
+
 
 @dataclass
 class MimiDecodeState:

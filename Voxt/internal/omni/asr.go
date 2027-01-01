@@ -146,6 +146,19 @@ func (a *ASR) Spec() Spec { return a.spec.clone() }
 // the model loads while the user speaks).
 func (a *ASR) Warm() { a.rt.Warm(a.spec, a.dir, a.draft) }
 
+// Load is Warm that waits, and says why the model does not load. Another model that
+// took its place meanwhile is no failure.
+func (a *ASR) Load(ctx context.Context) error {
+	s, err := a.rt.serverFor(a.spec, a.dir, a.draft)
+	if err != nil {
+		return err
+	}
+	if err := s.load(ctx); err != nil && !s.isRetired() {
+		return err
+	}
+	return nil
+}
+
 // Hold keeps this model's server loaded until release (meeting capture).
 func (a *ASR) Hold(ctx context.Context) (func(), error) {
 	return a.rt.Hold(ctx, HoldTarget{Spec: a.spec, Dir: a.dir, Draft: a.draft})
@@ -156,7 +169,7 @@ func (a *ASR) Hold(ctx context.Context) (func(), error) {
 // prompt.
 func (a *ASR) Caps() asr.Caps {
 	context := a.spec.ASR.ContextTerms > 0
-	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
+	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context, Start: a.rt.cfg.StartTimeout}
 }
 
 // keepingSilence is a copy for a caller that explicitly disabled voice
@@ -229,7 +242,7 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
 	}
-	if stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+	if res.Text == "" {
 		// Timestamps and speaker labels alone, up to the budget or until the
 		// server stops the loop: MOSS counts them over sound that is not
 		// speech (a notification chime in an otherwise silent track).
@@ -275,17 +288,17 @@ func (a *ASR) finalBias(b bias) bias {
 	return b
 }
 
-// final transcribes quiet-cut chunks in order, with a shared token budget
-// for Qwen3-ASR and one budget per Whisper window. Every chunk gets the
-// hint language; without one Qwen3-ASR detects each chunk's own (a
-// detected language as its next hint makes it translate speech in another
-// language, wall 179), and Whisper keeps the first detected one
-// (pinsDetected). It returns the hint, else the first detected language. known is of the recording's start: the chunks after
-// the first have no part of it.
+// final transcribes quiet-cut chunks in order, each with the token budget
+// of its own audio, and each Whisper window with MaxTokens. One budget for
+// all the chunks ran out in a long recording, and the rest of it was left
+// out without an error. Every chunk gets the hint language; without one
+// Qwen3-ASR detects each chunk's own (a detected language as its next hint
+// makes it translate speech in another language, wall 179), and Whisper
+// keeps the first detected one (pinsDetected). It returns the hint, else
+// the first detected language. known is of the recording's start: the
+// chunks after the first have no part of it.
 func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias, known prior) (string, string, error) {
 	t := a.spec.ASR
-	budget := t.tokenBudget(asr.Duration(pcm, sampleRate))
-	shared := t.TokensPerSecond > 0 // else each request has the whole budget
 	batchWhisper := a.spec.Kind == kindWhisper && a.draft == ""
 	chunks := t.splitChunks(pcm)
 	if a.spec.Kind == kindWhisper {
@@ -311,13 +324,10 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 	var parts []string
 	firstDetected := ""
 	for len(chunks) > 0 {
-		if shared && budget <= 0 {
-			break
-		}
 		if batchWhisper {
 			batchPCM, chunkWindows := packWhisperChunks(chunks)
 			if len(chunkWindows) > 1 {
-				req := finalRequest{pcm: batchPCM, language: language, maxTokens: budget}
+				req := finalRequest{pcm: batchPCM, language: language, maxTokens: t.MaxTokens}
 				texts, detected, err := a.transcribeWhisperBatch(ctx, l, req, chunkWindows)
 				if err != nil {
 					return "", "", err
@@ -352,15 +362,14 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				continue
 			}
 		}
-		req := finalRequest{pcm: chunkPCM, language: language, context: b.context, maxTokens: budget, layout: t.AudioLayout, known: start}
+		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM),
+			maxTokens: t.tokenBudget(asr.Duration(chunkPCM, sampleRate)), layout: t.AudioLayout, known: start,
+			preview: start.early, independentChunks: a.wantsPlainText()}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err
 		}
 		r.text = a.trimEcho(ctx, l, req, a.plainText(r.text), r.length, b.terms)
-		if shared {
-			budget -= r.tokens
-		}
 		firstDetected = cmp.Or(firstDetected, r.language)
 		if a.pinsDetected() {
 			language = cmp.Or(language, r.language)

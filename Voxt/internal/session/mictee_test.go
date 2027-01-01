@@ -104,6 +104,9 @@ func TestMicTeeListener(t *testing.T) {
 	if ev := next(); ev.Started == nil || ev.Started.Job != "dictation" || ev.Started.Device != "mic" || ev.Started.SampleRate != 16000 {
 		t.Fatalf("the dictation's start: %+v", ev.Started)
 	}
+	if _, err := tee.Record(ctx, "reconnect", proto.CaptureParams{}, func(AudioEvent) {}); err == nil {
+		t.Fatal("a second microphone owner was accepted")
+	}
 	frame := make([]byte, 3200)
 	frame[0] = 7
 	mic.emit(AudioEvent{PCM: &proto.PCMParams{Job: "meeting", Seq: 1, Offset: 1600, Data: frame}})
@@ -227,5 +230,11 @@ func TestMicTeeListenerEdges(t *testing.T) {
 	var pe *proto.Error
 	if e := <-ended; !errors.As(e.err, &pe) || pe.Code != proto.CodeDeviceUnavailable {
 		t.Fatalf("the meeting's recording failed, the listener's ended with %+v, %v", e.res, e.err)
+	}
+}
+
+func TestBusyMicrophoneIsNotSilence(t *testing.T) {
+	if p := ProblemOf(proto.Errorf(proto.CodeBusy, "already recording")); p.Code != ProblemMicBusy {
+		t.Fatal(p)
 	}
 }

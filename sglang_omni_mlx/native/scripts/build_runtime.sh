@@ -7,7 +7,10 @@
 set -euo pipefail
 
 output="${1:?usage: build_runtime.sh <output-directory> [<work-directory>]}"
+# Note (XXXXRT666): absolute, since CMake finds no MLX through a relative MLX_DIR.
+[[ "$output" == /* ]] || output="$PWD/$output"
 work="${2:-$output/.build}"
+[[ "$work" == /* ]] || work="$PWD/$work"
 native_dir="$(cd "$(dirname "$0")/.." && pwd)"
 
 test "$(uname -m)" = arm64 || { echo "Apple Silicon is required" >&2; exit 1; }
@@ -24,6 +27,9 @@ else
   mlx_patch_set=unpatched
 fi
 mlx_prefix="$work/mlx/$mlx_commit-$mlx_patch_set-macos$deployment_target"
+mlx_config="$mlx_prefix/share/cmake/MLX/MLXConfig.cmake"
+[[ -f "$mlx_config" ]] || xcrun -sdk macosx metal --version >/dev/null || {
+  echo "Building MLX needs the Metal compiler: install Xcode, then run xcodebuild -downloadComponent MetalToolchain" >&2; exit 1; }
 
 mkdir -p "$work"
 uv venv -q -p 3.12 --allow-existing "$work/venv"
@@ -31,7 +37,7 @@ VIRTUAL_ENV="$work/venv" uv pip install -q --python-platform aarch64-apple-darwi
   -r "$native_dir/scripts/build-tools.lock"
 export PATH="$work/venv/bin:$PATH"
 
-if [[ ! -f "$mlx_prefix/share/cmake/MLX/MLXConfig.cmake" ]]; then
+if [[ ! -f "$mlx_config" ]]; then
   git init -q "$work/mlx-source"
   git -C "$work/mlx-source" fetch -q --depth 1 https://github.com/ml-explore/mlx.git "$mlx_commit"
   git -C "$work/mlx-source" checkout -q -f --detach FETCH_HEAD

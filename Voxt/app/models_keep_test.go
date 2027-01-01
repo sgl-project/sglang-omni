@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,23 +39,17 @@ func TestKeepIdle(t *testing.T) {
 	}
 }
 
-// TestKeepLoadedRow: the Speech models page's Advanced section is folded;
-// open, its select shows the choice and saves another; a choice made
-// elsewhere shows too.
+// TestKeepLoadedRow: Models's select shows the choice and saves
+// another; a choice made elsewhere shows too.
 func TestKeepLoadedRow(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800) // the section under every card
+	readyModels(a) // the features' menus then name the model
 	a.navigate(modelsPath)
-	scrollSettingsToText(tt, "Speech context")
-	if !hasExact(tt, "Advanced") || has(tt, "Keep models loaded") {
-		t.Fatalf("the section is not folded: %q", tt.Texts())
+	scrollSettingsToText(tt, "Keep speech models loaded")
+	if !hasExact(tt, "Keep speech models loaded") || !hasExact(tt, "Automatic") {
+		t.Fatalf("no row: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Advanced")
-	if !hasExact(tt, "Keep models loaded") || !hasExact(tt, "Automatic") {
-		t.Fatalf("open: %q", tt.Texts())
-	}
-	click(t, tt, "Automatic")
-	click(t, tt, "Until Voxt quits")
+	chooseOption(t, tt, "Keep speech models loaded", "Until Voxt quits")
 	if got := a.settings.Get().Models.KeepLoaded; got != settings.KeepUntilQuit {
 		t.Errorf("saved %q", got)
 	}
@@ -64,10 +59,6 @@ func TestKeepLoadedRow(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = settings.Keep1Hour })
 	if !hasExact(tt, "1 hour") {
 		t.Errorf("a choice made elsewhere: %q", tt.Texts())
-	}
-	click(t, tt, "Advanced")
-	if has(tt, "Keep models loaded") {
-		t.Error("the section did not fold")
 	}
 }
 
@@ -119,6 +110,41 @@ func TestKeepLoadedLive(t *testing.T) {
 	}
 	if _, ok := a.loadedModel(t, models.VADSilero); !ok {
 		t.Error("Silero went too")
+	}
+}
+
+// TestKeepResident (#6886): the row is off until the user turns it on, and
+// the runtime's servers then start with --keep-weights-resident.
+func TestKeepResident(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Run(strconv.FormatBool(on), func(t *testing.T) {
+			log := fakeOmni(t, omnitest.Opts{})
+			events := omniEvents(t)
+			a, _, tt := newTestApp(t)
+			if a.settings.Get().Models.KeepResident {
+				t.Fatal("on by default")
+			}
+			seedModels(t, a, models.ASRFast, models.VADSilero)
+			if on {
+				a.navigate(modelsPath)
+				scrollSettingsToText(tt, "Stay fast when memory is short")
+				clickSwitch(t, tt, "Stay fast when memory is short")
+				if !a.settings.Get().Models.KeepResident {
+					t.Fatal("the switch did not save")
+				}
+			}
+			if _, _, err := a.local.ASR(context.Background(), models.ASRFast); err != nil { // warms the servers
+				t.Fatal(err)
+			}
+			a.waitIdle(t, events, models.ASRFast, models.VADSilero)
+			for _, launch := range omnitest.Of(omnitest.Records(log), "launch") {
+				args := strings.Join(launch.Args, " ")
+				wantsFlag := on && strings.Contains(args, "--model-kind qwen3_asr")
+				if got := strings.Contains(args, "--keep-weights-resident on"); got != wantsFlag {
+					t.Errorf("launched with the flag: %t, want %t (%q)", got, wantsFlag, args)
+				}
+			}
+		})
 	}
 }
 

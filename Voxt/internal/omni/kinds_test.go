@@ -44,6 +44,11 @@ func TestWhisperFinalBatchesQuietCuts(t *testing.T) {
 			if res.Text != tc.want || len(finals) != tc.requests {
 				t.Fatalf("%q in %d requests, want %q in %d requests", res.Text, len(finals), tc.want, tc.requests)
 			}
+			for i, final := range finals {
+				if got := final.Fields["max_new_tokens"]; got != "1024" {
+					t.Errorf("request %d: budget %q, want 1024", i, got)
+				}
+			}
 			audio, err := base64.StdEncoding.DecodeString(finals[0].Audio)
 			if err != nil {
 				t.Fatal(err)
@@ -105,7 +110,7 @@ func TestKinds(t *testing.T) {
 		if qwen != (s.Binary == "") || takesContext != (s.ASR.ContextTerms > 0) || qwen != (s.ASR.TokensPerSecond > 0) {
 			t.Errorf("%s: kind %s, binary %q, context %d, %v tokens a second", s.ID, s.Kind, s.Binary, s.ASR.ContextTerms, s.ASR.TokensPerSecond)
 		}
-		if args := strings.Join(s.launchArgs(true), " "); !qwen && args != "--model-kind "+s.Kind {
+		if args := strings.Join(s.launchArgs(true, true), " "); !qwen && args != "--model-kind "+s.Kind {
 			t.Errorf("%s: launch args %q", s.ID, args)
 		}
 		if realtime := s.Kind == kindQwen3ASR || s.Kind == kindNemotron || s.Kind == kindMoss; realtime != s.ASR.Realtime {
@@ -145,17 +150,16 @@ func withServers(t *testing.T, names ...string) func(*Config) {
 	}
 	return func(c *Config) {
 		bin := t.TempDir()
+		suffix := ""
+		if runtime.GOOS == "windows" {
+			suffix = ".exe" // as the Windows runtime ships them
+		}
 		for _, name := range append([]string{"qwen3_asr_server"}, names...) {
-			if err := os.Link(exe, filepath.Join(bin, name)); err != nil {
+			if err := os.Link(exe, filepath.Join(bin, name+suffix)); err != nil {
 				t.Fatal(err)
 			}
-			if runtime.GOOS == "windows" {
-				if err := os.Link(exe, filepath.Join(bin, name+".exe")); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}
-		c.Binary = filepath.Join(bin, "qwen3_asr_server")
+		c.Binary = filepath.Join(bin, "qwen3_asr_server"+suffix)
 	}
 }
 
@@ -339,7 +343,36 @@ func TestMossDiarize(t *testing.T) {
 		t.Fatalf("segments %+v", res.Segments)
 	}
 	finals := f.records("final")
-	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["language"] != "en" {
+	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["independent_chunks"] != "" || finals[0].Fields["language"] != "en" {
+		t.Errorf("finals %+v", finals)
+	}
+}
+
+// TestMossFinalIsOneRequest: MOSS's Final sends a long recording whole,
+// for the server to cut at its pauses and decode the chunks together.
+func TestMossFinalIsOneRequest(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	a := f.asr(t, ASRMoss)
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(150*time.Second, 0.3), Format: "pcm"}); err != nil {
+		t.Fatal(err)
+	}
+	if finals := f.records("final"); len(finals) != 1 || finals[0].Samples != 150*16000 || finals[0].Fields["independent_chunks"] != "true" {
+		t.Errorf("finals %+v", finals)
+	}
+}
+
+// TestMossLongAudioPrompt: past the 30 s MOSS encodes at once, where it
+// translates when asked for plain text, a Final has its default prompt.
+func TestMossLongAudioPrompt(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	a := f.asr(t, ASRMoss)
+	for _, audio := range []time.Duration{30 * time.Second, 30*time.Second + 20*time.Millisecond} {
+		if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(audio, 0.3), Format: "pcm", Hints: []string{"Zephyria"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finals := f.records("final")
+	if len(finals) != 2 || finals[0].Fields["prompt"] != mossPlain+" Hotwords: Zephyria" || finals[1].Fields["prompt"] != mossDiarizePrompt+" Hotwords: Zephyria" {
 		t.Errorf("finals %+v", finals)
 	}
 }

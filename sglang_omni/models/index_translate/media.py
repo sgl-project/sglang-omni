@@ -181,8 +181,10 @@ def subtitle_clip(data: bytes) -> NDArray[np.float32]:
     try:
         # note (Codex): Larger WAV packets reduce Python calls while keeping FFmpeg's PCM conversion.
         with av.open(io.BytesIO(data), options={"max_size": "1048576"}) as container:
-            if not container.streams.audio:
-                raise ValueError("No audio track in Index-Echo input")
+            audio_streams = container.streams.audio
+            # note: PyAV 16.1 segfaults when it decodes a stream without a codec context.
+            if not audio_streams or audio_streams[0].codec_context is None:
+                raise ValueError("No decodable audio track in Index-Echo input")
             else:
                 resampler = av.AudioResampler(
                     format="s16", layout="mono", rate=SAMPLE_RATE

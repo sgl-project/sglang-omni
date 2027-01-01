@@ -100,7 +100,7 @@ func TestSessionSlotSwitchWhileAnswerStreams(t *testing.T) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{text: `{"title":"Plan","content":"` + full + `"}`, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, tr := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -154,7 +154,7 @@ func TestSessionSlotAnswerFinishesInItsSlot(t *testing.T) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{text: `{"title":"Plan","content":"` + full + `"}`, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, _ := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -181,15 +181,14 @@ func TestSessionSlotAnswerFinishesInItsSlot(t *testing.T) {
 	}
 }
 
-// TestSessionSlotSwitchRestoresParkedCard: a slot parks both the open
-// card and the card waiting under it (#4013); switching back restores
-// both, and the waiting one still resurfaces.
+// TestSessionSlotSwitchRestoresParkedCard: a slot parks its open card;
+// switching back restores it. Slack's card, closed by the Rewrite in
+// another app, does not come back (#5577: one card at a time).
 func TestSessionSlotSwitchRestoresParkedCard(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	// A Rewrite in another app takes the card's place; it waits under.
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
-	if !a.answer.open || a.answer.text != "two" || !a.under.open || a.under.text != "one" {
+	if !a.answer.open || a.answer.text != "two" || a.under.open {
 		t.Fatalf("before switch: answer=%q under=%q", a.answer.text, a.under.text)
 	}
 	a.newSession()
@@ -197,12 +196,13 @@ func TestSessionSlotSwitchRestoresParkedCard(t *testing.T) {
 		t.Fatalf("switched away: answer=%q under=%q", a.answer.text, a.under.text)
 	}
 	tap(a, "session-1", textEditApp)
-	if !a.answer.open || a.answer.text != "two" || !a.under.open || a.under.text != "one" {
+	if !a.answer.open || a.answer.text != "two" || a.under.open {
 		t.Fatalf("restored: answer=%q under=%q", a.answer.text, a.under.text)
 	}
-	// Closing the card still brings the waiting one back.
 	a.closeAnswer()
-	slackCardBack(t, a, "after close")
+	if a.answer.open {
+		t.Fatalf("after close: %q came back", a.answer.text)
+	}
 }
 
 // TestSessionSlotSwitchWhileRecordingIgnored: a slot switch waits for an
@@ -217,7 +217,9 @@ func TestSessionSlotSwitchWhileRecordingIgnored(t *testing.T) {
 	}
 	tap(a, "transcribe/0", textEditApp)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	slackCardBack(t, a, "after the transcription")
+	if a.slot != 0 || len(a.slots) != 1 {
+		t.Fatalf("after the transcription: slot=%d sessions=%d", a.slot, len(a.slots))
+	}
 }
 
 // TestSessionSlotSwitchWhileInsertingIgnored: an insert's paste must
@@ -233,18 +235,15 @@ func TestSessionSlotSwitchWhileInsertingIgnored(t *testing.T) {
 	}
 }
 
-// TestSessionSlotsDefaultUnchanged: with sessions off, setAside and
-// resurface behave as before (#4013), the card has no session row and
-// is as high as it was.
+// TestSessionSlotsDefaultUnchanged: with sessions off, the card has no
+// session row and is as high as it was.
 func TestSessionSlotsDefaultUnchanged(t *testing.T) {
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
-	if !a.answer.open || a.answer.text != "two" || !a.under.open || a.under.text != "one" {
-		t.Fatalf("set aside: answer=%q under=%q", a.answer.text, a.under.text)
+	if !a.answer.open || a.answer.text != "two" {
+		t.Fatalf("the new card: %q", a.answer.text)
 	}
-	a.closeAnswer()
-	slackCardBack(t, a, "resurfaced")
 	if v := a.cachedCard(); len(v.Sessions) != 0 || a.boxViewState().Sessions != nil {
 		t.Fatalf("session row without sessions: %+v", v.Sessions)
 	}
@@ -475,7 +474,7 @@ func TestSessionSlotCloseLeavesOtherSlotStreaming(t *testing.T) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{text: `{"title":"Plan","content":"` + full + `"}`, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, _ := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -577,21 +576,50 @@ func TestRewriteShortcutStartsANewSession(t *testing.T) {
 // Wall 157: with sessions on, the Rewrite shortcut pressed again in the
 // app of the session's card goes on in that session; pressed in another
 // app it is a new session there, with that app's selection (wall 163).
+// An open box keeps its window in both cases and keeps the old tab.
 func TestRewriteShortcutWhileTheCardShows(t *testing.T) {
 	for _, inCardsApp := range []bool{true, false} {
 		t.Run("inCardsApp="+strconv.FormatBool(inCardsApp), func(t *testing.T) {
 			chat := &fakeChat{texts: []string{"one", "two"}}
 			a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 			sessionsOn(a)
-			first, app := a.slot, textEditApp
+			n := newNativeBoxWindows(t, a)
+			boxNativeSync(a)
+			boxWin := a.box.win
+			w := boxWin.(*fakeBoxDropWindow)
+			madeBefore := len(n.made)
+			first, conv, app := a.slot, a.answer.conv, textEditApp
 			if inCardsApp {
 				app = a.answer.target
 			}
 			rewriteSaid(t, a, tr, app, "shorter", "two")
+			boxNativeSync(a)
+			if !a.box.open || a.box.win != boxWin || w.destroyed || len(n.made) != madeBefore {
+				t.Fatalf("box window closed: open %v sameWin %v destroyed %v made %d (was %d)",
+					a.box.open, a.box.win == boxWin, w.destroyed, len(n.made), madeBefore)
+			}
 			followedUp := len(a.slots) == 1 && a.slot == first && len(a.answer.turns) == 2
 			newSession := len(a.slots) == 2 && a.slot != first && len(a.answer.turns) == 1
 			if inCardsApp && !followedUp || !inCardsApp && !newSession {
 				t.Fatalf("sessions %d, current %d (was %d), turns %d", len(a.slots), a.slot, first, len(a.answer.turns))
+			}
+			if inCardsApp {
+				if a.answer.conv != conv {
+					t.Fatalf("same-app press changed conversation %q (was %q)", a.answer.conv, conv)
+				}
+				return
+			}
+			second, oldIdx := a.slot, a.slotIndex(first)
+			if oldIdx < 0 || a.slots[oldIdx].answer.text != "one" {
+				t.Fatalf("old tab lost: %+v", a.slots)
+			}
+			a.switchSession(first)
+			if a.answer.open == false || a.answer.text != "one" || a.answer.conv != conv || !a.boxAnswered() {
+				t.Fatalf("back on old tab: card %+v, boxAnswered %v", a.answer, a.boxAnswered())
+			}
+			a.switchSession(second)
+			if a.slot != second || a.answer.text != "two" || !a.box.open {
+				t.Fatalf("back on new tab: slot %d card %q box %v", a.slot, a.answer.text, a.box.open)
 			}
 		})
 	}
@@ -679,11 +707,11 @@ func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
 	second := a.slot
 	self := proto.App{Name: "VoxtNew", BundleID: selfBundleID}
-	startSaying(a, tr, "transcribe/0", self, "shorter")
+	startSaying(a, tr, "rewrite/0", self, "shorter")
 	if a.followUp != a.answer.id {
 		t.Fatalf("the dictation shortcut in the card did not follow up: followUp %q, card %q", a.followUp, a.answer.id)
 	}
-	tap(a, "transcribe/0", self)
+	a.boxSend()
 	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	turns := len(a.answer.turns)
 	a.newSession()

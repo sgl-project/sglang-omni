@@ -17,6 +17,18 @@ const (
 	MistakeWithin = 2 * time.Minute
 )
 
+func (m *Manager) mistakeLocked(elapsed time.Duration) bool {
+	return m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords
+}
+
+// AsksAtEnd reports whether the meeting, ended now, asks whether to keep it
+// (Finish): it heard hardly anything, or no history is kept.
+func (m *Manager) AsksAtEnd() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.cfg.Privacy().KeepHistory || m.timeline != nil && m.mistakeLocked(m.timeline.Elapsed())
+}
+
 // heardWords counts the words the meeting has heard so far, on every
 // track: the sentences on the timeline and the live text after them.
 func heardWords(segments []Segment, live map[Source]string) int {

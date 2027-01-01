@@ -25,9 +25,10 @@ final class ScreenAct: @unchecked Sendable {
         /// The control's place in view.listed.
         let index: Int
         let labels: [String]
+        let presses: [ScreenPressed]
     }
 
-    let gate = PressGate()
+    let gate: PressGate
     let watch: InputWatch
     private let front: FrontApps
     private let queue = DispatchQueue(label: "voxtnew.screen.act", qos: .userInitiated, attributes: .concurrent)
@@ -48,6 +49,7 @@ final class ScreenAct: @unchecked Sendable {
 
     init(front: FrontApps) {
         self.front = front
+        gate = PressGate(prompt: { ScreenWindow.systemAsks(front: front.cached) })
         watch = InputWatch(out: front.out, gate: gate)
     }
 
@@ -85,7 +87,7 @@ final class ScreenAct: @unchecked Sendable {
             front.out.logLine("debug", "screen.target: \(miss.result) in \(took): \(miss.message)")
             return ScreenTargetResult(miss)
         case .success(let press):
-            let made = Aim(id: UUID().uuidString, view: seen, index: index, labels: press.labels)
+            let made = Aim(id: UUID().uuidString, view: seen, index: index, labels: press.labels, presses: press.presses)
             let kept = lock.withLock { () -> Bool in
                 guard view?.id == seen.id else { return false } // a new look came meanwhile
                 aim = made
@@ -93,7 +95,7 @@ final class ScreenAct: @unchecked Sendable {
             }
             guard kept else { return ScreenTargetResult(.anotherView) }
             front.out.logLine("debug", "screen.target: \(press.labels.count) labels, \(press.via), in \(took)")
-            return ScreenTargetResult(target: made.id, labels: made.labels)
+            return ScreenTargetResult(target: made.id, press)
         }
     }
 
@@ -127,7 +129,8 @@ final class ScreenAct: @unchecked Sendable {
         func checked() -> Result<PressFound, ScreenMiss> {
             guard watch.alive else { return .failure(.notWatching) }
             let found = check(aim.view, aim.index, goOn: { [gate] in gate.stopped(job) == nil && monotonicMs() < deadline })
-            if case .success(let press) = found, !PressRules.judged(press.labels, by: aim.labels) { return .failure(.relabelled) }
+            if case .success(let press) = found,
+               !PressRules.judged(press.labels, by: aim.labels) || !PressRules.judged(press.presses, by: aim.presses) { return .failure(.relabelled) }
             return found
         }
         switch checked() {
@@ -188,10 +191,9 @@ final class ScreenAct: @unchecked Sendable {
     /// Whether and how the control can be pressed now. goOn is asked before
     /// each read, so that a stopped act ends soon.
     private func check(_ seen: SeenView, _ index: Int, goOn: @escaping () -> Bool) -> Result<PressFound, ScreenMiss> {
-        guard front.comes({ $0 == seen.target.pid }, goOn: goOn),
-              ScreenLook.target(pid: seen.target.pid) == seen.target else {
-            return .failure(.anotherView)
-        }
+        let there = front.comes({ $0 == seen.target.pid }, goOn: goOn)
+        if ScreenWindow.systemAsks(front: front.cached) { return .failure(.systemPrompt) }
+        guard there, ScreenLook.target(pid: seen.target.pid) == seen.target else { return .failure(.anotherView) }
         let reader = PressReader(goOn: goOn)
         let tree = AXTree(read: { reader.attribute($0, $1) })
         let settles = chromium(pid_t(seen.target.pid))
@@ -256,4 +258,6 @@ extension AXTree: PressTree {
         default: return .unreadable
         }
     }
+
+    func url(_ e: AXUIElement) -> String? { Browser.address(read(e, kAXURLAttribute)) }
 }

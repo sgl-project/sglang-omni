@@ -26,6 +26,10 @@ type Provider struct {
 	// service's URL (wss://…, https://…/audio/transcriptions).
 	Endpoint string `json:"endpoint,omitempty"`
 	Model    string `json:"model,omitempty"`
+	// Stream is a remote speech setup's explicit route: streaming when true,
+	// upload when false. nil keeps the service's default route, including
+	// configurations saved before this option existed.
+	Stream *bool `json:"stream,omitempty"`
 	// AppID is Doubao's App ID (its older console: the key is then the
 	// Access Token); "" for its newer console's single API key.
 	AppID string `json:"appID,omitempty"`

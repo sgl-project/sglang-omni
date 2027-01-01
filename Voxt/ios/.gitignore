@@ -4,3 +4,5 @@
 /VoxtKit/.build/
 /VoxtKit/.swiftpm/
 /App/*.xcodeproj/
+# Build-time Apple-signed shortcut templates (contain builder's TeamIdentifier)
+/App/Resources/ShortcutTemplates/

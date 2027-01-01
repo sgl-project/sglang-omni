@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 // event is what is used of a session.event of dsh's: its subagents send
@@ -17,8 +20,9 @@ import (
 type event struct {
 	SessionID string `json:"sessionId"`
 	Event     struct {
-		Type string `json:"type"`
-		Data struct {
+		EventID json.RawMessage `json:"eventId"`
+		Type    string          `json:"type"`
+		Data    struct {
 			CallID    string  `json:"callId"`
 			Name      string  `json:"name"`
 			Arguments string  `json:"arguments"`
@@ -37,9 +41,10 @@ type event struct {
 }
 
 type words struct {
-	ToolCallID string  `json:"toolCallId"`
-	IsError    bool    `json:"isError"`
-	Content    content `json:"content"`
+	ID         json.RawMessage `json:"id"`
+	ToolCallID string          `json:"toolCallId"`
+	IsError    bool            `json:"isError"`
+	Content    content         `json:"content"`
 }
 
 // content is the text of a message, which dsh sends as a string or in blocks.
@@ -153,13 +158,29 @@ func (s *Session) handle(p *process, m incoming) {
 
 // take adds an event to the Snapshot.
 func (s *Session) take(e event) {
-	now := s.Snapshot()
+	// Snapshot clones the full turn history. Only inspect slices under
+	// the lock here, then use the scalar fields for routing and budget.
+	s.mu.Lock()
+	now := s.snap
 	if now.State == Stopped || now.State == Stopping {
+		s.mu.Unlock()
 		return
 	}
-	data, own := e.Event.Data, e.SessionID == now.ID
+	own := e.SessionID == now.ID
 	if !own && e.SessionID != "" && !slices.Contains(now.Agents, e.SessionID) {
-		s.update(func(now *Snapshot) { now.Agents = append(now.Agents, e.SessionID) })
+		s.snap.Agents = append(s.snap.Agents, e.SessionID)
+		s.touch()
+	}
+	s.mu.Unlock()
+
+	data := e.Event.Data
+	// DSH can start another turn for a background job or accept more
+	// user input before settling. Earlier progress cannot answer it.
+	if own {
+		switch e.Event.Type {
+		case "turn/start", "user/message", "tool/call":
+			s.answer = ""
+		}
 	}
 	switch e.Event.Type {
 	case "turn/start":
@@ -184,20 +205,48 @@ func (s *Session) take(e event) {
 			s.owed, s.idle = true, true
 		}
 	case "assistant/message":
-		s.heard(strings.TrimSpace(string(data.Message.Content)), own, data.Usage.TotalTokens)
+		if !s.replayed(e) {
+			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
+		}
 	case "tool/call":
+		if s.exhausted() {
+			s.update(func(now *Snapshot) { s.limitLocked(now) })
+			return
+		}
 		s.used(e.SessionID, data.CallID, data.Name, data.Arguments, own)
 		if data.Name == "bash" {
 			s.observeCommand(data.CallID)
 		}
 	case "tool/result":
+		for id, open := range s.asks {
+			if open.step != nil && open.step.sessionID == e.SessionID && open.step.ID == data.Message.ToolCallID {
+				s.withdrawPermission(id)
+			}
+		}
+		var completed Step
+		replay := false
 		s.update(func(now *Snapshot) {
 			for i := range now.Steps {
-				if now.Steps[i].ID == data.Message.ToolCallID {
+				if now.Steps[i].sessionID != e.SessionID || now.Steps[i].ID != data.Message.ToolCallID {
+					continue
+				}
+				if now.Steps[i].Done {
+					replay = true
+				} else {
 					now.Steps[i].Done, now.Steps[i].Failed = true, data.Message.IsError
+					completed = now.Steps[i]
 				}
 			}
 		})
+		s.endGrant(completed)
+		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
+			s.mu.Lock()
+			if s.snap.State == Working && len(s.snap.Words) == s.passed {
+				s.snap.Reason = ReasonRepeated
+				s.stopLocked()
+			}
+			s.mu.Unlock()
+		}
 	case "todo/write":
 		if own {
 			s.update(func(now *Snapshot) {
@@ -212,16 +261,32 @@ func (s *Session) take(e event) {
 	}
 }
 
+var justDone = regexp.MustCompile(`(?i)^\s*(?:已完成|已經完成|done|completed|finished)[。.!！]?\s*$`)
+
 // heard is something dsh said.
-func (s *Session) heard(text string, own bool, tokens int) {
+func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
-		now.Tokens += tokens
+		s.recordUsageLocked(now, sessionID, tokens)
+		// A root text response can be the final answer. Let turn/end confirm
+		// completion. The SDK guard blocks further calls immediately.
+		if s.exhausted() && (sessionID != now.ID || text == "" || now.State == Asking) {
+			s.limitLocked(now)
+		}
 		now.Retrying = false
+		short := s.nudged && s.idle && sessionID == now.ID && len([]rune(text)) < 8
+		if s.nudged && s.given != "" && sessionID == now.ID && justDone.MatchString(text) {
+			s.answer = s.given // what goOn asks for
+			return
+		}
+		if sessionID == now.ID {
+			s.answer = ""
+		}
 		switch {
-		case !own || text == "":
-		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
+		case sessionID != now.ID || text == "":
+		case short && strings.HasPrefix(text, "好的"):
 			// The "ok" that goOn asks for: the user did not.
 		default:
+			s.answer = text
 			now.Said = append(now.Said, Said{text, time.Now(), s.owed})
 			s.owed = false
 		}
@@ -242,9 +307,15 @@ func (s *Session) used(sessionID, id, tool, input string, own bool) {
 	if own {
 		s.idle = false
 	}
+	step := Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()}
+	if tool == "voxt_browser" || tool == "voxt_computer" {
+		var args struct{ Action string }
+		step.Passive = json.Unmarshal([]byte(input), &args) == nil &&
+			(args.Action == "read" || tool == "voxt_browser" && args.Action == "open")
+	}
 	s.update(func(now *Snapshot) {
 		now.Retrying = false
-		now.Steps = append(now.Steps, Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()})
+		now.Steps = append(now.Steps, step)
 	})
 }
 
@@ -277,15 +348,42 @@ func detail(input, dir string) string {
 	return string(line)
 }
 
+// Invalidate queued clicks as well as the visible prompt.
+func (s *Session) withdrawPermission(id string) {
+	delete(s.asks, id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.IndexFunc(s.snap.Asks, func(a Ask) bool { return a.ID == id }); i >= 0 {
+		s.dropLocked(i)
+	}
+}
+
 // askPermission shows a permission dsh wants. One for a step that cannot
 // be shown is refused: nobody should allow what they cannot read.
 func (s *Session) askPermission(p *process, m incoming) {
-	var want struct{ SessionID, CallID, ToolName string }
+	if len(m.ID) == 0 || string(m.ID) == "null" {
+		return
+	}
+	for id, open := range s.asks {
+		if open.p == p && bytes.Equal(open.rpc, m.ID) {
+			// Only an identical retransmission may keep the pending decision.
+			if open.step == nil || !bytes.Equal(open.params, m.Params) {
+				s.withdrawPermission(id)
+				p.reply(m.ID, allowed(false))
+			}
+			return
+		}
+	}
+	var want struct {
+		SessionID, CallID, ToolName string
+		Reason                      json.RawMessage
+	}
 	if json.Unmarshal(m.Params, &want) != nil || want.CallID == "" {
 		p.reply(m.ID, allowed(false))
 		return
 	}
-	steps := s.Snapshot().Steps
+	now := s.Snapshot()
+	steps := now.Steps
 	// Separate agents can reuse a call ID. Never guess which step is awaiting permission.
 	i := -1
 	for j, step := range steps {
@@ -315,7 +413,31 @@ func (s *Session) askPermission(p *process, m incoming) {
 		}
 		return
 	}
-	s.ask(Ask{Step: step}, asked{p: p, rpc: m.ID})
+	if s.cfg.Approve && (step.Tool == "edit" || step.Tool == "write") {
+		if _, err := approvalPath(step); err != nil {
+			s.backupErr = &turnError{ReasonPath, err.Error()}
+			p.reply(m.ID, allowed(false))
+			return
+		}
+	}
+	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
+	open := asked{p: p, rpc: m.ID, params: m.Params, step: &step}
+	var reason string
+	_ = json.Unmarshal(want.Reason, &reason) // no string is no reason
+	known := true
+	switch {
+	case step.Tool == "voxt_browser":
+		known = s.cfg.Computer && ask.takeFacts(reason)
+	case step.Tool == "voxt_computer":
+		known = s.cfg.Computer && ask.takeApp(reason)
+	case step.Tool == "cua_run_code": // of the user's own computer tool, for one call at a time
+		ask.Facts = trust.Facts{Verified: true, Line: true, Place: trust.Place{Key: step.Tool}, Step: step.Tool + "\x00" + step.Input}
+	}
+	if !known {
+		s.refuse(step, whyUnclear, open)
+		return
+	}
+	s.present(ask, open)
 }
 
 func (s *Session) askQuestions(p *process, m incoming) {

@@ -21,7 +21,7 @@ import (
 func TestInfoTipClick(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/audio")
-	const tip = "Voxt uses the first connected microphone in the list, or the system default."
+	const tip = "Voxt uses the first one in your list that’s connected"
 	shown := func() int { // the ⓘ's own label counts once
 		frames(tt)
 		n := 0
@@ -45,40 +45,15 @@ func TestInfoTipClick(t *testing.T) {
 	}
 }
 
-// TestRecogniseAgainSwitch: Settings → Audio's "Recognise the whole
-// recording again" is on by default; off, the live text is the result
-// (Audio.LiveResult, #3644 FB7).
-func TestRecogniseAgainSwitch(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
-	a.navigate("/settings/audio")
-	frames(tt)
-	if r, ok := tt.Find("Recognise the whole recording again"); ok {
-		tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
-		frames(tt)
-	}
-	for _, want := range []bool{true, false} {
-		if err := tt.ClickControl("Recognise the whole recording again"); err != nil {
-			t.Fatal(err)
-		}
-		frames(tt)
-		if got := a.settings.Get().Audio.LiveResult; got != want {
-			t.Fatalf("after a click: live result %v, want %v", got, want)
-		}
-	}
-}
-
 func TestAudioSettingsDevices(t *testing.T) {
 	a, fs, tt := newTestApp(t)
 	a.navigate("/settings/audio")
 	if !slices.Contains(fs.methods(), proto.MethodCaptureDevices) {
 		t.Fatalf("the section did not list the inputs: %v", fs.methods())
 	}
+	click(t, tt, "Order of preference")
 	if !has(tt, "No microphone chosen, so Voxt records from the system's default input.") || !has(tt, "MacBook Air Microphone") {
 		t.Fatalf("empty list: %q", firstTexts(tt))
-	}
-	if !has(tt, "Skip silence") || !has(tt, "Optimise sound") {
-		t.Errorf("no recognition switches: %q", firstTexts(tt))
 	}
 	click(t, tt, "Add AirPods Pro")
 	click(t, tt, "Add MacBook Air Microphone")
@@ -104,12 +79,12 @@ func TestAudioSettingsDevices(t *testing.T) {
 	}
 	fs.mu.Unlock()
 	click(t, tt, "Refresh microphones")
-	if !has(tt, "AirPods Pro") || !has(tt, "Not connected") || !has(tt, "In use · System default") {
+	if !has(tt, "AirPods Pro") || !has(tt, "Not connected") || !has(tt, "In use, System default") {
 		t.Errorf("unplugged: %q", firstTexts(tt))
 	}
 	// Without the helper: a notice, no list.
 	fs.set(helper.Status{State: helper.Stopped})
-	if !has(tt, "The helper is not running, so microphones cannot be listed.") {
+	if !has(tt, "Voxt can’t see your microphones") {
 		t.Errorf("no helper: %q", firstTexts(tt))
 	}
 }
@@ -228,46 +203,21 @@ func TestSessionSounds(t *testing.T) {
 	}
 }
 
-// TestAudioLimits: Settings → Audio shows the upload size and recording
-// length limits (0 by default: the service's own, none) and saves what
-// the arrows and typing set; minutes are kept as seconds; a value over
-// the range is ignored (#3840).
-func TestAudioLimits(t *testing.T) {
+// TestLongestRecording: Longest recording offers a few lengths, kept as
+// seconds, and shows a length only the settings file can give (#3840).
+func TestLongestRecording(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/audio")
-	frames(tt)
-	if r, ok := tt.Find("Upload size limit"); ok {
-		tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
-		frames(tt)
+	chooseOption(t, tt, "Longest recording", "30 minutes")
+	if got := a.settings.Get().Audio.MaxSeconds; got != 30*60 {
+		t.Errorf("limit %d s; want 1800", got)
 	}
-	for _, s := range []string{"Upload size limit", "Recording length limit"} {
-		if !tt.HasText(s) {
-			t.Fatalf("no %q on the page: %q", s, firstTexts(tt))
-		}
+	a.updateSettings(func(s *settings.Settings) { s.Audio.MaxSeconds = 45 * 60 })
+	if !has(tt, "45 minutes") {
+		t.Errorf("the file's own length: %q", tt.Texts())
 	}
-	set := func(label string, typed string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err)
-		}
-		frames(tt)
-		tt.Key(0, ui.KeyUp)
-		frames(tt)
-		tt.Type(typed)
-		frames(tt)
-	}
-	set("Upload size limit in MB", "2") // 0 → 1 → "12"
-	if got := a.settings.Get().Audio.UploadMB; got != 12 {
-		t.Errorf("upload limit %d MB; want 12", got)
-	}
-	set("Recording length limit in minutes", "0") // 0 → 5 → "50"
-	if got := a.settings.Get().Audio.MaxSeconds; got != 50*60 {
-		t.Errorf("length limit %d s; want 3000", got)
-	}
-	tt.Type("0") // "500": over 240 minutes, ignored
-	frames(tt)
-	if got := a.settings.Get().Audio.MaxSeconds; got != 50*60 {
-		t.Errorf("after 500 minutes typed: %d s; want 3000 kept", got)
+	chooseOption(t, tt, "Longest recording", "No limit")
+	if got := a.settings.Get().Audio.MaxSeconds; got != 0 {
+		t.Errorf("no limit: %d s", got)
 	}
 }

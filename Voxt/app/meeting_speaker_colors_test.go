@@ -41,7 +41,7 @@ func TestLiveSpeakerDoesNotCrossPhraseBoundary(t *testing.T) {
 		State: meeting.StateRecording, Mode: meeting.ModeMeeting,
 		Live:         map[meeting.Source]string{meeting.SourceSystem: "New reply"},
 		LiveSpeakers: map[meeting.Source]string{meeting.SourceSystem: "s1"},
-		Speakers:     map[string]string{"s1": "First"},
+		Speakers:     map[string]string{"s1": "First", "~2": "Second"},
 		Segments:     []meeting.Segment{{ID: "a", Source: meeting.SourceSystem, End: time.Second, Text: "Previous."}},
 		SpeakerAt:    time.Second, Elapsed: 1500 * time.Millisecond,
 		LiveSystemEnd: 1500 * time.Millisecond,
@@ -53,22 +53,22 @@ func TestLiveSpeakerDoesNotCrossPhraseBoundary(t *testing.T) {
 			t.Fatalf("live row: %+v, want %q", got, want)
 		}
 	}
-	check("Others")
+	check("")
 	s.SpeakerAt = s.Elapsed
 	s.LiveSpeakers[meeting.SourceSystem] = "~2"
-	check("Speaker 2")
+	check("Second")
 	s.SpeakerAt += time.Millisecond
-	check("Others") // the classifier has already heard the next reply
+	check("") // the classifier has already heard the next reply
 	s.LiveSystemEnd = s.SpeakerAt
-	check("Speaker 2")
+	check("Second")
 	s.LiveSystemStart = s.SpeakerAt
 	s.LiveSystemEnd += time.Second
-	check("Others") // silence advanced the phrase without a committed line
+	check("") // silence advanced the phrase without a committed line
 	s.SpeakerAt += time.Millisecond
 	s.Elapsed = s.SpeakerAt + 3*time.Second
-	check("Speaker 2")
+	check("Second")
 	s.Elapsed += time.Nanosecond
-	check("Others")
+	check("")
 }
 
 func TestMeetingSpeakerColorsReadable(t *testing.T) {

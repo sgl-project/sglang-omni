@@ -66,7 +66,7 @@ func micLine(afterMS int, ids ...string) string {
 func TestMeetingDetectEndToEnd(t *testing.T) {
 	s := detectApp(t, "", nil, hearsMeeting())
 	s.pump("the card", func() bool { return s.ask.view.Visible })
-	if s.ask.view.App != "Zoom" || s.meetingActive() {
+	if s.ask.view.Detail != "Zoom is using your microphone" || s.meetingActive() {
 		t.Fatalf("the card %+v, meeting active %v", s.ask.view, s.meetingActive())
 	}
 	s.startDetectedMeeting()
@@ -98,7 +98,7 @@ func TestMeetingDetectZoomNeedsItsMeetingEndToEnd(t *testing.T) {
 		t.Fatalf("a card for Zoom's microphone test: %+v", s.ask.view)
 	}
 	s.pump("the card, Zoom in a meeting", func() bool { return s.ask.view.Visible })
-	if s.ask.view.App != "Zoom" {
+	if s.ask.view.Detail != "Zoom is using your microphone" {
 		t.Fatalf("the card %+v", s.ask.view)
 	}
 }
@@ -156,7 +156,7 @@ func TestMeetingDetectHelperRestartEndToEnd(t *testing.T) {
 		return st.State == helper.Ready && st.PID != first && s.micWatch
 	})
 	s.drain(0)
-	if !s.ask.view.Visible || s.ask.view.App != "Zoom" {
+	if !s.ask.view.Visible || s.ask.view.Detail != "Zoom is using your microphone" {
 		t.Fatalf("after the helper restarted: %+v", s.ask.view)
 	}
 }
@@ -202,16 +202,16 @@ func TestMeetingDetectEndedEndToEnd(t *testing.T) {
 	s.pump("the card", func() bool { return s.ask.view.Visible })
 	s.startDetectedMeeting()
 	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
-	s.pump("the card that asks whether it ended", func() bool { return s.ask.view.Visible && s.ask.view.End })
-	if view := s.ask.view; view.Title != "Meeting ended?" || view.App != "Nobody spoke for 5 minutes" || view.StartLabel != "End recording" || len(view.Menu) != 0 {
-		t.Fatalf("the card: %+v", view)
+	s.pump("the question", func() bool { return s.meetOvView.Question != nil })
+	if q := s.meetOvView.Question; q.Title != "Meeting over?" || q.Detail != "Nobody has spoken for 5 minutes" || q.No != "Continue recording" || q.Yes != "Stop and save" {
+		t.Fatalf("the question: %+v", q)
 	}
 	if !s.meetingActive() {
 		t.Fatal("the recording ended by itself")
 	}
-	s.startDetectedMeeting()
-	// A silent meeting this short heard no words: it asks "Started by
-	// mistake?" (a real one is 5 minutes old by now, past MistakeWithin).
+	s.answerMeetingCard(meetingAskQuiet, true)
+	// A silent meeting this short heard no words: it asks whether
+	// to keep it (a real one is 5 minutes old by now, past MistakeWithin).
 	s.pump("the question", func() bool { return s.meetSnap.State == meeting.StateAsking })
 	if !s.meetSnap.Mistake {
 		t.Fatalf("a silent short meeting: %+v", s.meetSnap)

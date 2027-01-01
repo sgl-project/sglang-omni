@@ -172,7 +172,7 @@ def test_videomme_talker_accuracy_and_speed(
     accuracy = summary.get("accuracy")
     thresholds = omni_ci_model.thresholds["videomme_talker"]
     checks = MetricCheckCollector("Video-MME Talker accuracy and speed")
-    if omni_ci_model.name == "minicpmo":
+    if omni_ci_model.is_minicpmo:
         checks.check(
             summary.get("failed", 0) == 0,
             f"Video-MME had {summary.get('failed', 0)} failed requests",

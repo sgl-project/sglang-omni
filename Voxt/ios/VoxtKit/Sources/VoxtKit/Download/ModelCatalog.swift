@@ -25,7 +25,7 @@ public struct ModelCatalog: Sendable {
         public let bytes: Int64
         public let sha256: String
         public let chunks: [String]
-        /// The first path component: qasr06am, coreml-4b-am, q4b.gguf.
+        /// The first path component: qasr06am, coreml-4b-am, q4b.gguf, coreai-08b.
         public var part: String { String(path.split(separator: "/")[0]) }
     }
 
@@ -35,6 +35,8 @@ public struct ModelCatalog: Sendable {
     /// SHA-256 of the catalog's raw bytes: names the staging folder of this version.
     public let version: String
     public let chunkBytes: Int64
+    /// The host serves the files themselves, at <base URL>/<path>: a chunk is a byte range of one.
+    let wholeFiles: Bool
     /// In download order: the first part, then the rest by path.
     public private(set) var files: [File]
 
@@ -46,6 +48,7 @@ public struct ModelCatalog: Sendable {
         }
         let version: Int
         let chunkBytes: Int64
+        let wholeFiles: Bool?
         let files: [String: Entry]
     }
 
@@ -67,10 +70,19 @@ public struct ModelCatalog: Sendable {
         }
         self.version = Self.hex(SHA256.hash(data: data))
         self.chunkBytes = wire.chunkBytes
+        self.wholeFiles = wire.wholeFiles == true
         self.files = files.sorted { ($0.part == Self.firstPart ? 0 : 1, $0.path) < ($1.part == Self.firstPart ? 0 : 1, $1.path) }
     }
 
-    /// This version without the 4B's files, which the user adds apart (ModelDownloader.addCleanup).
+    /// This version without the clean-up models other than `choice`: the app downloads only the one in use.
+    func cleaning(with choice: LocalCleanupChoice) -> ModelCatalog {
+        var catalog = self
+        let others = LocalCleanupChoice.allCases.filter { $0 != choice }.flatMap(\.parts)
+        catalog.files.removeAll { others.contains($0.part) }
+        return catalog
+    }
+
+    /// This version without the clean-up's files, which the user adds apart (ModelDownloader.addCleanup).
     var recognitionOnly: ModelCatalog {
         var catalog = self
         catalog.files.removeAll { $0.part != Self.firstPart }

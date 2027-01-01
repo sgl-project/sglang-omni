@@ -6,6 +6,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+func (a *app) openPersonalDictionary() {
+	a.dictUI.tab = dictNotesTab
+	a.navigate("/dictionary")
+}
+
 func (a *app) saveNotes() {
 	notes := &a.dictUI.notes
 	notes.dirty = false

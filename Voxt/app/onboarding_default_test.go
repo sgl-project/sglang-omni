@@ -155,7 +155,7 @@ func TestObPackWithDraft(t *testing.T) {
 	}
 	a.obDownload()
 	downloadAsked(t, a, drain, obTestDraft.ID)
-	if !a.settings.Get().Models.FasterOn(models.ASRAccurate, true, false) {
+	if !a.settings.Get().Models.FasterOn(models.ASRAccurate, true) {
 		t.Error("Faster transcription off with the draft installed and never switched")
 	}
 }
@@ -445,12 +445,12 @@ func obDefaultShots(a *app, save func(string)) {
 // is the accurate one; a feature's explicit choice stays.
 func TestAutomaticSpeech(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800)
 	seedModels(t, a, models.ASRAccurate, models.ASRFast, models.VADSilero)
 	if m, ok := a.featureModel(local.ASR, hotkey.Transcribe); !ok || m.ID != models.ASRAccurate {
 		t.Errorf("Transcribe uses %+v, want %s", m, models.ASRAccurate)
 	}
-	a.navigate("/transcribe")
+	a.navigate("/settings/transcribe")
+	scrollSettingsToText(tt, "Speech model for Transcribe")
 	click(t, tt, "Speech model for Transcribe")
 	if want := "Automatic (now: " + uitext.ModelName(models.ASRAccurate) + ")"; !has(tt, want) {
 		t.Errorf("no %q: %q", want, tt.Texts())

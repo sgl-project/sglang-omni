@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -62,6 +63,19 @@ enum ScreenWindow {
             found.append((id: id, bounds: bounds))
         }
         return found
+    }
+
+    /// Whether macOS shows a dialog that only the user may answer, on any display.
+    static func systemAsks(front: App?) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var ids: [pid_t: String?] = [:]
+        return SystemPrompts.ask(front: front?.bundleId, windows: list.compactMap { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, let place = w[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: place as CFDictionary) else { return nil }
+            let id = ids[pid] ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+            ids[pid] = .some(id)
+            return SystemPrompts.Window(bundleId: id, alpha: w[kCGWindowAlpha as String] as? Double ?? 1, bounds: bounds)
+        })
     }
 
     static func jpeg(_ image: CGImage) -> Data? {

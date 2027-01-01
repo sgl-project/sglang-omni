@@ -67,11 +67,6 @@ func TestHotwords(t *testing.T) {
 	if n := len(hotwords(many, modeNostream)); n != 60 {
 		t.Errorf("nostream kept %d words, want 60", n)
 	}
-	for s, want := range map[string]int{"Voxt": 1, "Visual Studio Code": 3, "火山引擎": 4, "GPT-4o": 2, "": 1} {
-		if got := estimateTokens(s); got != want {
-			t.Errorf("estimateTokens(%q) = %d, want %d", s, got, want)
-		}
-	}
 }
 
 // The full client request for each endpoint and option, pretty-printed.

@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -408,6 +409,12 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
 		seg.Speaker, _ = m.acoustic.labelFor(seg.Start, seg.End)
 	}
+	// Retire only this track's stale preview. Cloning keeps earlier snapshots unchanged.
+	if m.snap.Live[seg.Source] != "" {
+		live := maps.Clone(m.snap.Live)
+		delete(live, seg.Source)
+		m.snap.Live = live
+	}
 	idx := m.segIdx
 	m.segIdx++
 	seg.StoreIdx = idx // before the snapshot's copy: translations find lines by it
@@ -420,8 +427,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.snap.Segments = m.snap.Segments[len(m.snap.Segments)-maxSnapshotSegments:]
 	}
 	seq := m.seq
-	target := m.snap.Translate
 	tr := m.translator
+	var generation uint64
+	if tr != nil && strings.TrimSpace(m.snap.Translate) != "" {
+		generation = tr.Gen()
+	} else {
+		tr = nil
+	}
 	if m.captions != nil {
 		m.queueCaption(seg)
 	}
@@ -450,11 +462,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 				}
 			}
 		}
-		m.mu.Unlock()
-		m.writeSpeakerLabels(seq, labels)
-		if tr != nil && strings.TrimSpace(target) != "" {
+		// A target change during the insert already backfilled this line.
+		// A switch-off or a new meeting must not restart the old request.
+		if tr != nil && m.seq == seq && m.translator == tr && tr.Gen() == generation {
 			tr.Enqueue([]Segment{seg})
 		}
+		m.mu.Unlock()
+		m.writeSpeakerLabels(seq, labels)
 	}()
 }
 

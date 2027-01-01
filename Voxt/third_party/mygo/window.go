@@ -1017,7 +1017,9 @@ func (w *Window) SetVibrancy(v Vibrancy) {
 // rounded HUD with room for its own shadow around it. Dark shows the
 // material as in the dark appearance whatever the app's, for a HUD that
 // stays dark over anything, and Light as in the light appearance. The zero
-// value fills the window, as without a style. Other platforms ignore it.
+// value fills the window, as without a style. On Windows, where a material
+// fills its window, one with insets does not show. Other platforms ignore
+// it.
 type VibrancyStyle struct {
 	Top, Right, Bottom, Left float64
 	Radius                   float64

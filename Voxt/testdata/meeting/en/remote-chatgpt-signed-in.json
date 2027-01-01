@@ -7,7 +7,7 @@
     "id": "fixture",
     "account": "llm.fixture",
     "name": "Fixture service",
-    "subtitle": "Remote language model · your ChatGPT plan",
+    "subtitle": "Online language model, on your ChatGPT plan",
     "what": "Recognised and selected text is sent to the server at the address below.",
     "has_key_url": true,
     "chatgpt": {
@@ -35,7 +35,6 @@
         "format": "Plain text",
         "verbosity": "Default",
         "usage": true,
-        "advanced": true,
         "api": "Chat Completions"
       }
     }

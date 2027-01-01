@@ -38,7 +38,7 @@ func TestVersionChain(t *testing.T) {
 			for i := 1; i < len(values); i++ {
 				s := fake(t, func(c *Config) { c.Dir = dir })
 				before := look()
-				must(s.SayWithBackup("version a.txt", "", t.TempDir()))
+				must(s.SayWithBackup("version a.txt", "", t.TempDir(), ""))
 				snap := until(t, s, "backup", rested)
 				s.Close()
 				versions, e := VersionDir(s.cfg.Home, snap.ID)
