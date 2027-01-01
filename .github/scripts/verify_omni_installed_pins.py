@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from packaging.markers import default_environment
+from packaging.markers import Marker, default_environment
 from packaging.requirements import Requirement
 
 
@@ -50,6 +50,19 @@ def _exact_pins(
         if len(exact_versions) != 1:
             continue
         pins[requirement.name.lower()] = exact_versions[0]
+
+    # note (ratish): only the local version tells the CUDA build of the PyTorch index uv reads from the build on PyPI.
+    uv_config = data.get("tool", {}).get("uv", {})
+    index_builds = {
+        index["name"]: index["url"].rstrip("/").rsplit("/", 1)[-1]
+        for index in uv_config.get("index", [])
+    }
+    for distribution, sources in uv_config.get("sources", {}).items():
+        for source in sources:
+            if Marker(source["marker"]).evaluate(marker_environment):
+                pins[distribution] += f"+{index_builds[source['index']]}"
+            else:
+                pass
     return pins
 
 

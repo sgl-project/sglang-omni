@@ -17,6 +17,8 @@ from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
 
+# Voxt copies these lines on standard error to its log (Voxt/internal/sglive/process.go).
+MIC_LOG_PREFIX = "SGLive microphone: "
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
@@ -62,6 +64,10 @@ class BarControl:
             reply=self.submit_bar_reply,
             closed=lambda: self.schedule_bar_exit(process),
         )
+        if settings.supervised:
+            self.bar.send({"type": "stop_keys", "keys": ""})
+        else:
+            pass
 
     def connect_browser_bar(self) -> None:
         """Shows the bar with the first page. Only the bar is told: a page keeps its own buttons, as it can be on another computer."""
@@ -160,9 +166,9 @@ class BarControl:
             self.set_composing(False)
 
     def set_stop_keys(self, keys: str) -> None:
-        """What the user presses to stop, as the bar writes it; empty: Esc. The supervisor watches for any other shortcut."""
+        """What the user presses to stop, as the bar writes it; empty: nothing. The supervisor watches for all but Esc."""
         if self.tabs and hasattr(self.tabs.page, "monitor"):
-            self.tabs.page.monitor.escape_stops = not keys
+            self.tabs.page.monitor.escape_stops = keys == "Esc"
         else:
             pass
         if self.bar:
@@ -187,42 +193,23 @@ class BarControl:
             pass
         if is_bar_input and not is_escape:
             return
-        # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
-        if (
-            DESKTOP
-            and not MACOS
-            and not self.native_controls_active
-            and not is_escape
-            and self.client_process_id is None
-            and self.pending_confirm is None
-            and self.pending_question is not None
-            and self.owns_question(self.question_id, self.pending_question)
-        ):
-            return
         # The user may have sent the dictated words, or put the cursor elsewhere.
         self.typed_target = None
-        if self.input_stop and not self.input_stop.done():
-            # A busy loop can run several hook callbacks (a touchpad scroll sends many) before the queued stop begins; it covers them all.
-            self.input_stop_reason = "key" if is_escape else self.input_stop_reason
-        elif (
-            is_escape
-            or self.pending
-            or self.speech
-            or self.dictating
-            or (self.task and not self.task.done())
-        ):
-            self.input_stop_reason = "key" if is_escape else "user input"
+        # Note (Jiaxin Deng): the user can click, type and scroll beside a task. Only a stop that they mean ends it;
+        # an action that meets their input is refused and the model looks again.
+        if is_escape and (self.input_stop is None or self.input_stop.done()):
             self.input_stop = asyncio.create_task(
                 self.stop_for_input(time.perf_counter())
             )
         else:
+            # A busy loop can run several key presses before the queued stop begins; it covers them all.
             pass
 
     async def stop_for_input(self, since: float) -> None:
         self.input_stop = None
-        await self.stop(self.input_stop_reason, since)
+        await self.stop("key", since)
 
-    async def handle_bar_command(self, command: str) -> None:
+    async def handle_bar_command(self, command: str, origin: str = "the bar") -> None:
         if not self.desktop_connected or self.desktop_ending or not self.clients:
             return
         client = next(iter(self.clients))
@@ -238,10 +225,18 @@ class BarControl:
             else:
                 pass
             self.mic_pending = True
+            print(
+                f"{MIC_LOG_PREFIX}{origin} turns it {'on' if requested else 'off'}",
+                file=sys.stderr,
+            )
             await self.broadcast(
                 {"type": "mic_state", "active": self.mic_active, "pending": True}
             )
             control = {"type": "mic_control", "active": requested}
+            if requested and self.raw_microphone:
+                control["raw"] = True
+            else:
+                pass
             if not DESKTOP and requested:
                 # Two open microphones would mix their sound; closing goes to every page.
                 if self.microphone_page is client:
@@ -307,7 +302,11 @@ class BarControl:
             else:
                 return
         else:
-            pass
+            # The message can hold an error's words: only the state goes to the log.
+            print(
+                f"{MIC_LOG_PREFIX}it is {'on' if active else 'off'}{', changing' if pending else ''}",
+                file=sys.stderr,
+            )
         if active and not self.mic_active:
             self.is_first_reply_awaited = MACOS and settings.native_client
             self.is_loud_chunk_held = False

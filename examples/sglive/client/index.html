@@ -254,7 +254,7 @@ const TEXTS = {
     operateScreen: "执行屏幕操作",
     phases: { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" },
     statuses: { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" },
-    stopReasons: { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" },
+    stopReasons: { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" },
   },
   en: {
     pausePreview: "Pause preview",
@@ -385,7 +385,7 @@ const TEXTS = {
     operateScreen: "Operate the screen",
     phases: { recognizing: "Recognizing speech…", routing: "Understanding your request…", observing: "Looking at the screen…", verifying: "Checking the result…" },
     statuses: { pending: "About to run", waiting: "Waiting for confirmation", succeeded: "Done", failed: "Failed", uncertain: "Result unclear", skipped: "Skipped", no_effect: "No visible change", cancelled: "Cancelled" },
-    stopReasons: { button: "You pressed Stop", voice: "You said stop", key: "You pressed the stop key", "user input": "You used the mouse or keyboard", superseded: "A new task arrived", disconnect: "Session disconnected", shutdown: "The service was shut down" },
+    stopReasons: { button: "You pressed Stop", voice: "You said stop", key: "You pressed the stop key", superseded: "A new task arrived", disconnect: "Session disconnected", shutdown: "The service was shut down" },
   },
 };
 let texts;
@@ -398,7 +398,8 @@ let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
-let hasSpeechText = false;
+// Dictation can end before Stop arrives. Track what is shown independently of pendingSpeech.
+let heardSpeech = null;
 let dictationId = 0, pendingDictation = null;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
@@ -449,7 +450,7 @@ $("preview").onclick = () => {
   showText($("preview"), () => previewEnabled ? texts.pausePreview : texts.resumePreview);
   $("tabs").textContent = "";
   $("screen").hidden = true;
-  $("overlay").hidden = !previewEnabled;
+  $("overlay").hidden = true;
   $("screenPlaceholder").hidden = false;
   showText($("screenPlaceholder"), () => previewEnabled ? texts.waitingForScreen : texts.previewPaused);
 };
@@ -459,6 +460,7 @@ $("screen").onload = () => {
   if (!width || !height) return;
   $("screenPlaceholder").hidden = true;
   $("screen").hidden = false;
+  $("overlay").hidden = false;
   if (screenSize && (screenSize[0] !== width || screenSize[1] !== height)) clearAgentPoint();
   screenSize = [width, height];
   if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
@@ -489,7 +491,10 @@ function log(text, cls) {
 function caption(text, cls, id) {
   if (id != null) {
     const previous = [...$("captions").children].find(line => line.captionId === id);
-    if (previous) return showText(previous, text);
+    if (previous) {
+      previous.beforeRevision = previous.shownText;
+      return showText(previous, text);
+    }
   }
   const line = document.createElement("div");
   line.captionId = id;
@@ -620,7 +625,10 @@ function startTask(e) {
   showText($("voiceState"), () => texts.commandReceived);
   const route = taskRoute;
   const title = () => e.text || (route === "dictation" ? texts.dictation : texts.screenTask);
-  if (e.text || route === "dictation") showText($("heard"), title);
+  if (e.text || route === "dictation") {
+    heardSpeech = null;
+    showText($("heard"), title);
+  }
   showText($("task"), title);
   setResult(() => "");
   setTaskState("working", () => route === "look" ? texts.phases.observing : texts.preparing);
@@ -998,13 +1006,27 @@ ws.onmessage = (message) => {
   if (e.type === "speech_started") {
     pendingDictation = null;
     pendingSpeech = true;
-    hasSpeechText = false;
+    heardSpeech = e;
     showText($("heard"), () => "…");
     showText($("voiceState"), listeningLabel);
   }
-  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
+  if (e.discarded_caption_id != null) {
+    const line = [...$("captions").children].find(row => row.captionId === e.discarded_caption_id);
+    if (line?.beforeRevision) showText(line, line.beforeRevision);
+    else line?.remove();
+    if (heardSpeech?.caption_id !== e.discarded_caption_id) return;
+  }
+  const discarded = (e.type === "speech_stopped" && e.discarded) ||
+    (e.type === "ignored" && ["no_speech", "not_heard", "other_voice"].includes(e.reason)) ||
+    (e.type === "stopped" && (e.reason === "button" || e.reason === "bar") && !e.new_speech);
+  if (e.discarded_caption_id != null || (discarded && (heardSpeech?.type === "speech_started" || heardSpeech?.partial))) {
+    heardSpeech = null;
+    showText($("heard"), () => "—");
+  } else if (e.type === "speech_stopped" && pendingSpeech && !heardSpeech?.text) {
+    showText($("voiceState"), () => texts.phases.recognizing);
+  }
   if (e.type === "user_text") {
-    if (pendingSpeech) hasSpeechText = Boolean(e.text);
+    heardSpeech = e;
     showText($("heard"), () => e.text || "—");
     // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
     if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {

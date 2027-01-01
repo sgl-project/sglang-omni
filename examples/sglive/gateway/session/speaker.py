@@ -22,8 +22,9 @@ SPEAKER_MODEL_REVISION = "0743f301363dec56491a490f6d6cbc9d67f9a3bf"
 SAMPLE_RATE_HZ = 16000
 MEL_BINS = 80
 LOUDNESS_FRAME_SAMPLES = 320
-# Voices are not told apart reliably in less speech than this, pauses not counted.
-SHORTEST_SPEECH_S = 1.0
+# Note (Zihao Wang): A reply as short as the gateway accepts can be compared but cannot teach us a voice.
+SHORTEST_REPLY_SECONDS = 0.10
+SHORTEST_REQUEST_SECONDS = 1.0
 # More speech tells no more about the voice, and recognition waits for the answer.
 LONGEST_SPEECH_S = 10.0
 # Someone who talks on right before or after the user makes the whole sound theirs. With the first and last seconds looked at too, 2% of such requests are lost on AliMeeting instead of 45%.
@@ -31,6 +32,8 @@ EDGE_SPEECH_S = 2.0
 # Measured on AliMeeting with one microphone on the table: each loses about 1% of the user's own sentences.
 FIRST_SENTENCES_SIMILARITY = 0.19
 SIMILARITY = 0.30
+# Note (Zihao Wang): On Speech Commands, keeping 200 ms on each side saved quiet syllables.
+REPLY_CONTEXT_FRAMES = 10
 LEARNED_SENTENCES = 3
 # In the job of an utterance, the voice that says it, see Speakers.voice_in.
 VOICE: ContextVar[list[np.ndarray]] = ContextVar("VOICE")
@@ -57,6 +60,10 @@ def load_speaker_model() -> onnxruntime.InferenceSession | None:
         )
 
 
+class ShortReply(list[np.ndarray]):
+    """A voice for comparison only, even if the reply changes the task."""
+
+
 @dataclass(kw_only=True)
 class KnownVoice:
     """One person who asks SGLive for tasks, as the sum of the unit-length embeddings of their first requests."""
@@ -73,6 +80,7 @@ class KnownVoice:
         threshold = (
             SIMILARITY
             if self.sentence_count >= LEARNED_SENTENCES
+            and not isinstance(voice, ShortReply)
             else FIRST_SENTENCES_SIMILARITY
         )
         return any(self.similarity(embedding) >= threshold for embedding in voice)
@@ -108,6 +116,10 @@ class Speakers:
             pass
 
     def learn(self, voice: list[np.ndarray]) -> KnownVoice | None:
+        if isinstance(voice, ShortReply):
+            return None
+        else:
+            pass
         # The best match of the whole sound, its start and its end.
         matches = [
             max(
@@ -120,6 +132,7 @@ class Speakers:
         matches = [match for match in matches if match[0] >= SIMILARITY]
         if matches:
             _, known, embedding = max(matches, key=lambda match: match[0])
+            assert known is not None
             if any(other is not known for _, other, _ in matches):
                 # Two people who asked for tasks are in it, and nothing tells which of them asked this time.
                 return None
@@ -163,14 +176,17 @@ class Speakers:
         loud_frames = np.flatnonzero(
             np.sqrt((frames**2).mean(axis=1)) >= settings.vad_rms
         )
-        if (
-            len(loud_frames) * LOUDNESS_FRAME_SAMPLES
-            < SHORTEST_SPEECH_S * SAMPLE_RATE_HZ
-        ):
+        loud_seconds = len(loud_frames) * LOUDNESS_FRAME_SAMPLES / SAMPLE_RATE_HZ
+        is_short = loud_seconds < SHORTEST_REQUEST_SECONDS
+        if loud_seconds < SHORTEST_REPLY_SECONDS or (is_short and not self.task_voices):
             return []
         else:
-            speech = frames[loud_frames[0] : loud_frames[-1] + 1].reshape(-1)
-            return await asyncio.to_thread(self.embed_parts, speech)
+            context = REPLY_CONTEXT_FRAMES if is_short else 0
+            start = max(0, loud_frames[0] - context)
+            end = loud_frames[-1] + 1 + context
+            speech = frames[start:end].reshape(-1)
+            parts = await asyncio.to_thread(self.embed_parts, speech)
+            return ShortReply(parts) if is_short else parts
 
     def embed_parts(self, speech: np.ndarray) -> list[np.ndarray]:
         edge_samples = int(EDGE_SPEECH_S * SAMPLE_RATE_HZ)
@@ -182,7 +198,7 @@ class Speakers:
         return [self.embed(part) for part in parts]
 
     def embed(self, speech: np.ndarray) -> np.ndarray:
-        """The unit-length embedding of speech without the silence around it."""
+        """The unit-length embedding of a speech segment."""
         options = kaldi_native_fbank.FbankOptions()
         options.frame_opts.dither = 0
         options.frame_opts.samp_freq = SAMPLE_RATE_HZ
@@ -194,6 +210,7 @@ class Speakers:
             [filterbank.get_frame(i) for i in range(filterbank.num_frames_ready)]
         )
         mel_features -= mel_features.mean(axis=0)
+        assert self.model is not None
         (embeddings,) = self.model.run(
             None, {self.model.get_inputs()[0].name: mel_features[np.newaxis]}
         )

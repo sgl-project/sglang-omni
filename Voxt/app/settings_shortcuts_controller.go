@@ -7,6 +7,7 @@ import (
 
 func (a *app) shortcutsSettingsModel() settingsShortcutsViewState {
 	return buildSettingsShortcutsViewState(i18n.CurrentTranslator(), settingsShortcutsStateInput{
+		ScaleKeys: a.scaleShortcuts(), CustomScaleKeys: a.prefs.General.ScaleKeys != (settings.ScaleKeys{}),
 		Features: a.prefs.Features, AccessibilityInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})
 }

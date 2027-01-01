@@ -11,8 +11,10 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import numpy as np
 import pytest
+from gateway.config import Settings
 from gateway.executor.checks import SpeechCheck
 from gateway.executor.executor import ActionPermission, Executor
+from gateway.executor.task_speech import TaskSpeech
 from gateway.session import first_words, routing, speaker
 from gateway.session.gateway import Gateway
 from gateway.session.speaker import Speakers, load_speaker_model
@@ -100,7 +102,9 @@ def ignored_reasons(gateway: Gateway) -> list[str | None]:
         ([BYSTANDER] * LONG_CHUNKS, "小助手，先别买这个", True),
         # The voice of the user can be taken for someone else's, and then a clear stop must not be lost.
         ([BYSTANDER] * LONG_CHUNKS, "停下来，别发了", True),
-        ([BYSTANDER] * SHORT_CHUNKS, "先别买这个", True),
+        ([BYSTANDER] * SHORT_CHUNKS, "先别买这个", False),
+        ([BYSTANDER] * SHORT_CHUNKS, "停", True),
+        ([BYSTANDER] * SHORT_CHUNKS, "小助手，先别买这个", True),
         ([USER] * LONG_CHUNKS, "先别买这个", True),
         ([USER] * EDGE_CHUNKS + [BYSTANDER] * EDGE_CHUNKS, "先别买这个", True),
         ([BYSTANDER] * EDGE_CHUNKS + [USER] * EDGE_CHUNKS, "先别买这个", True),
@@ -126,6 +130,35 @@ def test_only_the_person_who_asked_for_a_task_stops_it(
                 assert not gateway.paused_change
             else:
                 pass
+
+    asyncio.run(run())
+
+
+def test_only_the_task_speaker_can_correct_a_screen_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unverified partial must not change the next click before the speaker check."""
+
+    async def run() -> None:
+        other, mine = "把日期改成周六", "把日期改成周日"
+        async with (
+            asyncio.timeout(5),
+            room(monkeypatch, {BYSTANDER: other, USER: mine}) as gateway,
+        ):
+            await run_task(gateway)
+            speech = gateway.executor.may_act.speech = TaskSpeech()
+            for _ in range(LONG_CHUNKS):
+                await gateway.on_mic(BYSTANDER)
+            assert gateway.first_words.job is not None
+            await gateway.first_words.job
+            assert other not in speech.observe()
+            await say(gateway)
+            await settle(gateway)
+            assert ignored_reasons(gateway) == ["other_voice"]
+            assert not speech.pending
+            await say(gateway, *[USER] * SHORT_CHUNKS)
+            await settle(gateway)
+            assert mine in speech.observe()
 
     asyncio.run(run())
 
@@ -208,25 +241,80 @@ def test_the_voice_is_not_awaited_after_the_recognizer_failed(
     asyncio.run(run())
 
 
-def test_someone_else_cannot_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A plain yes approves without asking the router, whoever says it."""
+@pytest.mark.parametrize(
+    ("chunks", "words"), [(LONG_CHUNKS, "好的，确认。"), (SHORT_CHUNKS, "好的")]
+)
+def test_someone_else_cannot_confirm(
+    monkeypatch: pytest.MonkeyPatch, chunks: int, words: str
+) -> None:
+    """A bystander's short yes used to approve a send before the user could answer."""
 
     async def run() -> None:
         async with (
             asyncio.timeout(5),
-            room(monkeypatch, {BYSTANDER: "好的，确认。"}) as gateway,
+            room(monkeypatch, {BYSTANDER: words, USER: "好的"}) as gateway,
         ):
             await run_task(gateway)
             confirmation = asyncio.create_task(
                 gateway.ask_confirm({"action": "click", "target": "Send"})
             )
             await asyncio.sleep(0)
-            await say(gateway, *[BYSTANDER] * LONG_CHUNKS)
+            await say(gateway, *[BYSTANDER] * chunks)
             await settle(gateway)
             assert ignored_reasons(gateway) == ["other_voice"]
             assert not confirmation.done()
-            gateway.pending_confirm.set_result(False)
-            assert not await confirmation
+            await say(gateway, *[USER] * SHORT_CHUNKS)
+            await settle(gateway)
+            assert await confirmation
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("similarity, rejected", [(0.18, True), (0.19, False)])
+def test_short_replies_use_the_same_threshold_with_or_without_quiet_audio(
+    similarity: float, rejected: bool
+) -> None:
+    """Even a learned voice uses 0.19 for short replies, including when the mic sends zeros."""
+
+    async def run() -> None:
+        speakers = Speakers()
+        speakers.model = Mock()
+        for _ in range(3):
+            speakers.begin_task([np.array([1.0, 0.0])], is_change=False)
+        speakers.embed = Mock(
+            return_value=np.array([similarity, np.sqrt(1 - similarity**2)])
+        )
+        for quiet in (b"", QUIET * 2, array("h", [100] * 4096).tobytes()):
+            reply = await speakers.voice_in(quiet + USER * SHORT_CHUNKS + quiet)
+            assert reply and speakers.is_someone_else(reply) is rejected
+        assert speakers.is_someone_else(await speakers.voice_in(USER * LONG_CHUNKS))
+
+    asyncio.run(run())
+
+
+def test_short_answers_do_not_teach_or_replace_a_voice() -> None:
+    """A short answer may be compared but cannot give someone access to the task."""
+
+    async def run() -> None:
+        speakers = Speakers()
+        speakers.model = Mock()
+        speakers.embed = embed
+        speakers.begin_task(
+            await speakers.voice_in(USER * LONG_CHUNKS), is_change=False
+        )
+        (user,) = speakers.task_voices
+        other = await speakers.voice_in(BYSTANDER * SHORT_CHUNKS)
+        mine = await speakers.voice_in(USER * SHORT_CHUNKS)
+        speakers.begin_task(other, is_change=True)
+        speakers.begin_task(mine, is_change=True)
+        assert speakers.is_someone_else(other)
+        assert not speakers.is_someone_else(mine)
+        assert user.sentence_count == 1
+        assert speakers.known_voices == [user]
+        assert not await speakers.voice_in(QUIET * LONG_CHUNKS + BYSTANDER[:2560])
+        speakers.begin_task(mine, is_change=False)
+        assert not speakers.task_voices
+        assert not speakers.is_someone_else(other)
 
     asyncio.run(run())
 
@@ -237,6 +325,8 @@ def test_who_asks_for_a_task_and_who_changes_it_may_touch_it(
     """The next task belongs to the one who asks for it, and a typed one to everybody."""
 
     async def run() -> None:
+        # Note (Zihao Wang): this test needs the router to replace the task when another speaker changes it.
+        patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=False))
         words = {USER: "买键盘", BYSTANDER: "小助手，换个牌子"}
         async with (
             asyncio.timeout(5),

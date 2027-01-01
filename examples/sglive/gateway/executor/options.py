@@ -14,6 +14,9 @@ CLIENT = settings.client_screen
 DESKTOP = settings.desktop or CLIENT
 MACOS = DESKTOP and not CLIENT and sys.platform == "darwin"
 WINDOWS = DESKTOP and not CLIENT and sys.platform == "win32"
+# Note (Jiaxin Deng): inside Voxt a misheard word or a stray Esc ended tasks, so there only its shortcut, the button of the
+# bar and quitting stop one.
+VOICE_STOPS = not settings.supervised
 ANNOTATE = (
     settings.annotate
     and WINDOWS

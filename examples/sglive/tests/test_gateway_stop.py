@@ -212,7 +212,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         with patched("session", "DESKTOP", False):
             gateway.executor = gateway.make_executor(False, gateway.on_executor_event)
-            for reason in ("button", "disconnect"):
+            for reason in ("button", "bar", "disconnect"):
                 for spoken in (False, True):
                     with (
                         self.subTest(reason=reason, spoken=spoken),
@@ -513,7 +513,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(typed.done())
             self.resume.set()
             while gateway.pending:
-                await asyncio.wait_for(gateway.pending, timeout=5)
+                # The next words may cancel a request that has acted and is only cleaning up.
+                done, _ = await asyncio.wait([gateway.pending], timeout=5)
+                self.assertTrue(done)
         return [call.args[0] for call in gateway.broadcast.await_args_list]
 
     async def test_a_sound_does_not_interrupt_a_routing_text(self) -> None:
@@ -695,7 +697,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         return asyncio.create_task(holding())
 
-    async def test_a_burst_of_physical_input_stops_once(self) -> None:
+    async def test_a_burst_of_escapes_stops_once(self) -> None:
         """A busy loop ran a burst of hook callbacks before the first stop began; every further stop reported
         stopped while the task was still ending."""
         ended = asyncio.Event()
@@ -711,43 +713,21 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.task = self.slow_to_end(ended)
         await asyncio.sleep(0)
         for _ in range(5):
-            self.gateway.on_input(False)
+            self.gateway.on_input(True)
         await asyncio.wait_for(ended.wait(), timeout=5)
         for _ in range(20):
             await asyncio.sleep(0)
-        self.assertEqual(stopped, [("user input", True)])
-
-    async def test_escape_in_a_burst_still_reports_the_key(self) -> None:
-        """One stop covers a burst; with an Escape in it, the client is told the stop key was pressed."""
-        reasons: list[str] = []
-
-        async def broadcast(event: dict) -> None:
-            if event["type"] == "stopped":
-                reasons.append(event["reason"])
-            else:
-                pass
-
-        ended = asyncio.Event()
-        self.gateway.broadcast = broadcast
-        self.gateway.task = self.slow_to_end(ended)
-        await asyncio.sleep(0)
-        self.gateway.on_input(False)
-        self.gateway.on_input(True)
-        self.gateway.on_input(False)
-        await asyncio.wait_for(ended.wait(), timeout=5)
-        for _ in range(20):
-            await asyncio.sleep(0)
-        self.assertEqual(reasons, ["key"])
+        self.assertEqual(stopped, [("key", True)])
 
     async def test_input_during_a_stop_still_stops_the_next_task(self) -> None:
         ended = asyncio.Event()
         self.gateway.task = self.slow_to_end(ended)
         await asyncio.sleep(0)
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         await asyncio.sleep(0)
-        # The first stop has begun and is waiting for the old task; the user starts something new and taps.
+        # The first stop has begun and is waiting for the old task; the user starts something new and presses Escape.
         follow_up = self.gateway.task = self.slow_to_end(asyncio.Event())
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         await asyncio.wait_for(ended.wait(), timeout=5)
         await asyncio.wait([follow_up], timeout=5)
         self.assertTrue(follow_up.cancelled())
@@ -757,12 +737,12 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """Only loop shutdown cancels a queued stop before it begins; the finished task it leaves must not block later input."""
         self.gateway.task = self.slow_to_end(asyncio.Event())
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         queued = self.gateway.input_stop
         self.assertIsNotNone(queued)
         queued.cancel()
         await asyncio.gather(queued, return_exceptions=True)
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         self.assertIsNot(self.gateway.input_stop, queued)
         self.assertIsNotNone(self.gateway.input_stop)
         await self.gateway.input_stop
@@ -798,7 +778,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                 cleaning, release = asyncio.Event(), asyncio.Event()
                 task = gateway.task = self.cleaning_task(cleaning, release, fail=fail)
                 await asyncio.sleep(0)
-                gateway.on_input(False)
+                gateway.on_input(True)
                 first = gateway.input_stop
                 await asyncio.wait_for(cleaning.wait(), timeout=5)
                 escapes = []
@@ -826,7 +806,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         follow_up = gateway.task = self.slow_to_end(asyncio.Event())
@@ -846,7 +826,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         gateway.speech.append(bytes(640))
@@ -866,7 +846,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         gateway.tts.cancel.reset_mock()
@@ -891,7 +871,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         audio = asyncio.Event()
 
         async def cancel_audio(reason: str, **options: bool) -> None:
-            if reason == "key":
+            if gateway.tts.cancel.await_count > 1:
                 await audio.wait()
             else:
                 pass
@@ -901,7 +881,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         gateway.on_input(True)
@@ -1071,6 +1051,13 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == "error"
         ]
 
+    def final_captions(self) -> list[dict]:
+        return [
+            event
+            for call in self.gateway.broadcast.await_args_list
+            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+        ]
+
     async def test_button_stop_keeps_only_finished_speech(self) -> None:
         """Stop lost a complete sentence if ASR finished before silence but routing was slow."""
         gateway = self.gateway
@@ -1102,15 +1089,56 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                         await gateway.on_mic(bytes(4096))
                 if case == "discard":
                     await gateway.discard_speech(is_recognizing_discarded=True)
+                elif case == "early":
+                    self.assertEqual(self.final_captions()[-1]["text"], "Read this.")
+                else:
+                    pass
                 await gateway.stop("button")
                 await gateway.stop("button")
-        finals = [
-            event
+        finals = self.final_captions()
+        self.assertEqual(
+            [e["text"] for e in finals], ["Discard", "Read this.", "Next."]
+        )
+        withdrawn = [
+            call.args[0]["discarded_caption_id"]
             for call in gateway.broadcast.await_args_list
-            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+            if "discarded_caption_id" in call.args[0]
         ]
-        self.assertEqual([e["text"] for e in finals], ["Read this.", "Next."])
-        self.assertNotEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+        self.assertEqual(withdrawn, [finals[0]["caption_id"]])
+        self.assertEqual(len({e["caption_id"] for e in finals}), 3)
+
+    async def test_stop_mid_continuation_keeps_completed_words(self) -> None:
+        """Stopping a continuation lost the finished words when ASR beat the endpoint."""
+        gateway = self.gateway
+        first = "Read the title."
+        second = "Then read the date."
+        joined = f"{first} {second}"
+
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "start_connecting"),
+            patch.object(
+                gateway,
+                "transcribe",
+                side_effect=[first, second, joined, "And", joined + " And", "Next."],
+            ) as transcribe,
+        ):
+            for finished in (True, True, False, True):
+                self.started.clear()
+                await self.start_partial_utterance()
+                await asyncio.wait_for(self.started.wait(), 2)
+                if finished:
+                    for _ in range(3):
+                        await gateway.on_mic(bytes(4096))
+                else:
+                    await gateway.stop("button")
+                    await gateway.stop("button")
+            await gateway.stop("bar")
+        finals = self.final_captions()
+        self.assertEqual(transcribe.await_count, 6)
+        self.assertEqual([event["text"] for event in finals], [first, joined, "Next."])
+        self.assertEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+        self.assertNotEqual(finals[1]["caption_id"], finals[2]["caption_id"])
 
     async def test_carried_caption_keeps_the_id_of_the_interrupted_route(self) -> None:
         gateway = self.gateway
@@ -1147,6 +1175,49 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ids), 3)
         self.assertEqual(ids[0], ids[1])
         self.assertNotEqual(ids[1], ids[2])
+
+    async def test_lost_verdict_withdraws_only_its_caption(self) -> None:
+        """Words the running task could not judge left a permanent line after silence."""
+        gateway = self.gateway
+        gateway.task_words = ["Read the page."]
+        gateway.task = asyncio.create_task(self.resume.wait())
+        self.addCleanup(gateway.task.cancel)
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "start_connecting"),
+            patch.object(gateway, "transcribe", return_value="Read the title."),
+            patch.object(
+                routing, "judge_for_task", side_effect=httpx.ReadTimeout("late")
+            ),
+        ):
+            await self.start_partial_utterance()
+            for _ in range(3):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, 2)
+        self.assertFalse(gateway.task.done())
+        [caption] = self.final_captions()
+        gateway.broadcast.assert_any_await(
+            {
+                "type": "ignored",
+                "reason": "not_heard",
+                "text": "",
+                "discarded_caption_id": caption["caption_id"],
+            }
+        )
+
+    async def test_resumed_speech_cannot_finish_the_previous_partial(self) -> None:
+        """Stopping before the new recognition finished kept the words from a short pause."""
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(self.gateway, "start_connecting"),
+            patch.object(self.gateway, "transcribe", return_value="Read the"),
+        ):
+            await self.start_partial_utterance()
+            await asyncio.wait_for(self.started.wait(), 2)
+            for chunk in [array("h", [2000] * 2048).tobytes()] + [bytes(4096)] * 5:
+                await self.gateway.on_mic(chunk)
+            await self.gateway.stop("button")
+        self.assertFalse(self.final_captions())
 
     async def test_resuming_speech_discards_a_partial_transcription_error(self) -> None:
         transcribe = AsyncMock(side_effect=[httpx.ReadTimeout("early ASR"), "换行"])
@@ -1470,6 +1541,9 @@ def test_stop_phrases_stop_the_agent() -> None:
         "stop it please",
         "Stop now, please.",
         "Stop it, stop it!",
+        # "Wait" leads a stop as 等等 does in Chinese.
+        "Wait, stop!",
+        "Wait wait, stop it.",
         "Keep going. Stop it.",
         "Don't. Stop it.",
         "Don't. Stop now.",
@@ -1502,6 +1576,8 @@ def test_stop_phrases_stop_the_agent() -> None:
         "输入停一下",
         "停。改搜 vLLM。",
         "等一下。先打开设置。",
+        "Wait, stop the music",
+        "Wait.",
         "Stop. Open Safari instead.",
         "对，继续",
         "好的，别停",

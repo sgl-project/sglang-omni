@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -230,21 +232,27 @@ func (a *app) dropMeetingDetail() {
 }
 
 func (a *app) deleteMeeting(id string) {
-	audio := ""
-	for _, stored := range a.mv.list {
-		if stored.ID == id {
-			audio = stored.Audio
-		}
-	}
 	if a.mv.detail != nil && a.mv.detail.id == id {
 		a.closeMeetingDetail()
 	}
+	repo := a.lib.store.Meetings()
 	a.async(func() {
-		_ = a.lib.store.Meetings().DeleteMeeting(context.Background(), id)
-		if audio != "" {
-			_ = os.RemoveAll(filepath.Join(a.dataDir(), "meetings", audio))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// Read here: the page's list may not hold a meeting opened from elsewhere.
+		stored, _, err := repo.Meeting(ctx, id)
+		if err == nil {
+			err = repo.DeleteMeeting(ctx, id)
 		}
-		a.post(a.loadMeetings)
+		if err == nil && stored.Audio != "" {
+			err = os.RemoveAll(filepath.Join(a.dataDir(), "meetings", stored.Audio))
+		}
+		a.post(func() {
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				a.toast(i18n.T("Could not delete the meeting: %v", err))
+			}
+			a.loadMeetings()
+		})
 	})
 }
 

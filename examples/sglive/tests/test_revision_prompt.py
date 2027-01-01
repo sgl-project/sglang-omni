@@ -50,6 +50,42 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request(
     )
 
 
+@pytest.mark.parametrize("speculate", [False, True])
+@pytest.mark.parametrize(
+    ("earlier", "request_text", "chinese"),
+    [
+        ("回复这封信，说明天见。", "Send the report.", False),
+        ("Open the inbox.", "把报告发出去。", True),
+    ],
+)
+def test_the_executor_gets_the_language_of_the_new_request(
+    speculate: bool, earlier: str, request_text: str, chinese: bool
+) -> None:
+    """The executor read the language from the task, which also holds the earlier requests."""
+    languages: list[bool] = []
+
+    async def run(self, task: str) -> None:
+        languages.append(self.chinese)
+
+    async def body() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([AsyncMock()])
+        gateway.broadcast = AsyncMock()
+        gateway.memory.record(EventKind.INSTRUCTION, earlier)
+        route = AsyncMock(return_value={"action": "look"})
+        with (
+            patch.object(routing, "SPECULATE", speculate),
+            patch.object(routing, "route_request", route),
+            patch.object(Executor, "run", run),
+        ):
+            gateway.start_text(request_text, time.perf_counter())
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        await gateway.http.aclose()
+
+    asyncio.run(body())
+    assert languages == [chinese]
+
+
 @pytest.fixture
 def prompt_gateway() -> Iterator[Gateway]:
     gateway = Gateway()
@@ -59,7 +95,11 @@ def prompt_gateway() -> Iterator[Gateway]:
 
 @pytest.mark.parametrize(
     ("reason", "request_text"),
-    [("client", "Type Copper Lane"), ("voice", "Resume and save the number.")],
+    [
+        ("button", "Type Copper Lane"),
+        ("voice", "Resume and save the number."),
+        ("bar", "Type Copper Lane"),
+    ],
 )
 def test_stopped_task_keeps_context_without_carrying_over_actions(
     prompt_gateway: Gateway, reason: str, request_text: str
@@ -96,6 +136,26 @@ def test_stopped_task_keeps_context_without_carrying_over_actions(
         in prompt
     )
     assert "(Speech transcript;" not in prompt
+    assert "keep every part" not in prompt
+
+
+def test_a_task_the_user_ended_by_hand_is_not_carried_on(
+    prompt_gateway: Gateway,
+) -> None:
+    """After Escape, the next request was told to keep every part of the ended one."""
+    gateway = prompt_gateway
+
+    async def run() -> None:
+        gateway.broadcast = AsyncMock()
+        gateway.memory.record(EventKind.INSTRUCTION, "Read the question in WeChat.")
+        gateway.memory.record(EventKind.ACTION, "open_app WeChat")
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.on_input(True)
+        await gateway.input_stop
+
+    asyncio.run(run())
+    prompt = gateway.look_task("What is 17 times 23?")
+    assert "Do not carry out unfinished steps" in prompt
     assert "keep every part" not in prompt
 
 

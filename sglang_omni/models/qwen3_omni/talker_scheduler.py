@@ -190,7 +190,6 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             model_config=self.model_config,
-            enable_overlap=self.enable_overlap,
             spec_algorithm=self.spec_algorithm,
         )
         host_indices = torch.tensor(row_indices, dtype=torch.int64)
@@ -209,9 +208,8 @@ class QwenTalkerScheduler(OmniScheduler[SGLangARRequestData]):
             if batch.multimodal_inputs is None
             else [batch.multimodal_inputs[row_index] for row_index in row_indices]
         )
-        # note (ratish): the talker samples from its own buffers, so these rows get fresh sampling state, as a batch built for rows already holding KV does.
-        rows_batch.sampling_info = SamplingBatchInfo.from_schedule_batch(
-            rows_batch, self.model_config.vocab_size
+        rows_batch.sampling_info = SamplingBatchInfo(
+            vocab_size=self.model_config.vocab_size, device=rows_batch.device
         )
         return rows_batch
 

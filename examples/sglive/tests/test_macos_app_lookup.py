@@ -365,12 +365,13 @@ def test_an_app_that_quits_at_once_failed_to_open(
     assert not isinstance(failure.value, Unanswered)
 
 
-def test_takeover_during_display_lookup_prevents_launch(
+def test_input_of_the_user_during_a_lookup_does_not_prevent_launch(
     monkeypatch: pytest.MonkeyPatch, workspace: Workspace
 ) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = SimpleNamespace(generation=0)
     page.pointer_bar = None
+    page.foreground = lambda: None
     page.check = lambda target: None
     target = SimpleNamespace(generation=0)
 
@@ -379,9 +380,34 @@ def test_takeover_during_display_lookup_prevents_launch(
         return "/Applications/zoom.us.app"
 
     monkeypatch.setattr(macos, "find_app_by_display_name", find)
-    with pytest.raises(PlaywrightError, match="interrupted by user"):
-        asyncio.run(page.act(target, {"action": "open_app", "name": "Zoom"}))
-    assert not workspace.opened
+    monkeypatch.setattr(macos, "user_holds_button", lambda: True)
+    asyncio.run(page.act(target, {"action": "open_app", "name": "Zoom"}))
+    assert workspace.opened == ["/Applications/zoom.us.app"]
+
+
+def test_another_window_in_front_during_lookup_does_not_prevent_launch(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """The app that the last request opened came to the front, and "open Zoom" was cancelled."""
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.monitor = SimpleNamespace(generation=0)
+    page.pointer_bar = None
+    target = SimpleNamespace(generation=0)
+    front = [target]
+    page.foreground = lambda: front[0]
+
+    def check(expected: SimpleNamespace) -> None:
+        if expected is not front[0]:
+            raise PlaywrightError("Foreground window or display changed")
+
+    def find(name: str) -> str:
+        front[0] = SimpleNamespace(generation=0)
+        return "/Applications/zoom.us.app"
+
+    page.check = check
+    monkeypatch.setattr(macos, "find_app_by_display_name", find)
+    asyncio.run(page.act(target, {"action": "open_app", "name": "Zoom"}))
+    assert workspace.opened == ["/Applications/zoom.us.app"]
 
 
 def test_deadline_discards_partial_match(
@@ -402,6 +428,7 @@ def test_interruption_during_lookup_prevents_launch(
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = SimpleNamespace(generation=0)
     page.pointer_bar = None
+    page.foreground = lambda: None
     page.check = lambda target: None
     target = SimpleNamespace(generation=0)
     state = {"interrupted": False}

@@ -351,8 +351,15 @@ func TestRealtimeSaturatedEventsChannelReservesSlotForTerminal(t *testing.T) {
 						_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.delta","item_id":"item_1","delta":"a"}`))
 					}
 					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"Final after flood."}`))
-					drainUntilClose(ctx, conn)
-					return
+					for {
+						_, data, err := conn.Read(ctx)
+						if err != nil {
+							return
+						}
+						if strings.Contains(string(data), `"type":"input_audio_buffer.commit"`) {
+							_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":{"code":"input_audio_buffer_commit_empty","message":"commit empty"}}`))
+						}
+					}
 				}
 			}
 		})

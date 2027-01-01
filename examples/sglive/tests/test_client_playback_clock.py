@@ -470,9 +470,12 @@ async function run() {
   assert.equal(getElement("tabs").children.length, 0);
   preview.onclick();
   assert.deepEqual(sent.pop(), { type: "hello", frames: true });
+  assert.equal(getElement("overlay").hidden, true);
   emit({ ...frame, jpeg: "fresh" });
+  assert.equal(getElement("overlay").hidden, true);
   screen.onload();
   assert.equal(screen.hidden, false);
+  assert.equal(getElement("overlay").hidden, false);
   assert.equal(screen.src, "data:image/jpeg;base64,fresh");
   emit({ type: "speech_started" });
   emit({ type: "user_text", text: "打开文档", partial: true });
@@ -1574,6 +1577,51 @@ console.log(JSON.stringify({draft: field.value}));
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_stop_and_discard_clear_only_unfinished_speech(self) -> None:
+        """The Heard panel kept a cancelled partial after Stop or a microphone pause."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const heard = () => getElement("heard").textContent;
+const start = { type: "speech_started" };
+const partial = { type: "user_text", text: "Read the", partial: true };
+const final = { type: "user_text", text: "Read the report.", partial: false, caption_id: 1 };
+for (const reason of ["button", "bar"]) {
+  const stop = { type: "stopped", reason };
+  emit(start);
+  emit(final);
+  emit(stop);
+  assert.equal(heard(), final.text);
+  emit(start);
+  emit(stop);
+  assert.equal(heard(), "—");
+  emit({ type: "dictation", on: true });
+  emit(start);
+  emit(partial);
+  emit({ type: "dictation", on: false });
+  emit(stop);
+  assert.equal(heard(), "—");
+  // A page opened mid-sentence sees the partial without speech_started.
+  emit(partial);
+  emit({ ...stop, new_speech: true });
+  assert.equal(heard(), partial.text);
+  emit(stop);
+  assert.equal(heard(), "—");
+}
+for (const end of [{ type: "speech_stopped", discarded: true }, { type: "ignored", reason: "no_speech", text: "" }]) {
+  emit(start);
+  emit(partial);
+  emit(end);
+  assert.equal(heard(), "—");
+}
+console.log(JSON.stringify(getElement("captions").children.map(line => line.textContent)));
+"""
+            ),
+            ["你：Read the report."],
+        )
+
     def test_carried_caption_replaces_only_its_own_final_text(self) -> None:
         self.assertEqual(
             self.run_client_harness(
@@ -1586,13 +1634,19 @@ emit({type: "front_text", text: "…"});
 say("往上，改成往下。", 1, true);
 const first = rows();
 say("往上，改成往下。", 1);
+emit({type: "speech_started"});
+say("下一句", 2, true);
+emit({type: "ignored", reason: "not_heard", discarded_caption_id: 1});
+const restored = [rows(), getElement("heard").textContent];
+say("往上，改成往下。", 1);
 say("往上，改成往下。", 2);
 say("往上。");
-console.log(JSON.stringify([first, rows()]));
+console.log(JSON.stringify([first, restored, rows()]));
 """
             ),
             [
                 ["你：往上。", "…"],
+                [["你：往上。", "…"], "下一句"],
                 ["你：往上，改成往下。", "…", "你：往上，改成往下。", "你：往上。"],
             ],
         )

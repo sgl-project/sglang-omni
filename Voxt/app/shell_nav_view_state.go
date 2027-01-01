@@ -36,8 +36,17 @@ type navShortcutViewState struct {
 	Num  int    `json:"num"`
 }
 
+// scaleBindingViewState carries a window accelerator and its zoom step.
+// Zero restores the default size.
+type scaleBindingViewState struct {
+	Keys string `json:"keys"`
+	Step int    `json:"step"`
+}
+
 // navViewState is the sidebar's display data.
 type navViewState struct {
+	ScaleKeys []scaleBindingViewState `json:"scale_keys,omitempty"`
+
 	Footer           []navPageViewState     `json:"footer,omitempty"`
 	Groups           []navGroupViewState    `json:"groups"`
 	Current          string                 `json:"current"` // the router's section ("/home")
@@ -71,7 +80,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 	state := navViewState{
 		Current:          input.Current,
 		Settings:         navPageViewState{Path: settingsPath, Title: pageTitleFor(translator, settingsPath), Keys: "⌘,"},
-		SettingsSelected: input.SettingsOpen || input.Current == settingsPath,
+		SettingsSelected: input.SettingsOpen,
 		NoticesCount:     input.Notices,
 		RailChosen:       input.Appearance.Rail || input.Appearance.RailChosen,
 		Rail:             input.Appearance.Rail,
