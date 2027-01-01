@@ -482,21 +482,48 @@ def test_the_bar_starts_with_room_for_the_longest_request(desktop: Desktop) -> N
     desktop.run(scenario)
 
 
-def test_the_bar_stays_on_the_display_where_the_user_put_it(
-    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+# Where the user drags the bar, with its origin there: one display, the other one, and over the edge between them.
+@pytest.mark.parametrize("place", [None, (100, 400), (1900, 300), (1200, 300)])
+def test_the_bar_stays_where_the_user_put_it_and_follows_no_application(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, place: tuple[int, int] | None
 ) -> None:
-    """It went along to the display of the front application."""
+    """Chenyang: it does not go along to the display of the front application, and stays where it was dragged to."""
     other = Mock()
-    other.visibleFrame.return_value = AppKit.NSMakeRect(1440, 0, 1440, 900)
+    for name in ("frame", "visibleFrame"):
+        getattr(other, name).return_value = AppKit.NSMakeRect(1440, 0, 1440, 900)
     other.deviceDescription.return_value = {"NSScreenNumber": 2}
+    main = desktop.screen
+    screens = Mock(screens=lambda: [main, other], mainScreen=lambda: main)
+    monkeypatch.setattr(bar_macos.AppKit, "NSScreen", screens)
 
     def scenario() -> None:
         start(desktop)
-        place = desktop.bar_frame
-        monkeypatch.setattr(bar_macos, "screen_in_use", lambda: other)
         desktop.ask(FIRST)
-        desktop.tick(1)
-        assert desktop.bar_frame == place
+        desktop.tick()
+        if place is not None:
+            grip = desktop.input_box.box.grip
+            x, y = desktop.bar_frame[:2]
+            desktop.pointer = AppKit.NSMakePoint(x + 50, y - 20)
+            grip.take()
+            desktop.pointer = AppKit.NSMakePoint(place[0] + 50, place[1] - 20)
+            grip.follow(AppKit.NSEventTypeLeftMouseDragged)
+            desktop.tick()
+            grip.follow(AppKit.NSEventTypeLeftMouseUp)
+            desktop.tick()
+            assert desktop.bar_frame[:2] == place
+        else:
+            pass
+        shown = desktop.bar_frame
+        for front in (other, main, other):
+            monkeypatch.setattr(bar_macos, "screen_in_use", lambda front=front: front)
+            desktop.ask(SECOND)
+            desktop.tick(1)
+            desktop.say("好的")
+            desktop.settle()
+            assert desktop.bar_frame == shown
+            left, top = shown[:2]
+            box = desktop.input_box
+            assert (box.left, box.top) == (left, top - 8)
 
     desktop.run(scenario)
 

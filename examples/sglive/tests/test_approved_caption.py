@@ -470,3 +470,46 @@ def test_a_caption_over_the_bar_never_goes_under_it(
         assert desktop.caption.top - desktop.caption.bottom == heights[-1]
 
     desktop.run(scenario)
+
+
+@pytest.mark.parametrize("bar_bottom", [668, 500])
+@pytest.mark.parametrize("point", [(700, 300), (700, 200), (250, 200), (1300, 250)])
+def test_the_caption_of_a_pointer_lower_than_the_bar_stays_lower_than_the_bar(
+    desktop: Desktop, point: tuple[int, int], bar_bottom: int
+) -> None:
+    """Chenyang confirmed this. It covers neither the bar nor the input box while it grows. This text fits under the bar."""
+
+    def scenario() -> None:
+        start(desktop)
+        desktop.drag((466, bar_bottom))
+        desktop.act(point)
+        desktop.say(LONG)
+        bar = desktop.bar_frame
+        request = next(
+            Window(box) for box in desktop.boxes if isinstance(box, bar_box.RequestBox)
+        )
+        assert point[1] < bar[1] and request.top == bar[1] - 8
+        heights = []
+        while True:
+            desktop.tick(0.05)
+            (caption,) = (
+                window
+                for window in desktop.windows()
+                if isinstance(window.box, bar_box.TaskBox)
+            )
+            assert 0 <= caption.bottom and caption.top <= bar[1]
+            is_under = caption.top <= request.bottom
+            is_beside = (
+                caption.left + caption.width <= request.left
+                or request.left + request.width <= caption.left
+            )
+            assert is_under or is_beside
+            heights.append(caption.height)
+            if caption.text == LONG:
+                break
+            else:
+                pass
+        assert heights == sorted(heights) and heights[-1] > heights[0]
+        assert desktop.bar_frame == bar
+
+    desktop.run(scenario)

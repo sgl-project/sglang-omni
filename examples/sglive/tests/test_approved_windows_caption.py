@@ -9,7 +9,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from gateway.bar.state import GAP, Bar
+from gateway.bar.state import GAP, Bar, overlap_area
 from test_beside_pointer import TASK, click
 from test_windows_bar import FakeWindows
 
@@ -233,5 +233,37 @@ def test_a_caption_over_the_bar_never_goes_under_it(
         desktop.event({"type": "speech_stopped"}, {"type": "ignored", "text": words})
         desktop.tick(10)
         assert windows.reply.frame[3] == heights[-1]
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("bar_top", [200, 300])
+@pytest.mark.parametrize("below", [60, 150, 260])
+def test_the_caption_of_a_pointer_lower_than_the_bar_stays_lower_than_the_bar(
+    monkeypatch: pytest.MonkeyPatch, below: int, bar_top: int
+) -> None:
+    """Chenyang confirmed this. It covers neither the bar nor the input box while it grows. This text fits under the bar."""
+    desktop = Desktop(monkeypatch, is_over=False)
+    windows = desktop.windows
+
+    def script() -> None:
+        desktop.event(CONNECTED, TASK)
+        left, top = windows.places[-1]
+        windows.mouse("<ButtonPress-1>", 30, 20)
+        windows.mouse("<B1-Motion>", 30, 20 + bar_top - top)
+        windows.mouse("<ButtonRelease-1>", 30, 20)
+        bar_end = windows.places[-1][1] + windows.size[1]
+        desktop.event(click(left + 40, bar_end + below))
+        desktop.say(LONG)
+        heights = []
+        while desktop.text != LONG:
+            desktop.tick(0.05)
+            caption = windows.reply.frame
+            # The window of the bar holds the bar and the input box.
+            window = *windows.places[-1], *windows.size
+            assert caption[1] >= bar_top
+            assert not overlap_area(caption, window)
+            heights.append(caption[3])
+        assert heights == sorted(heights) and heights[-1] > heights[0]
 
     windows.run(script)
