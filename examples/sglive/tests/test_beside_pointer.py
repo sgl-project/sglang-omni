@@ -805,8 +805,16 @@ def test_the_bar_hears_where_the_agent_puts_the_windows_pointer(
         mouse=desktop.DesktopMouse(),
         foreground=Mock(return_value=1),
         screenshot=AsyncMock(return_value=shot.getvalue()),
+        title=AsyncMock(return_value="Window"),
+        url="desktop://windows",
+        windows_on_screen=Mock(return_value=""),
         page_ready=AsyncMock(return_value=False),
+        wait_for_load_state=AsyncMock(),
+        wait_for_user=AsyncMock(),
+        evaluate=AsyncMock(return_value=[]),
         elements=AsyncMock(return_value=[]),
+        pointer_position=Mock(return_value=None),
+        image_point=Mock(return_value=None),
     )
     emit = AsyncMock()
     agent = Executor("", "test", Tabs([page]), emit, AsyncMock(return_value=True))

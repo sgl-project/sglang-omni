@@ -13,7 +13,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
 from gateway.config import settings
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import DESKTOP, MACOS, WINDOWS
 from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
 
@@ -43,7 +43,7 @@ class BarControl:
         else:
             pass
         # Note (Jiaxin Deng): a page in browser mode is driven without the real pointer, so only the bar can show one.
-        shows_pointer = MACOS or (not DESKTOP and sys.platform == "darwin")
+        shows_pointer = MACOS or WINDOWS or (not DESKTOP and sys.platform == "darwin")
         args += ["--controls", *(["--cursor"] if shows_pointer else [])]
         if REPLY_SECONDS is not None:
             args += ["--reply-seconds", str(REPLY_SECONDS)]

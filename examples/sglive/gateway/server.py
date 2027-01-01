@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.browser import height_above_page
-from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS
+from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS, WINDOWS
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
@@ -373,7 +373,7 @@ async def client_socket(socket: WebSocket) -> None:
                     "type": "session_state",
                     "connected": True,
                     "native_controls": gateway.native_controls_active,
-                    **(gateway.tabs.page.initial_pointer() if MACOS else {}),
+                    **(gateway.tabs.page.initial_pointer() if MACOS or WINDOWS else {}),
                 }
             )
             await gateway.broadcast(
