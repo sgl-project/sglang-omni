@@ -2597,6 +2597,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if desktop_point is not None
                                 else None
                             )
+                        elif WINDOWS:
+                            if action["action"] == "scroll" and "x" not in action:
+                                desktop_point = self.page.pointer_position()
+                                if desktop_point is not None:
+                                    pixel = self.page.image_point(desktop_point)
+                                else:
+                                    pass
+                            else:
+                                pass
                         else:
                             pass
                         # Emit before the final gate so notifying the UI cannot weaken the focus or confirmation checks.

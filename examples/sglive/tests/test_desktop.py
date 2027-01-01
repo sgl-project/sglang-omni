@@ -136,6 +136,12 @@ class Desktop:
     def initial_pointer(self) -> dict[str, tuple[float, float]]:
         return {"desktop_point": (20, 50), "px": (32, 80)}
 
+    def pointer_position(self) -> tuple[float, float] | None:
+        return (20.0, 50.0)
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        return (32.0, 80.0)
+
     def focus(self, target: int) -> int:
         return self.editable
 

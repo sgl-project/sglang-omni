@@ -63,6 +63,7 @@ from gateway.bar.state import (
     reply_view,
     start_reading,
 )
+from gateway.bar.windows_pointer import POINTER_POLL_MILLISECONDS, WindowsAgentPointer
 from PIL import Image, ImageFont
 
 MARGIN = 12
@@ -73,6 +74,8 @@ GWL_EXSTYLE = -20
 CLICK_THROUGH = 0x00000020
 BAR_STYLE = 0x00080000 | CLICK_THROUGH | 0x08000000 | 0x00000080
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
+HWND_TOPMOST = wintypes.HWND(-1)
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
 DRAG_THRESHOLD_POINTS = 4
 # From the text field to the upper and the lower edge of the capsule, whose text it covers.
 FIELD_MARGIN = 5
@@ -180,6 +183,16 @@ user32.UpdateLayeredWindow.argtypes = [
     ctypes.POINTER(BLENDFUNCTION),
     wintypes.DWORD,
 ]
+user32.SetWindowPos.argtypes = [
+    wintypes.HWND,
+    wintypes.HWND,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.UINT,
+]
+user32.SetWindowPos.restype = wintypes.BOOL
 
 
 def load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
@@ -302,6 +315,21 @@ class PictureWindow:
         if is_shown != self.is_shown:
             self.is_shown = is_shown
             user32.ShowWindow(self.handle, SW_SHOWNOACTIVATE if is_shown else SW_HIDE)
+        else:
+            pass
+
+    def raise_topmost(self) -> None:
+        """Keep a visible layered panel above other always-on-top windows without taking focus."""
+        if self.is_shown:
+            user32.SetWindowPos(
+                self.handle,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
         else:
             pass
 
@@ -661,9 +689,6 @@ def main() -> None:
         panels = panel, reply_panel, step_panel
     else:
         panels = (panel,)
-    # Kept separate from interactive panels so clicks always pass through the full-screen overlay.
-    annotate_panel: PictureWindow | None = None
-    annotate_revision = 0
     raw_w = user32.GetSystemMetrics(0)
     raw_h = user32.GetSystemMetrics(1)
     screen_w = (
@@ -675,6 +700,18 @@ def main() -> None:
         raw_h
         if isinstance(raw_h, int) and raw_h > 0
         else (work_area.bottom - work_area.top)
+    )
+    # Kept separate from interactive panels so clicks always pass through the full-screen overlay.
+    annotate_panel: PictureWindow | None = None
+    annotate_revision = 0
+    pointer = (
+        WindowsAgentPointer(
+            PictureWindow(tkinter.Toplevel(root), f"1x1+{left}+{top}", is_shown=False),
+            scale,
+            (0, 0, screen_w, screen_h),
+        )
+        if has_controls and "--cursor" in sys.argv
+        else None
     )
 
     def place() -> None:
@@ -875,12 +912,21 @@ def main() -> None:
 
     def show_step() -> None:
         nonlocal step_text, step_picture, step_place
+        if not current.has_acted:
+            point = root.winfo_pointerxy()
+        elif pointer is not None:
+            if pointer.shown_cursor_point is None:
+                step_panel.set_visible(False)
+                return
+            else:
+                point = pointer.shown_cursor_point
+        else:
+            point = current.cursor_point
         if current.step != step_text:
             step_text, step_place = current.step, None
             step_picture = draw_step(step_text, scale, fonts)
         else:
             pass
-        point = current.cursor_point if current.has_acted else root.winfo_pointerxy()
         others = (
             (bar_frame(), reply_frame()) if reply_panel.is_shown else (bar_frame(),)
         )
@@ -1214,9 +1260,15 @@ def main() -> None:
             if view is None:
                 root.destroy()
                 return
+            else:
+                pass
             latest = view
             if view.pointer_ack_id is not None:
                 ack_ids.append(view.pointer_ack_id)
+            else:
+                pass
+            if pointer is not None:
+                pointer.apply(view)
             else:
                 pass
         if latest is not None:
@@ -1260,13 +1312,37 @@ def main() -> None:
             show_wave()
         else:
             pass
+        if pointer is not None:
+            pointer.refresh()
+        else:
+            pass
         if has_controls and current is not None:
             show_beside_pointer(is_new)
             close_old_reply()
         else:
             pass
+        if (
+            has_controls
+            and current is not None
+            and (is_new or (pointer is not None and pointer.is_animating))
+        ):
+            if pointer is not None:
+                pointer.panel.raise_topmost()
+            else:
+                pass
+            if step_panel.is_shown:
+                step_panel.raise_topmost()
+            else:
+                pass
+        else:
+            pass
         update_annotations()
-        root.after(POLL_MILLISECONDS, refresh)
+        delay = (
+            POINTER_POLL_MILLISECONDS
+            if pointer is not None and pointer.is_animating
+            else POLL_MILLISECONDS
+        )
+        root.after(delay, refresh)
 
     try:
         refresh()
@@ -1276,6 +1352,10 @@ def main() -> None:
             shown.close()
         if annotate_panel is not None:
             annotate_panel.close()
+        else:
+            pass
+        if pointer is not None:
+            pointer.close()
         else:
             pass
 

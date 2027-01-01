@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import io
+import math
 import os
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -1264,6 +1265,60 @@ class DesktopPage:
             self.monitor.bar = bar
         else:
             pass
+
+    def pointer_location(self) -> tuple[float, float] | None:
+        """Return the current physical pointer coordinates on Windows."""
+        try:
+            position = self.mouse.controller.position
+        except (AttributeError, OSError):
+            return None
+        if (
+            isinstance(position, (tuple, list))
+            and len(position) == 2
+            and all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                for value in position
+            )
+        ):
+            return float(position[0]), float(position[1])
+        else:
+            return None
+
+    def pointer_position(self) -> tuple[float, float] | None:
+        """Return the actual pointer location only when the captured primary display contains it."""
+        point = self.pointer_location()
+        if point is None:
+            return None
+        else:
+            width, height = self.mouse.size
+            if 0 <= point[0] < width and 0 <= point[1] < height:
+                return point
+            else:
+                return None
+
+    def image_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        """Map a physical pixel on the captured display back into screenshot image coordinates."""
+        width, height = self.mouse.size
+        return (
+            point[0] / width * VIEWPORT["width"],
+            point[1] / height * VIEWPORT["height"],
+        )
+
+    def initial_pointer(self) -> dict[str, tuple[float, float]]:
+        """Seed the agent's independent cursor once, without capturing a screenshot."""
+        point = self.pointer_location()
+        if point is None:
+            return {}
+        else:
+            width, height = self.mouse.size
+            location: dict[str, tuple[float, float]] = {"desktop_point": point}
+            if 0 <= point[0] < width and 0 <= point[1] < height:
+                location["px"] = self.image_point(point)
+            else:
+                pass
+            return location
 
     def leave_system_prompts(self) -> None:
         """UAC, SmartScreen and credential dialogs are for the user alone: no picture and no act while Windows asks."""

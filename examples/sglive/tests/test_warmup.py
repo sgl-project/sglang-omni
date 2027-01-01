@@ -945,6 +945,7 @@ def test_models_ready_replayed_after_ready_on_desktop_late_connect(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     desktop = MagicMock()
+    desktop.initial_pointer.return_value = {}
     for module in ("session", "executor"):
         patch_all(monkeypatch, module, "DESKTOP", True)
         patch_all(monkeypatch, module, "MACOS", False)

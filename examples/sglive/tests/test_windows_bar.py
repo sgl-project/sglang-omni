@@ -125,7 +125,11 @@ class FakeWindows:
     """The bar's program on a Tk without a window: the test sends views and mouse events, and reads what the bar writes."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, has_field: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        has_field: bool = False,
+        has_cursor: bool = False,
+        dpi: int = 96,
     ) -> None:
         self.user = MagicMock()
         gdi, shcore = MagicMock(), MagicMock()
@@ -146,12 +150,21 @@ class FakeWindows:
         self.handlers: dict[str, Callable[[SimpleNamespace], None]] = {}
         # The windows beside the pointer, made in this order.
         self.reply, self.step = FakeWindow(2), FakeWindow(3)
+        self.cursor = FakeWindow(4)
         self.toplevels = [self.reply, self.step]
+        if has_cursor:
+            self.toplevels.append(self.cursor)
+        else:
+            pass
         self.user.ShowWindow.side_effect = self.show_window
         self.polls: list[Callable[[], None]] = []
+        self.delays: list[int] = []
         self.views: queue.Queue[BarView | None] = queue.Queue()
         self.output = io.StringIO()
         self.buffers: list[ctypes.Array[ctypes.c_char]] = []
+        self.dc_buffers: dict[int, ctypes.Array[ctypes.c_char]] = {}
+        self.memory_dcs: list[int] = []
+        gdi.CreateCompatibleDC.side_effect = self.create_dc
         self.user.GetWindowLongW.side_effect = lambda window, index: (
             self.window(window) or self
         ).style
@@ -162,13 +175,18 @@ class FakeWindows:
         )
         self.user.UpdateLayeredWindow.side_effect = self.place
         shcore.GetDpiForMonitor.side_effect = lambda monitor, kind, x, y: setattr(
-            x._obj, "value", 96
+            x._obj, "value", dpi
         )
         gdi.CreateDIBSection.side_effect = self.create_bitmap
         self.root = MagicMock(winfo_id=lambda: 1)
         self.root.winfo_pointerxy.return_value = 5, 5
         self.root.bind.side_effect = self.handlers.__setitem__
-        self.root.after.side_effect = lambda delay, poll: self.polls.append(poll)
+
+        def schedule_after(delay: int, poll: Callable[[], None]) -> None:
+            self.delays.append(delay)
+            self.polls.append(poll)
+
+        self.root.after.side_effect = schedule_after
         self.field = MagicMock(is_open=False)
         monkeypatch.setattr(self.module.tkinter, "Tk", lambda: self.root)
         if not has_field:
@@ -182,11 +200,16 @@ class FakeWindows:
             pass
         monkeypatch.setattr(self.module, "load_font", lambda names, size: FONTS.body)
         monkeypatch.setattr(self.module, "start_reading", lambda: self.views)
-        monkeypatch.setattr(sys, "argv", ["windows", "--controls"])
+        argv = ["windows", "--controls"]
+        if has_cursor:
+            argv.append("--cursor")
+        else:
+            pass
+        monkeypatch.setattr(sys, "argv", argv)
         monkeypatch.setattr(sys, "stdout", self.output)
 
     def window(self, handle: int) -> FakeWindow | None:
-        return {2: self.reply, 3: self.step}.get(handle)
+        return {2: self.reply, 3: self.step, 4: self.cursor}.get(handle)
 
     def set_style(self, window: int, index: int, style: int) -> None:
         shown = self.window(window)
@@ -213,14 +236,25 @@ class FakeWindows:
             self.places.append((corner._obj.x, corner._obj.y))
         else:
             shown.frame = corner._obj.x, corner._obj.y, size._obj.cx, size._obj.cy
-            shown.picture = self.buffers[-1].raw
+            memory = self.user.UpdateLayeredWindow.call_args.args[4]
+            if memory in self.dc_buffers:
+                shown.picture = self.dc_buffers[memory].raw
+            else:
+                shown.picture = self.buffers[-1].raw
+
+    def create_dc(self, unused: object) -> int:
+        handle = 200 + len(self.memory_dcs)
+        self.memory_dcs.append(handle)
+        return handle
 
     def create_bitmap(
         self, memory: int, header: ctypes.c_void_p, kind: int, pixels, *_: int | None
     ) -> int:
         size = header._obj.biWidth * -header._obj.biHeight * 4
-        self.buffers.append(ctypes.create_string_buffer(size))
-        pixels._obj.value = ctypes.addressof(self.buffers[-1])
+        buffer = ctypes.create_string_buffer(size)
+        self.buffers.append(buffer)
+        self.dc_buffers[memory] = buffer
+        pixels._obj.value = ctypes.addressof(buffer)
         return 100 + len(self.buffers)
 
     def run(self, script: Callable[[], None]) -> None:
@@ -414,18 +448,33 @@ def test_leaving_the_text_field_for_another_window_keeps_that_window_in_front(
     bar.user.SetForegroundWindow.assert_called_once_with(600)
 
 
-@pytest.mark.parametrize("is_macos", [False, True])
+@pytest.mark.parametrize(
+    "platform,client,expected_cursor",
+    [
+        ("darwin", False, True),
+        ("win32", False, True),
+        ("darwin", True, False),
+        ("win32", True, False),
+        ("linux", False, False),
+    ],
+)
 def test_a_desktop_starts_the_bar_with_its_controls(
-    monkeypatch: pytest.MonkeyPatch, is_macos: bool
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    client: bool,
+    expected_cursor: bool,
 ) -> None:
     patch_all(monkeypatch, "session", "DESKTOP", True)
-    patch_all(monkeypatch, "session", "MACOS", is_macos)
+    patch_all(monkeypatch, "session", "CLIENT", client)
+    patch_all(monkeypatch, "session", "MACOS", not client and platform == "darwin")
+    patch_all(monkeypatch, "session", "WINDOWS", not client and platform == "win32")
+    monkeypatch.setattr(bar_control.sys, "platform", platform)
     start = Mock(side_effect=OSError("not started"))
     monkeypatch.setattr(subprocess, "Popen", start)
     with pytest.raises(OSError):
         Gateway().start_bar()
     arguments = start.call_args.args[0]
-    assert "--controls" in arguments and ("--cursor" in arguments) is is_macos
+    assert "--controls" in arguments and ("--cursor" in arguments) is expected_cursor
     assert start.call_args.kwargs["stdout"] == subprocess.PIPE
     assert bar_control.BAR_MODULE in arguments
 
