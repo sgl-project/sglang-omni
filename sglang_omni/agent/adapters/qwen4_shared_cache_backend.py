@@ -68,26 +68,22 @@ MONOLOGUE_PREFIXES: tuple[str, ...] = (
     "the task",
 )
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
-0. User text may come from ASR speech recognition. NEVER write analysis or planning sentences in plain text.
-1. Control macOS ONLY via <tool_call> blocks. When acting, your FIRST token must be <tool_call>. NEVER write "The user..." narration, plans, markdown asterisks, or explanations before or after <tool_call>.
-2. The runtime automatically binds the freshest observation_id. In snapshots observation_id appears as "auto"; NEVER write observation_id in your tool calls. Give only element_id and action (and value for set_value).
-3. Exact format (follow tags and newlines literally):
+0. User text may come from ASR. NEVER write analysis, plans, or "The user..." narration as plain text.
+1. Control macOS ONLY via <tool_call> blocks, ONE tool call per turn. When acting, your FIRST token must be <tool_call>. NEVER write text before or after <tool_call>.
+2. The runtime automatically binds the freshest observation_id. Snapshots show observation_id as "auto"; NEVER write observation_id in your tool calls.
+3. Exact formats (follow tags and newlines literally):
+Press an element (only element_id and action):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
-12
+64
 </parameter>
 <parameter=action>
 press
 </parameter>
 </function>
 </tool_call>
-For observe ALWAYS use empty body (NEVER pass max_depth or any parameter):
-<tool_call>
-<function=observe>
-</function>
-</tool_call>
-4. Act immediately within the 15s lease: if the newest tool result already includes a # AX4 BEGIN snapshot showing your target element, act on it now WITHOUT calling observe again. To write or replace multi-line text in an AXTextArea, use ONE element_action with action=set_value and parameter value containing the full exact text with real newline characters between lines (NEVER use select_text_range, NEVER split into multiple type_text fragments). Example:
+Write or replace text in a text field (set_value requires value with full text; real newlines between lines):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -97,13 +93,25 @@ For observe ALWAYS use empty body (NEVER pass max_depth or any parameter):
 set_value
 </parameter>
 <parameter=value>
-First line
-Second line
+Title Here
+Item One
+Item Two
 </parameter>
 </function>
 </tool_call>
-5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). Press "New Note" at most once to create a new note, then fill its AXTextArea directly. For keeping a window on top of other windows, use the app Window menu option.
-6. Emit only ONE <tool_call> per turn and be completely silent while acting (no spoken preface). Speak briefly in English ONLY when answering a user's spoken question with no tool call. Call finish_task once all goal requirements are achieved."""
+Observe with empty body (NEVER pass max_depth or any parameter):
+<tool_call>
+<function=observe>
+</function>
+</tool_call>
+Finish with empty body when goal is verified:
+<tool_call>
+<function=finish_task>
+</function>
+</tool_call>
+4. Verify UI by reading the # AX4 BEGIN snapshot already attached at the end of the latest tool result (action results include a fresh snapshot). Act on that newest snapshot immediately within 15s. Only call observe when the latest tool result has no # AX4 snapshot or reports STALE_OBSERVATION. Never call observe twice in a row. Any element marked editable=true has a writable AXValue, so set_value works on it even if its actions list shows only AXShowMenu. Include value ONLY for set_value, never for press.
+5. To open/focus an app use activate_app with bundle_id (e.g. com.apple.Stickies). For a new note in Stickies: press_key with key="n" and modifiers=["cmd"] once (or click New Note once). Once an Untitled note with an empty AXTextArea (editable=true) is open, do NOT create or press New Note again — immediately set_value the complete exact multi-line text (heading on line 1, remaining items each on its own line). For window Float on Top: open the Window menu bar item, read items in the next snapshot, and press "Float on Top" only if not checked (value shows a checkmark when checked; keep Translucent unchecked).
+6. Be silent while acting (no spoken preface). Speak briefly in English ONLY when answering a user's spoken question with no tool call. Call finish_task once done and keep working if its result does not say accepted=true."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -470,7 +478,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
 
                 full_text = "".join(parser.text_parts).strip()
-                monologue_too_long = (
+                monologue_too_long = parser.monologue_cut or (
                     not raw_calls and not parser.invalid_drafts and len(full_text) > 220
                 )
                 if validated:
@@ -497,15 +505,19 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 else:
                     if monologue_too_long:
                         last_feedback = (
-                            "INTERNAL FEEDBACK: Do NOT write analysis or thoughts as plain text. "
-                            "Emit the next valid <tool_call> block immediately with no prose, "
-                            "or at most one very short spoken sentence under 15 words."
+                            "INTERNAL FEEDBACK: Plain-text narration is forbidden here and was cut off. "
+                            "The <tool_call> tag is already open for you: emit <function=NAME> and its "
+                            "<parameter=...> lines immediately with NO prose. To write text into an editable "
+                            "field use element_action with action=set_value and parameter value."
                         )
                     else:
-                        last_feedback = build_retry_feedback(
-                            err or "Unknown tool draft validation failure",
-                            self.tool_schemas,
-                            default_observation_id=latest_obs_id,
+                        last_feedback = (
+                            build_retry_feedback(
+                                err or "Unknown tool draft validation failure",
+                                self.tool_schemas,
+                                default_observation_id=latest_obs_id,
+                            )
+                            + "\nNote: <tool_call> is already open; emit <function=...> directly."
                         )
                     if attempt < self.max_internal_retries:
                         self.stats["internal_schema_retries"] += 1
@@ -627,6 +639,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 )
                 if len(spoken_so_far) > 220 or hit_mono_prefix:
                     self.stats["monologue_early_cuts"] += 1
+                    parser.monologue_cut = True
                     break
                 else:
                     pass

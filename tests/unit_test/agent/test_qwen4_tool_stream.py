@@ -652,3 +652,19 @@ def test_obs_id_forced_fresh_override_and_bool_wrapper():
     }
     assert normalize_tool_arguments("observe", {"observe": True}, obs_schema) == {}
     assert normalize_tool_arguments("observe", {"observe": False}, obs_schema) == {}
+
+
+def test_parser_monologue_cut_flag_default_and_finish():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import Qwen4StreamParser
+
+    class Tok:
+        im_start = 1
+        im_end = 2
+        endoftext = 3
+        think_open = 4
+        think_close = 5
+        tool_open = 6
+        tool_close = 7
+
+    p = Qwen4StreamParser(Tok(), lambda ids: "x", lambda ids: [])
+    assert p.monologue_cut is False

@@ -604,6 +604,7 @@ class Qwen4StreamParser:
         self.invalid_drafts: list[str] = []
         self.text_parts: list[str] = []
         self.reasoning_token_count = 0
+        self.monologue_cut = False
 
     def feed(self, token_id: int) -> list[StreamSegment]:
         if self.done:
