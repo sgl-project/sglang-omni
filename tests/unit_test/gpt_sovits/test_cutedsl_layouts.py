@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import math
+import pkgutil
+import subprocess
+import sys
 
 import pytest
 
+from sglang_omni.models.gpt_sovits import cutedsl
 from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
     HAS_CUTE_DSL,
     KERNEL_TARGETS,
@@ -22,7 +26,7 @@ if HAS_CUTE_DSL:
         logits_bytes,
     )
     from sglang_omni.models.gpt_sovits.cutedsl.decode_steps import Layout, layout
-    from sglang_omni.models.gpt_sovits.cutedsl.generator import warp_window
+    from sglang_omni.models.gpt_sovits.cutedsl.generator import split_every, warp_window
     from sglang_omni.models.gpt_sovits.cutedsl.residual import PairShape
     from sglang_omni.models.gpt_sovits.cutedsl.strips import STRIP_CHANNELS
     from sglang_omni.models.gpt_sovits.cutedsl.warp_tile import WarpTile
@@ -162,3 +166,24 @@ def test_residual_windows_fit_and_hold_every_channel(taps: int, major: int) -> N
         assert window.threads <= MOST_THREADS
         assert shape.frames > 0
         assert 4 * shape.shared_words <= SMALL
+
+
+@pytest.mark.parametrize("length", [1, 5, 6, 7])
+def test_a_split_keeps_the_last_run_short(length: int) -> None:
+    items = list(range(length))
+    runs = [items[run] for run in split_every(length, 3)]
+    assert sum(runs, []) == items
+    assert [len(run) for run in runs[:-1]] == [3] * ((length - 1) // 3)
+    assert 0 < len(runs[-1]) <= 3
+
+
+def test_the_kernels_import_without_what_python_3_12_added() -> None:
+    """The project supports Python 3.11, while CI runs these tests on 3.12."""
+    names = [
+        module.name
+        for module in pkgutil.iter_modules(cutedsl.__path__, f"{cutedsl.__name__}.")
+    ]
+    # note (XXXXRT666): on 3.12 torch._dynamo itself takes itertools.batched, once, when it is imported.
+    lines = ["import itertools, torch._dynamo", "vars(itertools).pop('batched', None)"]
+    lines += [f"import {name}" for name in names]
+    subprocess.run([sys.executable, "-c", "\n".join(lines)], check=True)

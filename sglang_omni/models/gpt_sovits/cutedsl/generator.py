@@ -3,7 +3,6 @@
 
 from dataclasses import dataclass, replace
 from functools import cache
-from itertools import batched
 
 import cuda.bindings.driver as cuda
 import cutlass
@@ -460,16 +459,22 @@ def fused_pairs(channels: int, taps: int) -> PairChoice | None:
         return PairChoice(window, pairs=3)
 
 
+def split_every(length: int, count: int) -> list[slice]:
+    """Runs of count items, the last with what is left. itertools.batched needs Python 3.12."""
+    return [slice(first, first + count) for first in range(0, length, count)]
+
+
 def residual_steps(layers: list[nn.Conv1d]) -> list[SeparatePair | ResidualPairs]:
     """The launches of a residual block, whose layers alternate between dilated and plain convolutions."""
     channels, taps = layers[0].out_channels, layers[0].kernel_size[0]
     choice = fused_pairs(channels, taps)
     reach = max(layer.dilation[0] for layer in layers)
     if choice is None:
-        return [SeparatePair(list(pair), reach) for pair in batched(layers, 2)]
+        return [SeparatePair(layers[run], reach) for run in split_every(len(layers), 2)]
     else:
         steps = []
-        for group in batched(layers, 2 * choice.pairs):
+        for run in split_every(len(layers), 2 * choice.pairs):
+            group = layers[run]
             dilations = tuple(layer.dilation[0] for layer in group)
             # note (XXXXRT666): blocks that take one pair share a kernel for all dilations.
             shape = PairShape(
@@ -479,7 +484,7 @@ def residual_steps(layers: list[nn.Conv1d]) -> list[SeparatePair | ResidualPairs
                 reach=reach if choice.pairs == 1 else dilations[0],
                 later=dilations[1:],
             )
-            steps.append(ResidualPairs(list(group), shape))
+            steps.append(ResidualPairs(group, shape))
         return steps
 
 
@@ -575,10 +580,10 @@ class WaveformChain:
         )
         self.stages = [
             UpsamplingStage(
-                upsample, list(branches), sources=RESIDUAL_BRANCHES if index else 1
+                upsample, blocks[run], sources=RESIDUAL_BRANCHES if index else 1
             )
-            for index, (upsample, branches) in enumerate(
-                zip(upsamples, batched(blocks, RESIDUAL_BRANCHES), strict=True)
+            for index, (upsample, run) in enumerate(
+                zip(upsamples, split_every(len(blocks), RESIDUAL_BRANCHES), strict=True)
             )
         ]
         self.post = Convolution(
