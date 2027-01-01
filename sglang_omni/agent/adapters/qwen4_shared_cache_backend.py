@@ -75,7 +75,7 @@ For observe call with empty body:
 <function=observe>
 </function>
 </tool_call>
-4. After activate_app or any state-changing action, always call observe first before using element_id (old observations expire in 15s). Use element_action action="set_value" with parameter value to set text (including newlines) in one fast call instead of typing long text.
+4. Tool results may already include a fresh # AX4 BEGIN screen snapshot (often appended automatically after an action). If the newest tool result already shows the elements you need, act on them immediately WITHOUT calling observe again. Only call observe when you have no fresh snapshot or after a stale-observation error. Use element_action action="set_value" with parameter value to set text (including newlines) in one fast call instead of typing long text. Snapshots expire in 15s.
 5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). Keep elements on top via Window menu or floating option when asked.
 6. Be silent and fast while acting: output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English ONLY when answering a user's spoken question. Call finish_task once the goal is achieved."""
 

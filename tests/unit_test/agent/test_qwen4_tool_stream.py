@@ -511,3 +511,85 @@ def test_normalize_tool_arguments_never_raises_on_str_or_none():
     assert normalize_tool_arguments("observe", '{"max_depth": 2}', schema) == {
         "max_depth": 2
     }
+
+
+def test_json_content_envelope_unwrap_and_obs_id_extraction():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        extract_latest_observation_id,
+        unwrap_tool_output_text,
+    )
+
+    ax_text = (
+        '# AX4 BEGIN {"ax4":2,"meta":{"observation_id":"2e4b540c00db46a8b764dd0971187710"}}\n'
+        '- [6] AXTextArea = "Equipment Return"\n# AX4 END'
+    )
+    action_text = '{"ok": true, "observation_invalidated": true}'
+    envelope = json.dumps(
+        {
+            "content": [
+                {"type": "text", "text": action_text},
+                {"type": "text", "text": ax_text},
+            ],
+            "isError": False,
+        },
+        ensure_ascii=False,
+    )
+    assert '"observation_id":"2e4b540c00db46a8b764dd0971187710"' not in envelope
+
+    st = SessionState(session_id="s_env")
+    st.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            tool_name="activate_app",
+            call_id="c_act",
+            arguments_json='{"bundle_id": "com.apple.Stickies"}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="out1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c_act",
+            text=envelope,
+        )
+    )
+    assert extract_latest_observation_id(st) == "2e4b540c00db46a8b764dd0971187710"
+    msgs = build_qwen4_messages(st)
+    tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1
+    content = str(tool_msgs[0]["content"])
+    assert content == action_text + "\n" + ax_text
+    assert '\\"' not in content
+
+    # Plain strings and non-content JSON are untouched.
+    assert unwrap_tool_output_text("plain output") == "plain output"
+    assert unwrap_tool_output_text('{"ok": true}') == '{"ok": true}'
+    assert unwrap_tool_output_text("") == ""
+
+    # Client fold replaces old item via delete + insert after call_item.
+    folded_raw = (
+        envelope.split("# AX4 BEGIN ")[0].rstrip() + "\n[earlier AX4 snapshot folded]"
+    )
+    st.items = [r for r in st.items if r.item_id != "out1"]
+    st.items.insert(
+        1,
+        ItemRecord(
+            item_id="out1f",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c_act",
+            text=folded_raw,
+        ),
+    )
+    newer_ax = (
+        '# AX4 BEGIN {"observation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n# AX4 END'
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="out2",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c_obs2",
+            text=newer_ax,
+        )
+    )
+    assert extract_latest_observation_id(st) == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

@@ -54,6 +54,48 @@ def normalize_chat_tools(tools: Sequence[dict[str, object]]) -> list[dict[str, o
     return out
 
 
+def unwrap_tool_output_text(raw: str) -> str:
+    """Unwrap JSON-serialized text content block envelopes into plain text.
+
+    Tool runtimes commonly serialize MCP/OpenAI content arrays as a JSON string
+    inside function_call_output.output, for example
+    {"content": [{"type": "text", "text": "..."}], "isError": false}.
+    Non-envelope strings are returned unchanged.
+    """
+    current = raw
+    for _ in range(2):
+        stripped = current.strip()
+        if stripped and stripped[0] in ("{", "[", '"'):
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, str) and parsed != current:
+                current = parsed
+            elif isinstance(parsed, (Mapping, list)):
+                blocks_raw: object = (
+                    parsed.get("content") if isinstance(parsed, Mapping) else parsed
+                )
+                if isinstance(blocks_raw, list):
+                    texts: list[str] = []
+                    for b in blocks_raw:
+                        if isinstance(b, Mapping) and isinstance(b.get("text"), str):
+                            texts.append(str(b.get("text")))
+                        else:
+                            pass
+                    if texts:
+                        return "\n".join(texts)
+                    else:
+                        return current
+                else:
+                    return current
+            else:
+                return current
+        else:
+            return current
+    return current
+
+
 def build_qwen4_messages(
     state: SessionState,
     fallback_instructions: str = "",
@@ -82,8 +124,9 @@ def build_qwen4_messages(
     output_by_call_id: dict[str, str] = {}
     for rec in state.items:
         if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
+            unwrapped_text = unwrap_tool_output_text(rec.text) if rec.text else ""
             output_by_call_id[rec.call_id] = (
-                rec.text if rec.text else "(empty tool output)"
+                unwrapped_text if unwrapped_text else "(empty tool output)"
             )
         else:
             pass
@@ -149,8 +192,9 @@ def build_qwen4_messages(
                 pass
             else:
                 flush_assistant_turn()
-                if item.text:
-                    messages.append({"role": role, "content": item.text})
+                user_text = unwrap_tool_output_text(item.text) if item.text else ""
+                if user_text:
+                    messages.append({"role": role, "content": user_text})
                 else:
                     pass
         else:
@@ -313,6 +357,10 @@ def extract_latest_observation_id(state: SessionState) -> str | None:
     for rec in reversed(state.items):
         if rec.text:
             m = OBS_ID_RE.search(rec.text)
+            if m is None:
+                m = OBS_ID_RE.search(unwrap_tool_output_text(rec.text))
+            else:
+                pass
             if m:
                 return m.group(1)
             else:
