@@ -303,6 +303,25 @@ def room_to_grow(
     return over if is_over and has_room and not is_beside and not is_moved else screen
 
 
+def caption_area(
+    point: tuple[float, float],
+    screen: Rectangle,
+    bar: Rectangle,
+    is_y_down: bool = False,
+) -> Rectangle | None:
+    """The part of the screen for the caption of a point lower than the bar. It stays lower than the bar and the input box, and a long text scrolls. Without room for a few lines there it is over the bar from the start, so that it does not change sides under the reader."""
+    left, start, width, height = screen
+    before = left, start, width, bar[1] - start
+    bar_end = bar[1] + bar[3]
+    after = left, bar_end, width, start + height - bar_end
+    under, over = (after, before) if is_y_down else (before, after)
+    middle = bar[1] + bar[3] / 2
+    is_lower = point[1] > middle if is_y_down else point[1] < middle
+    least = 2 * (PADDING + SCREEN_MARGIN) + 3 * LINE_HEIGHT
+    sides = (under, over) if is_lower else ()
+    return next((side for side in sides if side[3] >= least), None)
+
+
 def grown_box(
     placed: Rectangle,
     size: tuple[float, float],
