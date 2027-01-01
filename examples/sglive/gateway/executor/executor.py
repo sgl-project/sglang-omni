@@ -105,7 +105,7 @@ from gateway.executor.screen import (
     reacted_to_send,
     screen_change,
 )
-from gateway.executor.tabs import DOWNLOAD_ENDS, DOWNLOAD_STARTED, Tabs
+from gateway.executor.tabs import DOWNLOAD_ENDS, DOWNLOAD_FAILED, DOWNLOAD_STARTED, Tabs
 from gateway.executor.targets import changed_under, control_key
 from gateway.executor.task_speech import (
     PlannedClick,
@@ -715,6 +715,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 await self.emit(event)
             except SpeechChanged:
                 return False
+            if last_screen_history_index is None:
+                # No action took these as its note, and the answer was given with them in view.
+                del self.tabs.dialogs[:downloads_shown]
+            else:
+                pass
             return True
 
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
@@ -786,6 +791,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_screen_action_id = None
         last_context = None
         last_screen_history_index: int | None = None
+        downloads_shown = 0
         last_screen_tool_id: str | None = None
         if self.http is not None:
             client_context = nullcontext(self.http)
@@ -1307,6 +1313,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         for dialog in self.tabs.dialogs
                         if dialog[0] in DOWNLOAD_ENDS
                     ]
+                    downloads_shown = len(self.tabs.dialogs)
                 elif not DESKTOP:
                     note = "   ".join(filter(None, (note, self.tabs.dialog_note())))
                 else:
@@ -1531,6 +1538,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     is_download = history_parts(recent_screen_actions[-1])[
                         1
                     ].startswith(DOWNLOAD_STARTED)
+                    is_unsaved = (
+                        is_download
+                        and DOWNLOAD_FAILED
+                        in history[screen_action_history_indices[-1]]
+                    )
                     await self.emit(
                         {
                             "type": "done",
@@ -1541,7 +1553,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 in history_parts(recent_screen_actions[-1])[1]
                                 else (
                                     "step_failed"
-                                    if repeated_failure
+                                    if repeated_failure or is_unsaved
                                     else (
                                         "same_download" if is_download else "no_effect"
                                     )
@@ -1559,9 +1571,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         f"failed three times: {last_failure}"
                                         if repeated_failure
                                         else (
-                                            "started the same download three times."
-                                            if is_download
-                                            else "has no effect."
+                                            "started a download three times, and the last one was not saved."
+                                            if is_unsaved
+                                            else (
+                                                "started the same download three times."
+                                                if is_download
+                                                else "has no effect."
+                                            )
                                         )
                                     )
                                 )

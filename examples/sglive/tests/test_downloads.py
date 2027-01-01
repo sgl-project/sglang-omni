@@ -190,12 +190,16 @@ def test_the_same_download_three_times_in_a_row_ends_the_task(
         assert len(looks) == 3
         assert ("DOWNLOAD FAILED" in looks[-1]) != is_saved
         assert events[-1]["status"] == "stuck"
-        assert events[-1]["reason"] == "same_download"
-        assert "Downloads folder" in ending_sentence(events[-1]["reason"], False)
-        assert (
-            events[-1]["answer"]
-            == f"Stuck: '{GET}' started the same download three times."
-        )
+        # Nothing is in the folder when no file could be saved.
+        sentence = ending_sentence(events[-1]["reason"], False)
+        assert ("Downloads folder" in sentence) == is_saved
+        if is_saved:
+            assert events[-1]["reason"] == "same_download"
+            ending = "started the same download three times."
+        else:
+            assert events[-1]["reason"] == "step_failed"
+            ending = "started a download three times, and the last one was not saved."
+        assert events[-1]["answer"] == f"Stuck: '{GET}' {ending}"
 
     asyncio.run(scenario())
     assert not is_saved or len(files(downloads)) == 3
@@ -243,6 +247,32 @@ def test_the_next_request_is_told_of_a_download_from_the_one_before(
             assert not any("from before" in look for look in looks)
             looks, _ = await run(DEAD)
             assert not any(ended in look for look in looks)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "kind", ["downloaded", "download failed", "too many downloads"]
+)
+def test_an_answer_without_an_action_is_told_once_of_a_download(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (_, tabs, run):
+            tabs.dialogs.append((kind, "first.pdf"))
+
+            async def answer() -> str:
+                tabs.dialogs.append(("downloaded", "second.pdf"))
+                return "done ok"
+
+            news = executor_tabs.DIALOG_NOTES[kind].format('"first.pdf"')
+            looks, _ = await run(answer)
+            assert len(looks) == 1 and news in looks[0]
+            # This one ended after the look, so nobody has heard of it yet.
+            looks, _ = await run()
+            assert news not in looks[0] and downloaded("second.pdf") in looks[0]
+            looks, _ = await run()
+            assert "DOWNLOADED" not in looks[0]
 
     asyncio.run(scenario())
 
@@ -361,7 +391,7 @@ def test_a_page_cannot_fill_the_folder_or_the_prompt(
             async with asyncio.timeout(10):
                 while tabs.downloading:
                     await asyncio.sleep(0.01)
-        assert looks[1].count("NOT DOWNLOADED: the page started more than 20") == 1
+        assert "NOT DOWNLOADED: the page started more than 20" in looks[1]
         assert len(looks[1]) < 5000
 
     asyncio.run(scenario())

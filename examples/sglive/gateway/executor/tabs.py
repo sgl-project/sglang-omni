@@ -26,7 +26,8 @@ OPENING_LIMIT_S = 10.0
 # Where the user's own browser puts what it downloads.
 DOWNLOADS = Path.home() / "Downloads"
 DOWNLOAD_STARTED = "DOWNLOAD STARTED: "
-DOWNLOAD_ENDS = "downloaded", "download failed"
+DOWNLOAD_FAILED = "DOWNLOAD FAILED: "
+DOWNLOAD_ENDS = "downloaded", "download failed", "too many downloads"
 # A page can start any number of downloads without a click. No more than this are kept from one look to the next.
 DOWNLOADS_AT_ONCE = 20
 # As much of a dialog's text as the model is told.
@@ -51,7 +52,7 @@ DIALOG_NOTES = {
         "write done and say that it is still downloading"
     ),
     "downloaded": "DOWNLOADED: {} is complete and in the Downloads folder",
-    "download failed": "DOWNLOAD FAILED: {} was not saved",
+    "download failed": DOWNLOAD_FAILED + "{} was not saved",
     "too many downloads": (
         f"NOT DOWNLOADED: the page started more than {DOWNLOADS_AT_ONCE} files at once, and the others were not kept. "
         "Tell the user"
