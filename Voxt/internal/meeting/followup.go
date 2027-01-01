@@ -71,11 +71,6 @@ func EncodeChatMessages(msgs []ChatMessage) (string, error) {
 	return string(b), err
 }
 
-func trimFollowUpContext(text string) string {
-	text = strings.TrimSpace(text)
-	return compose.Head(text, FollowUpWindowWords)
-}
-
 type followUpScoredWindow struct {
 	idx    int
 	score  int
@@ -94,8 +89,9 @@ func RelevantFollowUpContext(transcript, question string) string {
 	}
 	terms := followUpSearchTerms(question)
 	if len(terms) == 0 || followUpGlobalQuestion(question) {
-		parts := []string{windows[0], windows[len(windows)-1]}
-		return trimFollowUpContext(strings.Join(parts, "\n\n"))
+		// Half the budget each, so that the start leaves room for the end.
+		halves := SummaryWindows(transcript, FollowUpWindowWords/2)
+		return halves[0] + "\n\n" + halves[len(halves)-1]
 	}
 	ranked := make([]followUpScoredWindow, len(windows))
 	for i, w := range windows {

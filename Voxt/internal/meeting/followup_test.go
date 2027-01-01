@@ -126,3 +126,24 @@ func TestEncodeParseChatRoundTrip(t *testing.T) {
 		t.Fatalf("%v %v", out, err)
 	}
 }
+
+// TestFollowUpReadsTheEndOfALongMeeting: a question about the whole of a
+// meeting too long to send reads its start and its end, within the budget.
+func TestFollowUpReadsTheEndOfALongMeeting(t *testing.T) {
+	for _, lines := range []int{400, 700, 2000} {
+		var b strings.Builder
+		for i := range lines {
+			fmt.Fprintf(&b, "对方：第%04d行我们讨论了发布计划和训练数据。\n", i)
+		}
+		b.WriteString("我：结论是周五发布。")
+		for _, question := range []string{"整个会议的结论是什么？", "Give me an overall summary", "?"} {
+			ctx := meeting.RelevantFollowUpContext(b.String(), question)
+			if !strings.Contains(ctx, "第0000行") || !strings.Contains(ctx, "结论是周五发布") {
+				t.Errorf("%d lines, %q: start read %t, end read %t", lines, question, strings.Contains(ctx, "第0000行"), strings.Contains(ctx, "结论是周五发布"))
+			}
+			if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
+				t.Errorf("%d lines, %q: %d words", lines, question, n)
+			}
+		}
+	}
+}
