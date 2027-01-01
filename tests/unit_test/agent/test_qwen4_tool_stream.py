@@ -413,3 +413,51 @@ def test_empty_string_named_arg_unwrapped_when_tool_has_no_required():
     }
     valid, err = validate_parsed_tool_calls([("observe", {"observe": ""})], schemas)
     assert err is None and valid == [("observe", "{}")]
+
+
+def test_model_facing_tools_strip_obs_id_and_repair_click_element_id():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        build_model_facing_tools,
+        repair_tool_call_by_args,
+        validate_parsed_tool_calls,
+    )
+
+    raw = [
+        {
+            "type": "function",
+            "name": "element_action",
+            "description": "act",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "observation_id": {"type": "string"},
+                    "element_id": {"type": "integer"},
+                    "action": {"type": "string"},
+                },
+                "required": ["observation_id", "element_id", "action"],
+                "additionalProperties": False,
+            },
+        }
+    ]
+    mf = build_model_facing_tools(raw)
+    props = mf[0]["function"]["parameters"]["properties"]
+    req = mf[0]["function"]["parameters"]["required"]
+    assert "observation_id" not in props and "observation_id" not in req
+    assert "element_id" in props and "action" in req
+
+    # Full server schema still validates once runtime fills observation_id
+    full_schema = {"element_action": raw[0]["parameters"]}
+    valid, err = validate_parsed_tool_calls(
+        [("element_action", {"element_id": 5, "action": "press"})],
+        full_schema,
+        default_observation_id="obs_xyz_1",
+    )
+    assert err is None
+    assert '"observation_id": "obs_xyz_1"' in valid[0][1]
+
+    # click with element_id and no x/y -> repaired to element_action
+    rn, ra = repair_tool_call_by_args("click", {"element_id": 7})
+    assert rn == "element_action" and ra == {"element_id": 7, "action": "press"}
+    # real pixel click with x/y untouched
+    rn2, ra2 = repair_tool_call_by_args("click", {"screen_id": "s", "x": 10, "y": 20})
+    assert rn2 == "click" and ra2["x"] == 10

@@ -630,3 +630,67 @@ def parse_tool_body_lenient(
     else:
         pass
     return [ToolParseResult(name=name, arguments=args)]
+
+
+def build_model_facing_tools(
+    tools: Sequence[dict[str, object]],
+    runtime_bound_param: str = "observation_id",
+) -> list[dict[str, object]]:
+    """Strip runtime-bound handle params from prompt schema to save decode tokens.
+
+    Wire echo and server-side final validation keep full original schemas; the
+    runtime fills the bound param from latest session observation at commit.
+    """
+    norm = normalize_chat_tools(tools)
+    out: list[dict[str, object]] = []
+    for tool in norm:
+        fn_raw = tool.get("function")
+        fn = dict(fn_raw) if isinstance(fn_raw, dict) else {}
+        params_raw = fn.get("parameters")
+        params = (
+            dict(params_raw) if isinstance(params_raw, dict) else {"type": "object"}
+        )
+        props_raw = params.get("properties")
+        req_raw = params.get("required")
+        if isinstance(props_raw, dict) and runtime_bound_param in props_raw:
+            props = dict(props_raw)
+            props.pop(runtime_bound_param, None)
+            params["properties"] = props
+        else:
+            pass
+        if isinstance(req_raw, list) and runtime_bound_param in req_raw:
+            params["required"] = [r for r in req_raw if r != runtime_bound_param]
+        else:
+            pass
+        fn["parameters"] = params
+        out.append({"type": "function", "function": fn})
+    return out
+
+
+def repair_tool_call_by_args(
+    name: str, args: dict[str, object]
+) -> tuple[str, dict[str, object]]:
+    """Zero-token tool target repair based on unmistakable argument shapes."""
+    element_val = args.get("element_id")
+    has_xy = "x" in args or "y" in args
+    if (
+        name in ("click", "double_click")
+        and isinstance(element_val, int)
+        and not isinstance(element_val, bool)
+        and not has_xy
+    ):
+        repaired: dict[str, object] = {"element_id": element_val, "action": "press"}
+        if isinstance(args.get("value"), str):
+            repaired["value"] = args["value"]
+        else:
+            pass
+        return "element_action", repaired
+    elif name == "element_action" and isinstance(element_val, int) and not has_xy:
+        if "action" not in args:
+            fixed = dict(args)
+            fixed["action"] = "press"
+            return "element_action", fixed
+        else:
+            return "element_action", dict(args)
+    else:
+        return name, args
