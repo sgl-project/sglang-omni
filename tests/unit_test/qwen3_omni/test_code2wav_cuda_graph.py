@@ -19,6 +19,11 @@ from sglang_omni.models.qwen3_omni.components.code2wav_cuda_graph import (
     Code2WavCudaGraphRunner,
     GraphKey,
 )
+from tests.unit_test.fixtures.accelerator import (
+    assert_replay_matches_eager,
+    require_device_streams,
+)
+from tests.unit_test.fixtures.qwen_fakes import StandInVocoder
 
 DEFAULT_GRAPH_KEYS = tuple(
     GraphKey(batch_size=1, frames=frames) for frames in (10, 20, 30, 35)
@@ -429,14 +434,9 @@ def test_real_cuda_invalid_capture_preserves_current_stream() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
-def test_real_cuda_shared_pool_replays_batch_sizes_with_eager_parity() -> None:
-    class TinyCode2WavModel(torch.nn.Module):
-        def forward(self, codes: torch.Tensor) -> torch.Tensor:
-            return (codes.float() * 2).sum(dim=1, keepdim=True)
-
-    device = torch.device("cuda", torch.cuda.current_device())
-    model = TinyCode2WavModel().to(device).eval()
+def test_real_device_shared_pool_replays_batch_sizes_with_eager_parity() -> None:
+    device = require_device_streams()
+    model = StandInVocoder().to(device).eval()
     graph_keys = (
         GraphKey(batch_size=1, frames=10),
         GraphKey(batch_size=2, frames=10),
@@ -471,7 +471,7 @@ def test_real_cuda_shared_pool_replays_batch_sizes_with_eager_parity() -> None:
 
         assert result.execution_mode == "cuda_graph"
         assert result.key == key
-        assert torch.equal(graph_output, eager)
+        assert_replay_matches_eager(graph_output, eager, device)
 
 
 @pytest.mark.accelerator

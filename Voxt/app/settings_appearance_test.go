@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -562,5 +563,37 @@ func TestCardTintIndependentOfAccent(t *testing.T) {
 	frames(tt)
 	if ap := a.settings.Get().Appearance; ap.CardTint != "" || ap.Palette != "#ffc21a" {
 		t.Fatalf("clearing tint changed the accent: %+v", ap)
+	}
+}
+
+// countedSaves counts the settings saves that have been written.
+type countedSaves struct {
+	settings.Service
+	done chan struct{}
+}
+
+func (s countedSaves) Update(ctx context.Context, edit func(*settings.Settings)) error {
+	defer func() { s.done <- struct{}{} }()
+	return s.Service.Update(ctx, edit)
+}
+
+// Two edits of one setting in one event are saved in the order made, as
+// with the app's window, where each save runs in the background.
+func TestSettingsSavesKeepTheirOrder(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	saves := countedSaves{a.settings, make(chan struct{}, 3)}
+	a.settings = saves
+	a.win = new(mygo.Window) // stands in for the window: saves go to goroutines
+	t.Cleanup(func() { a.win = nil })
+	for range 20 {
+		a.setTheme(settings.ThemeDark)
+		a.setTheme(settings.ThemeLight)
+		<-saves.done
+		<-saves.done
+		if got := saves.Get().Appearance.Theme; got != settings.ThemeLight {
+			t.Fatalf("saved %q, want the last choice", got)
+		}
+		a.setTheme(settings.ThemeSystem)
+		<-saves.done
 	}
 }

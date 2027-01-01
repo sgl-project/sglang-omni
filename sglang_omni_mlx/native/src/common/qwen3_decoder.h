@@ -13,6 +13,7 @@
 
 #include "common/kv_cache.h"
 #include "common/layers.h"
+#include "common/repetition_penalty.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
 
@@ -41,32 +42,21 @@ struct Qwen3DecoderConfig {
   static Qwen3DecoderConfig FromJson(const nlohmann::json &text_config);
 };
 
-// Key/value cache for sequences decoded in lockstep. Rows are left-padded to
-// the longest, so every row appends at the same index; the pad slots are
-// masked out of attention.
-class BatchedKVCache {
-public:
-  // Each row is one sequence's filled [1, kv_heads, length, head_dim].
-  explicit BatchedKVCache(
-      const std::vector<std::pair<mlx::core::array, mlx::core::array>> &rows);
-  // Appends [batch, kv_heads, 1, head_dim] and returns everything filled.
-  std::pair<mlx::core::array, mlx::core::array>
-  Append(const mlx::core::array &keys, const mlx::core::array &values);
-  int length() const { return end_; }
-  int capacity() const { return keys_.shape(2); }
-
-private:
-  mlx::core::array keys_;
-  mlx::core::array values_;
-  int end_ = 0;
-};
-
 // A sequence prefilled alone, to decode in a batch with others.
 struct PrefilledSequence {
   std::vector<omni_common::KVCache> caches;
   int prompt_length = 0;
   // The greedy token after the prompt, a single id of any shape.
   mlx::core::array first_token;
+};
+
+// A prompt's pass with guesses of its first output tokens.
+struct GuessedPrefill {
+  int accepted_guess_count = 0;
+  // Whether commit stopped on an accepted guess.
+  bool finished = false;
+  // The greedy token after the prompt and the accepted guesses, a scalar.
+  mlx::core::array next_token;
 };
 
 class Qwen3Decoder {
@@ -113,12 +103,27 @@ public:
   mlx::core::array LastLogits(const mlx::core::array &hidden_states) const;
   // Logits of every position of the hidden states, [length, vocab].
   mlx::core::array Logits(const mlx::core::array &hidden_states) const;
+  // Runs the prompt and guessed_ids, tokens likely to follow it, in one pass
+  // and commits the guesses that greedy decoding under repetition_penalty
+  // agrees with. The caches then end, and the penalty covers the output, after
+  // the last accepted guess.
+  GuessedPrefill
+  PrefillWithGuesses(const mlx::core::array &embeddings,
+                     const std::vector<int> &guessed_ids,
+                     std::vector<omni_common::KVCache> &caches,
+                     RepetitionPenalty &repetition_penalty,
+                     const std::function<bool(int)> &commit,
+                     const std::vector<int> &capture_layers = {},
+                     std::vector<mlx::core::array> *captured = nullptr,
+                     const std::atomic<bool> *cancel = nullptr) const;
   // Continues the queued next token; leaves its successor queued when commit
   // stops. Probes capture hidden states to resume the draft without prefill.
+  // repetition_penalty covers the output before the queued token, and on return
+  // every committed token.
   void DecodePlain(
       mlx::core::array &next_token, std::vector<omni_common::KVCache> &caches,
-      float repetition_penalty, const std::function<bool(int)> &commit,
-      const std::atomic<bool> &cancel,
+      RepetitionPenalty &repetition_penalty,
+      const std::function<bool(int)> &commit, const std::atomic<bool> &cancel,
       const std::vector<int> &capture_layers = {},
       std::vector<std::vector<mlx::core::array>> *captured = nullptr) const;
   std::vector<omni_common::KVCache> NewCaches() const;
@@ -131,11 +136,13 @@ public:
                          const std::function<bool(size_t, int)> &accept) const;
   // One decode step for a batch, embeddings [batch, 1, hidden]. offsets is
   // each row's true position, int32 [batch]; pads is each row's count of
-  // left-padding cache slots, int32 [batch, 1]. Returns logits [batch, vocab].
-  mlx::core::array DecodeBatch(const mlx::core::array &embeddings,
-                               std::vector<BatchedKVCache> &caches,
-                               const mlx::core::array &offsets,
-                               const mlx::core::array &pads) const;
+  // left-padding cache slots, int32 [batch, 1], or nullopt when no row has any.
+  // Returns logits [batch, vocab].
+  mlx::core::array
+  DecodeBatch(const mlx::core::array &embeddings,
+              std::vector<omni_common::KVCache> &caches,
+              const mlx::core::array &offsets,
+              const std::optional<mlx::core::array> &pads) const;
 
 private:
   std::string Name(const std::string &suffix) const;
@@ -165,10 +172,10 @@ private:
   mlx::core::array AttentionOutputAndMlp(const mlx::core::array &x,
                                          const mlx::core::array &attended,
                                          const std::string &prefix) const;
-  mlx::core::array BatchLayer(const mlx::core::array &x, int layer,
-                              BatchedKVCache &cache,
-                              const mlx::core::array &offsets,
-                              const mlx::core::array &mask) const;
+  mlx::core::array
+  BatchLayer(const mlx::core::array &x, int layer, omni_common::KVCache &cache,
+             const mlx::core::array &offsets,
+             const std::optional<mlx::core::array> &mask) const;
   // Rotates heads [batch, heads, length, head_dim] at the cache's next
   // positions.
   mlx::core::array Rotated(const mlx::core::array &heads,

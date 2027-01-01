@@ -150,6 +150,9 @@ type Input struct {
 	Typed string
 	// Instruction is Rewrite's spoken instruction.
 	Instruction string
+	// Pictures says that pictures go with Rewrite's request, which then
+	// needs no instruction.
+	Pictures bool
 	// Strict asks Translate again, more firmly (Untranslated).
 	Strict bool
 	// Answer asks Rewrite for a JSON answer {title, content} (writing from
@@ -261,7 +264,7 @@ func Build(in Input) (Output, error) {
 	if in.Task == Translate && strings.TrimSpace(in.TargetLanguage) == "" {
 		return Output{}, fmt.Errorf("%w: no target language", ErrInput)
 	}
-	if in.Task == Rewrite && strings.TrimSpace(in.Instruction) == "" {
+	if in.Task == Rewrite && strings.TrimSpace(in.Instruction) == "" && !in.Pictures {
 		return Output{}, fmt.Errorf("%w: no instruction", ErrInput)
 	}
 	set := TemplateSet(in.MainLanguage)

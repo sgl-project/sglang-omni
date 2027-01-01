@@ -9,6 +9,7 @@ titlesonly: true
 ---
 
 ../llada2_uni.md
+../llada3_live.md
 ../ming3_asr.md
 ../ming3_audio.md
 ../ming3_tts.md

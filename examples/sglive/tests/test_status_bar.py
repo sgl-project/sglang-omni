@@ -43,11 +43,11 @@ from gateway.bar.state import (
     CursorMotion,
     Phase,
     appkit_display_point,
+    bar_height_over_edge,
     cursor_panel_geometry,
     describe,
-    panel_anchor,
-    panel_origin,
     read_views,
+    room_beside_bar,
     wave_heights,
 )
 from gateway.session import bar_control, options
@@ -370,15 +370,25 @@ def test_microphone_status_changes_only_with_session_and_mic_events() -> None:
     assert not bar.apply({"type": "mic_state", "active": True}).mic_active
 
 
-def test_dragged_panel_position_survives_changes_in_display_size_and_origin() -> None:
-    source = (0, 0, 1440, 900)
-    target = (-1920, -180, 1920, 1080)
-    size = (560, 112)
-    anchor = panel_anchor((440, 394), size, source)
-    assert anchor == (0.5, 0.5)
-    assert panel_origin(anchor, size, source) == (440, 394)
-    assert panel_origin(anchor, size, target) == (-1240, 304)
-    assert panel_anchor((-9999, 9999), size, target) == (0, 1)
+def test_the_bar_keeps_its_place_unless_a_confirmation_does_not_fit_over_it() -> None:
+    room = room_beside_bar(900, 48)
+    # A gap and six lines in a box.
+    assert room == 8 + 32 + 6 * 24
+
+    def place(wanted: float, height: float = 48) -> float:
+        return bar_height_over_edge(wanted, height, 48, 900, room)
+
+    assert [place(wanted) for wanted in (-50, 0, 184, 400, 668, 900)] == [
+        184,
+        184,
+        184,
+        400,
+        668,
+        668,
+    ]
+    assert (place(400, 300), place(668, 300)) == (400, 600)
+    # A small display has as much room over the bar as under it.
+    assert room_beside_bar(260, 48) == 106
 
 
 @pytest.mark.parametrize("finished", [False, True])
@@ -408,7 +418,7 @@ def test_finished_speech_keeps_the_status_until_the_router_answers() -> None:
     bar.apply({"type": "phase", "phase": "routing"})
     view = bar.apply({"type": "speech_stopped"})
     assert view.phase is Phase.WORKING
-    assert view.command == "open" and view.status == "Understanding your request…"
+    assert not view.request and view.status == "Understanding your request…"
 
 
 def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> None:
@@ -442,7 +452,7 @@ def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
     bar.apply({"type": "phase", "phase": "recognizing"})
     bar.apply({"type": "speech_stopped"})
     active = bar.apply(ack)
-    assert active.phase is Phase.WORKING and active.command == LOOK["text"]
+    assert active.phase is Phase.WORKING and active.request == LOOK["text"]
     assert active.status == before.status
     assert active.assistant_text == ack["text"]
     update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
@@ -1280,7 +1290,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
     recognizing = bar.apply({"type": "phase", "phase": "recognizing"})
     assert (recognizing.phase, recognizing.status) == (
         Phase.WORKING,
-        "Recognizing speech…",
+        "Transcribing…",
     )
     routing = bar.apply({"type": "phase", "phase": "routing"})
     assert (routing.phase, routing.status) == (

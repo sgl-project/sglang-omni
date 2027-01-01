@@ -9,12 +9,13 @@ import os
 import re
 import threading
 import time
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PretrainedConfig
 
@@ -864,7 +865,7 @@ def build_sglang_moss_tts_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=prepared.input_ids_list,
+        origin_input_ids=array("q", prepared.input_ids_list),
         sampling_params=sampling_params,
         eos_token_ids={int(cfg.im_end_token_id)},
         vocab_size=int(cfg.vocab_size_list[0]),

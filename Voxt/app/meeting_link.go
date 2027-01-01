@@ -63,7 +63,7 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      &meetingAudio{Audio: a.mic(), began: func() { a.post(func() { a.setSGLiveMic(false) }) }}, // sglive_run_gateway.go
+		Mic:      &meetingAudio{Audio: a.mic(), began: func() { a.post(a.meetingTurnsSGLiveMicOff) }}, // sglive_run_gateway.go
 		System:   a.mic().SystemTrack(session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem}),
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
@@ -206,6 +206,9 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 		a.closeMeetingAsk() // meeting_detect.go: it records now
 		if !s.State.Active() {
 			a.recorded = meetingRecorded{quietAsk: a.recorded.quietAsk} // meeting_detect_end.go
+		}
+		if a.bar.process != nil {
+			a.bar.process.SetRawMic(s.State.Active())
 		}
 		a.syncMeetingDetect() // an app that records is settled while Voxt does
 		a.holdMeetingANE(s.State.Active())
