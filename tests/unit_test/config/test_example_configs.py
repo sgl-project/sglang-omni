@@ -27,6 +27,24 @@ def test_example_configs_are_found() -> None:
     assert len(EXAMPLE_CONFIG_PATHS) > 30
 
 
+def test_minicpm_o_5_5_chat_dspark_example_serves_the_pinned_draft() -> None:
+    manager = ConfigManager.from_file(
+        str(REPO_ROOT / "examples" / "configs" / "minicpm_o5_5_chat_dspark.yaml")
+    )
+    overrides = resolve_stage_typed_kwargs(manager.config.stage_named("thinker"))[
+        "server_args_overrides"
+    ]
+    assert overrides["speculative_algorithm"] == "DSPARK"
+    assert (
+        overrides["speculative_draft_model_path"]
+        == "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
+    )
+    assert (
+        overrides["speculative_draft_model_revision"]
+        == "efff87e91521f08351929323db606f89cfd15f85"
+    )
+
+
 @pytest.mark.parametrize(
     "config_path", EXAMPLE_CONFIG_PATHS, ids=lambda config_path: config_path.name
 )

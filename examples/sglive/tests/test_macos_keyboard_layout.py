@@ -463,6 +463,30 @@ def test_typing_refuses_a_newline_before_posting_any_key(keyboard: Keyboard) -> 
     assert not keyboard.events
 
 
+def test_typing_for_the_iphone_presses_the_key_of_each_character(
+    keyboard: Keyboard,
+) -> None:
+    """iPhone Mirroring sends the phone the key and not its text, so every Unicode key event was an A there."""
+    asyncio.run(macos_input.type_keys("Le 7?", lambda: None))
+    pressed = [
+        (
+            Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode),
+            bool(Q.CGEventGetFlags(event) & Q.kCGEventFlagMaskShift),
+        )
+        for event in keyboard.events
+    ]
+    shift, letter_l, letter_e, space, seven, slash = 56, 37, 14, 49, 26, 44
+    assert pressed == [
+        *((shift, True), (letter_l, True), (letter_l, True), (shift, False)),
+        *((letter_e, False), (letter_e, False)),
+        *((space, False), (space, False)),
+        *((seven, False), (seven, False)),
+        *((shift, True), (slash, True), (slash, True), (shift, False)),
+    ]
+    # The Kelvin sign has a K as its small letter.
+    assert not macos_input.has_keys("柠檬水") and not macos_input.has_keys("\u212a")
+
+
 def test_typing_counts_surrogate_pairs_as_utf16(
     keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
 ) -> None:

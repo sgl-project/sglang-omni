@@ -19,7 +19,7 @@ sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc.yaml \
   --enable-realtime --port 8000
 ```
 
-The example sets the evaluation preset: `duplex_protocol: fc`, `greedy: true`, `max_new_tokens_per_unit: 24`, `non_spoken_budget_while_listening: 45`, `non_spoken_budget_while_speaking: 25`, `tts_pad_protocol: revised`, `force_listen_count: 0`, `strict_unit: true`, `log_prob: true`, `listen_speak_decision_mode: binary`, `speak_threshold: 0.3`, and top-level `speech.n_timesteps: 5` matching the checkpoint. `speech.n_timesteps` is not a field of `stages.speech`. Replace the placeholder model and reference audio paths before launch. See [MiniCPM-o](../cookbook/minicpm_o.md#full-duplex-agent-fc) for the fields and their meanings.
+The example sets the evaluation preset: `duplex_protocol: fc`, `greedy: true`, `max_new_tokens_per_unit: 24`, `non_spoken_budget_while_listening: 45`, `non_spoken_budget_while_speaking: 25`, `tts_pad_protocol: revised`, `force_listen_count: 0`, `strict_unit: true`, `log_prob: true`, `listen_speak_decision_mode: binary`, `speak_threshold: 0.3`, and top-level `speech.n_timesteps: 5` matching the checkpoint. `speech.n_timesteps` is not a field of `stages.speech`. Replace the placeholder model and reference audio paths before launch. See [MiniCPM-o 5.5](../cookbook/minicpm_o_5_5.md#full-duplex-agent-fc) for the fields and their meanings.
 
 ## Lock-step client and session preset
 

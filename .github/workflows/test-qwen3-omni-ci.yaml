@@ -44,7 +44,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 20
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -108,7 +108,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 25
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -176,7 +176,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 20
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -231,7 +231,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 15
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -286,7 +286,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 20
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -342,7 +342,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 15
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -397,7 +397,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -452,7 +452,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -507,7 +507,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -562,7 +562,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 35
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       # note (Yue Yin): TP=2 relay uses pidfd_getfd to pass fds between stage
       # processes; CAP_SYS_PTRACE is required (else every request 500s).
       options: >-
@@ -620,7 +620,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES

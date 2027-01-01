@@ -228,7 +228,9 @@ def test_image_encoder_preserves_outputs_with_platform_rotary(
         vision_runtime,
         "current_platform",
         SimpleNamespace(
-            device_type=platform_device, get_joint_rope_inplace_kernel=provider
+            device_type=platform_device,
+            get_joint_rope_inplace_kernel=provider,
+            is_cuda=lambda: False,
         ),
     )
     monkeypatch.setattr(
@@ -429,3 +431,62 @@ def test_cuda_image_encoder_matches_the_fp32_transformers_encoder(
         (expected.pooler_output, *expected.deepstack_features),
     ):
         torch.testing.assert_close(got.float(), want, rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_a_bf16_image_encoder_is_closer_to_the_exact_embeddings_than_transformers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A position table or residual sum rounded to bf16 would put the embeddings as far from the exact ones as those of Transformers in bf16."""
+    config = hf_modeling.Qwen3OmniMoeVisionEncoderConfig(
+        depth=12,
+        hidden_size=144,
+        intermediate_size=288,
+        num_heads=2,
+        patch_size=4,
+        out_hidden_size=64,
+        num_position_embeddings=256,
+        deepstack_visual_indexes=(3, 7),
+    )
+    # Transformers writes its choices into the config of a model it builds.
+    served_config = copy.deepcopy(config)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        reference = hf_modeling.Qwen3OmniMoeVisionEncoder(config).to(torch.bfloat16)
+        pixels = torch.randn(2 * 24 * 40, 3 * 2 * 4 * 4)
+    grid = torch.tensor([[2, 24, 40]])
+    save_file(
+        {
+            f"thinker.visual.{name}": tensor
+            for name, tensor in reference.state_dict().items()
+        },
+        tmp_path / "model.safetensors",
+    )
+    monkeypatch.setattr(
+        image_encoder,
+        "load_thinker_config",
+        Mock(return_value=SimpleNamespace(vision_config=served_config)),
+    )
+    served = image_encoder.Qwen3OmniImageEncoder(
+        str(tmp_path), device="cuda", dtype="bf16"
+    )
+
+    def reference_embeddings(dtype: torch.dtype) -> torch.Tensor:
+        encoder = hf_modeling.Qwen3OmniMoeVisionEncoder(config)
+        encoder.load_state_dict(reference.state_dict())
+        # note (ratish): the rotary frequencies are no weight and keep fp32, as from_pretrained keeps them.
+        rotary = copy.deepcopy(encoder.rotary_pos_emb)
+        encoder.to("cuda", dtype).rotary_pos_emb = rotary.to("cuda")
+        with sdpa_kernel(SDPBackend.MATH):
+            return encoder(
+                pixels.to("cuda", dtype), grid_thw=grid.to("cuda")
+            ).pooler_output
+
+    with torch.no_grad():
+        exact = reference_embeddings(torch.float64)
+        transformers = reference_embeddings(torch.bfloat16)
+        actual = served(pixel_values_videos=pixels, video_grid_thw=grid)["video_embeds"]
+
+    # Rounding the residual stream puts both at the same distance; keeping it exact more than halves ours.
+    assert 1.5 * (actual - exact).norm() < (transformers - exact).norm()

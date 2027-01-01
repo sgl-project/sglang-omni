@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import re
 
+from gateway.executor.options import VOICE_STOPS
 from gateway.session.options import VOCABULARY
 
 # A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
 # one, so that offsets in the copy still index the original.
 TO_SIMPLIFIED = str.maketrans(
-    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛",
-    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚",
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛顯為麼內給著裡裏",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚显为么内给着里里",
 )
+
+
+def norm(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text).lower()
 
 
 def in_simplified(text: str) -> str:
@@ -20,6 +25,8 @@ def in_simplified(text: str) -> str:
 
 
 OWN_NAME = r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)"
+OWN_NAMES = "SGLive or 小助手"
+CALLED_FIRST = re.compile(rf"^\s*{OWN_NAME}[\s,，:：!！、.。]*", re.IGNORECASE)
 # 急停, 停下来 and "stop it|now" stop like the other words, only as the whole last sentence: "不要停下来，继续玩", "让音乐停下来"
 # and "Don't stop now" are no stop here.
 STOP_WORDS = re.compile(
@@ -29,12 +36,12 @@ STOP_WORDS = re.compile(
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
-    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|wait|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
     r"(?:stop(?: (?:playing|doing (?:that|it)|that|it(?: now)?|now|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
-    r"|住手|(?:别|不要)[点按]了)",
+    r"|住手|(?:别|不要)[点按发]了)",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
@@ -151,6 +158,16 @@ def split_last_sentence(text: str) -> tuple[str, str]:
     return text[:cut].strip(), text[cut:].strip()
 
 
+def names_sglive(text: str) -> bool:
+    return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
+
+
+def is_called_first(text: str) -> bool:
+    """Whether the words begin with the name as a call, "SGLive，到哪了？", and not as in "SGLive 挺好用的"."""
+    called = CALLED_FIRST.match(in_simplified(text))
+    return bool(called) and called[0].strip()[-1] in ",，:：!！、.。"
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
@@ -161,6 +178,15 @@ def is_stop(text: str) -> bool:
         lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
         sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
     return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
+
+
+def ends_task(text: str) -> bool:
+    return VOICE_STOPS and is_stop(text)
+
+
+def without_stop(verdict: str | None) -> str | None:
+    """Where words do not stop a task, a stop such as "别发了" still keeps back a step that sends, deletes or pays."""
+    return "unsure" if verdict == "stop" and not VOICE_STOPS else verdict
 
 
 def says_stop(sentence: str) -> bool:
@@ -175,6 +201,14 @@ def says_stop(sentence: str) -> bool:
 RESUME_PREVIOUS_TASK = re.compile(
     r"(?:resume (?:the )?(?:previous|original) task|continue (?:the )?(?:previous|original) task|"
     r"继续(?:原来|之前|刚才)的任务|继续原任务)[.!?。！？ ]*",
+    re.IGNORECASE,
+)
+
+# What goes on with a task that the user paused. Only then is it read so.
+CONTINUES = re.compile(
+    rf"(?!.*[?？]\s*$)\W*(?:{OWN_NAME}\W*)?(?:(?:好[了的]?|嗯|可以了?|行了?|那|ok(?:ay)?|please|请|你)\W*)*"
+    r"(?:(?:继续|恢复|接着)(?:吧|做|弄|执行|来|干|任务|(?:做|执行)?(?:原来|之前|刚才|这个)的?任务)*(?:吧|了|啊|呀)?"
+    r"|(?:continue|resume|go on|carry on|keep going)(?: (?:the|this|that|previous|original|it|with|task|please)\b)*)\W*",
     re.IGNORECASE,
 )
 

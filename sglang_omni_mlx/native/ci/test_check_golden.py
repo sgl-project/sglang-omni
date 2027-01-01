@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import subprocess
@@ -14,8 +15,11 @@ from typing import Literal
 import check_golden
 import cosyvoice3_golden
 import music3_golden
+import numpy as np
 import pytest
+import sortformer_golden
 import speech_golden
+import vad_golden
 
 CLIP = {
     "text": "hello",
@@ -404,3 +408,115 @@ def test_cosyvoice3_keeps_the_shared_per_chip_pcm_gate(
         assert failures == ["`vocode` decodes to other audio"]
     else:
         assert failures == []
+
+
+NAN, INFINITY = float("nan"), float("inf")
+
+
+def probabilities(value: float) -> np.ndarray:
+    return np.array([0.9, value, 0.8, 0.2, 0.7, 0.3, 0.6, 0.4], dtype="<f4")
+
+
+@pytest.mark.parametrize(
+    "expected,stream,batch,nonfinite",
+    [
+        (0.1, NAN, 0.1, "stream"),
+        (NAN, 0.1, 0.1, "stream"),
+        (INFINITY, INFINITY, 0.1, "stream"),
+        (0.1, 0.1, NAN, "batch"),
+        (0.1, 0.1004, 0.1, None),
+    ],
+)
+def test_vad_golden_rejects_nonfinite_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    expected: float,
+    stream: float,
+    batch: float,
+    nonfinite: Literal["stream", "batch"] | None,
+) -> None:
+    """NaN is over no limit, so NaN where the golden value is under 0.5 passed."""
+    speech = {"default": [[0, 512]]}
+    probabilities(stream).tofile(tmp_path / "clip.stream.f32")
+    probabilities(batch).tofile(tmp_path / "clip.batch.f32")
+    (tmp_path / "clip.timestamps.json").write_text(json.dumps(speech))
+    golden = {
+        "model": "silero",
+        "reference": "original",
+        "profiles": {},
+        "tolerance": {
+            "max_abs_probability": 0.05,
+            "mean_abs_probability": 0.001,
+            "max_flipped_decisions": 0.01,
+            "max_speech_mismatch": 0.02,
+            "min_identical_timestamps": 0.9,
+        },
+        "stream_probabilities": {
+            "clip": base64.b64encode(probabilities(expected).tobytes()).decode()
+        },
+        "timestamps": {"clip": speech},
+    }
+    monkeypatch.setattr(vad_golden, "run_probe", lambda *arguments: tmp_path)
+    lines, failures = vad_golden.check(golden, tmp_path, tmp_path, ["clip"])
+    if nonfinite is None:
+        assert failures == []
+    else:
+        assert failures == [
+            f"`clip`: {nonfinite} probabilities contain nonfinite values"
+        ]
+    assert "nan" not in "".join(lines)
+
+
+@pytest.mark.parametrize(
+    "expected,actual,should_fail",
+    [
+        (0.1, NAN, True),
+        (NAN, 0.1, True),
+        (INFINITY, INFINITY, True),
+        (0.1, 0.1004, False),
+    ],
+)
+def test_sortformer_golden_rejects_nonfinite_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    expected: float,
+    actual: float,
+    should_fail: bool,
+) -> None:
+    """NaN is over no limit, so NaN where the golden value is under 0.5 passed."""
+    probabilities(actual).tofile(tmp_path / "clip.probs.f32")
+    (tmp_path / "clip.state.json").write_text(
+        json.dumps({"feed_ms": [9, 5, 7], "frames": 2})
+    )
+    (tmp_path / "clip.segments.json").write_text(
+        json.dumps([{"start": 0.0, "end": 1.0, "speaker": 0}])
+    )
+    golden = {
+        "model": "sortformer",
+        "reference": "original",
+        "feed": {"frame_seconds": 0.08},
+        "tolerance": {
+            "max_abs_probability": 0.05,
+            "p99_abs_probability": 0.01,
+            "mean_abs_probability": 0.001,
+            "fraction_over_0_05": 0.001,
+            "max_flipped_decisions": 0.01,
+            "max_speech_mismatch": 0.02,
+        },
+        "clips": {
+            "clip": {
+                "state": {"frames": 2},
+                "segments": [[0.0, 1.0, 0]],
+                "probabilities": base64.b64encode(
+                    probabilities(expected).tobytes()
+                ).decode(),
+            }
+        },
+    }
+    monkeypatch.setattr(sortformer_golden, "run_probe", lambda *arguments: tmp_path)
+    lines, failures = sortformer_golden.check(golden, tmp_path, tmp_path)
+    if should_fail:
+        assert failures == ["`clip`: probabilities contain nonfinite values"]
+    else:
+        assert failures == []
+    assert "nan" not in "".join(lines)

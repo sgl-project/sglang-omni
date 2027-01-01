@@ -17,8 +17,10 @@ type permissionServices interface {
 
 // permissionsState is what the section last read.
 type permissionsState struct {
-	permSys permission.System
-	perms   struct {
+	accessGuide *accessibilityGuide
+	accessWatch accessibilityWatch
+	permSys     permission.System
+	perms       struct {
 		mic     permission.State
 		speech  permission.State
 		access  bool
@@ -68,7 +70,8 @@ func (a *app) helperPerms(r proto.PermissionsResult, err error) {
 	if err != nil {
 		return // the section keeps what internal/permission read
 	}
-	a.perms.mic, a.perms.access, a.perms.checked = permState(r.Microphone), r.Accessibility, true
+	a.perms.mic, a.perms.checked = permState(r.Microphone), true
+	a.reportAccessibility(r.Accessibility)
 	a.perms.screen = r.ScreenRecording
 	if r.SpeechRecognition != "" {
 		a.perms.speech = permState(r.SpeechRecognition)
@@ -140,7 +143,8 @@ func (a *app) recheckPermissionsThen(then func()) {
 		}
 	}
 	own := func() {
-		a.perms.mic, a.perms.access, a.perms.checked = a.permSys.Microphone(), a.permSys.AccessibilityTrusted(), true
+		a.perms.mic, a.perms.checked = a.permSys.Microphone(), true
+		a.reportAccessibility(a.permSys.AccessibilityTrusted())
 		a.perms.speech = a.permSys.SpeechRecognition()
 	}
 	if !a.hstatus.Has(proto.MethodPermissionsStatus) {
@@ -169,6 +173,10 @@ func (a *app) askPermission(which string, then func()) {
 		if then != nil {
 			then()
 		}
+	}
+	if which == proto.PermissionAccessibility && a.startAccessibilityGuide() {
+		answered()
+		return
 	}
 	if a.hstatus.Has(proto.MethodPermissionsRequest) {
 		if which == proto.PermissionSystemAudio {
@@ -208,10 +216,8 @@ func (a *app) requestPermission(which string) {
 	a.askPermission(which, nil)
 }
 
-// askRequired asks for the permissions Voxt needs and lacks, in turn:
-// the microphone's prompt, then, once it was answered, Accessibility's
-// (which adds Voxt to its list in System Settings). One denied before
-// shows no prompt: its row's Open System Settings is the way.
+// Wait for the microphone prompt to finish before opening Accessibility.
+// A previously denied microphone has to be enabled in System Settings.
 func (a *app) askRequired() {
 	ask := func() {
 		if !a.perms.access {
@@ -223,6 +229,15 @@ func (a *app) askRequired() {
 		return
 	}
 	ask()
+}
+
+// Only Voxt's own rows can offer its bundle. Other callers open the
+// same pane for a gateway or a separate computer-use helper.
+func (a *app) openVoxtPrivacy(url string) {
+	if url == privacyAccessibility && a.startAccessibilityGuide() {
+		return
+	}
+	a.openPrivacy(browserServices{}, url)
 }
 
 // openPrivacy opens a pane of System Settings.

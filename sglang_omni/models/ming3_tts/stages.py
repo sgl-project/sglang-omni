@@ -8,6 +8,7 @@ import copy
 import json
 import logging
 import queue
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol, TypedDict
@@ -18,7 +19,7 @@ import torch
 import xxhash
 from pydantic import JsonValue
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -67,6 +68,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_prefill_cuda_graph_backend,
     operator_selected_prefill_backend,
     prefill_graph_fallback,
+    refuse_breakable_prefill_cuda_graph,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.reference_encoder import (
@@ -641,6 +643,8 @@ def create_tts_engine_executor(
         server_args = build_sglang_server_args(
             checkpoint, context_length=max_seq_len, **overrides
         )
+    elif not dense:
+        refuse_breakable_prefill_cuda_graph(server_args, "Ming 3 TTS")
     else:
         pass
     worker, tree_cache, request_pool, token_pool, model_config = (
@@ -698,7 +702,7 @@ def create_tts_engine_executor(
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=prompt["input_ids"].tolist(),
+            origin_input_ids=array("q", prompt["input_ids"].tolist()),
             sampling_params=sampling_params,
             vocab_size=model_config.vocab_size,
             eos_token_ids={audio_end_token_id},

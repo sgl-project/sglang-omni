@@ -1,0 +1,56 @@
+MyGo patch 0036 (VoxtNew): Tester.DragFiles and Tester.DropFiles, so that
+a test can drag files over a view and drop them. TestTesterFiles.
+
+diff --git a/ui/headless.go b/ui/headless.go
+index 004a79b..1a69d76 100644
+--- a/ui/headless.go
++++ b/ui/headless.go
+@@ -471,6 +471,16 @@ func (t *Tester) ClickControl(label string) error {
+ 	return fmt.Errorf("ui: no control named %q", label)
+ }
+ 
++// DragFiles drags files from another app over (x, y).
++func (t *Tester) DragFiles(x, y float32) {
++	t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(x), Y: float64(y)})
++}
++
++// DropFiles drops files at (x, y).
++func (t *Tester) DropFiles(x, y float32, files ...string) {
++	t.send(platform.SurfaceEvent{Kind: platform.FileDrop, X: float64(x), Y: float64(y), Files: files})
++}
++
+ // FramePending reports whether the view still asks for a frame, as one
+ // that animates or never settles does after an input or Frame. The
+ // frames of After and Painter.After wait for Advance to reach their
+diff --git a/ui/tester_files_test.go b/ui/tester_files_test.go
+new file mode 100644
+index 0000000..020bd05
+--- /dev/null
++++ b/ui/tester_files_test.go
+@@ -0,0 +1,26 @@
++package ui
++
++import (
++	"slices"
++	"testing"
++)
++
++// TestTesterFiles: files dragged over an element that takes them, then
++// dropped on it.
++func TestTesterFiles(t *testing.T) {
++	var over bool
++	var dropped []string
++	tt := NewTester(func(c *Context) {
++		zone := Box(c).Size(100, 100)
++		over = zone.FileDragOver()
++		dropped = append(dropped, zone.DroppedFiles()...)
++	}, 400, 300)
++	tt.DragFiles(50, 50)
++	if !over {
++		t.Error("the drag is not over the element")
++	}
++	tt.DropFiles(50, 50, "/a.png", "/b.pdf")
++	if over || !slices.Equal(dropped, []string{"/a.png", "/b.pdf"}) {
++		t.Errorf("over %v, dropped %q", over, dropped)
++	}
++}

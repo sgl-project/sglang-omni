@@ -18,6 +18,7 @@ type taskComputerSetup struct {
 }
 
 type settingsTasksViewState struct {
+	On             bool                        `json:"on"`
 	Setup          *taskComputerSetup          `json:"setup,omitempty"`
 	Chrome         bool                        `json:"chrome,omitempty"` // for sites that need the user's account
 	Shortcuts      featureShortcutsViewState   `json:"shortcuts"`
@@ -37,7 +38,7 @@ type settingsTasksViewState struct {
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
-	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Chrome: f.TaskAccount == settings.TaskAccountChrome, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+	state := settingsTasksViewState{On: f.TasksOn, Folder: folder, Computer: f.TaskComputer, Chrome: f.TaskAccount == settings.TaskAccountChrome, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
 	state.Permissions = []settingsLanguageViewState{
 		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
 		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},

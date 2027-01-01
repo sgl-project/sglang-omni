@@ -20,6 +20,9 @@ func TestFillSpeakerLabelsWithoutRetranscription(t *testing.T) {
 			if err := repo.UpdateMeeting(ctx, mt); err != nil {
 				t.Fatal(err)
 			}
+			if err := repo.SetMeetingSummary(ctx, mt.ID, mt.Title, mt.Summary); err != nil {
+				t.Fatal(err)
+			}
 			data := []store.MeetingSegment{
 				{Idx: 0, Source: store.SegmentMic, Speaker: "me", EndMS: 2000, Final: true, Text: "local"},
 				{Idx: 1, Source: store.SegmentSystem, Speaker: "s8", StartMS: 0, EndMS: 3000, Text: "first", Final: true},

@@ -9,10 +9,10 @@
 // (Latin, Cyrillic…) matches whole words only, and one in Chinese,
 // Japanese or Korean anywhere, so it needs at least MinWordless
 // characters. A trigger does not run over the end of a sentence ("my.
-// Email me" holds no "my email"), and Traditional and Simplified Chinese
-// match each other (lang.CanonicalChinese), as dictation may be written
-// in either. Only a trigger
-// the user said is replaced: one the language model wrote is its own
+// Email me" holds no "my email") unless its own text does, and
+// Traditional and Simplified Chinese match each other
+// (lang.CanonicalChinese), as dictation may be written in either. Only a
+// trigger the user said is replaced: one the language model wrote is its own
 // wording. A snippet keeps its words as saved; only where it meets the
 // text is it formatted (place). The snippets live in a document of
 // their own (Key).
@@ -126,12 +126,9 @@ func Whole(text string, snippets []Snippet) (Snippet, bool) {
 	if key == "" {
 		return Snippet{}, false
 	}
-	runes := []rune(text)
-	if sentenceEnd(runes[slices.IndexFunc(runes, keep) : lastIndex(runes, keep)+1]) {
-		return Snippet{}, false // more than one sentence
-	}
+	ends := sentenceEnd([]rune(text))
 	for _, s := range snippets {
-		if string(normalize(s.Trigger)) == key {
+		if string(normalize(s.Trigger)) == key && (!ends || sentenceEnd([]rune(s.Trigger))) {
 			return s, true
 		}
 	}
@@ -165,19 +162,19 @@ func place(text, before, after string) string {
 
 // spaced is text with a space added at each end where it meets Chinese
 // with Latin text, as the clean-up writes it ("a space between CJK and
-// Latin text"). Japanese is left alone: it puts no spaces there.
+// Latin text"). Japanese is left alone: it puts no spaces there. A Latin
+// word beside a Chinese or Japanese trigger always gets one, or it would
+// run into an address ("Tom我的邮箱" is "Tom a@b.com").
 func spaced(before, text, after string) string {
-	if kana(before) || kana(text) || kana(after) {
-		return text
-	}
 	last, _ := utf8.DecodeLastRuneInString(before)
 	first, _ := utf8.DecodeRuneInString(text)
 	end, _ := utf8.DecodeLastRuneInString(text)
 	next, _ := utf8.DecodeRuneInString(after)
-	if gap(last, first) {
+	japanese := kana(before) || kana(text) || kana(after)
+	if wordRune(last) && latin(first) || !japanese && gap(last, first) {
 		text = " " + text
 	}
-	if gap(end, next) {
+	if latin(end) && wordRune(next) || !japanese && gap(end, next) {
 		text += " "
 	}
 	return text
@@ -294,13 +291,13 @@ type match struct {
 }
 
 // find is text's triggers: the longest at each place, from left to
-// right, not overlapping; a trigger in a script that spaces its words
-// does not cut a word.
+// right, not overlapping; an end of a trigger in a script that spaces its
+// words does not cut a word.
 func find(text string, snippets []Snippet) ([]rune, []match) {
 	type pattern struct {
 		key  []rune
-		word bool // starts or ends with a letter or digit of a spaced script
 		s    Snippet
+		ends bool // the trigger itself runs over the end of a sentence
 	}
 	var patterns []pattern
 	for _, s := range snippets {
@@ -308,7 +305,7 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 		if len(key) == 0 || strings.TrimSpace(s.Text) == "" {
 			continue
 		}
-		patterns = append(patterns, pattern{key, wordRune(key[0]) || wordRune(key[len(key)-1]), s})
+		patterns = append(patterns, pattern{key, s, sentenceEnd([]rune(s.Trigger))})
 	}
 	if len(patterns) == 0 {
 		return nil, nil
@@ -332,10 +329,11 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 				continue
 			}
 			start, end := at[k], at[k+len(p.key)-1]+1
-			if p.word && (start > 0 && wordRune(runes[start-1]) || end < len(runes) && wordRune(runes[end])) {
+			if start > 0 && wordRune(runes[start-1]) && wordRune(runes[start]) ||
+				end < len(runes) && wordRune(runes[end-1]) && wordRune(runes[end]) {
 				continue // inside a longer word
 			}
-			if sentenceEnd(runes[start:end]) {
+			if !p.ends && sentenceEnd(runes[start:end]) {
 				continue // the end of one sentence and the start of the next
 			}
 			found = append(found, match{start, end, p.s})
@@ -396,11 +394,18 @@ func foldScript(runes []rune) []rune {
 	return out
 }
 
-// sentenceEnd says whether runes hold the end of a sentence: 。！？, a
-// line break, or . ! ? before a space ("v1.2" and "a.b" go on).
+// sentenceEnd says whether a sentence ends between the first and the last
+// word of runes: with 。！？, a line break, or . ! ? before a space ("v1.2"
+// and "a.b" go on, and so do "Dr. Lee" and "the U.S. office").
 func sentenceEnd(runes []rune) bool {
+	first := slices.IndexFunc(runes, keep)
+	if first < 0 {
+		return false
+	}
+	runes = runes[first : lastIndex(runes, keep)+1]
 	for i, r := range runes {
 		switch {
+		case r == '.' && abbreviation(string(runes[:i])):
 		case strings.ContainsRune("。！？\n", r):
 			return true
 		case strings.ContainsRune(".!?", r) && i+1 < len(runes) && unicode.IsSpace(runes[i+1]):
@@ -408,6 +413,17 @@ func sentenceEnd(runes []rune) bool {
 		}
 	}
 	return false
+}
+
+// abbreviation says whether the word that ends before a full stop is a
+// single letter ("U.S") or a title, as the meeting's live captions do.
+func abbreviation(before string) bool {
+	word := strings.ToLower(before[strings.LastIndexAny(before, " .")+1:])
+	if utf8.RuneCountInString(word) == 1 {
+		r, _ := utf8.DecodeRuneInString(word)
+		return wordRune(r) && !unicode.IsDigit(r)
+	}
+	return slices.Contains([]string{"dr", "mr", "mrs", "ms", "prof", "st", "vs"}, word)
 }
 
 // lastIndex is the index of the last rune of runes that f accepts, or -1.

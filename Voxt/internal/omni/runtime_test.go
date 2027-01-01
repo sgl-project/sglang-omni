@@ -324,6 +324,44 @@ func TestOlderServer(t *testing.T) {
 	}
 }
 
+// TestKeepResident (#6886): Qwen3-ASR's server gets the flag only while the
+// setting is on, a change leaves a running server alone, and an older
+// server starts without the flag, which the log says.
+func TestKeepResident(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		isOlder   bool
+		isOn      bool
+		wantsFlag bool
+	}{
+		{name: "off by default"},
+		{name: "on", isOn: true, wantsFlag: true},
+		{name: "on with an older server", isOlder: true, isOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, omnitest.Opts{Older: tc.isOlder}, nil)
+			f.rt.SetKeepResident(tc.isOn)
+			a := f.asr(t, ASRAccurate)
+			for range 2 {
+				if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(2*time.Second, 0.3), Format: "pcm"}); err != nil {
+					t.Fatal(err)
+				}
+				f.rt.SetKeepResident(!tc.isOn)
+			}
+			launches := f.records("launch")
+			if len(launches) != 1 {
+				t.Fatalf("%d launches, want the change to leave the server running", len(launches))
+			}
+			if got := strings.Contains(strings.Join(launches[0].Args, " "), "--keep-weights-resident on"); got != tc.wantsFlag {
+				t.Errorf("launched with the flag: %t, want %t (%q)", got, tc.wantsFlag, launches[0].Args)
+			}
+			if got := f.logged("does not know --keep-weights-resident"); got != tc.isOlder {
+				t.Errorf("logged an older server: %t, want %t", got, tc.isOlder)
+			}
+		})
+	}
+}
+
 // TestFinalChunks: a recording longer than a chunk is several requests,
 // each with a budget of its own and detecting its own language (Qwen3-ASR).
 // Their texts are joined as the live pieces are: a space between two words

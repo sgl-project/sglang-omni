@@ -200,7 +200,11 @@ def test_the_answer_to_a_question_is_polished() -> None:
         session.may_answer.set()
         gateway.answer_question = AsyncMock()
         gateway.pending_question = asyncio.get_running_loop().create_future()
-        with patch.object(gateway, "owns_question", return_value=True):
+        with (
+            patch.object(gateway, "owns_question", return_value=True),
+            # A spoken reply answers only with the router's verdict that it is one.
+            patch.object(routing, "judge_for_task", AsyncMock(return_value="change")),
+        ):
             await (await session.say(SAID.encode()))
         assert gateway.answer_question.await_args.args[1] == CLEAN
 

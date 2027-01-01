@@ -15,6 +15,7 @@ tests/
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_asr_ci_realtime.py
+│   ├── test_fdx_ci.py
 │   ├── test_fun_asr_realtime.py
 │   ├── test_haru_realtime.py
 │   └── test_amphionlive_realtime.py
@@ -22,6 +23,7 @@ tests/
     ├── benchmarks/
     │   ├── test_duplex_*.py
     │   ├── test_fdb_*.py
+    │   ├── test_fdx_ci_thresholds.py
     │   ├── test_dataset_regressions.py
     │   └── test_runtime_metrics.py
     ├── ci/
@@ -385,6 +387,9 @@ Relevant model CI ownership:
   `moss_transcribe_diarize_googletime_results.json`, and enforces calibrated
   accuracy/speed thresholds generated with the private maintainer
   [`calibrate-h100-ci` skill](https://github.com/zhaochenyang20/sglang-omni-calibration/tree/main/skills/calibrate-h100-ci).
+- `test_fdx_ci.py`: closed-loop interjections on MiniCPM-o 4.5 with six contrast
+  sets of recorded speech. Gates finished sessions, the trigger, stops after an
+  interruption and replies that go on with nobody talking.
 - `test_asr_ci_seedtts.py`: SeedTTS ASR correctness + speed via SGLang Omni
   router (`/v1/audio/transcriptions`) for the model preset selected through
   `ASR_CI_MODEL` (or `--asr-ci-model`; presets and thresholds live in
@@ -403,7 +408,7 @@ Relevant model CI ownership:
   a real WebSocket twice with the same seed and reference voice: frames arrive
   before the 400 ms unit completes, the tail pads to one unit, and the second
   session replays the first byte for byte. Marked `accelerator`; skipped
-  without the checkpoint or `haru-speech`.
+  without the checkpoint.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -591,6 +596,9 @@ that happened to contain an older version of the test.
     protocol oracle, scoring and runbook. The fake peers, traces, datasets and
     scoring trees they share live in `fixtures/duplex_fakes.py`; test files do
     not import each other.
+  - `test_duplex_fdx.py` and `test_fdx_ci_thresholds.py`: closed-loop
+    interjections against a mock realtime endpoint, their scoring, and the gate
+    of `test_model/test_fdx_ci.py`. No GPU or server.
 - `unit_test/utils/`: Shared utility tests:
   - audio loading helpers for data URIs, file URIs, HTTP URLs, timeout fallback,
     and mono/channel preservation, plus the 8 kHz telephony fixtures under
@@ -992,8 +1000,11 @@ that happened to contain an older version of the test.
   fake session client, and loading a mixture-of-experts checkpoint into a small
   model with bias-selected experts. Runner tests cover which steps replay the
   decode CUDA graph and how conversations borrow codec streams and prompts.
-  Tests run on CPU without model weights and require SGLang and `haru-speech`,
-  but do not start an engine.
+  Codec and sampling tests cover frame-by-frame codec output against the whole
+  clip and which tokens the repetition penalty reaches. Config tests cover which
+  `config.json` files the loader refuses. The CUDA graph and CUDA
+  sampling tests are marked `accelerator`; the rest run on CPU without model
+  weights and require SGLang, but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence

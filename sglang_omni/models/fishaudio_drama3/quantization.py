@@ -3,7 +3,8 @@
 
 bsgemm-moe: block-FP8 routed experts, every other layer unquantized.
 drama3-int4: W4A16 GPTQ-Marlin routed experts and the dense linears the
-checkpoint lists, every other layer unquantized.
+checkpoint lists, every other layer unquantized. On the CPU the same weights run
+SGLang's AMX int4 kernels.
 """
 
 from __future__ import annotations
@@ -19,11 +20,20 @@ from sglang.srt.layers.quantization.base_config import (
 )
 from sglang.srt.layers.quantization.fp8 import Fp8Config
 from sglang.srt.layers.quantization.gptq.gptq import (
+    CPUGPTQConfig,
+    GPTQLinearMethod,
     GPTQMarlinConfig,
     GPTQMarlinLinearMethod,
     GPTQMarlinMoEMethod,
+    GPTQMoEMethod,
+)
+from sglang.srt.layers.quantization.gptq.schemes import (
+    GPTQIntelAMXLinearScheme,
+    GPTQIntelAMXMoEScheme,
 )
 from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+
+from sglang_omni.platforms import current_platform
 
 QUANTIZATION_METHOD = "bsgemm-moe"
 EXPERT_WEIGHT_BLOCK_SIZE = [128, 128]
@@ -32,6 +42,8 @@ EXPERT_ACTIVATION_SCHEME = "dynamic"
 INT4_QUANTIZATION_METHOD = "drama3-int4"
 INT4_EXPERT_METHOD = "gptq"
 INT4_DENSE_METHOD = "gptq_marlin"
+# Eight packed uint4 zero points of 7: the AMX kernels add 1 to a stored GPTQ zero point, and symmetric int4 centers on 8. Marlin reads none, so the checkpoint omits the experts' and stores 8 for the dense linears.
+PACKED_SYMMETRIC_ZERO_POINTS = 0x77777777
 # The engine's fused linears, by their last two prefix parts, and the checkpoint
 # projections each one loads.
 INT4_DENSE_MODULE_PROJECTIONS: dict[str, tuple[str, ...]] = {
@@ -104,14 +116,32 @@ class ExpertFp8Config(QuantizationConfig):
         return []
 
 
+class SymmetricLinearScheme(GPTQIntelAMXLinearScheme):
+    """AMX int4 linears with the zero points of a symmetric checkpoint."""
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        layer.qzeros.data.fill_(PACKED_SYMMETRIC_ZERO_POINTS)
+        super().process_weights_after_loading(layer)
+
+
+class SymmetricExpertScheme(GPTQIntelAMXMoEScheme):
+    """AMX int4 experts with the zero points of a symmetric checkpoint."""
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        for zero_points in (layer.w13_qzeros, layer.w2_qzeros):
+            zero_points.data.fill_(PACKED_SYMMETRIC_ZERO_POINTS)
+        super().process_weights_after_loading(layer)
+
+
 class ExpertDenseInt4Config(QuantizationConfig):
-    """FusedMoE experts and the listed dense linears run GPTQ-Marlin."""
+    """FusedMoE experts and the listed dense linears run GPTQ-Marlin, or AMX int4 on
+    the CPU."""
 
     def __init__(
         self,
         *,
-        expert_config: GPTQMarlinConfig,
-        dense_config: GPTQMarlinConfig,
+        expert_config: GPTQMarlinConfig | CPUGPTQConfig,
+        dense_config: GPTQMarlinConfig | CPUGPTQConfig,
         quantized_dense_modules: frozenset[str],
     ) -> None:
         super().__init__()
@@ -159,6 +189,12 @@ class ExpertDenseInt4Config(QuantizationConfig):
                 f"{INT4_QUANTIZATION_METHOD} needs a dense config with "
                 f"quant_method={INT4_DENSE_METHOD!r}; got {dense_quantization!r}"
             )
+        elif current_platform.is_cpu() and not (
+            expert_quantization.get("sym") and dense_quantization.get("sym")
+        ):
+            raise ValueError(
+                f"{INT4_QUANTIZATION_METHOD} needs sym=true weights on the CPU"
+            )
         else:
             pass
         targets = dense_quantization.get("targets")
@@ -192,11 +228,14 @@ class ExpertDenseInt4Config(QuantizationConfig):
         else:
             # The experts block omits desc_act: its tensors carry no g_idx, so there
             # is no activation order.
+            gptq_config = (
+                CPUGPTQConfig if current_platform.is_cpu() else GPTQMarlinConfig
+            )
             return cls(
-                expert_config=GPTQMarlinConfig.from_config(
+                expert_config=gptq_config.from_config(
                     {"desc_act": False, **expert_quantization}
                 ),
-                dense_config=GPTQMarlinConfig.from_config(dense_quantization),
+                dense_config=gptq_config.from_config(dense_quantization),
                 quantized_dense_modules=quantized_dense_modules,
             )
 
@@ -204,13 +243,22 @@ class ExpertDenseInt4Config(QuantizationConfig):
         self, layer: torch.nn.Module, prefix: str
     ) -> QuantizeMethodBase | None:
         module_name = ".".join(prefix.split(".")[-2:])
-        if isinstance(layer, FusedMoE):
+        if isinstance(layer, FusedMoE) and isinstance(
+            self.expert_config, CPUGPTQConfig
+        ):
+            layer.scheme = SymmetricExpertScheme(self.expert_config)
+            return GPTQMoEMethod(self.expert_config)
+        elif isinstance(layer, FusedMoE):
             return GPTQMarlinMoEMethod(self.expert_config)
         elif (
             isinstance(layer, LinearBase)
             and module_name in self.quantized_dense_modules
         ):
-            return GPTQMarlinLinearMethod(self.dense_config)
+            if isinstance(self.dense_config, CPUGPTQConfig):
+                layer.scheme = SymmetricLinearScheme(self.dense_config)
+                return GPTQLinearMethod(self.dense_config)
+            else:
+                return GPTQMarlinLinearMethod(self.dense_config)
         elif isinstance(layer, LinearBase):
             return UnquantizedLinearMethod()
         else:

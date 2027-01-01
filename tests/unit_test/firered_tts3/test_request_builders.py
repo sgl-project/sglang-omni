@@ -78,7 +78,10 @@ def test_request_layout_is_speaker_plus_text_plus_prompt_patches(
     request_data = build(state)
     assert request_data.prefill_token_count == prefill_token_count
     assert request_data.prompt_patch_count == prompt_patch_count
-    assert request_data.req.origin_input_ids == [CONTROL_TOKEN_ID] * prefill_token_count
+    assert (
+        list(request_data.req.origin_input_ids)
+        == [CONTROL_TOKEN_ID] * prefill_token_count
+    )
     assert request_data.max_new_tokens == engine_token_budget
     assert request_data.req.sampling_params.max_new_tokens == engine_token_budget
     # note (kermit): Greedy SGLang sampling uses top_k=1.
@@ -201,7 +204,7 @@ def test_instruct_request_uses_real_tokens_and_text_budget() -> None:
     request_data = build(state)
     # note (kermit): ChatML pad slots are inline rather than a placeholder row.
     assert request_data.prefill_token_count == 5
-    assert request_data.req.origin_input_ids == [11, 22, 33, 151655, 151655]
+    assert list(request_data.req.origin_input_ids) == [11, 22, 33, 151655, 151655]
     assert request_data.prompt_patch_count == 0
     assert request_data.text_ar_mode == "text"
     assert request_data.req.sampling_params.max_new_tokens == 622
@@ -294,7 +297,7 @@ def test_speaker_prefill_request_uses_real_chatml_tokens() -> None:
     )
     request_data = build(state)
     assert request_data.prefill_token_count == 4
-    assert request_data.req.origin_input_ids == [11, 22, 33, 151672]
+    assert list(request_data.req.origin_input_ids) == [11, 22, 33, 151672]
     assert request_data.prompt_patch_count == 0
     assert request_data.text_ar_mode == "audio"
     assert request_data.dual_stream is False

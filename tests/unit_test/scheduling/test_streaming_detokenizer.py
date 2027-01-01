@@ -6,7 +6,10 @@ from __future__ import annotations
 import queue
 import threading
 import time
+import weakref
 from dataclasses import dataclass
+
+import pytest
 
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
@@ -65,6 +68,37 @@ def wait_for_outbox_types(
         except queue.Empty:
             continue
     return items
+
+
+@pytest.mark.parametrize("aborted", [False, True])
+def test_idle_detokenizer_releases_last_payload(aborted: bool) -> None:
+    """Consumed results and skipped requests stayed alive until another message arrived."""
+    scheduler = StreamingDetokenizeScheduler(
+        tokenizer=ByteTokenizer({}),
+        eos_token_id=None,
+        build_result=default_build_result,
+    )
+    payload = make_payload("last", stream=False)
+    released = threading.Event()
+    weakref.finalize(payload, released.set)
+    if aborted:
+        scheduler.abort("last")
+    else:
+        pass
+    scheduler.inbox.put(IncomingMessage("last", "new_request", payload))
+    del payload
+    worker = threading.Thread(target=scheduler.start, daemon=True)
+    worker.start()
+    try:
+        if not aborted:
+            assert scheduler.outbox.get(timeout=2.0).data.data["request_id"] == "last"
+        else:
+            pass
+        assert released.wait(timeout=2.0)
+        assert scheduler.outbox.empty()
+    finally:
+        scheduler.stop()
+        worker.join(timeout=2.0)
 
 
 def test_queued_chunks_after_abort_do_not_resurrect_state() -> None:

@@ -108,7 +108,7 @@ func StageImport(ctx context.Context, dataDir, src string, importKeys bool) erro
 	return nil
 }
 
-func finishImport(ctx context.Context, dir string) *LibraryKeys {
+func finishImport(ctx context.Context, dir string, hasKey func(account string) bool) *LibraryKeys {
 	staging.Lock()
 	defer staging.Unlock()
 	intent := filepath.Join(dir, ImportFile)
@@ -128,7 +128,7 @@ func finishImport(ctx context.Context, dir string) *LibraryKeys {
 	if pending.ImportKeys {
 		keys = &LibraryKeys{}
 	}
-	if err := replaceLibrary(ctx, dir, staged, pending.SHA256, keys); err != nil {
+	if err := replaceLibrary(ctx, dir, staged, pending.SHA256, keys, hasKey); err != nil {
 		log.Printf("data folder: the library import failed, keeping the current one: %v", err)
 		return nil
 	}
@@ -136,7 +136,7 @@ func finishImport(ctx context.Context, dir string) *LibraryKeys {
 	return keys
 }
 
-func replaceLibrary(ctx context.Context, dir, staged string, want []byte, keys *LibraryKeys) error {
+func replaceLibrary(ctx context.Context, dir, staged string, want []byte, keys *LibraryKeys, hasKey func(account string) bool) error {
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if _, err := os.Lstat(staged + suffix); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("unexpected staged library sidecar")
@@ -159,7 +159,7 @@ func replaceLibrary(ctx context.Context, dir, staged string, want []byte, keys *
 		return err
 	}
 	db := filepath.Join(dir, sqlitestore.FileName)
-	protected, err := protectedSettings(ctx, db, staged)
+	protected, err := protectedSettings(ctx, db, staged, hasKey)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,10 @@
 anthropic
 fastapi
 httpx
+huggingface_hub
+kaldi-native-fbank
+numpy
+onnxruntime
 pillow
 playwright
 pydantic
