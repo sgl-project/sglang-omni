@@ -224,6 +224,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.stop_token_ids = tuple(
             sorted({self.control_ids.im_end, self.control_ids.endoftext})
         )
+        nl_ids = tokenizer.tokenize_segment("\n", allow_special=False)
+        self.newline_token_id: int | None = int(nl_ids[0]) if len(nl_ids) == 1 else None
+        self.lease_refresh_threshold_s = 13.5
         self.gen_prompt_ids: list[int] = list(
             self.encoder.render_tokens(
                 [],
@@ -254,6 +257,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "forced_initial_observe": 0,
             "empty_turn_fallbacks": 0,
             "monologue_early_cuts": 0,
+            "duplicate_tool_open_escaped": 0,
             "lease_refresh_observes": 0,
         }
         self.lease_refresh_pending: set[str] = set()
@@ -521,7 +525,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     v_req = self.tool_schemas.get(v_first_name, {}).get("required")
                     needs_obs = isinstance(v_req, list) and ("observation_id" in v_req)
                     if (
-                        turn_elapsed > 9.5
+                        turn_elapsed > self.lease_refresh_threshold_s
                         and needs_obs
                         and "observe" in self.tool_schemas
                         and session_id not in self.lease_refresh_pending
@@ -529,7 +533,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         self.lease_refresh_pending.add(session_id)
                         self.stats["lease_refresh_observes"] += 1
                         logger.info(
-                            f"[Qwen4Lease] turn_s={turn_elapsed:.2f} > 9.5s on {v_first_name}; emitting observe() first on {session_id}"
+                            f"[Qwen4Lease] turn_s={turn_elapsed:.2f} > "
+                            f"{self.lease_refresh_threshold_s:.1f}s on {v_first_name}; "
+                            f"emitting observe() first on {session_id}"
                         )
                         await sink.emit_action(
                             "observe",
@@ -569,7 +575,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             "INTERNAL FEEDBACK: Plain-text narration was cut off and is not allowed. "
                             "Call exactly ONE tool now using the exact tool name and parameter names "
                             "from the schemas. For multi-line text in a field use element_action with "
-                            "action=set_value and write value on ONE line using literal \\n for line breaks."
+                            "action=set_value and write each phrase on its own real line inside "
+                            "<parameter=value>."
                         )
                     else:
                         last_feedback = build_retry_feedback(
@@ -712,11 +719,22 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             steps += 1
             self.stats["tokens_decoded"] += 1
             if parser.in_tool and (
-                tok == self.control_ids.tool_open or len(parser.buf) > 68
+                tok == self.control_ids.tool_open or len(parser.buf) > 84
             ):
-                self.stats["monologue_early_cuts"] += 1
-                parser.monologue_cut = True
-                break
+                if (
+                    tok == self.control_ids.tool_open
+                    and not parser.buf
+                    and self.newline_token_id is not None
+                ):
+                    self.stats["duplicate_tool_open_escaped"] += 1
+                    logger.info(
+                        "[Qwen4Esc] escaped duplicate <tool_call> at empty body -> newline"
+                    )
+                    tok = self.newline_token_id
+                else:
+                    self.stats["monologue_early_cuts"] += 1
+                    parser.monologue_cut = True
+                    break
             else:
                 pass
             for seg in parser.feed(tok):
@@ -745,6 +763,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     and len(body_head) > 34
                 )
                 if no_function or tag_runaway:
+                    self.stats["monologue_early_cuts"] += 1
+                    parser.monologue_cut = True
+                    break
+                elif "\\n\\n\\n" in body_head or "\n\n\n" in body_head:
                     self.stats["monologue_early_cuts"] += 1
                     parser.monologue_cut = True
                     break
