@@ -48,13 +48,13 @@ DEFAULT_INSTRUCTIONS = (
 PURE_VISION_INSTRUCTIONS = (
     "You are a fast, precise macOS desktop agent using PURE VISION and direct "
     "mouse/keyboard control (no accessibility tree). Every user message and "
-    "every action result includes a fresh screenshot of the display. "
-    "All coordinates are integers [x, y] in [0, 1000] ((0, 0) = top-left, "
-    "(1000, 1000) = bottom-right). "
+    "every action result includes a fresh screenshot of the display with a "
+    "labeled [0..1000] coordinate grid (lines every 100 units along X and Y; "
+    "(0, 0) = top-left, (1000, 1000) = bottom-right). "
     "MANDATORY TWO-STEP CLICK RULE: "
-    "1) Always call move(coordinate=[x, y]) FIRST to move the SGLive white pointer "
-    "to your target. The next screenshot draws a bright RED crosshair ring at the "
-    "EXACT white pointer location. "
+    "1) Read the grid lines to pick [x, y], and always call move(coordinate=[x, y]) "
+    "FIRST to move the SGLive white pointer to your target. The next screenshot "
+    "draws a bright RED crosshair ring + (x, y) label at the EXACT white pointer location. "
     "2) Inspect the red crosshair in that screenshot: if it is off-target, call "
     "move(coordinate=[new_x, new_y]) to adjust; ONLY when the red crosshair sits "
     "directly on the target, call click() (with no coordinate) to click the white "
@@ -62,7 +62,7 @@ PURE_VISION_INSTRUCTIONS = (
     "Tools: open_app(app_name='Google Chrome'); move(coordinate=[x, y]); "
     "click(double=false) (clicks current white pointer position); "
     "drag(x=..., y=..., to_x=..., to_y=...); "
-    "scroll(dy=500, coordinate=[500, 500]) (positive dy scrolls DOWN, negative UP); "
+    "scroll(dy=500, coordinate=[500, 500]) (positive dy scrolls DOWN, negative UP; amount/direction also accepted); "
     "type_text(text='...') (newlines press Enter); "
     "press_key(key='n', modifiers=['cmd']) (key is string, modifiers is list); "
     "wait(seconds=0.5); finish_task(answer='...'). "
@@ -137,11 +137,13 @@ PURE_VISION_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "scroll",
-        "description": "Scroll vertically by dy pixels (positive down, negative up). Optional coordinate=[x, y] in [0, 1000].",
+        "description": "Scroll vertically by dy pixels (positive down, negative up; amount and direction='down'|'up' also accepted). Optional coordinate=[x, y] in [0, 1000] (defaults to [500, 500]).",
         "parameters": {
             "type": "object",
             "properties": {
                 "dy": {"type": "integer"},
+                "amount": {"type": "integer"},
+                "direction": {"type": "string", "enum": ["down", "up"]},
                 "coordinate": {
                     "type": "array",
                     "items": {"type": "integer"},
@@ -151,7 +153,7 @@ PURE_VISION_TOOLS: list[dict[str, Any]] = [
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
             },
-            "required": ["dy"],
+            "required": [],
         },
     },
     {
@@ -464,16 +466,40 @@ class AsyncLLMExecutor:
                     (max(32, int(w * scale)), max(32, int(h * scale))),
                     Image.Resampling.LANCZOS,
                 )
-            if settings.async_llm_pure_vision and self._last_norm_xy is not None:
+            if settings.async_llm_pure_vision:
                 dw, dh = img.size
-                cx = max(0, min(dw - 1, round(self._last_norm_xy[0] * dw / 1000.0)))
-                cy = max(0, min(dh - 1, round(self._last_norm_xy[1] * dh / 1000.0)))
                 draw = ImageDraw.Draw(img)
-                r = 12
-                draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 0, 0), width=3)
-                draw.line((cx - r - 6, cy, cx + r + 6, cy), fill=(255, 0, 0), width=2)
-                draw.line((cx, cy - r - 6, cx, cy + r + 6), fill=(255, 0, 0), width=2)
-                draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=(255, 255, 0))
+                # Subtle [0..1000] coordinate grid so Qwen4-VL can read exact coordinates
+                # visually even when the server uses 1D sequential RoPE on image patches.
+                for g in range(100, 1000, 100):
+                    gx = max(0, min(dw - 1, round(g * dw / 1000.0)))
+                    gy = max(0, min(dh - 1, round(g * dh / 1000.0)))
+                    draw.line((gx, 0, gx, dh - 1), fill=(0, 220, 255), width=1)
+                    draw.line((0, gy, dw - 1, gy), fill=(0, 220, 255), width=1)
+                    tag = str(g)
+                    draw.rectangle((gx + 1, 1, gx + 28, 14), fill=(0, 0, 0))
+                    draw.text((gx + 3, 2), tag, fill=(0, 220, 255))
+                    draw.rectangle((1, gy + 1, 28, gy + 14), fill=(0, 0, 0))
+                    draw.text((3, gy + 2), tag, fill=(0, 220, 255))
+                if self._last_norm_xy is not None:
+                    cx = max(0, min(dw - 1, round(self._last_norm_xy[0] * dw / 1000.0)))
+                    cy = max(0, min(dh - 1, round(self._last_norm_xy[1] * dh / 1000.0)))
+                    r = 14
+                    draw.ellipse(
+                        (cx - r, cy - r, cx + r, cy + r), outline=(255, 0, 0), width=3
+                    )
+                    draw.line(
+                        (cx - r - 6, cy, cx + r + 6, cy), fill=(255, 0, 0), width=2
+                    )
+                    draw.line(
+                        (cx, cy - r - 6, cx, cy + r + 6), fill=(255, 0, 0), width=2
+                    )
+                    draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=(255, 255, 0))
+                    lbl = f"({round(self._last_norm_xy[0])},{round(self._last_norm_xy[1])})"
+                    lx = cx + r + 4 if cx + r + 68 < dw else max(2, cx - r - 68)
+                    ly = max(2, min(dh - 16, cy - 7))
+                    draw.rectangle((lx - 2, ly - 1, lx + 62, ly + 13), fill=(200, 0, 0))
+                    draw.text((lx, ly), lbl, fill=(255, 255, 255))
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=72)
             raw_jpg = buf.getvalue()
@@ -521,7 +547,7 @@ class AsyncLLMExecutor:
         bar = getattr(self.tabs.page, "pointer_bar", None)
         if bar is not None:
             try:
-                bar.send({"type": "pointer", "desktop_point": (px, py)})
+                bar.send({"type": "pointer", "desktop_point": [float(px), float(py)]})
             except Exception:
                 pass
 
@@ -558,7 +584,7 @@ class AsyncLLMExecutor:
                         "type": "action",
                         "step": step_idx,
                         "action": {"action": "open_app", "app": app_name},
-                        "status": "ok",
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
@@ -572,7 +598,7 @@ class AsyncLLMExecutor:
                         "type": "action",
                         "step": step_idx,
                         "action": {"action": "wait", "seconds": secs},
-                        "status": "ok",
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
@@ -629,7 +655,8 @@ class AsyncLLMExecutor:
                                 "px": round(px),
                                 "py": round(py),
                             },
-                            "status": "ok",
+                            "desktop_point": [float(px), float(py)],
+                            "status": "succeeded",
                             "model_ms": (time.perf_counter() - t0) * 1000,
                             "prompt_tokens": 0,
                         }
@@ -669,7 +696,8 @@ class AsyncLLMExecutor:
                             "py": round(py),
                             "method": "pure_pointer",
                         },
-                        "status": "ok",
+                        "desktop_point": [float(px), float(py)],
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
@@ -704,7 +732,8 @@ class AsyncLLMExecutor:
                             "px": round(px),
                             "py": round(py),
                         },
-                        "status": "ok",
+                        "desktop_point": [float(px), float(py)],
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
@@ -718,6 +747,7 @@ class AsyncLLMExecutor:
             if name == "drag":
                 sx, sy = self._display_point_from_norm(target, args["x"], args["y"])
                 ex, ey = self._display_point_from_norm(target, args["to_x"], args["to_y"])
+                self._update_white_pointer(ex, ey)
                 await macos_input.drag(sx, sy, ex, ey, before_press)
                 await asyncio.sleep(0.2)
                 await self.emit(
@@ -725,35 +755,65 @@ class AsyncLLMExecutor:
                         "type": "action",
                         "step": step_idx,
                         "action": action_desc,
-                        "status": "ok",
+                        "desktop_point": [float(sx), float(sy)],
+                        "desktop_end_point": [float(ex), float(ey)],
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
                 )
                 return {"ok": True}, None
             if name == "scroll":
+                raw_dy = args.get("dy")
+                if raw_dy is None:
+                    raw_dy = args.get("amount", 500)
+                dy = int(raw_dy)
+                direction = str(args.get("direction", "")).strip().lower()
+                if direction == "up" and dy > 0:
+                    dy = -dy
+                elif direction == "down" and dy < 0:
+                    dy = -dy
                 if "coordinate" in args or ("x" in args and "y" in args):
                     nx, ny = self._parse_norm_xy(args)
-                    self._last_norm_xy = (nx, ny)
-                    self._pointer_confirmed_xy = (nx, ny)
-                    px, py = self._display_point_from_norm(target, nx, ny)
-                    self._update_white_pointer(px, py)
-                    self._check_pure_input_guard(target)
-                    await macos_input.hover(px, py)
+                else:
+                    nx, ny = 500.0, 500.0
+                self._last_norm_xy = (nx, ny)
+                self._pointer_confirmed_xy = (nx, ny)
+                px, py = self._display_point_from_norm(target, nx, ny)
+                self._update_white_pointer(px, py)
                 self._check_pure_input_guard(target)
-                macos_input.scroll(int(args["dy"]))
+                await macos_input.hover(px, py)
+                ticks = max(4, min(12, max(1, abs(dy)) // 60))
+                step_px = int(round(dy / ticks)) if ticks > 0 else dy
+                if step_px == 0 and dy != 0:
+                    step_px = 1 if dy > 0 else -1
+                for _ in range(ticks):
+                    self._check_pure_input_guard(target)
+                    macos_input.scroll(step_px)
+                    await asyncio.sleep(0.025)
+                print(
+                    f"[PureVision] step={step_idx} scroll dy={dy} ticks={ticks} "
+                    f"at px=({round(px)},{round(py)})",
+                    flush=True,
+                )
                 await asyncio.sleep(0.2)
                 await self.emit(
                     {
                         "type": "action",
                         "step": step_idx,
-                        "action": action_desc,
-                        "status": "ok",
+                        "action": {
+                            "action": "scroll",
+                            "dy": dy,
+                            "x": int(round(nx)),
+                            "y": int(round(ny)),
+                        },
+                        "desktop_point": [float(px), float(py)],
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
                 )
-                return {"ok": True, "dy": int(args["dy"])}, None
+                return {"ok": True, "dy": dy, "ticks": ticks}, None
             if name == "type_text":
                 text = str(args.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
                 parts = text.split("\n")
@@ -772,7 +832,7 @@ class AsyncLLMExecutor:
                         "type": "action",
                         "step": step_idx,
                         "action": {"action": "type", "text": text[:60]},
-                        "status": "ok",
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
@@ -792,7 +852,7 @@ class AsyncLLMExecutor:
                         "type": "action",
                         "step": step_idx,
                         "action": {"action": "press_key", "key": combo},
-                        "status": "ok",
+                        "status": "succeeded",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }

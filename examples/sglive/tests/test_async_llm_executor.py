@@ -282,11 +282,16 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
 
         monkeypatch.setattr(mod, "settings", cfg)
         page = _NoAxPage()
+        emitted: list[dict] = []
+
+        async def emit(ev: dict) -> None:
+            emitted.append(ev)
+
         ex = AsyncLLMExecutor(
             base_url="",
             model="Qwen4-SharedCache-Agent",
             tabs=SimpleNamespace(page=page),  # type: ignore[arg-type]
-            emit=lambda ev: asyncio.sleep(0),
+            emit=emit,
             confirm=lambda *a, **k: asyncio.sleep(0, result=True),
             ws_url="ws://127.0.0.1:1/v1/realtime",
         )
@@ -305,25 +310,93 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         res_c3, _ = await ex._execute_tool("click", {}, 4)
         assert res_c3["ok"] is True
         assert res_c3["clicked_at"] == [600, 400]
-        res_s, _ = await ex._execute_tool("scroll", {"dy": 500, "coordinate": [500, 500]}, 5)
+        # Scroll accepts amount/direction alias and emits multi-tick wheel events.
+        res_s, _ = await ex._execute_tool(
+            "scroll", {"amount": 480, "direction": "down", "coordinate": [500, 500]}, 5
+        )
         assert res_s["ok"] is True
-        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 6)
+        assert res_s["dy"] == 480
+        assert res_s["ticks"] >= 4
+        # Scroll with only dy defaults hover to [500, 500].
+        res_s2, _ = await ex._execute_tool("scroll", {"dy": 500}, 6)
+        assert res_s2["ok"] is True
+        assert res_s2["ticks"] >= 4
+        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 7)
         assert res_t["ok"] is True
         assert any(e.get("type") == "pointer" for e in page.pointer_bar.events)
         assert page.pointer_bar.events[0] == {
             "type": "pointer",
-            "desktop_point": (500.0, 200.0),
+            "desktop_point": [500.0, 200.0],
         }
-        assert recorded == [
+        action_events = [e for e in emitted if e.get("type") == "action"]
+        assert all(e["status"] == "succeeded" for e in action_events)
+        assert action_events[0]["desktop_point"] == [500.0, 200.0]
+        assert action_events[1]["desktop_point"] == [500.0, 200.0]
+        scroll_ticks_1 = [v for k, v in recorded if k == "scroll"]
+        assert len(scroll_ticks_1) == res_s["ticks"] + res_s2["ticks"]
+        assert sum(scroll_ticks_1[: res_s["ticks"]]) == 480
+        assert sum(scroll_ticks_1[res_s["ticks"] :]) >= 480
+        non_scroll = [item for item in recorded if item[0] != "scroll"]
+        assert non_scroll == [
             ("hover", (500, 200)),
             ("click", (500, 200, False)),
             ("hover", (600, 400)),
             ("click", (600, 400, False)),
             ("hover", (500, 400)),
-            ("scroll", 500),
+            ("hover", (500, 400)),
             ("type", "line1"),
             ("key", "Enter"),
             ("type", "line2"),
         ]
+
+    asyncio.run(scenario())
+
+
+def test_pure_vision_screenshot_draws_grid_and_crosshair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+    import io
+    from PIL import Image
+
+    raw_buf = io.BytesIO()
+    Image.new("RGB", (640, 480), (20, 20, 20)).save(raw_buf, format="JPEG")
+    raw_bytes = raw_buf.getvalue()
+
+    class _ShotPage(_FakePage):
+        async def screenshot(self, type: str = "jpeg", quality: int = 60, timeout: float = 0) -> bytes:
+            return raw_bytes
+
+    async def scenario() -> None:
+        cfg = config.from_command_line(
+            [
+                "--agent-backend",
+                "async_llm",
+                "--async-llm-ws",
+                "ws://127.0.0.1:1/v1/realtime",
+                "--desktop",
+                "--no-status-bar",
+                "--async-llm-pure-vision",
+            ]
+        )
+        import gateway.async_llm_executor as mod
+
+        monkeypatch.setattr(mod, "settings", cfg)
+        ex = AsyncLLMExecutor(
+            base_url="",
+            model="Qwen4-SharedCache-Agent",
+            tabs=SimpleNamespace(page=_ShotPage()),  # type: ignore[arg-type]
+            emit=lambda ev: asyncio.sleep(0),
+            confirm=lambda *a, **k: asyncio.sleep(0, result=True),
+            ws_url="ws://127.0.0.1:1/v1/realtime",
+        )
+        ex._last_norm_xy = (500.0, 500.0)
+        url = await ex._capture_image_data_url()
+        assert url is not None and url.startswith("data:image/jpeg;base64,")
+        decoded = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+        assert decoded.size == (640, 480)
+        # Center yellow dot at (320, 240) should no longer be dark gray.
+        r, g, b = decoded.getpixel((320, 240))
+        assert r > 150 and g > 150 and b < 100
 
     asyncio.run(scenario())
