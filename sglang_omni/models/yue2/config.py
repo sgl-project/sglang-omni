@@ -92,6 +92,13 @@ class Yue2PipelineConfig(PipelineConfig):
                 "YuE2 cannot share AR weights between stages on CPU. Remove "
                 "--yue2_acoustic.factory.shared_weights_dir."
             )
+        elif (self.stage_named("yue2_ar").factory.model_extra or {}).get(
+            "shared_weights_dir"
+        ) is not None:
+            raise ValueError(
+                "YuE2 cannot share AR weights between stages on CPU. Remove "
+                "--yue2_ar.factory.shared_weights_dir."
+            )
         else:
             pass
 

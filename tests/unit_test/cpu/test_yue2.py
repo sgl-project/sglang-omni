@@ -177,18 +177,24 @@ def test_cpu_acoustic_stage_refuses_cuda_options_before_loading(
 
 
 @pytest.mark.parametrize(
-    ("option", "value"), [("shared_weights_dir", "weights"), ("fused_kernels", True)]
+    ("stage", "option", "value"),
+    [
+        (0, "shared_weights_dir", "weights"),
+        (1, "shared_weights_dir", "weights"),
+        (1, "fused_kernels", True),
+    ],
 )
 def test_cpu_pipeline_refuses_cuda_options_before_starting_workers(
-    monkeypatch: pytest.MonkeyPatch, option: str, value: str | bool
+    monkeypatch: pytest.MonkeyPatch, stage: int, option: str, value: str | bool
 ) -> None:
     settings = Yue2PipelineConfig(model_path="model").model_dump()
-    settings["stages"][1]["factory"][option] = value
+    settings["stages"][stage]["factory"][option] = value
 
     monkeypatch.setattr(config, "current_platform", CUDAOmniPlatform())
     Yue2PipelineConfig.model_validate(settings)
     monkeypatch.setattr(config, "current_platform", CPUOmniPlatform())
-    with pytest.raises(ValueError, match=option):
+    stage_name = settings["stages"][stage]["name"]
+    with pytest.raises(ValueError, match=f"{stage_name}.factory.{option}"):
         Yue2PipelineConfig.model_validate(settings)
 
 
