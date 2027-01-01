@@ -267,8 +267,10 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
             assert gateway.pending is (pending if finished else None)
-            assert panel.view().command == "Press Enter"
-            assert panel.view().brief == ("how far" if finished else "Thinking")
+            assert panel.view().request == "Press Enter"
+            assert panel.view().brief == (
+                "Understanding your request…" if finished else "Thinking"
+            )
             assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
             assert not gateway.speech and not gateway.preroll
@@ -537,7 +539,6 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
-            assert gateway.stop.await_args.args[0] == "user input"
         finally:
             gateway.task.cancel()
             await asyncio.gather(gateway.task, return_exceptions=True)

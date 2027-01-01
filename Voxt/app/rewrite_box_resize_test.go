@@ -63,14 +63,14 @@ func TestRewriteBoxSavedSizeKeepsItsBounds(t *testing.T) {
 
 // TestRewriteBoxStaysWhereResized: near the screen's bottom the card opens
 // up, its bottom edge in place. A drag of its side changes its width alone,
-// and it opens there again; it was made 320 high meanwhile, and its place
+// and it opens there again; it was made higher meanwhile, and its place
 // was saved lower by the difference.
 func TestRewriteBoxStaysWhereResized(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, area: ovTestArea, fitH: 180}
 	a.box.frame = a.boxFrame()
 	low := a.box.frame
-	low.Y = 640
+	low.Y = 420
 	a.boxDraggedTo(low)
 	a.releaseVoice()
 	from := a.boxFrame()

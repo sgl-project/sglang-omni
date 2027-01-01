@@ -55,6 +55,7 @@ from gateway.bar.state import (
     box_content,
     box_edges,
     box_height_limit,
+    brief_at,
     button_command,
     clear_height,
     clear_of,
@@ -835,7 +836,7 @@ def main() -> None:
         nonlocal reply_picture
         # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
         reply_picture = draw_base(
-            replace(reply_view(current), command=""),
+            replace(reply_view(current), request="", preview=""),
             scale,
             fonts,
             controls=True,
@@ -1277,11 +1278,10 @@ def main() -> None:
             pass
         is_new = latest is not None
         if received is not None:
-            typed = (
-                typing.shown(received, time.monotonic()) if has_controls else received
-            )
+            now = time.monotonic()
+            typed = typing.shown(received, now) if has_controls else received
             view = held_view(
-                typed,
+                replace(typed, brief=brief_at(received, now)),
                 pressed_at is not None and box.layout is not None,
                 caption_point if reply.drag is not None else None,
             )
@@ -1289,6 +1289,7 @@ def main() -> None:
                 is_new
                 or view.reply_point != current.reply_point
                 or view.assistant_text != current.assistant_text
+                or view.brief != current.brief
             )
             current = view if is_new else current
         else:

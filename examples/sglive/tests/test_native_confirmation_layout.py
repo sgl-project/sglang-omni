@@ -11,7 +11,7 @@ if sys.platform == "darwin":
     import AppKit
     from gateway.bar import fonts
     from gateway.bar.confirmation import ConfirmationContent
-    from gateway.bar.macos import confirmation_panel_frame
+    from gateway.bar.macos import confirmation_panel_frame, with_room
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 LONG_TARGET = "Permanently delete this repository and all of its data"
@@ -164,7 +164,8 @@ def test_confirmation_panel_expands_with_base_capsule_anchor_and_restores_it(
     original = confirmation_panel_frame(anchor, 340, 0, screen)
     expanded = confirmation_panel_frame(anchor, 340, 400, screen)
     assert confirmation_panel_frame(anchor, 340, 0, screen) == original
-    origin, size = expanded
+    (left, bottom), size = expanded
+    origin = left, with_room(bottom, size[1], screen, 0, 0)
     assert screen[0] <= origin[0] <= screen[0] + screen[2] - size[0]
     assert screen[1] <= origin[1] <= screen[1] + screen[3] - size[1]
     if anchor[1] != 1:

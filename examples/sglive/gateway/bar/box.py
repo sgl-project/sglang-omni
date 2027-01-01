@@ -1,4 +1,4 @@
-"""The macOS windows with a scrollable text: over the capsule, and beside the pointer of the agent."""
+"""The macOS windows with a scrollable text: over and under the capsule, and beside the pointer of the agent."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import math
 import AppKit
 import objc
 from gateway.bar.colors import COLORS
-from gateway.bar.confirmation import ConfirmationContent
+from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_MIN_WIDTH,
@@ -16,6 +16,7 @@ from gateway.bar.state import (
     CROSS_ROOM,
     GAP,
     PADDING,
+    REQUEST_LINES,
     SCREEN_MARGIN,
     BoxContent,
     BoxDrag,
@@ -58,19 +59,11 @@ def is_draggable(
 
 
 def box_origin(
-    size: tuple[float, float],
-    capsule: Rectangle,
-    screen: Rectangle,
-    was_under: bool = False,
+    size: tuple[float, float], capsule: Rectangle, screen: Rectangle
 ) -> tuple[float, float]:
-    """Over the capsule, or under it when there is no room, and inside the screen. Once under it, the box stays there while it fits."""
+    """Over the capsule, which makes room for it at the top of the screen. Under the capsule is the request."""
     x = capsule[0] + (capsule[2] - size[0]) / 2
     y = capsule[1] + capsule[3] + GAP
-    under = capsule[1] - GAP - size[1]
-    if y + size[1] > screen[1] + screen[3] or (was_under and under >= screen[1]):
-        y = max(screen[1], under)
-    else:
-        pass
     return max(screen[0], min(x, screen[0] + screen[2] - size[0])), y
 
 
@@ -95,7 +88,7 @@ def edge_cursor(edges: tuple[int, int]) -> AppKit.NSCursor:
 
 
 class BoxPanel(AppKit.NSPanel):
-    box: TaskBox
+    box: TaskBox | RequestBox
 
     def canBecomeKeyWindow(self) -> bool:
         return False
@@ -121,6 +114,131 @@ class BoxPanel(AppKit.NSPanel):
         self.box.show_cursor()
 
 
+def box_panel(
+    collection_behavior: int, background: AppKit.NSView, title: str
+) -> BoxPanel:
+    panel = BoxPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        ((0, 0), (BOX_WIDTH, BOX_HEIGHT)),
+        AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
+        AppKit.NSBackingStoreBuffered,
+        False,
+    )
+    # Like the capsule, it is a window the pointer lock has to take away at once.
+    panel.setTitle_(title)
+    panel.setAnimationBehavior_(AppKit.NSWindowAnimationBehaviorNone)
+    panel.setLevel_(AppKit.NSStatusWindowLevel)
+    panel.setCollectionBehavior_(collection_behavior)
+    panel.setHidesOnDeactivate_(False)
+    panel.setOpaque_(False)
+    panel.setBackgroundColor_(AppKit.NSColor.clearColor())
+    panel.setHasShadow_(False)
+    panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
+    panel.contentView().addSubview_(background)
+    return panel
+
+
+class BarGrip:
+    """A press on a box at the bar. The box goes where the bar goes, so the press moves the bar."""
+
+    def __init__(self, bar: AppKit.NSPanel) -> None:
+        self.bar = bar
+        # From the origin of the bar to the pointer that drags it.
+        self.offset: tuple[float, float] | None = None
+
+    def take(self) -> None:
+        pointer, origin = AppKit.NSEvent.mouseLocation(), self.bar.frame().origin
+        self.offset = pointer.x - origin.x, pointer.y - origin.y
+
+    def follow(self, kind: int) -> bool:
+        """Whether an event with this type belongs to the drag."""
+        if self.offset is None:
+            return False
+        elif kind == AppKit.NSEventTypeLeftMouseDragged:
+            pointer = AppKit.NSEvent.mouseLocation()
+            self.bar.setFrameOrigin_(
+                (pointer.x - self.offset[0], pointer.y - self.offset[1])
+            )
+            return True
+        elif kind == AppKit.NSEventTypeLeftMouseUp:
+            self.offset = None
+            return True
+        else:
+            return False
+
+
+class RequestBox:
+    """The last request that SGLive took, under the capsule and as wide. A long one shows its end, and the user scrolls to the rest."""
+
+    def __init__(
+        self,
+        collection_behavior: int,
+        background: AppKit.NSView,
+        content: ConfirmationContent,
+        bar: AppKit.NSPanel,
+    ) -> None:
+        self.panel = box_panel(collection_behavior, background, "SGLive Request")
+        self.panel.box = self
+        self.content = content
+        self.grip = BarGrip(bar)
+        self.is_shown = False
+        self.request = ""
+        self.placed: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+    def show_cursor(self) -> None:
+        # Its edges are not for dragging.
+        pass
+
+    def resize(self, event: AppKit.NSEvent) -> bool:
+        """Whether the event belongs to a drag of the bar."""
+        if event.type() == AppKit.NSEventTypeLeftMouseDown and is_draggable(
+            self.panel.contentView(), event
+        ):
+            self.grip.take()
+            return True
+        else:
+            return self.grip.follow(event.type())
+
+    def is_in_hand(self) -> bool:
+        return self.is_shown and self.grip.offset is not None
+
+    def lay_out(self, request: str, width: float, room: float) -> float:
+        """Shows the request in at most this height, and returns the height it takes."""
+        is_new = request != self.request
+        self.request = request
+        return self.content.layout(
+            request,
+            width,
+            min(room, 2 * PADDING + REQUEST_LINES * CAPTION_LINE_HEIGHT),
+            "",
+            first_character=len(request) - 1 if is_new else None,
+            corner_points=CROSS_ROOM,
+        )
+
+    def show(self, capsule: Rectangle) -> None:
+        left, bottom, width, _ = capsule
+        height = self.content.height_points
+        frame = (left, bottom - GAP - height), (width, height)
+        if frame != self.placed:
+            self.placed = frame
+            self.panel.setFrame_display_(frame, True)
+        else:
+            pass
+        if not self.is_shown:
+            self.is_shown = True
+            self.panel.orderFrontRegardless()
+            self.content.scroll_view.flashScrollers()
+        else:
+            pass
+
+    def hide(self) -> None:
+        if self.is_shown:
+            self.is_shown = False
+            self.grip.offset = None
+            self.panel.orderOut_(None)
+        else:
+            pass
+
+
 class TaskBox:
     def __init__(
         self,
@@ -130,36 +248,17 @@ class TaskBox:
         content: ConfirmationContent,
         bar: AppKit.NSPanel | None = None,
     ) -> None:
-        self.panel = BoxPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            ((0, 0), (BOX_WIDTH, BOX_HEIGHT)),
-            AppKit.NSWindowStyleMaskBorderless
-            | AppKit.NSWindowStyleMaskNonactivatingPanel,
-            AppKit.NSBackingStoreBuffered,
-            False,
-        )
-        # Like the capsule, it is a window the pointer lock has to take away at once.
-        self.panel.setTitle_("SGLive Task Box")
-        self.panel.setAnimationBehavior_(AppKit.NSWindowAnimationBehaviorNone)
-        self.panel.setLevel_(AppKit.NSStatusWindowLevel)
-        self.panel.setCollectionBehavior_(collection_behavior)
-        self.panel.setHidesOnDeactivate_(False)
-        self.panel.setOpaque_(False)
-        self.panel.setBackgroundColor_(AppKit.NSColor.clearColor())
-        self.panel.setHasShadow_(False)
-        self.panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
+        self.panel = box_panel(collection_behavior, background, "SGLive Task Box")
         self.background = background
         self.close_button = close_button
         self.content = content
         # Note (Jiaxin Deng): a box over the capsule goes where the bar goes, so a drag of it moves the bar.
-        self.bar = bar
-        # From the origin of the bar to the pointer that drags it.
-        self.grip: tuple[float, float] | None = None
+        self.grip = BarGrip(bar) if bar is not None else None
         # A free box is beside the pointer of the agent until the user moves it, and has four free sides.
         self.is_free = bar is None
         self.box_id = -1
         self.point: tuple[float, float] | None = None
         self.is_held = False
-        self.panel.contentView().addSubview_(background)
         self.panel.contentView().addSubview_(close_button)
         self.is_shown = False
         self.revision = -1
@@ -169,7 +268,6 @@ class TaskBox:
         # The height before a drag of the text that shows now.
         self.height_before = 0.0
         self.room: tuple[float, float] = BOX_WIDTH, BOX_HEIGHT
-        self.is_under = False
         self.capsule: Rectangle = 0, 0, 0, 0
         self.screen: Rectangle = 0, 0, 0, 0
         self.drag: BoxDrag | None = None
@@ -205,7 +303,7 @@ class TaskBox:
             return None
         else:
             pass
-        far = 0 if self.is_free else -1 if self.is_under else 1
+        far = 0 if self.is_free else 1
         return box_edges(point, size, far)
 
     def display_mark(self) -> Rectangle:
@@ -253,8 +351,7 @@ class TaskBox:
             elif edges is None and self.is_free:
                 edges = 0, 0
             elif edges is None:
-                origin = self.bar.frame().origin
-                self.grip = pointer.x - origin.x, pointer.y - origin.y
+                self.grip.take()
                 return True
             else:
                 pass
@@ -272,13 +369,7 @@ class TaskBox:
                 minimum_width=BOX_MIN_WIDTH,
             )
             return True
-        elif self.grip is not None and kind == AppKit.NSEventTypeLeftMouseDragged:
-            self.bar.setFrameOrigin_(
-                (pointer.x - self.grip[0], pointer.y - self.grip[1])
-            )
-            return True
-        elif self.grip is not None and kind == AppKit.NSEventTypeLeftMouseUp:
-            self.grip = None
+        elif self.grip is not None and self.grip.follow(kind):
             return True
         elif self.drag is None:
             return False
@@ -294,7 +385,10 @@ class TaskBox:
             return False
 
     def is_in_hand(self) -> bool:
-        return self.is_shown and (self.drag is not None or self.grip is not None)
+        return self.is_shown and (self.drag is not None or self.is_bar_in_hand())
+
+    def is_bar_in_hand(self) -> bool:
+        return self.grip is not None and self.grip.offset is not None
 
     def follows(self, box_id: int, point: tuple[float, float]) -> bool:
         """Whether a free box goes to this point, which it does not while the user has it or is at it."""
@@ -320,8 +414,9 @@ class TaskBox:
         point: tuple[float, float] | None = None,
         others: tuple[Rectangle, ...] = (),
         box_id: int = 0,
+        height_under: float = 0,
     ) -> None:
-        """A free box goes to the point. Without one it stays where it is."""
+        """A free box goes to the point. Without one it stays where it is. The height under the capsule is taken by the request."""
         if box_id != self.box_id and self.drag is not None:
             # Another task takes nothing out of the hand of the user.
             self.box_id, self.is_held = box_id, True
@@ -331,8 +426,6 @@ class TaskBox:
         else:
             pass
         self.capsule, self.screen = capsule, screen
-        over = screen[1] + screen[3] - capsule[1] - capsule[3] - GAP
-        under = capsule[1] - GAP - screen[1]
         is_new = revision != self.revision
         goes = point is not None and (is_new or point != self.point)
         if self.is_free and goes:
@@ -342,12 +435,10 @@ class TaskBox:
             )
         elif self.is_free:
             self.room = min(self.room[0], screen[2]), min(self.room[1], screen[3])
-        elif self.drag is None:
-            self.room = screen[2], min(math.floor(max(over, under)), screen[3])
         else:
-            # Note (Jiaxin Deng): the box must not change sides under the pointer.
-            room = under if self.is_under else over
-            self.room = screen[2], min(math.floor(room), screen[3])
+            # Wherever the capsule is now, it moves when the box needs more room over it.
+            room = screen[3] - capsule[3] - GAP - height_under
+            self.room = screen[2], math.floor(room)
         width = min(self.size[0], self.room[0])
         if is_new and self.drag is None:
             self.kept_character = None
@@ -383,8 +474,7 @@ class TaskBox:
         )
         size = width, height
         if not self.is_free:
-            frame = box_origin(size, capsule, screen, self.is_under), size
-            self.is_under = frame[0][1] < capsule[1]
+            frame = box_origin(size, capsule, screen), size
         elif goes:
             self.point = point
             frame = (
@@ -409,8 +499,7 @@ class TaskBox:
         else:
             pass
         if frame != self.placed:
-            self.placed = frame
-            self.panel.setFrame_display_(frame, True)
+            self.place(frame)
             self.close_button.setFrameOrigin_(
                 (
                     width - button.width - CLOSE_MARGIN,
@@ -431,10 +520,24 @@ class TaskBox:
         else:
             pass
 
+    def place(self, frame: tuple[tuple[float, float], tuple[float, float]]) -> None:
+        self.placed = frame
+        self.panel.setFrame_display_(frame, True)
+
+    def follow_capsule(self, capsule: Rectangle) -> None:
+        """The capsule has moved to make room for this box."""
+        self.capsule = capsule
+        size = self.placed[1]
+        self.place((box_origin(size, capsule, self.screen), size))
+
     def hide(self) -> None:
         if self.is_shown:
-            self.is_shown = self.is_under = False
-            self.drag = self.grip = None
+            self.is_shown = False
+            self.drag = None
+            if self.grip is not None:
+                self.grip.offset = None
+            else:
+                pass
             self.panel.orderOut_(None)
             self.show_cursor()
         else:

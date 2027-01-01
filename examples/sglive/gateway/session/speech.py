@@ -1068,6 +1068,14 @@ class Speech:
                 self.first_words.feed(
                     self.speech, len(self.speech) * seconds, starting=starting
                 )
+            elif (
+                self.bar is not None
+                and self.partials is None
+                and not self.hooks.hears_user
+                and not self.dictating
+            ):
+                # Nothing judges these words yet. The bar shows them while the user speaks.
+                self.first_words.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
             utterance = self.speech

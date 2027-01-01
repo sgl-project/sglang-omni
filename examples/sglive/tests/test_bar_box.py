@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,6 +34,7 @@ from gateway.bar.state import (
     ReplyTyping,
     box_content,
     box_edges,
+    brief_at,
     cut_short,
 )
 from PIL import ImageDraw, ImageFont
@@ -59,7 +61,7 @@ def follow(*events: dict[str, object]) -> tuple[Bar, BarView]:
 
 
 def capsule(view: BarView) -> tuple[str, str]:
-    return view.brief, view.command
+    return view.brief, view.request
 
 
 def test_the_capsule_has_a_steady_state_above_the_request() -> None:
@@ -92,8 +94,8 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
         ),
         ([{"type": "speech_started"}], "正在听"),
         ([TASK, {"type": "speech_started"}], "正在思考"),
-        ([TASK, {"type": "user_text", "text": "进度怎么样"}], "进度怎么样"),
-        ([{"type": "phase", "phase": "routing"}], "正在思考"),
+        ([TASK, {"type": "user_text", "text": "进度怎么样"}], "正在理解指令…"),
+        ([{"type": "phase", "phase": "routing"}], "正在理解指令…"),
         ([TASK, {"type": "confirm_request", "action": SEND}], "等待确认"),
         (
             [
@@ -120,7 +122,7 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
         ([TASK, {"type": "done", "answer": ""}], "已完成"),
         ([{"type": "dictation", "on": True}], "说“结束听写”退出"),
         ([{"type": "dictation", "on": False}], "听写已结束"),
-        ([{"type": "ignored", "text": "嗯"}], "未识别为指令"),
+        ([{"type": "ignored", "text": "嗯"}], "轻点开始输入"),
     ],
 )
 def test_the_state_is_a_few_fixed_words(
@@ -229,20 +231,19 @@ def test_only_another_task_replaces_the_accepted_command(route: str) -> None:
         (progress("还在核对。", requested=True), command),
         ({"type": "done", "answer": "已核对。"}, command),
         ({"type": "speech_started"}, command),
-        ({"type": "user_text", "text": "打开", "partial": True}, "打开"),
-        ({"type": "speech_stopped"}, "打开"),
-        ({"type": "user_text", "text": "打开列表"}, "打开列表"),
+        ({"type": "user_text", "text": "打开", "partial": True}, command),
+        ({"type": "speech_stopped"}, command),
+        ({"type": "user_text", "text": "打开列表"}, command),
     ):
-        assert bar.apply(event).command == shown, event
-        assert bar.command == command
-    assert bar.apply(TASK | {"text": "打开列表"}).command == "打开列表"
-    assert bar.apply(CONNECTED | {"connected": False}).command == ""
+        assert bar.apply(event).request == shown, event
+    assert bar.apply(TASK | {"text": "打开列表"}).request == "打开列表"
+    assert bar.apply(CONNECTED | {"connected": False}).request == ""
 
 
 def test_the_first_transcript_is_a_preview_until_accepted() -> None:
     bar, view = follow({"type": "user_text", "text": "有人说话", "partial": True})
-    assert view.command == "有人说话"
-    assert not bar.apply({"type": "ignored", "text": "有人说话"}).command
+    assert (view.brief, view.request) == ("正在理解指令…", "")
+    assert not bar.apply({"type": "ignored", "text": "有人说话"}).request
 
 
 COUGH = [
@@ -288,13 +289,13 @@ def test_words_after_a_task_show_how_far_they_were_read() -> None:
     shown = []
     for event in SIDE_TALK[:-1]:
         view = bar.apply(event)
-        shown.append((view.brief, view.command, view.phase, view.status))
+        shown.append((view.brief, view.request, view.phase, view.status))
     assert shown == [
         ("正在听", TASK["text"], Phase.HEARING, "✓ 都整理好了。"),
-        ("正在听", TASK["text"], Phase.HEARING, "正在识别语音…"),
-        ("正在听", "我在打电话", Phase.HEARING, "正在识别语音…"),
-        ("正在听", "我在打电话", Phase.HEARING, "正在理解指令…"),
-        ("正在思考", "我在打电话", Phase.WORKING, "正在理解指令…"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在转录…"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在理解指令…"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在理解指令…"),
+        ("正在理解指令…", TASK["text"], Phase.WORKING, "正在理解指令…"),
     ]
     stopped = bar.apply({"type": "stopped", "reason": "key"})
     assert capsule(stopped) == ("已停止", TASK["text"])
@@ -333,18 +334,20 @@ def test_side_talk_that_began_before_the_end_leaves_the_result() -> None:
     ],
     ids=["typed", "spoken"],
 )
-def test_a_request_that_was_not_understood_is_shown_with_its_own_words(
+def test_a_request_that_was_none_leaves_the_one_before_it(
     before: list[dict[str, object]], request_events: list[dict[str, object]]
 ) -> None:
     bar, view = follow(*before, *request_events)
-    assert capsule(view) == ("未识别为指令", "那个什么")
+    expected = ("已完成", TASK["text"]) if before else ("轻点开始输入", "")
+    assert brief_at(view, time.monotonic()) == "不是给 SGLive 的指令，跳过"
+    assert capsule(view) == expected
     for event in COUGH:
         view = bar.apply(event)
-    assert capsule(view) == ("未识别为指令", "那个什么")
+    assert capsule(view) == expected
     if before:
-        # The old answer stays, under the request it belongs to.
+        # The old answer stays, and its request is the one under the capsule.
         assert box_content(view).text == "都整理好了。"
-        assert box_content(view).title == TASK["text"]
+        assert not box_content(view).title
 
 
 def test_a_reply_without_a_task_is_in_the_box_only() -> None:
@@ -383,7 +386,7 @@ def test_each_thing_has_one_line_that_changes_in_place() -> None:
         progress("看完两份"),
     )
     assert view.rows == ("报告甲：已提交", "报告乙：检查中", "看完两份")
-    assert view.command == "整理三份报告" and not box_content(view).title
+    assert view.request == "整理三份报告" and not box_content(view).title
 
 
 def test_reply_title_returns_when_only_the_end_of_the_command_changes() -> None:
@@ -456,12 +459,12 @@ def test_the_reply_stays_until_the_next_one() -> None:
     ):
         view = bar.apply(event)
         # The old reply still says which task it belongs to.
-        expected = "" if view.command == TASK["text"] else TASK["text"]
+        expected = "" if view.request == TASK["text"] else TASK["text"]
         assert box_content(view) == replace(box_content(first), title=expected), event
         assert view.assistant_revision == first.assistant_revision
     bar.apply({"type": "task", "text": "查天气", "route": "look"})
     view = bar.apply({"type": "done", "answer": "今天晴。"})
-    assert view.command == "查天气" and not box_content(view).title
+    assert view.request == "查天气" and not box_content(view).title
     assert box_content(view).text == "今天晴。"
     assert view.assistant_revision > first.assistant_revision
     ended = bar.apply({"type": "session_state", "connected": False})

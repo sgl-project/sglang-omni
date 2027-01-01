@@ -67,7 +67,7 @@ func TestSGLiveDuringAMeeting(t *testing.T) {
 		b.said(`{"raw_mic":true}`, i+1)
 		b.said(`{"hold":true}`, i)
 		b.press()
-		b.said(`{"mic":true}`, i+2)
+		b.said(`{"stop_or_mic":true}`, i+1)
 
 		if err := b.meetMgr.Pause(t.Context(), b.meetSnap.ID); err != nil {
 			t.Fatal(err)
@@ -117,7 +117,7 @@ func TestSGLiveMeetingBeginsWhileItStarts(t *testing.T) {
 	}
 	b.said(`{"raw_mic":true}`, 1)
 	b.press()
-	b.said(`{"mic":true}`, 1)
+	b.said(`{"stop_or_mic":true}`, 1)
 }
 
 // TestSGLiveWhileAShortcutIsRecorded: the keys go to the button, so SGLive's own
