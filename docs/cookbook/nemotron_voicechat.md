@@ -58,6 +58,8 @@ On every device except CPU, such as CUDA and Intel XPU, the thinker defaults to 
 
 Both engines accept `max_total_tokens`. The hybrid Nemotron-H thinker refuses `kv_cache_bytes` at startup on every device. The talker accepts a byte budget instead of `max_total_tokens`, but not both. Off CPU, a talker byte budget also needs its default memory fraction cleared, for example `--talker.engine.mem_fraction_static none --talker.engine.kv_cache_bytes 8GiB`. The talker still defaults to a token cap of 16,384. With a byte budget it keeps that cap, which is below the formula for two or more sessions.
 
+In duplex sessions, set `--talker.engine.disable_radix_cache false` to reuse the talker's fixed speaker prompt across callers. On a cache hit, bfloat16 rounding can change the sampled codec tokens. Restart the service to update talker weights when prefix reuse is enabled.
+
 ## Running the offline example
 
 ```bash

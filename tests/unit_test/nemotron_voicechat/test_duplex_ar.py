@@ -338,14 +338,16 @@ def test_talker_continuation_fuses_previous_codes_with_current_text() -> None:
     ) -> torch.Tensor:
         return previous_codes.float() + text_token_ids[0]
 
-    runner = Mock(
-        spec=DuplexTalkerRunner,
-        model=Mock(fusion_buffer=torch.zeros(1, 4), config=Mock(vocab_size=8)),
+    runner = object.__new__(DuplexTalkerRunner)
+    runner.model = Mock(
+        fusion_buffer=torch.zeros(1, 4),
+        config=Mock(vocab_size=8),
+        audio_prompt_latent=torch.ones(2, 4),
     )
-    runner.pad_codes.return_value = torch.zeros(1, 4, dtype=torch.long)
-    runner.warmup.return_value = torch.ones(2, 4)
-    runner.step_rows.side_effect = fuse_codes_and_text
-    runner.generate_codes.return_value = torch.tensor([[5, 6, 7, 8]])
+    runner.pad_codes = Mock(return_value=torch.zeros(1, 4, dtype=torch.long))
+    runner.warmup = Mock(return_value=runner.model.audio_prompt_latent)
+    runner.step_rows = fuse_codes_and_text
+    runner.generate_codes = Mock(return_value=torch.tensor([[5, 6, 7, 8]]))
     adapter = TalkerAdapter(runner, context_length=8)
     session_identity = SessionIdentity("talker")
     adapter.open(session_identity, OmniRequest(None))
@@ -356,9 +358,16 @@ def test_talker_continuation_fuses_previous_codes_with_current_text() -> None:
         StagePayload("first", OmniRequest(None), {"text_token": 3}),
     )
     assert first_request.input_ids.tolist() == [0, 0, 0]
-    DuplexTalkerRunner.post_prefill(
-        runner, Mock(), Mock(), Mock(), [SchedulerRequest("first", data=first_request)]
+    adapter.bind_request(session_identity, first_request, Mock())
+    assert first_request.req.extra_key
+    assert first_request.req.skip_radix_cache_insert
+    first_request.req.extend_end = len(first_request.input_ids)
+    batch = Mock(reqs=[first_request.req])
+    batch.tree_cache.supports_prefix_sharing.return_value = True
+    runner.post_prefill(
+        Mock(), Mock(), batch, [SchedulerRequest("first", data=first_request)]
     )
+    batch.tree_cache.checkpoint.assert_called_once_with(first_request.req, up_to=2)
     first_output = adapter.result(session_identity, first_request)
     torch.testing.assert_close(first_output.data["codes"], torch.tensor([[5, 6, 7, 8]]))
     next_request = adapter.build(
