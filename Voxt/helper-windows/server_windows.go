@@ -65,6 +65,7 @@ type helperServer struct {
 	events      *windowsEventLoop
 	automation  *automationThread
 	hotkeys     *windowsHotkeys
+	follow      *inputFollow
 	outputAudio *windowsOutput
 
 	frontMu    sync.RWMutex
@@ -99,6 +100,7 @@ func implementedMethods() []string {
 		proto.MethodTextSelection,
 		proto.MethodTextPaste,
 		proto.MethodClipboardImage,
+		proto.MethodScreenFollow,
 		proto.MethodTextRead,
 	}
 }
@@ -122,6 +124,7 @@ func runHelper() error {
 	}
 	server.automation = automation
 	defer automation.close()
+	server.follow = newInputFollow(server)
 	server.hotkeys = newWindowsHotkeys(server)
 	server.outputAudio = newWindowsOutput(server)
 	defer server.outputAudio.close()
@@ -288,6 +291,18 @@ func (server *helperServer) serve(message proto.Message) {
 	case proto.MethodHotkeyCancelRecord:
 		server.hotkeys.cancelRecord()
 		server.result(message.ID, proto.Empty{})
+	case proto.MethodScreenFollow:
+		var params proto.ScreenFollowParams
+		if err := message.DecodeParams(&params); err != nil {
+			server.fail(message.ID, proto.CodeBadRequest, "Bad params: %v", err)
+			return
+		}
+		released, err := server.follow.set(params)
+		if err != nil {
+			server.fail(message.ID, proto.CodeInternal, "screen.follow: %v", err)
+			return
+		}
+		server.result(message.ID, proto.ScreenFollowResult{Released: released})
 	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
 		server.serveOutput(message)
 	case proto.MethodTextFocus, proto.MethodTextSelection, proto.MethodTextPaste, proto.MethodTextRead:
