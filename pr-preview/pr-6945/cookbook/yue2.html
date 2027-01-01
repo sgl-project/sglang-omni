@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6945 at commit 90454c669496. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6945 at commit db4eed73b5a5. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -376,6 +376,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="glm_tts.html">GLM-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="sglive.html">SGLive: Voice Computer Use</a></li>
@@ -802,13 +803,13 @@
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
 </pre></div>
 </div>
-<p>On an Intel Xeon CPU, install pytest, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pytest&gt;=7.0.0"</span><span class="w"> </span><span class="s2">"pytest-asyncio&gt;=0.21.0"</span>
+<p>On an Intel Xeon CPU, install the test dependencies, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pytest&gt;=7.0.0"</span><span class="w"> </span><span class="s2">"pytest-asyncio&gt;=0.21.0"</span><span class="w"> </span>jiwer
 <span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>pytest<span class="w"> </span>tests/unit_test/cpu/test_yue2.py<span class="w"> </span>-q
 <span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">YUE2_MODEL_PATH</span><span class="o">=</span>m-a-p/YuE2-3B<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_yue2.py<span class="w"> </span>-q
 </pre></div>
 </div>
-<p>These short tests start a server and cover the score modes, external ABC, CFG, concurrent requests, invalid requests, client disconnection and seeded reproducibility. They do not measure song quality. The tests are skipped unless <code class="docutils literal notranslate"><span class="pre">YUE2_MODEL_PATH</span></code> is set; it and <code class="docutils literal notranslate"><span class="pre">YUE2_VAE_PATH</span></code> accept local directories or revision-pinned identifiers.</p>
+<p>The CPU unit tests build small local checkpoints to check server startup and audio generation without downloading model weights. The real-checkpoint serving tests cover score modes, external ABC, classifier-free guidance, concurrent requests, invalid requests, client disconnection, and seeded reproducibility. They do not measure song quality. Only the real-checkpoint suite requires <code class="docutils literal notranslate"><span class="pre">YUE2_MODEL_PATH</span></code>; it and <code class="docutils literal notranslate"><span class="pre">YUE2_VAE_PATH</span></code> accept local directories or revision-pinned identifiers.</p>
 <p>Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official <a class="reference external" href="https://huggingface.co/datasets/m-a-p/WildSongBench">WildSongBench protocol</a> uses <code class="docutils literal notranslate"><span class="pre">YuE2-Vae-legacy</span></code>; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.</p>
 </section>
 </section>
