@@ -83,3 +83,22 @@ func TestVocodeResult(t *testing.T) {
 		t.Fatal(notice)
 	}
 }
+
+func TestVocodeCancelNotice(t *testing.T) {
+	a := newPanelRig(t).a
+	var notices []string
+	a.bar.vocode.notify = func(s string) { notices = append(notices, s) }
+	a.handleVocode(sglive.VocodeRequest{Tool: "delegate_to_vocode", Text: "test", Number: 1})
+	item := a.tasks.items[0]
+	notices = nil
+	a.handleVocode(sglive.VocodeRequest{Tool: "cancel_task", Number: 1})
+	change(a, item, func(s *harness.Snapshot) { s.State = harness.Stopping })
+	change(a, item, func(s *harness.Snapshot) { s.State = harness.Stopped })
+	if len(notices) != 2 || notices[0] == notices[1] {
+		t.Fatalf("want one stopping and one stopped notice, got %v", notices)
+	}
+	a.handleVocode(sglive.VocodeRequest{Tool: "get_task_status", Number: 1})
+	if len(notices) != 3 || notices[2] != notices[1] {
+		t.Fatalf("missing explicit status reply: %v", notices)
+	}
+}

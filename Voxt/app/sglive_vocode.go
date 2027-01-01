@@ -139,6 +139,11 @@ func (a *app) vocodeChanged(item *taskItem) {
 		return
 	}
 	item.delegation.turn = item.snap.Started
+	// The bar already acknowledged its own cancel command. A stop from
+	// Vocode itself still needs this notification.
+	if item.snap.State == harness.Stopping && item.delegation.cancelRequested {
+		return
+	}
 	a.vocodeStatus(item)
 }
 
