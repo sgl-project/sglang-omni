@@ -26,7 +26,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 Before generating a song, run `curl -fS http://localhost:8000/health` in another terminal. Retry until it returns HTTP 200.
 
-The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns each stage a NUMA node by default, and the same flag selects node 1 instead. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
+The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default. The same flag selects node 1 unless `SGLANG_OMNI_CPU_NUMA_MAP` overrides the acoustic stage's placement. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
 
 The AR stage runs the BF16 transformer on the SGLang engine with continuous batching and paged KV cache. Decode graphs are enabled by default on accelerators that support them. The AR stage generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding.
 
