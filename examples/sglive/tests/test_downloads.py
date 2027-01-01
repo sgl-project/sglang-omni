@@ -315,8 +315,10 @@ def test_a_download_that_runs_is_told_at_every_look_until_it_ends(
             looks, _ = await run(GET, DEAD, DEAD, site.ending(tabs, "wait"), "wait")
         assert STARTED in looks[1] and RUNNING in looks[1]
         assert "NO EFFECT" not in looks[1]
-        # A button that does nothing meanwhile is still told as such.
-        assert "NO EFFECT" in newest(looks[3])
+        # The unrelated click still reports its own location and unchanged screen.
+        assert newest(looks[3]).startswith(
+            "click 750 750   Click dispatched. No visible change."
+        )
         assert STARTED not in newest(looks[3]) and RUNNING in looks[3]
         assert downloaded("report.pdf") in looks[4] and RUNNING not in looks[4]
         assert "NOTHING HAPPENED" not in newest(looks[4])
