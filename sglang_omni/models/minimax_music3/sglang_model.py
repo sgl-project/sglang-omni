@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import torch
 from sglang.srt import batch_invariant_ops
 from sglang.srt.layers.qk_norm import apply_qk_norm
+from sglang.srt.utils import use_intel_amx_backend
 from torch import nn
 
 from sglang_omni.platforms import current_platform
@@ -159,6 +160,10 @@ def c0_head_rows(c0_rows: int) -> int:
 
 
 def narrow_lm_head_to_c0(model: "Qwen3ForCausalLM") -> None:
+    if use_intel_amx_backend(model.lm_head):
+        return
+    else:
+        pass
     c0_rows = model.c0_logit_ids.numel()
     head_rows = c0_head_rows(c0_rows)
 
@@ -183,6 +188,10 @@ def select_c0_logits(model: "Qwen3ForCausalLM", logits: torch.Tensor) -> torch.T
     then the c0 code range. Column 0 therefore means stop and column code+1
     means code.
     """
+    if use_intel_amx_backend(model.lm_head):
+        return logits.index_select(1, model.c0_logit_ids).float()
+    else:
+        pass
     c0_rows = model.c0_logit_ids.numel()
     head_rows = c0_head_rows(c0_rows)
     if logits.shape[1] != head_rows:

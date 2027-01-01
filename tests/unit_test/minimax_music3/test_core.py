@@ -51,13 +51,13 @@ from sglang_omni.models.minimax_music3.rvq_decoder import (
     sample_topk_seeded,
 )
 from sglang_omni.models.minimax_music3.serial_offload import SerialOffloadCoordinator
-from sglang_omni.models.minimax_music3.sglang_request_builder import build_stream_output
 from sglang_omni.models.minimax_music3.sglang_model import (
     apply_batch_invariant_policy,
     build_c0_logit_ids,
     narrow_lm_head_to_c0,
     select_c0_logits,
 )
+from sglang_omni.models.minimax_music3.sglang_request_builder import build_stream_output
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
@@ -377,6 +377,20 @@ def test_narrowed_lm_head_reloads_a_full_vocabulary_checkpoint_in_place() -> Non
         head_weight[:c0_rows], checkpoint.index_select(0, model.c0_logit_ids)
     )
     assert not head_weight[c0_rows:].any()
+
+
+def test_amx_packed_lm_head_keeps_the_full_vocabulary() -> None:
+    model = c0_head_model()
+    model.lm_head.use_intel_amx_backend = True
+    packed_weight = model.lm_head.weight
+    logits = torch.randn(2, MUSIC3_BACKBONE_VOCAB_SIZE)
+
+    narrow_lm_head_to_c0(model)
+
+    assert model.lm_head.weight is packed_weight
+    assert torch.equal(
+        select_c0_logits(model, logits), logits.index_select(1, model.c0_logit_ids)
+    )
 
 
 def test_select_c0_logits_rejects_full_vocabulary_logits() -> None:
@@ -870,6 +884,7 @@ class TinyMusic3Model(nn.Module):
         self.backbone = nn.Linear(hidden_size, hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
         self.to(device).eval()
+        narrow_lm_head_to_c0(self)
 
     def get_input_embeddings(self) -> nn.Embedding:
         return self.embed_tokens
@@ -888,7 +903,7 @@ class TinyMusic3Model(nn.Module):
             ar_state = cond.data.ar_state
             frame = ar_state.sampling_position // self.num_codebooks
             if stop_frames.get(ar_state.seed) == frame:
-                logits[2 * pair : 2 * pair + 2, self.stop_mel_token] = 1e4
+                logits[2 * pair : 2 * pair + 2, 0] = 1e4
             else:
                 pass
         return SimpleNamespace(
@@ -1216,7 +1231,7 @@ def test_async_decode_skips_a_pair_aborted_before_its_frame_resolves(
 
     def step(input_embeds: torch.Tensor) -> SimpleNamespace:
         result = model.step(input_embeds, batch, {})
-        result.logits_output.next_token_logits[:, model.stop_mel_token] = -1e4
+        result.logits_output.next_token_logits[:, 0] = -1e4
         return result
 
     runner.advance(step(torch.randn(len(batch), 16)), batch, emit=False)
