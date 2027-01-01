@@ -60,7 +60,8 @@ func TestSessionTask(t *testing.T) {
 	// The user sends it: the selection goes along as context.
 	runs := fakeTasks(t, a.app)
 	a.tasks.missing, a.tasks.noKey = false, false
-	tap(a, hotkey.Task, textEditApp)
+	a.tasksUI.draftFocused = true
+	tap(a, hotkey.Task, proto.App{BundleID: selfBundleID})
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })
 	task := (*runs)[0]
 	if len(*runs) != 1 || len(task.said) != 1 || task.said[0].words != "Tidy the folder." || !strings.Contains(task.said[0].context, "buy milk") {
@@ -436,6 +437,50 @@ func TestFocusedTaskShortcutsAppendSpeech(t *testing.T) {
 			if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.field != "original" || item.target != panelNotes {
 				t.Fatalf("lost conversation or insertion target: %q %+v", item.field, item.target)
 			}
+		})
+	}
+}
+
+func TestTaskShortcutKeepsRecording(t *testing.T) {
+	for _, name := range []string{"another app", "blurred panel", "blurred editor", "double tap", "not ready"} {
+		t.Run(name, func(t *testing.T) {
+			_, keys, _ := fileSetup(t, "additional words", &fakeChat{text: "Additional words."})
+			a := newSessionApp(t, helpertest.Opt("front", textEditApp.BundleID), func(s *settings.Settings) {
+				s.Audio.Sounds = false
+				s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
+				if name == "double tap" {
+					s.Features.Task.Trigger = settings.TriggerDouble
+				}
+				s.Features.TasksOn, s.Features.TaskTold = true, true
+			}, keys)
+			fakeTasks(t, a.app)
+			a.tasks.missing, a.tasks.noKey = false, false
+			a.listenForTaskShortcut()
+			a.taskSpoken("keep this draft", "", textEditApp, "", "")
+			a.tasksUI.draftFocused = true
+			front := proto.App{BundleID: selfBundleID}
+			behavior := proto.BehaviorTap
+			switch name {
+			case "another app":
+				front = textEditApp
+			case "blurred panel":
+				a.panel.keyed = false
+			case "blurred editor":
+				a.tasksUI.draftFocused = false
+			case "double tap":
+				behavior = proto.BehaviorDoubleTap
+			case "not ready":
+				a.prefs.Features.TaskTold = false
+			}
+			if v := a.taskPanelModel(a.now()); !a.taskInFront() || !a.panelVisible() || !v.Quick || v.Draft.Ready != (name != "not ready") {
+				t.Fatalf("invalid setup: quick=%t ready=%t", v.Quick, v.Draft.Ready)
+			}
+			a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: behavior, Front: &front})
+			a.pump("task recording", func() bool { return a.sess.State == session.Recording || a.tasks.sending || len(a.tasks.items) > 0 })
+			if a.tasks.sending || len(a.tasks.items) != 0 || !a.sess.Task || !a.sess.State.Live() || a.tasksUI.draft != "keep this draft" {
+				t.Fatalf("expected recording and intact draft, got %v, %q, %d sends", a.sess.State, a.tasksUI.draft, len(a.tasks.items))
+			}
+			a.cancelSession()
 		})
 	}
 }

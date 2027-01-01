@@ -59,6 +59,7 @@ func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanel
 }
 
 func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look taskPanelLook) {
+	local.draftFocused = false
 	c.SetTheme(sessionCardTheme(look.Palette, look.CardTint, look.Dark, look.Black, true))
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
@@ -347,6 +348,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			local.draftSel = nil // it took: the user's own moves from now on
 		}
 	}
+	local.draftFocused = field.Focused()
 	taskInputsRow(c, draft.Inputs, actions, draft.Sending)
 	if draft.Selection != "" {
 		ui.Row(c.Key("selection")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {

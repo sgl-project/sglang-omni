@@ -76,8 +76,9 @@ type tasksLocalUI struct {
 	// focusDraft: the draft takes the focus and comes into sight, once;
 	// draftSel is what of it to select then (an example's words to
 	// change), in runes.
-	focusDraft bool
-	draftSel   *[2]int
+	focusDraft   bool
+	draftFocused bool
+	draftSel     *[2]int
 	// query searches the tasks, and shown is how many rows show (0: the
 	// first batch).
 	query string

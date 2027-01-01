@@ -114,6 +114,9 @@ func (a *app) panelShowTask(id string) {
 		p.include(id)
 		p.fromList = true
 	}
+	if item := a.task(id); item != nil {
+		item.background = false
+	}
 	p.selected, p.open, p.keyed = true, true, true
 	p.current, p.draft, p.question = id, draft, 0
 	a.tasksUI.focusDraft = draft

@@ -109,14 +109,15 @@ func (a *app) pruneTaskResults() {
 	if len(n.rows) == 0 {
 		return
 	}
-	if !a.prefs.Features.TasksOn || a.showTaskCapsule() || a.quitting || a.tasksWatched() {
+	if !a.prefs.Features.TasksOn || a.quitting || a.tasksWatched() {
 		a.clearTaskResults()
 		return
 	}
+	capsule := a.showTaskCapsule()
 	before := len(n.rows)
 	n.rows = slices.DeleteFunc(n.rows, func(row taskResultRow) bool {
 		item := a.task(row.id)
-		return item == nil || !slices.Contains(a.panel.ids, row.id) || item.snap.State != harness.Waiting && item.snap.State != harness.Failed || a.panel.current == row.id && a.panel.open && a.panelVisible()
+		return item == nil || capsule && !item.background || !slices.Contains(a.panel.ids, row.id) || item.snap.State != harness.Waiting && item.snap.State != harness.Failed || a.panel.current == row.id && a.panel.open && a.panelVisible()
 	})
 	if len(n.rows) == 0 {
 		a.clearTaskResults()

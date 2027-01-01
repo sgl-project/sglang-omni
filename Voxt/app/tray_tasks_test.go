@@ -37,6 +37,10 @@ func TestTrayBackgroundTask(t *testing.T) {
 	if !a.panelVisible() || !a.panel.open || a.panel.current != item.id || a.taskListening() != item.id || !r.has("Stop") {
 		t.Fatalf("could not reopen: %q", r.tt.Texts())
 	}
+	a.panelFold()
+	if !a.showTaskCapsule() || a.taskListening() != item.id {
+		t.Fatal("folding the reopened task lost its recording target")
+	}
 	r.speak("include the appendix")
 	r.key(0, ui.KeyEnter)
 	if len(a.tasks.items) != 1 || len(item.run.(*fakeTask).said) != 2 {
@@ -74,5 +78,32 @@ func TestBackgroundTaskMenuKeepsTarget(t *testing.T) {
 	rows[0].Click(rows[0], nil)
 	if a.panel.open {
 		t.Fatal("opened a different task from a stale menu")
+	}
+}
+
+func TestTaskDraftKeepsBackgroundResult(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	r.speak("prepare draft")
+	a.tasks.quick = true
+	frames(r.tt)
+	if !a.tasksUI.draftFocused {
+		t.Fatal("preview editor did not get focus")
+	}
+	r.key(0, ui.KeyEnter)
+	item := a.tasks.items[0]
+	answer(a, item, "finished")
+	if len(a.panel.result.rows) != 1 {
+		t.Fatal("missing background result")
+	}
+	r.speak("another draft")
+	a.pruneTaskResults()
+	if !a.showTaskCapsule() || len(a.panel.result.rows) != 1 || a.panel.result.rows[0].id != item.id {
+		t.Fatal("new draft discarded the background result")
+	}
+	a.openTaskResult(item.id)
+	frames(r.tt)
+	if len(a.panel.result.rows) != 0 || item.background || a.panel.current != item.id {
+		t.Fatal("opening result did not restore the conversation")
 	}
 }

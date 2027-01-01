@@ -271,10 +271,11 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if d.Hold {
 			hold = e.Binding
 		}
-		if d.Feature == hotkey.Task && !d.Hold && a.quickTaskPreview() && a.taskInFront() && a.panelVisible() && strings.TrimSpace(a.tasksUI.draft) != "" {
-			if !a.tasks.sending && !a.sess.State.Live() && a.tasksUI.renameTaskID == "" && a.taskPanelModel(time.Now()).Draft.Ready {
-				a.sendTask()
-			}
+		if d.Feature == hotkey.Task && !d.Hold && e.Behavior == proto.BehaviorTap && isSelf(target) &&
+			a.quickTaskPreview() && a.taskInFront() && a.panelVisible() && a.panel.keyed &&
+			a.tasksUI.draftFocused && a.tasksUI.renameTaskID == "" && !a.tasks.sending && !a.sess.State.Live() &&
+			a.taskPanelModel(a.now()).Draft.Ready {
+			a.sendTask()
 			return
 		}
 		if (d.Feature == hotkey.Task || d.Feature == hotkey.Transcribe) && isSelf(target) && a.focusedTaskSpeech() {
