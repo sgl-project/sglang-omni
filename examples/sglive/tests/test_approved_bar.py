@@ -6,6 +6,7 @@ Chenyang Zhao approved each of these behaviours. Do not change or remove a test 
 from __future__ import annotations
 
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +15,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit 
 if sys.platform == "darwin":
     import AppKit
     from approved_desktop import CONNECTED, MIC, Desktop
+    from gateway.bar import macos as bar_macos
 
 FIRST = "帮我把前两份报告整理一下"
 SECOND = "先不整理了，把第一份报告发给小林"
@@ -243,6 +245,43 @@ def test_words_for_someone_else_are_told_on_the_bar_only(
     desktop.run(scenario)
 
 
+@pytest.mark.parametrize("has_acted", [False, True])
+def test_a_question_is_a_caption_and_its_answer_goes_through_the_bar_to_the_input_box(
+    desktop: Desktop, has_acted: bool
+) -> None:
+    """Chenyang: the input box has only what the user says, and SGLive asks in a caption."""
+    question = "发给哪一位小林？"
+    heard, polished = "嗯，那个，发给设计组的小林", "发给设计组的小林。"
+
+    def scenario() -> None:
+        start(desktop)
+        desktop.ask(SECOND)
+        if has_acted:
+            desktop.act()
+        else:
+            pass
+        place = desktop.bar_frame[:2]
+        event = {"type": "assistant_message", "kind": "question", "id": 1}
+        desktop.event(event | {"text": question})
+        desktop.settle()
+        assert question in desktop.caption.text
+        assert desktop.input_box.text == SECOND
+        # The answer is first live words in the bar, as any request is.
+        desktop.speak(heard)
+        assert str(desktop.preview.documentView().string()) == heard
+        assert desktop.input_box.text == SECOND
+        desktop.event({"type": "speech_stopped"})
+        for words in (heard, polished):
+            desktop.event({"type": "user_text", "text": words, "partial": False})
+            assert desktop.input_box.text == SECOND
+        desktop.event({"type": "question_answered", "id": 1, "text": polished})
+        desktop.tick()
+        assert desktop.input_box.text == polished
+        assert desktop.bar_frame[:2] == place
+
+    desktop.run(scenario)
+
+
 def test_a_reply_is_never_in_the_input_box(desktop: Desktop) -> None:
     def scenario() -> None:
         start(desktop)
@@ -268,42 +307,100 @@ def test_a_reply_is_never_in_the_input_box(desktop: Desktop) -> None:
     desktop.run(scenario)
 
 
-@pytest.mark.parametrize("bottom", [0, 400, 852])
+@pytest.mark.parametrize("bottom", [0, 184, 400, 668, 852])
 def test_only_the_input_box_is_ever_under_the_bar(
     desktop: Desktop, bottom: int
 ) -> None:
-    """Also at the edges of the screen, where the bar makes room for both."""
+    """The bar always has room for both, and nothing that happens moves it."""
     reply = "\n".join(f"{number}. 第 {number} 封邮件" for number in range(1, 9))
 
     def scenario() -> None:
         start(desktop)
-        desktop.move((300, bottom))
-        desktop.tick()
+        desktop.drag((300, bottom))
+        place = desktop.bar_frame[:2]
+        # As near to the edges of the screen as the boxes leave it.
+        assert place == (300, max(184, min(bottom, 668)))
         desktop.ask(LONG)
         desktop.say(reply)
-        # Not even for a moment does one of them cover another.
-        assert desktop.caption.bottom == desktop.bar_frame[1] + 56
         desktop.settle()
         x, y, width, height = desktop.bar_frame
+        assert (x, y) == place
         assert desktop.input_box.text == LONG
         assert desktop.input_box.top == y - 8 and desktop.input_box.bottom >= 0
         assert desktop.caption.text == reply
         assert desktop.caption.bottom == y + height + 8
         assert desktop.caption.top <= 900
-        action = {"action": "click", "target": "提交"}
+        desktop.speak("还有一件事，" * 40)
+        assert desktop.bar_frame[:2] == place and desktop.bar_frame[3] > 100
+        assert desktop.caption.bottom == place[1] + desktop.bar_frame[3] + 8
+        assert desktop.caption.top <= 900
+
+    desktop.run(scenario)
+
+
+@pytest.mark.parametrize("target", ["提交", "核对每一项的日期和编号，" * 60])
+def test_the_bar_stays_where_a_confirmation_has_pushed_it(
+    desktop: Desktop, target: str
+) -> None:
+    """Chenyang: it may go down for the confirmation, but it must not jump back up afterwards."""
+    action = {"action": "click", "target": target}
+
+    def scenario() -> None:
+        start(desktop)
+        desktop.drag((300, 852))
+        desktop.ask(LONG)
+        desktop.say("好的，我先看一下。")
+        desktop.settle()
+        before = desktop.bar_frame
         desktop.event({"type": "confirm_request", "action": action})
         desktop.tick()
         card = desktop.content.subviews()[0]
         assert not card.isHidden()
         assert card.frame().origin.y > desktop.capsule.frame().origin.y
+        pushed = desktop.bar_frame
+        assert pushed[1] + 48 + 8 + card.frame().size.height <= 900
+        assert pushed[0] == before[0] and (pushed[1] < before[1]) == (target != "提交")
+        assert desktop.input_box.top == pushed[1] - 8
+        assert desktop.input_box.bottom >= 0
         assert desktop.input_box.text == LONG and desktop.caption is None
         desktop.event({"type": "declined", "action": action})
         desktop.tick()
-        # With nothing over or under it the bar is back where the user put it.
-        desktop.event({"type": "session_state", "connected": False})
-        desktop.event(CONNECTED)
-        desktop.tick()
-        assert desktop.bar_frame[1] == min(bottom, 900 - 55)
+        desktop.event({"type": "done", "answer": "好了。"})
+        desktop.settle()
+        assert desktop.bar_frame == pushed
+
+    desktop.run(scenario)
+
+
+def test_the_bar_starts_with_room_for_the_longest_request(desktop: Desktop) -> None:
+    def scenario() -> None:
+        start(desktop)
+        x, y, _, _ = place = desktop.bar_frame
+        assert y == 184 + 12
+        for request in (FIRST, LONG, SECOND):
+            desktop.ask(request)
+            desktop.tick()
+            assert desktop.bar_frame == place
+            assert desktop.input_box.top == y - 8 and desktop.input_box.bottom >= 12
+
+    desktop.run(scenario)
+
+
+def test_the_bar_stays_on_the_display_where_the_user_put_it(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It went along to the display of the front application."""
+    other = Mock()
+    other.visibleFrame.return_value = AppKit.NSMakeRect(1440, 0, 1440, 900)
+    other.deviceDescription.return_value = {"NSScreenNumber": 2}
+
+    def scenario() -> None:
+        start(desktop)
+        place = desktop.bar_frame
+        monkeypatch.setattr(bar_macos, "screen_in_use", lambda: other)
+        desktop.ask(FIRST)
+        desktop.tick(1)
+        assert desktop.bar_frame == place
 
     desktop.run(scenario)
 
@@ -325,18 +422,25 @@ def test_everything_fits_on_a_small_screen(monkeypatch: pytest.MonkeyPatch) -> N
     desktop.run(scenario)
 
 
-def test_the_bar_makes_room_only_after_the_user_lets_go_of_it(desktop: Desktop) -> None:
+def test_the_input_box_goes_with_the_bar_and_no_drag_ends_with_a_jump(
+    desktop: Desktop,
+) -> None:
     def scenario() -> None:
         start(desktop)
         desktop.ask(FIRST)
         desktop.tick()
-        box = desktop.input_box
-        box.box.grip.take()
-        desktop.move((300, 10))
+        grip = desktop.input_box.box.grip
+        x, y = desktop.bar_frame[:2]
+        desktop.pointer = AppKit.NSMakePoint(x + 50, y - 20)
+        grip.take()
+        for step, expected in ((60, y + 60), (-900, 184), (-400, 184), (900, 668)):
+            desktop.pointer = AppKit.NSMakePoint(x + 50, y - 20 + step)
+            grip.follow(AppKit.NSEventTypeLeftMouseDragged)
+            desktop.tick()
+            assert desktop.bar_frame[:2] == (x, expected)
+            assert desktop.input_box.top == expected - 8
+        grip.follow(AppKit.NSEventTypeLeftMouseUp)
         desktop.tick(1)
-        assert desktop.bar_frame[:2] == (300, 10)
-        box.box.grip.offset = None
-        desktop.tick(1)
-        assert desktop.bar_frame[0] == 300 and desktop.input_box.bottom >= 0
+        assert desktop.bar_frame[:2] == (x, 668)
 
     desktop.run(scenario)

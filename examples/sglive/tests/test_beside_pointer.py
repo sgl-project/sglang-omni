@@ -350,7 +350,7 @@ def test_a_caption_that_stays_makes_way_for_the_capsule(
     assert clear_of(box, (0, 0, 1000, 900), (200, 600, 700, 44)) == expected
 
 
-def test_the_windows_caption_makes_way_for_a_long_request(
+def test_the_windows_caption_makes_way_for_long_live_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("tkinter")
@@ -370,7 +370,8 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         near = capsule_top - height - 1
         caption.pull((left + 60, top + 14), (left + 60, top + 14 + near - top))
         assert caption.frame[1] == near
-        show(TASK | {"text": "核对日期和编号，" * 24})
+        words = {"type": "speech_preview", "text": "核对日期和编号，" * 24}
+        show({"type": "speech_started"}, words)
         assert windows.places[-1][1] < near + height
         assert caption.frame[1] + caption.frame[3] == windows.places[-1][1] - 8
 
@@ -599,7 +600,7 @@ def test_the_windows_reply_goes_after_the_chosen_seconds_unless_it_is_read(
         windows.show(session.follow(TASK, *actions, done("报告好了。")))
         assert wait(4.9)
         windows.root.winfo_pointerxy.return_value = (
-            (330, 270) if is_beside_pointer else (640, 720)
+            (330, 270) if is_beside_pointer else (640, 530)
         )
         assert wait(100)
         windows.root.winfo_pointerxy.return_value = 5, 5
@@ -626,6 +627,11 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
 
     def script() -> None:
         windows.show(session.view)
+        # The bar is out of the way at the lower left.
+        windows.mouse("<ButtonPress-1>", 300, 90)
+        windows.mouse("<B1-Motion>", -5000, 5000)
+        windows.mouse("<ButtonRelease-1>", 300, 90)
+        windows.field.close.reset_mock()
         show(TASK, click(1200, 300), done(LONG))
         left, top, width, height = reply.frame
         assert (left, top) == (674, 358)
@@ -660,7 +666,7 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         # The next reply is beside the pointer again and has the chosen size.
         show(done(LONG))
         assert reply.is_shown
-        assert reply.frame == (318, 258, width + 160, height + 60)
+        assert reply.frame == (318, 8, width + 160, height + 60)
         # The caption of the next task goes over the capsule when the drag ends.
         reply.mouse("<ButtonPress-1>", 400, 300)
         show(TASK, PROGRESS)
@@ -769,20 +775,22 @@ def test_a_capsule_in_the_middle_makes_only_the_first_reply_lower(
 
     def script() -> None:
         windows.show(session.view)
-        # 800 points high are left for no reply here, and 370 are.
+        windows.mouse("<ButtonPress-1>", 300, 90)
+        windows.mouse("<B1-Motion>", 300, 900)
+        windows.mouse("<ButtonRelease-1>", 300, 90)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 4)))
         left, top, width, height = windows.reply.frame
-        windows.reply.pull((left + 100, top + height - 1), (left + 100, 640))
+        windows.reply.pull((left + 100, top + height - 1), (left + 100, top + 519))
         tall = windows.reply.frame[3]
         assert tall > 500
         x, y = windows.places[-1]
         windows.mouse("<ButtonPress-1>", 300, 90)
-        windows.mouse("<B1-Motion>", 300, 90 - 350)
+        windows.mouse("<B1-Motion>", 300, 90 - 160)
         windows.mouse("<ButtonRelease-1>", 300, 90)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 5)))
         assert windows.reply.frame[3] < 420
         windows.mouse("<ButtonPress-1>", 300, 90)
-        windows.mouse("<B1-Motion>", 300, 90 + 350)
+        windows.mouse("<B1-Motion>", 300, 90 + 160)
         windows.mouse("<ButtonRelease-1>", 300, 90)
         assert windows.places[-1] == (x, y)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 6)))

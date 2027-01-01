@@ -66,7 +66,7 @@ def is_draggable(
 def box_origin(
     size: tuple[float, float], capsule: Rectangle, screen: Rectangle
 ) -> tuple[float, float]:
-    """Over the capsule, which makes room for it at the top of the screen. Under the capsule is the request."""
+    """Over the capsule. Under the capsule is the request."""
     x = capsule[0] + (capsule[2] - size[0]) / 2
     y = capsule[1] + capsule[3] + GAP
     return max(screen[0], min(x, screen[0] + screen[2] - size[0])), y
@@ -173,7 +173,9 @@ class BarGrip:
         elif kind == AppKit.NSEventTypeLeftMouseDragged:
             pointer = AppKit.NSEvent.mouseLocation()
             self.bar.setFrameOrigin_(
-                (pointer.x - self.offset[0], pointer.y - self.offset[1])
+                self.bar.nearest_place(
+                    (pointer.x - self.offset[0], pointer.y - self.offset[1])
+                )
             )
             return True
         elif kind == AppKit.NSEventTypeLeftMouseUp:
@@ -539,9 +541,8 @@ class TaskBox:
         point: tuple[float, float] | None = None,
         others: tuple[Rectangle, ...] = (),
         box_id: int = 0,
-        height_under: float = 0,
     ) -> None:
-        """A free box goes to the point. Without one it stays where it is. The height under the capsule is taken by the request."""
+        """A free box goes to the point. Without one it stays where it is."""
         if box_id != self.box_id and self.drag is not None:
             # Another task takes nothing out of the hand of the user.
             self.box_id, self.is_held = box_id, True
@@ -561,8 +562,8 @@ class TaskBox:
         elif self.is_free:
             self.room = min(self.room[0], screen[2]), min(self.room[1], screen[3])
         else:
-            # Wherever the capsule is now, it moves when the box needs more room over it.
-            room = screen[3] - capsule[3] - GAP - height_under
+            # The capsule stays where it is, and a long text scrolls in what is left over it.
+            room = screen[1] + screen[3] - capsule[1] - capsule[3] - GAP
             self.room = screen[2], math.floor(room)
         width = min(self.size[0], self.room[0])
         if is_new and self.drag is None:
@@ -648,12 +649,6 @@ class TaskBox:
     def place(self, frame: tuple[tuple[float, float], tuple[float, float]]) -> None:
         self.placed = frame
         self.panel.setFrame_display_(frame, True)
-
-    def follow_capsule(self, capsule: Rectangle) -> None:
-        """The capsule has moved to make room for this box."""
-        self.capsule = capsule
-        size = self.placed[1]
-        self.place((box_origin(size, capsule, self.screen), size))
 
     def hide(self) -> None:
         if self.is_shown:

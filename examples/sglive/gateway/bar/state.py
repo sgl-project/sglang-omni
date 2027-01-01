@@ -666,18 +666,19 @@ def feedback_label(status: str, chinese: bool) -> str:
     }.get(status, "正在检查操作" if chinese else "Checking the action")
 
 
-def panel_anchor(
-    origin: tuple[float, float],
-    panel_size: tuple[float, float],
-    visible_frame: tuple[float, float, float, float],
-) -> tuple[float, float]:
-    """Remember a manually dragged position as a fraction of the available screen space."""
-    left, bottom, width, height = visible_frame
-    available_width = width - panel_size[0]
-    available_height = height - panel_size[1]
-    x = (origin[0] - left) / available_width if available_width > 0 else 0.5
-    y = (origin[1] - bottom) / available_height if available_height > 0 else 0.5
-    return max(0, min(1, x)), max(0, min(1, y))
+def room_beside_bar(
+    screen_height: float, bar_height: float, line_height: float = LINE_HEIGHT
+) -> float:
+    """The height that is always free under the capsule, for the longest request, and as much over it, for a caption."""
+    wanted = GAP + 2 * PADDING + REQUEST_LINES * line_height
+    return min(wanted, max(0, (screen_height - bar_height) / 2))
+
+
+def bar_height_over_edge(
+    wanted: float, height: float, bar_height: float, screen_height: float, room: float
+) -> float:
+    """From the lower edge of the screen to the capsule, nearest to where the user puts it. Only a confirmation is higher than the room over the capsule, and pushes it down."""
+    return max(room, min(wanted, screen_height - max(height, bar_height + room)))
 
 
 def panel_origin(
@@ -979,6 +980,10 @@ class Bar:
         elif kind == "question_answered":
             if type(event.get("id")) is int and event["id"] == self.question_id:
                 self.pending_command = ""
+                answer = str(event.get("text") or "")
+                answer = answer.encode("utf-8", "ignore").decode().strip()
+                # It is the last thing the user said to SGLive.
+                self.request = self.earlier_request = answer or self.request
                 self.assistant_text, self.assistant_kind, self.question_id = (
                     "",
                     None,

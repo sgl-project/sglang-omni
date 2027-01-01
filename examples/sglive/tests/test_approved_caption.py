@@ -429,8 +429,8 @@ def test_the_bar_stays_while_the_user_selects_in_a_reply_that_is_typed(
             assert desktop.bar_frame == bar
         assert mouse(desktop, UP, *place_of(desktop.caption, "封邮件"))
         desktop.settle()
-        # It makes room for the whole reply now.
-        assert desktop.bar_frame[1] < bar[1]
+        # The reply scrolls in the room over the bar, which never moves by itself.
+        assert desktop.bar_frame == bar
         assert desktop.caption.top <= 900
 
     desktop.run(scenario)

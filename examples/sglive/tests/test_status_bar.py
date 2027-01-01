@@ -43,11 +43,11 @@ from gateway.bar.state import (
     CursorMotion,
     Phase,
     appkit_display_point,
+    bar_height_over_edge,
     cursor_panel_geometry,
     describe,
-    panel_anchor,
-    panel_origin,
     read_views,
+    room_beside_bar,
     wave_heights,
 )
 from gateway.session import bar_control, options
@@ -370,15 +370,25 @@ def test_microphone_status_changes_only_with_session_and_mic_events() -> None:
     assert not bar.apply({"type": "mic_state", "active": True}).mic_active
 
 
-def test_dragged_panel_position_survives_changes_in_display_size_and_origin() -> None:
-    source = (0, 0, 1440, 900)
-    target = (-1920, -180, 1920, 1080)
-    size = (560, 112)
-    anchor = panel_anchor((440, 394), size, source)
-    assert anchor == (0.5, 0.5)
-    assert panel_origin(anchor, size, source) == (440, 394)
-    assert panel_origin(anchor, size, target) == (-1240, 304)
-    assert panel_anchor((-9999, 9999), size, target) == (0, 1)
+def test_the_bar_keeps_its_place_unless_a_confirmation_does_not_fit_over_it() -> None:
+    room = room_beside_bar(900, 48)
+    # A gap and six lines in a box.
+    assert room == 8 + 32 + 6 * 24
+
+    def place(wanted: float, height: float = 48) -> float:
+        return bar_height_over_edge(wanted, height, 48, 900, room)
+
+    assert [place(wanted) for wanted in (-50, 0, 184, 400, 668, 900)] == [
+        184,
+        184,
+        184,
+        400,
+        668,
+        668,
+    ]
+    assert (place(400, 300), place(668, 300)) == (400, 600)
+    # A small display has as much room over the bar as under it.
+    assert room_beside_bar(260, 48) == 106
 
 
 @pytest.mark.parametrize("finished", [False, True])

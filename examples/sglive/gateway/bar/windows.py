@@ -28,6 +28,7 @@ from gateway.bar.image import (
     box_layout,
     capsule_height,
     character_at,
+    command_line_height,
     command_lines,
     control_at,
     copy_button_frame,
@@ -48,7 +49,9 @@ from gateway.bar.state import (
     GAP,
     INPUT_LINES,
     INPUT_WIDTH,
+    LINE_HEIGHT,
     PADDING,
+    PREVIEW_LINES,
     SCREEN_MARGIN,
     TEXT_SIZE,
     WIDTH,
@@ -58,6 +61,7 @@ from gateway.bar.state import (
     Rectangle,
     ReplyTimer,
     ReplyTyping,
+    bar_height_over_edge,
     beside_pointer,
     box_content,
     box_edges,
@@ -73,6 +77,7 @@ from gateway.bar.state import (
     is_at_caption,
     is_inside,
     reply_view,
+    room_beside_bar,
     start_reading,
 )
 from PIL import Image, ImageFont
@@ -871,7 +876,16 @@ def main() -> None:
     height = round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale)
     middle = work_area.left + (work_area.right - work_area.left - width) // 2
     left = capsule_left = middle
-    top = work_area.bottom - height - round(MARGIN * scale)
+    work_height = work_area.bottom - work_area.top
+    # What is always free under the capsule for the request, and as much over it for a caption.
+    room = (
+        math.ceil(room_beside_bar(work_height / scale, BAR_HEIGHT) * scale)
+        if has_controls
+        else 0
+    )
+    # Only the user moves the capsule, and a confirmation that does not fit over it.
+    capsule_bottom = work_area.bottom - room - round(MARGIN * scale)
+    top = capsule_bottom - height
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
         body=load_font(BODY_FONTS, round(TEXT_SIZE * scale)),
@@ -888,8 +902,8 @@ def main() -> None:
     # Note (Yanchuan Tang): reading starts only now that the bar is sure to stay. Python aborts a process that leaves while a thread of it waits on the input, with a fatal error after the message above.
     views = start_reading()
     field = TextField(root, scale) if has_controls else None
-    # How far the user has dragged the bar from its place.
-    moved_x = moved_y = 0
+    # How far the user has dragged the bar to the side.
+    moved_x = 0
     if has_controls:
         reply_panel, step_panel, request_panel = (
             PictureWindow(tkinter.Toplevel(root), f"1x1+{left}+{top}", is_shown=False)
@@ -920,9 +934,8 @@ def main() -> None:
         return request_box.room if request_box is not None else 0
 
     def place() -> None:
-        """Puts the bar where the user left it, inside the work area and with room for the request under it. A wider box has its middle over the capsule as far as it fits."""
-        nonlocal left, top, capsule_left
-        lowest = work_area.bottom - height - round(MARGIN * scale)
+        """Keeps the bar where the user left it, with room for the boxes over and under it. A wider box has its middle over the capsule as far as it fits."""
+        nonlocal left, top, capsule_left, capsule_bottom
         # The capsule grows to both sides.
         wanted_left = middle + moved_x - (capsule_width - usual_width) // 2
         capsule_left = max(
@@ -930,10 +943,17 @@ def main() -> None:
         )
         over_capsule = capsule_left - (width - capsule_width) // 2
         left = max(work_area.left, min(over_capsule, work_area.right - width))
-        top = max(
-            work_area.top,
-            min(lowest + moved_y, work_area.bottom - height - request_room()),
+        has_card = current is None or not has_controls or current.confirming
+        capsule_bottom = work_area.bottom - round(
+            bar_height_over_edge(
+                work_area.bottom - capsule_bottom,
+                height if has_card else 0,
+                BAR_HEIGHT * scale,
+                work_height,
+                room,
+            )
         )
+        top = capsule_bottom - height
 
     def show(picture: Image.Image) -> None:
         nonlocal width, height
@@ -956,7 +976,7 @@ def main() -> None:
     # The last view, and the one that is drawn while the user holds a caption.
     received: BarView | None = None
     current: BarView | None = None
-    max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
+    max_height = work_height - (room or round(2 * MARGIN * scale))
     screen = points(
         work_area.left,
         work_area.top,
@@ -975,6 +995,7 @@ def main() -> None:
     is_caption_held = False
     # The height of the capsule in points, which long words add to.
     capsule_points: float = BAR_HEIGHT
+    preview_lines = PREVIEW_LINES
     step_text = ""
     step_picture: Image.Image | None = None
     step_place: tuple[object, ...] | None = None
@@ -984,10 +1005,23 @@ def main() -> None:
     reply_timer = ReplyTimer(sys.argv)
     typing = ReplyTyping()
 
+    def most_lines(line_height: float) -> int:
+        """How far the capsule grows, which leaves a line of a caption over it."""
+        least_caption = GAP + 2 * PADDING + LINE_HEIGHT
+        more = capsule_bottom - work_area.top - (BAR_HEIGHT + least_caption) * scale
+        return 1 + max(0, int(more / line_height))
+
+    def caption_room() -> tuple[float, float]:
+        over = (capsule_bottom - work_area.top) / scale
+        return screen[2], over - GAP - capsule_points
+
     def fit_capsule() -> None:
         """Gives the capsule the room of what the user says, or of what the user types."""
-        nonlocal capsule_width, capsule_points
-        words = command_lines(current, scale, fonts, max_height)
+        nonlocal capsule_width, capsule_points, preview_lines
+        preview_lines = min(
+            PREVIEW_LINES, most_lines(command_line_height(scale, fonts))
+        )
+        words = command_lines(current, scale, fonts, preview_lines)
         capsule_points = capsule_height(words, scale, fonts)
         capsule_width = usual_width
         if field.is_open:
@@ -997,9 +1031,9 @@ def main() -> None:
                 round(INPUT_WIDTH * scale),
                 least_width + work_area.right - work_area.left - usual_width,
             )
-            most_lines = max(1, min(INPUT_LINES, max_height // 2 // line_height))
+            line_limit = min(INPUT_LINES, most_lines(line_height))
             capsule_width += (
-                field.fit(least_width, most_width, most_lines) - least_width
+                field.fit(least_width, most_width, line_limit) - least_width
             )
             more_height = field.size[1] - line_height
             capsule_points = max(capsule_points, BAR_HEIGHT + more_height / scale)
@@ -1020,12 +1054,10 @@ def main() -> None:
         nonlocal base, width, drawn_capsule
         if has_controls:
             fit_capsule()
-            request_box.lay_out(current.request, capsule_width, max_height / 2)
-            request_points = request_box.room / scale
-            box.room = (
-                screen[2],
-                max_height / scale - GAP - capsule_points - request_points,
+            request_box.lay_out(
+                current.request, capsule_width, room - round(GAP * scale)
             )
+            box.room = caption_room()
             view = box.lay_out(current)
         else:
             view = current
@@ -1043,6 +1075,7 @@ def main() -> None:
             capsule_left=drawn_capsule,
             capsule_size=points(capsule_width, capsule_points * scale),
             selection=box.selection(),
+            max_lines=preview_lines,
         )
         show_wave()
         if has_controls and field.is_open:
@@ -1318,7 +1351,7 @@ def main() -> None:
         pressed_at = None
 
     def drag(event: tkinter.Event) -> None:
-        nonlocal moved_x, moved_y, drag_from
+        nonlocal moved_x, capsule_bottom, drag_from
         if pressed_at is None or box.is_copy_pressed:
             return
         elif box.is_selecting:
@@ -1343,21 +1376,21 @@ def main() -> None:
                 drag_from = pressed_at
                 # The field is a window of its own and would stay behind.
                 field.close(submit=False)
-                # The bar may have moved up for the request, and the drag starts from there.
-                moved_y = top - (work_area.bottom - height - round(MARGIN * scale))
         else:
             pass
-        start_left, start_top = capsule_left, top
+        start_left, start_size = capsule_left, box.shown_size()
         step_x, step_y = event.x_root - drag_from[0], event.y_root - drag_from[1]
         drag_from = event.x_root, event.y_root
-        moved_x, moved_y = moved_x + step_x, moved_y + step_y
+        moved_x, capsule_bottom = moved_x + step_x, capsule_bottom + step_y
         place()
+        box.room = caption_room()
         # A step past the edge of the work area is dropped, so the way back starts at once.
         moved_x += capsule_left - start_left - step_x
-        moved_y += top - start_top - step_y
         if base is None:
             pass
-        elif (capsule_left - left) / scale != drawn_capsule:
+        elif (
+            capsule_left - left
+        ) / scale != drawn_capsule or box.shown_size() != start_size:
             # Note (Jiaxin Deng): the box has reached the edge of the screen, and the capsule goes on under it.
             redraw()
         else:

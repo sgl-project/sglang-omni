@@ -8,15 +8,16 @@ import os
 import queue
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Protocol
 
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import APPEARANCE, RequestBox, TaskBox, is_draggable
+from gateway.bar.box import APPEARANCE, BarGrip, RequestBox, TaskBox, is_draggable
 from gateway.bar.colors import COLORS, components
-from gateway.bar.confirmation import ConfirmationContent
+from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.fonts import BAR_SCALE, bar_font, bar_points
 from gateway.bar.input import LINE_POINTS, TextInput
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
@@ -32,6 +33,7 @@ from gateway.bar.state import (
     GLASS_OPACITY,
     INPUT_LINES,
     MAX_TEXT_CHARACTERS,
+    PADDING,
     PREVIEW_LINES,
     READY,
     TEXT_SIZE,
@@ -40,14 +42,15 @@ from gateway.bar.state import (
     Rectangle,
     ReplyTimer,
     ReplyTyping,
+    bar_height_over_edge,
     box_content,
     brief_at,
     held_view,
     is_inside,
     overlap_area,
-    panel_anchor,
     panel_origin,
     reply_view,
+    room_beside_bar,
     start_reading,
 )
 
@@ -74,38 +77,6 @@ ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
-
-
-def confirmation_panel_frame(
-    anchor: tuple[float, float],
-    width: float,
-    card_height: float,
-    screen_frame: tuple[float, float, float, float],
-    growth: float = 0,
-) -> Frame:
-    """The lower end of the capsule stays in place when a card or its own growth makes the panel higher."""
-    base_size = width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG
-    size = (
-        base_size[0],
-        (
-            max(base_size[1], BAR_HEIGHT + GAP + card_height)
-            if card_height
-            else base_size[1]
-        )
-        + growth,
-    )
-    preferred = panel_origin(anchor, base_size, screen_frame)
-    left, _, screen_width, _ = screen_frame
-    x = max(left, min(preferred[0], left + max(0, screen_width - size[0])))
-    return (x, preferred[1]), size
-
-
-def with_room(
-    bottom: float, height: float, screen: Rectangle, over: float, under: float
-) -> float:
-    """The lower end of the panel nearest to this one that leaves room over it for a caption and under it for the request."""
-    top = screen[1] + screen[3] - height - over
-    return max(screen[1] + under, min(bottom, top))
 
 
 class PanelCallback(Protocol):
@@ -240,24 +211,28 @@ def edit_shortcut_action(event: AppKit.NSEvent) -> str | None:
 class FloatingPanel(AppKit.NSPanel):
     editing = False
     card: AppKit.NSView | None = None
-    drag_start: tuple[float, float] | None = None
+    preview: AppKit.NSView | None = None
+    grip: BarGrip
+    # The place nearest to the wanted one with room for the boxes at the bar.
+    nearest_place: Callable[[tuple[float, float]], tuple[float, float]]
 
     def performWindowDragWithEvent_(self, event: AppKit.NSEvent) -> None:
-        self.drag_start = tuple(self.frame().origin)
-        objc.super(FloatingPanel, self).performWindowDragWithEvent_(event)
+        # A drag by the system itself would go on past that place, and the bar would jump back at the release.
+        self.grip.take()
 
     @objc.python_method
-    def is_card_press(self, event: AppKit.NSEvent) -> bool:
-        return (
-            event.type() == AppKit.NSEventTypeLeftMouseDown
-            and self.card is not None
-            and is_draggable(self.contentView(), event, self.card)
+    def is_text_press(self, event: AppKit.NSEvent) -> bool:
+        return event.type() == AppKit.NSEventTypeLeftMouseDown and any(
+            part is not None and is_draggable(self.contentView(), event, part)
+            for part in (self.card, self.preview)
         )
 
     def sendEvent_(self, event: AppKit.NSEvent) -> None:
         # Note (Jiaxin Deng): the scrolled text of the card keeps the press to itself.
-        if self.is_card_press(event):
+        if self.is_text_press(event):
             self.performWindowDragWithEvent_(event)
+        elif self.grip.follow(event.type()):
+            pass
         else:
             objc.super(FloatingPanel, self).sendEvent_(event)
 
@@ -318,9 +293,6 @@ class StatusButton(ControlButton):
 
 class CapsuleBackground(AppKit.NSVisualEffectView):
     def acceptsFirstMouse_(self, event: AppKit.NSEvent) -> bool:
-        return True
-
-    def mouseDownCanMoveWindow(self) -> bool:
         return True
 
     def mouseDown_(self, event: AppKit.NSEvent) -> None:
@@ -561,20 +533,23 @@ def main() -> None:
     panel_height = (
         BAR_HEIGHT + CLOSE_OVERHANG if has_controls else BAR_HEIGHT + GAP + CARD_HEIGHT
     )
-    anchor = (0.5, min(1.0, MARGIN / max(1, screen_height - panel_height)))
-    placed = panel_origin(
+    if has_controls:
+        room = room_beside_bar(screen_height, BAR_HEIGHT, CAPTION_LINE_HEIGHT)
+        margin = room + MARGIN
+    else:
+        margin = MARGIN
+    anchor = (0.5, min(1.0, margin / max(1, screen_height - panel_height)))
+    start = panel_origin(
         anchor, (panel_width, panel_height), visible_frame(start_screen)
     )
     tracked_screen = screen_key(start_screen)
     checked_at = time.monotonic()
     panel = FloatingPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-        (placed, (panel_width, panel_height)),
+        (start, (panel_width, panel_height)),
         AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
         AppKit.NSBackingStoreBuffered,
         False,
     )
-    actual_origin = panel.frame().origin
-    placed = actual_origin.x, actual_origin.y
     last_layout = None
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
@@ -585,7 +560,7 @@ def main() -> None:
     )
     # Pointer locks temporarily return clicks to the underlying application.
     panel.setIgnoresMouseEvents_(True)
-    panel.setMovableByWindowBackground_(True)
+    panel.grip = BarGrip(panel)
     panel.setBecomesKeyOnlyIfNeeded_(True)
     panel.setHidesOnDeactivate_(False)
     panel.setOpaque_(False)
@@ -760,61 +735,71 @@ def main() -> None:
     current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
     refresh_material()
-    panel.drag_start = None
-    dock: float | None = None
+    panel.preview = preview.scroll_view
     dismissed_revision = -1
     reply_timer = ReplyTimer(sys.argv)
     typing = ReplyTyping()
-    growth_points = card_height = 0.0
-    # What the boxes at the capsule need, with the gaps: the caption over it and the request under it.
-    caption_points = request_points = 0.0
+    growth_points = card_height = request_points = 0.0
     # What the capsule says now.
     shown_brief = ""
     editing_question_id: int | None = None
-
-    def remember_position() -> None:
-        nonlocal anchor, placed
-        screen = panel.screen() or AppKit.NSScreen.mainScreen()
-        frame = panel.frame()
-        placed = frame.origin.x, frame.origin.y
-        # Anchor the capsule independently of the confirmation card.
-        anchor = panel_anchor(
-            placed,
-            (
-                (
-                    width + CLOSE_OVERHANG,
-                    BAR_HEIGHT + CLOSE_OVERHANG,
-                )
-                if has_controls
-                else (frame.size.width, frame.size.height)
-            ),
-            visible_frame(screen),
-        )
 
     def dismiss_box() -> None:
         nonlocal dismissed_revision
         dismissed_revision = current_view.assistant_revision
 
     def is_dragged() -> bool:
-        return panel.drag_start is not None or any(
+        return panel.grip.offset is not None or any(
             box is not None and box.is_in_hand() for box in (task_box, request_box)
         )
 
     def capsule_frame() -> Rectangle:
         """Without the room the window keeps for the end button."""
-        return *placed, width, BAR_HEIGHT + growth_points
+        origin = panel.frame().origin
+        return origin.x, origin.y, width, BAR_HEIGHT + growth_points
 
-    def resize_capsule(
-        target_screen: AppKit.NSScreen | None = None,
-    ) -> None:
+    def room_beside(screen_frame: Rectangle) -> float:
+        return room_beside_bar(screen_frame[3], BAR_HEIGHT, CAPTION_LINE_HEIGHT)
+
+    def nearest_place(
+        wanted: tuple[float, float], screen: AppKit.NSScreen | None = None
+    ) -> tuple[float, float]:
+        """Without a screen, on the one that the pointer drags the bar to."""
+        pointer = AppKit.NSEvent.mouseLocation()
+        screen = screen or next(
+            (
+                shown
+                for shown in AppKit.NSScreen.screens()
+                if AppKit.NSMouseInRect(pointer, shown.frame(), False)
+            ),
+            panel.screen() or AppKit.NSScreen.mainScreen(),
+        )
+        _, bottom, _, screen_height = screen_frame = visible_frame(screen)
+        card_points = GAP + card_height if card_height else 0
+        return wanted[0], bottom + bar_height_over_edge(
+            wanted[1] - bottom,
+            BAR_HEIGHT + growth_points + card_points,
+            BAR_HEIGHT,
+            screen_height,
+            room_beside(screen_frame),
+        )
+
+    panel.nearest_place = nearest_place
+
+    def resize_capsule() -> None:
         nonlocal width, growth_points, card_height
-        actual_origin = panel.frame().origin
-        if (actual_origin.x, actual_origin.y) != placed:
-            remember_position()
-        screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
+        screen = panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
         width = min(WIDTH, screen_frame[2] - CLOSE_OVERHANG)
-        half_screen = max(1, int(screen_frame[3] / 2 / LINE_POINTS))
+        # The capsule grows upward only as far as it leaves a line of a caption over it.
+        least_caption = GAP + 2 * PADDING + CAPTION_LINE_HEIGHT
+        room_over = screen_frame[1] + screen_frame[3] - panel.frame().origin.y
+        most_lines = max(
+            1,
+            int(
+                (room_over - BAR_HEIGHT - bar_points(12) - least_caption) / LINE_POINTS
+            ),
+        )
         words = (
             current_view.preview
             if not (panel.editing or current_view.confirming or limit_notice_until)
@@ -845,7 +830,7 @@ def main() -> None:
         )
         if panel.editing:
             input_height = text_input.fit(
-                max(1, width - INPUT_INSET_POINTS), min(INPUT_LINES, half_screen)
+                max(1, width - INPUT_INSET_POINTS), min(INPUT_LINES, most_lines)
             )
             # On the line of a usual capsule, also when the outer frame stays as it is.
             text_input.move(16, (BAR_HEIGHT - LINE_POINTS) / 2)
@@ -853,7 +838,7 @@ def main() -> None:
         elif words:
             padding = bar_points(12)
             growth_points = (
-                preview.fit(max(1, width - 2 * inset), min(PREVIEW_LINES, half_screen))
+                preview.fit(max(1, width - 2 * inset), min(PREVIEW_LINES, most_lines))
                 + padding
             )
             preview.move(inset, padding)
@@ -868,7 +853,11 @@ def main() -> None:
         card_height = 0.0
         if confirmation is not None and current_view.confirming:
             available = (
-                screen_frame[3] - BAR_HEIGHT - growth_points - GAP - request_points
+                screen_frame[3]
+                - BAR_HEIGHT
+                - growth_points
+                - GAP
+                - room_beside(screen_frame)
             )
             card_height = confirmation.layout(
                 current_view.confirmation_action,
@@ -892,50 +881,32 @@ def main() -> None:
         place_capsule(screen)
 
     def place_capsule(screen: AppKit.NSScreen) -> None:
-        """Moves the capsule only when its own size or the boxes at it ask for it."""
-        nonlocal placed, last_layout
-        screen_frame = visible_frame(screen)
-        wanted, size = confirmation_panel_frame(
-            anchor, width, card_height, screen_frame, growth_points
+        """Leaves the capsule where the user put it. Only a confirmation that does not fit over it, or a change of the display, moves it, and then it stays there."""
+        nonlocal last_layout
+        x, y = panel.frame().origin
+        left, _, screen_width, _ = visible_frame(screen)
+        size = (
+            width + CLOSE_OVERHANG,
+            BAR_HEIGHT
+            + growth_points
+            + max(CLOSE_OVERHANG, GAP + card_height if card_height else 0),
         )
-        if dock is not None:
-            room = max(0, screen_frame[2] - size[0])
-            inset = min(MARGIN, room / 2)
-            left = screen_frame[0] + inset + dock * (room - 2 * inset)
-            vertical_room = max(0, screen_frame[3] - size[1])
-            margin = min(MARGIN, vertical_room / 2)
-            bottom = margin if anchor[1] < 0.5 else vertical_room - margin
-            wanted = left, screen_frame[1] + bottom
-        elif last_layout is not None and last_layout[-1] == screen_key(screen):
-            # A vertical resize must not undo a deliberate drag past the side of the display.
-            wanted = panel.frame().origin.x, wanted[1]
+        if last_layout is not None and last_layout[-1] != screen_key(screen):
+            x = max(left, min(x, left + max(0, screen_width - size[0])))
         else:
+            # The user can leave it past the side of the display.
             pass
-        bottom = with_room(
-            wanted[1],
-            size[1],
-            screen_frame,
-            # The window is higher than the capsule by the room for the end button.
-            max(0, caption_points - CLOSE_OVERHANG),
-            request_points,
-        )
-        shift_points = bottom - wanted[1]
-        layout = width, card_height, growth_points, shift_points, screen_key(screen)
-        # State updates must leave a manually parked capsule where the user put it.
+        origin = nearest_place((x, y), screen)
+        layout = size, card_height, origin, screen_key(screen)
         if layout == last_layout:
             return
         else:
             last_layout = layout
-            placed = wanted[0], bottom
         frame = panel.frame()
-        if (frame.origin.x, frame.origin.y) != placed or (
-            frame.size.width,
-            frame.size.height,
-        ) != size:
-            panel.setFrame_display_((placed, size), True)
-        # AppKit may align fractional coordinates to whole points; this is not a drag.
-        actual_origin = panel.frame().origin
-        placed = actual_origin.x, actual_origin.y
+        if (tuple(frame.origin), tuple(frame.size)) != (origin, size):
+            panel.setFrame_display_((origin, size), True)
+        else:
+            pass
         height, side = BAR_HEIGHT, ACTION_SIZE
         bar.setFrame_(
             (
@@ -1247,9 +1218,8 @@ def main() -> None:
         )
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
-        nonlocal checked_at, current_view, limit_notice_until, anchor, dock, last_layout
-        nonlocal caption_points, request_points
+        nonlocal panel_visible, hidden_for_pointer_lock, tracked_screen
+        nonlocal checked_at, current_view, limit_notice_until, request_points
         now = time.monotonic()
         limit_notice_expired = bool(
             has_controls and limit_notice_until and now >= limit_notice_until
@@ -1268,48 +1238,33 @@ def main() -> None:
             end_button.setHidden_(not hovered)
 
         if (
-            has_controls
-            and panel.drag_start is not None
+            panel.grip.offset is not None
             and not AppKit.NSEvent.pressedMouseButtons() & 1
         ):
-            start = panel.drag_start
-            panel.drag_start = None
-            remember_position()
-            if math.dist(start, placed) >= DRAG_THRESHOLD_POINTS:
-                screen = panel.screen() or AppKit.NSScreen.mainScreen()
-                room = max(1, visible_frame(screen)[3] - BAR_HEIGHT - CLOSE_OVERHANG)
-                x, y = anchor
-                if min(y, 1 - y) * room <= min(2 * BAR_HEIGHT, room * 0.22):
-                    dock = 0.0 if x < 1 / 3 else 1.0 if x > 2 / 3 else 0.5
-                    margin = min(0.5, MARGIN / room)
-                    anchor = dock, margin if y < 0.5 else 1 - margin
-                    last_layout = None
-                    resize_capsule(screen)
-                else:
-                    dock = None
-            else:
-                pass
+            # The release went to no window, as the bar was hidden.
+            panel.grip.offset = None
         else:
             pass
-        if panel.drag_start is None and now - checked_at >= SCREEN_POLL_SECONDS:
+        if now - checked_at >= SCREEN_POLL_SECONDS:
             refresh_material()
             checked_at = now
-            actual_origin = panel.frame().origin
-            if (actual_origin.x, actual_origin.y) != placed:
-                remember_position()
-            screen = screen_in_use()
+            screen = None if has_controls else screen_in_use()
             if screen is not None and screen_key(screen) != tracked_screen:
+                # Without controls the user cannot move the bar, so it goes along.
                 tracked_screen = screen_key(screen)
-                if has_controls:
-                    resize_capsule(screen)
-                else:
-                    size = panel.frame().size
-                    placed = panel_origin(
+                size = panel.frame().size
+                panel.setFrameOrigin_(
+                    panel_origin(
                         anchor, (size.width, size.height), visible_frame(screen)
                     )
-                    panel.setFrameOrigin_(placed)
-                    actual_origin = panel.frame().origin
-                    placed = actual_origin.x, actual_origin.y
+                )
+            elif last_layout is not None and last_layout[-1] != screen_key(
+                panel.screen() or AppKit.NSScreen.mainScreen()
+            ):
+                # The bar fits the display it is on now.
+                resize_capsule()
+            else:
+                pass
             if pointer is not None:
                 pointer.refresh_display()
         got_controls_view = False
@@ -1448,42 +1403,28 @@ def main() -> None:
                 # The bar and the boxes come back where they were.
                 request_box.hide()
             elif request:
-                # Half of a small display is for the capsule and the caption.
                 request_points = GAP + request_box.lay_out(
-                    request, width, screen_frame[3] / 2
+                    request, width, room_beside(screen_frame) - GAP
                 )
             else:
                 request_box.hide()
                 request_points = 0.0
+            if not is_dragged():
+                place_capsule(screen)
+            else:
+                pass
+            capsule = capsule_frame()
             content = box_content(view) if is_open else None
             if content is not None:
                 task_box.show(
                     content,
                     current_view.assistant_revision,
                     not is_question,
-                    capsule_frame(),
+                    capsule,
                     screen_frame,
-                    height_under=request_points,
                 )
-                if not task_box.is_in_hand():
-                    caption_points = GAP + task_box.placed[1][1]
-                else:
-                    # The capsule stays where it is while the user drags an edge.
-                    pass
             else:
                 task_box.hide()
-                caption_points = 0.0 if is_open else caption_points
-            if not is_dragged():
-                place_capsule(screen)
-            else:
-                pass
-            origin = panel.frame().origin
-            # A drag can have moved the panel since it was placed.
-            capsule = (origin.x, origin.y, *capsule_frame()[2:])
-            if content is not None and task_box.capsule != capsule:
-                task_box.follow_capsule(capsule)
-            else:
-                pass
             if is_open and request:
                 request_box.show(capsule)
                 # Nothing is put over either of them.

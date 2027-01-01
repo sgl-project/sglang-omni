@@ -11,7 +11,6 @@ if sys.platform == "darwin":
     import AppKit
     from gateway.bar import fonts
     from gateway.bar.confirmation import ConfirmationContent
-    from gateway.bar.macos import confirmation_panel_frame, with_room
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 LONG_TARGET = "Permanently delete this repository and all of its data"
@@ -154,22 +153,6 @@ def test_hearing_keeps_the_full_confirmation_in_the_native_card(
     assert hearing.confirming and hearing.phase is Phase.HEARING
     assert content.layout(hearing.confirmation_action, 340, 900, GUIDANCE) == height
     assert LONG_TARGET in content.action_view.string()
-
-
-@pytest.mark.parametrize("anchor", [(0, 0), (0.5, 0.5), (1, 1)])
-def test_confirmation_panel_expands_with_base_capsule_anchor_and_restores_it(
-    anchor: tuple[float, float],
-) -> None:
-    screen = (-1920, -180, 1920, 1080)
-    original = confirmation_panel_frame(anchor, 340, 0, screen)
-    expanded = confirmation_panel_frame(anchor, 340, 400, screen)
-    assert confirmation_panel_frame(anchor, 340, 0, screen) == original
-    (left, bottom), size = expanded
-    origin = left, with_room(bottom, size[1], screen, 0, 0)
-    assert screen[0] <= origin[0] <= screen[0] + screen[2] - size[0]
-    assert screen[1] <= origin[1] <= screen[1] + screen[3] - size[1]
-    if anchor[1] != 1:
-        assert origin == original[0]
 
 
 @pytest.mark.parametrize("first_character", [0, 300, None])

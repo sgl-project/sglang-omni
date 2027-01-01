@@ -562,7 +562,7 @@ def test_the_windows_request_is_in_a_box_under_the_capsule_and_as_wide(
             # The capsule keeps one line.
             assert windows.size == (WIDTH, HEIGHT)
             heights.append(height)
-        assert heights[0] < heights[1] <= heights[2] <= 800 / 2
+        assert heights[0] < heights[1] <= heights[2] <= 184 - GAP
         # What the user says now is in the capsule, and the last request stays.
         picture = box.picture
         windows.show(bar.apply({"type": "speech_started"}))
@@ -633,13 +633,14 @@ def test_a_drag_of_the_windows_request_moves_the_bar_and_clicks_nothing(
         left, top = windows.places[-1]
         x, y = box.frame[0] + 40, box.frame[1] + 20
         box.pull((x, y))
-        # The bar has moved up for the request, so the first step counts in full.
         box.pull((x, y), (x - 30, y - 20), (x - 50, y - 60))
         assert windows.places[-1] == (left - 50, top - 60)
         assert box.frame[:2] == (x - 90, y - 80)
         assert windows.sent() == [] and not windows.field.open.called
         box.pull((x - 50, y - 60), (x - 50, y + 900))
-        assert box.frame[1] + box.frame[3] == 800
+        # The bar goes down only as far as the longest request needs.
+        assert windows.places[-1][1] + windows.size[1] == 800 - 184
+        assert box.frame[1] == 800 - 184 + GAP
         # A click of the agent goes through it.
         through = windows.module.CLICK_THROUGH
         assert not box.style & through
@@ -984,11 +985,11 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         assert size() == (WIDTH + 200, LIMIT + around)
         # The box grew to both sides of a capsule that did not move.
         assert windows.places[-1] == (left - 100, top)
-        # The corner over the cross resizes too, and closes nothing.
+        # The corner over the cross resizes too, and closes nothing. The box ends at the top of the screen, and the capsule does not move.
         right = left + WIDTH + 100
         pull((right - 5, top + 5), (right - 5, top - 95))
-        assert size() == (WIDTH + 200, LIMIT + 100 + around)
-        assert windows.places[-1] == (left - 100, top - 100)
+        assert size() == (WIDTH + 200, bottom)
+        assert windows.places[-1] == (left - 100, 0)
         assert not windows.field.close.called and windows.sent() == []
         before = windows.picture
         windows.mouse_wheel(120)
@@ -999,7 +1000,7 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         windows.show(replace(view, assistant_text="", rows=()))
         assert size() == (WIDTH, HEIGHT) and windows.places[-1][0] == left
         windows.show(replace(view, assistant_revision=51))
-        assert size() == (WIDTH + 200, LIMIT + 100 + around)
+        assert size() == (WIDTH + 200, bottom)
         # The capsule is still clicked where it is drawn.
         windows.mouse("<ButtonPress-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
         windows.mouse("<ButtonRelease-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
