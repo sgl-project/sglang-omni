@@ -225,6 +225,66 @@ def test_type_still_replaces_the_whole_field_otherwise(content: str, prepare) ->
     assert (found, error) == (["New", True], None)
 
 
+PICTURE = '<img width=40 height=40 src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">'
+
+
+@pytest.mark.parametrize(
+    "selected, left",
+    [
+        ("text", ["IMG", "New", "IMG"]),
+        ("picture", ["IMG", "MondayNew"]),
+        ("all", ["New"]),
+    ],
+)
+def test_a_picture_counts_as_a_part_of_the_text(selected: str, left: list[str]) -> None:
+    """A word between two pictures is all of the text, and typing over it took the pictures too."""
+
+    async def select(page: Page) -> None:
+        await page.evaluate(
+            """selected => {
+                const note = document.querySelector('.note'), line = note.firstElementChild, range = document.createRange();
+                note.focus();
+                if (selected === 'text') range.selectNodeContents(line.childNodes[1]);
+                else if (selected === 'picture') range.selectNode(line.lastChild);
+                else return document.execCommand('selectAll');
+                getSelection().removeAllRanges();
+                getSelection().addRange(range);
+            }""",
+            selected,
+        )
+
+    content = (
+        f"{STYLE}<div class=note contenteditable><p>{PICTURE}Monday{PICTURE}</p></div>"
+    )
+    read = """() => {
+        const found = [];
+        const walk = document.createTreeWalker(document.querySelector('.note'), NodeFilter.SHOW_ALL);
+        while (walk.nextNode()) {
+            if (walk.currentNode.nodeName === 'IMG') found.push('IMG');
+            else if (walk.currentNode.nodeName === '#text') found.push(walk.currentNode.data);
+        }
+        return found;
+    }"""
+    found = execute_on(content, select, {"action": "type", "text": "New"}, read)
+    assert found == (left, None)
+
+
+def test_nothing_is_typed_when_the_selection_is_lost_before_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check = Executor.check_text_length
+
+    async def lose_selection(self, *args, **kwargs):
+        number = await check(self, *args, **kwargs)
+        await clear_selection(self.page)
+        return number
+
+    monkeypatch.setattr(Executor, "check_text_length", lose_selection)
+    lines, error = execute_on(TEXTAREA, double_click, {"action": "type", "text": "New"})
+    assert lines == ["Meet Monday at 10", "Bring the plan", "Thanks"]
+    assert error
+
+
 @pytest.mark.parametrize("content", [TEXTAREA, EDITOR], ids=["textarea", "editor"])
 def test_append_leaves_the_selected_word_and_goes_to_the_end(content: str) -> None:
     action = {"action": "append", "text": " all"}

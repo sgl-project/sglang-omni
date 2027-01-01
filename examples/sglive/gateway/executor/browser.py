@@ -802,14 +802,16 @@ EMPTY_DRAFT = (
 
 # Whether a part of a multi-line text is selected, and not all of it. A range also reads the line breaks of the HTML
 # around the paragraphs, which a selection of everything leaves out. A double click beside a line of a textarea selects
-# only its line break.
+# only its line break. Pictures and the like are no text, so they are counted.
 PART_SELECTED_JS = (
-    "(e=>{let part='',all='';"
+    "(e=>{let part='',all='',chosen=0,held=0;"
     "if(e?.matches('textarea'))[part,all]=[e.value.slice(e.selectionStart,e.selectionEnd),e.value];"
     "else if(e?.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
     "if(e.contains(s.anchorNode)&&e.contains(s.focusNode)){"
-    "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`]}}"
-    "return !!part.trim()&&part.trim()!==all.trim()})"
+    "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`];"
+    "const things=[...e.querySelectorAll('img,svg,video,audio,canvas,iframe,object,embed,hr,input')];"
+    "held=things.length;chosen=things.filter(n=>s.getRangeAt(0).intersectsNode(n)).length}}"
+    "return !!(part.trim()||chosen)&&(part.trim()!==all.trim()||chosen!==held)})"
 )
 
 
@@ -1815,11 +1817,12 @@ class BrowserActions:
                     pass
                 if focused is not None and not await answered(
                     focused.evaluate(
-                        "(e,[replace,draft])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "(e,[replace,draft,part])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
                         f"if(draft)return {EMPTY_DRAFT};"
+                        f"if(part&&!{PART_SELECTED_JS}(e))return false;"
                         "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
                         "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
-                        [kind == "type" and not over_part, draft],
+                        [kind == "type" and not over_part, draft, over_part],
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
