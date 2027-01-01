@@ -297,14 +297,16 @@ class SharedCacheMTPEngine:
         positions: torch.Tensor,
         fb: Any,
         plan: _SharedCacheStepPlan,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        *,
+        compute_logits: bool = True,
+    ) -> Tuple[Optional[torch.Tensor], torch.Tensor]:
         embeds = self.draft_model.model.embed_tokens(input_ids)
         fused = self.draft_model._mtp_input_fusion(embeds, hc_in)
         with self._hook_draft_attention(plan):
             h_out, hc_out, _ = self.draft_model.model(
                 input_ids, positions, fb, fused
             )
-        logits = self.scheduler._compute_logits(h_out)
+        logits = self.scheduler._compute_logits(h_out) if compute_logits else None
         return logits, hc_out
 
     def _run_target_forward_with_hc(
@@ -892,7 +894,7 @@ class SharedCacheMTPEngine:
             d_pos = torch.zeros_like(d_ids)
             d_fb = scheduler._make_forward_batch(d_ids, d_pos, d_plan.out_cache_loc, d_len)
             with torch.inference_mode():
-                self._run_draft_forward(d_ids, d_hc, d_pos, d_fb, d_plan)
+                self._run_draft_forward(d_ids, d_hc, d_pos, d_fb, d_plan, compute_logits=False)
         elif s_len > 1:
             d_len = s_len - 1
             d_ids = ids_dev[1:]
@@ -922,7 +924,7 @@ class SharedCacheMTPEngine:
             d_pos = torch.zeros_like(d_ids)
             d_fb = scheduler._make_forward_batch(d_ids, d_pos, d_plan.out_cache_loc, d_len)
             with torch.inference_mode():
-                self._run_draft_forward(d_ids, d_hc, d_pos, d_fb, d_plan)
+                self._run_draft_forward(d_ids, d_hc, d_pos, d_fb, d_plan, compute_logits=False)
 
         return first_tok, hc_all[-1:].to(torch.bfloat16).contiguous()
 
