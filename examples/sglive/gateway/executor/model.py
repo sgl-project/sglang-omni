@@ -1749,6 +1749,8 @@ class ModelCalls:
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning
+                if timing := MODEL_TIMING.get():
+                    timing.reached("first_reasoning_ms")
             else:
                 pass
             for tool_call in delta.get("tool_calls") or []:
