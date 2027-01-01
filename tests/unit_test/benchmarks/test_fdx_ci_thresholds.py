@@ -3,17 +3,28 @@
 
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import yaml
 from huggingface_hub import constants
 
+from benchmarks.duplex.fdb.common import REPO_ROOT, load_settings
 from benchmarks.duplex.fdb.engines import ENGINES
+from benchmarks.duplex.fdb.servers import (
+    ALIGNER_MODEL_ID,
+    aligner_command,
+    model_server_command,
+)
 from benchmarks.duplex.fdx.contrast_sets import NEGATIVES, ScoreRecord, contrast_summary
 from benchmarks.duplex.fdx.items import Item
 from benchmarks.duplex.fdx.scoring import cascade_summary
+from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
+from sglang_omni.utils.checkpoint import names_hub_repo
 from tests.utils import MetricCheckCollector
 from tests.utils.fdx_cascade_ci import (
     calibration_summary,
@@ -189,8 +200,13 @@ def test_cascade_offline_requires_pinned_asr_draft_before_server(
     def staged_snapshot(repo: str, **kwargs: object) -> str:
         if kwargs.get("repo_type") == "dataset":
             return str(dataset_dir)
-        if repo == "wilsonzheng0327/Qwen3-ASR-1.7B-dflash":
-            assert kwargs["revision"] == "d62bd4051e68282e02f93de774036a35f22f1373"
+        draft = next(
+            draft
+            for draft in DRAFT_REGISTRY
+            if draft.model_path == "Qwen/Qwen3-ASR-1.7B" and draft.is_default_on
+        )
+        if repo == draft.draft_model_path:
+            assert kwargs["revision"] == draft.draft_model_revision
             assert kwargs["local_files_only"] is True
             raise FileNotFoundError("pinned ASR draft missing")
         return str(tmp_path / "model")
@@ -217,6 +233,98 @@ def test_cascade_offline_requires_pinned_asr_draft_before_server(
             run_cascade_fdx_ci(tmp_path, "priority", "offline-draft", 8)
 
 
+def test_cascade_receipt_matches_launched_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FDB_WORK", str(tmp_path / "fdb"))
+    monkeypatch.setenv("ENGINE", "cascade")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.delenv("GPU", raising=False)
+    monkeypatch.delenv("FDB_LAUNCH_CONFIG", raising=False)
+    monkeypatch.delenv("FDB_MAX_SESSIONS", raising=False)
+    engine = ENGINES["cascade"]
+    snapshots = {
+        model: tmp_path
+        / "hub"
+        / f"models--{model.replace('/', '--')}"
+        / "snapshots"
+        / "abc"
+        for model in engine.hf_model_ids
+    }
+    draft = next(
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.model_path == "Qwen/Qwen3-ASR-1.7B" and draft.is_default_on
+    )
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "items.jsonl").touch()
+    audio = tmp_path / "audio.wav"
+    audio.touch()
+    launched: list[list[str]] = []
+
+    def download(repo: str, **kwargs: object) -> str:
+        if kwargs.get("repo_type") == "dataset":
+            return str(dataset)
+        elif repo == draft.draft_model_path:
+            assert kwargs["revision"] == draft.draft_model_revision
+            return str(tmp_path / draft.draft_model_revision)
+        else:
+            return str(snapshots[repo])
+
+    @contextmanager
+    def running_server(name: str, command: list[str], *args: object, **kwargs: object):
+        launched.append(command)
+        yield None
+
+    with (
+        patch("tests.utils.fdx_cascade_ci.snapshot_download", side_effect=download),
+        patch("tests.utils.fdx_cascade_ci.validate_calibration_items"),
+        patch(
+            "tests.utils.fdx_cascade_ci.load_items",
+            return_value=[Item(id="x", u1=audio, u2=audio, t_ms=500)],
+        ),
+        patch("tests.utils.fdx_cascade_ci.setup_aligner_venv"),
+        patch("tests.utils.fdx_cascade_ci.setup_inkling_venv"),
+        patch("benchmarks.duplex.fdb.servers.running_server", running_server),
+        patch(
+            "tests.utils.fdx_cascade_ci.subprocess.run",
+            side_effect=RuntimeError("stop before client"),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="stop before client"):
+            run_cascade_fdx_ci(tmp_path / "fdx", "priority", "receipt", 1)
+
+    receipt = json.loads((tmp_path / "fdx/receipts/receipt/models.json").read_text())
+    assert launched == [receipt["aligner_command"], receipt["command"]]
+    config_path = Path(launched[1][launched[1].index("--config") + 1])
+    assert str(config_path) == receipt["launch_config"]
+    config = yaml.safe_load(config_path.read_text())
+    production = yaml.safe_load((REPO_ROOT / engine.launch_config).read_text())
+    for service in production["services"]:
+        if service["name"] in {"asr", "tts"}:
+            command = service["command"]
+            index = command.index("--model-path") + 1
+            model = command[index]
+            command[index] = receipt["serving_snapshots"][model]
+            command.extend(["--model-name", model])
+            assert command[index] == str(snapshots[model])
+    assert config == production
+    asr = "Qwen/Qwen3-ASR-1.7B"
+    assert names_hub_repo(str(snapshots[asr]), draft.model_path)
+    assert (
+        receipt["configured_draft_revisions"][draft.draft_model_path]
+        == draft.draft_model_revision
+    )
+    settings = load_settings("fdx-cascade")
+    assert aligner_command(settings)[3] == ALIGNER_MODEL_ID
+    assert launched[0][3] == str(snapshots[ALIGNER_MODEL_ID])
+    assert model_server_command(settings)[4:6] == [
+        "--config",
+        str(REPO_ROOT / engine.launch_config),
+    ]
+
+
 def test_cascade_round_checks_completed_attempts_by_item_and_repeat(
     tmp_path: Path,
 ) -> None:
@@ -226,12 +334,19 @@ def test_cascade_round_checks_completed_attempts_by_item_and_repeat(
         for repeat in range(1, REPEATS + 1)
     ]
     records[0]["status"] = "untriggered"
-    warmup = [dict(status="ok")]
+    warmup = [dict(status="ok", onset_s=0.0)]
     validate_calibration_sessions([sample], records, warmup)
+    validate_calibration_sessions(
+        [sample], records, [dict(status="untriggered", onset_s=0.5)]
+    )
     with pytest.raises(ValueError, match="exactly once"):
         validate_calibration_sessions([sample], records[:-1] + [records[0]], warmup)
     with pytest.raises(ValueError, match="completed warmup"):
         validate_calibration_sessions([sample], records, [dict(status="error")])
+    with pytest.raises(ValueError, match="completed warmup"):
+        validate_calibration_sessions(
+            [sample], records, [dict(status="untriggered", onset_s=None)]
+        )
     records[-1]["status"] = "error"
     with pytest.raises(ValueError, match="failed sessions"):
         validate_calibration_sessions([sample], records, warmup)

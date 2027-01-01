@@ -14,15 +14,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import yaml
 from huggingface_hub import constants, snapshot_download
 from pydantic import JsonValue
 
 from benchmarks.duplex.fdb.common import REPO_ROOT, load_settings
 from benchmarks.duplex.fdb.engines import ENGINES
 from benchmarks.duplex.fdb.servers import (
+    aligner_command,
     launch_config_override,
     model_server,
     model_server_command,
+    resolved_launch_config,
 )
 from benchmarks.duplex.fdb.setup_assets import setup_aligner_venv, setup_inkling_venv
 from benchmarks.duplex.fdx.contrast_sets import NEGATIVES, TAU_KEY_PREFIX, ScoreRecord
@@ -64,7 +67,11 @@ def validate_calibration_sessions(
     observed = Counter((record["id"], record["repeat"]) for record in versions)
     if observed != expected:
         raise ValueError("Cascade FDX needs each planned item and repeat exactly once")
-    elif len(warmup) != 1 or warmup[0]["status"] not in {"ok", "untriggered"}:
+    elif (
+        len(warmup) != 1
+        or warmup[0]["status"] not in {"ok", "untriggered"}
+        or warmup[0].get("onset_s") is None
+    ):
         raise ValueError("Cascade FDX needs one completed warmup")
     elif any(record["status"] not in {"ok", "untriggered"} for record in versions):
         raise ValueError("Cascade FDX has failed sessions; inspect results.jsonl")
@@ -194,7 +201,7 @@ def run_cascade_fdx_ci(
             raise ValueError("Cascade FDX requires the pinned Inkling-2-Mini revision")
         else:
             pass
-        model_revisions = {
+        snapshots = {
             model_id: Path(
                 snapshot_download(
                     model_id,
@@ -205,16 +212,17 @@ def run_cascade_fdx_ci(
                         else None
                     ),
                 )
-            ).name
+            )
             for model_id in settings.engine.hf_model_ids
         }
+        configured_drafts = {}
         for draft in DRAFT_REGISTRY:
             if (
                 draft.model_path in settings.engine.hf_model_ids
                 and draft.stage == "asr"
                 and draft.is_default_on
             ):
-                model_revisions[draft.draft_model_path] = Path(
+                configured_drafts[draft.draft_model_path] = Path(
                     snapshot_download(
                         draft.draft_model_path,
                         revision=draft.draft_model_revision,
@@ -223,47 +231,75 @@ def run_cascade_fdx_ci(
                 ).name
         assert settings.engine.launch_config is not None
         launch_config = REPO_ROOT / settings.engine.launch_config
-        model_receipt: dict[str, JsonValue] = dict(
-            model_revisions=model_revisions,
-            launch_config=str(settings.engine.launch_config),
-            launch_config_sha256=hashlib.sha256(launch_config.read_bytes()).hexdigest(),
-        )
-        model_receipt_path = receipt_dir / "models.json"
-        model_receipt_path.write_text(json.dumps(model_receipt, indent=2) + "\n")
+        config = yaml.safe_load(launch_config.read_text())
+        for service in config["services"]:
+            if service["name"] in {"asr", "tts"}:
+                command = service["command"]
+                index = command.index("--model-path") + 1
+                model_id = command[index]
+                command[index] = str(snapshots[model_id])
+                command.extend(["--model-name", model_id])
+            else:
+                pass
+        calibration_config = receipt_dir / f"{run_name}-launch.yaml"
+        calibration_config.write_text(yaml.safe_dump(config, sort_keys=False))
         settings.apply_job_isolation()
         setup_aligner_venv(settings)
         setup_inkling_venv(settings)
         fdx = [sys.executable, "-m", "benchmarks.duplex.fdx"]
-        with model_server(settings, receipt_dir / "server.log"):
-            subprocess.run(
-                [
-                    *fdx,
-                    "run",
-                    "--items",
-                    str(items_path),
-                    "--endpoint",
-                    settings.realtime_url,
-                    "--profile",
-                    "cascade",
-                    "--cascade-playback",
-                    playback,
-                    "--served-config",
-                    json.dumps(
-                        dict(command=model_server_command(settings), **model_receipt)
-                    ),
-                    "--repeat",
-                    str(REPEATS),
-                    "--warmup",
-                    "1",
-                    "--warmup-timeout-s",
-                    "180",
-                    "--concurrency",
-                    str(concurrency),
-                    "--output",
-                    str(run_dir),
-                ],
-                check=True,
+        aligner_snapshot = snapshots["Qwen/Qwen3-ForcedAligner-0.6B"]
+        with patch.dict(os.environ, {"FDB_LAUNCH_CONFIG": str(calibration_config)}):
+            effective_config = resolved_launch_config(settings)
+            assert effective_config is not None
+            model_receipt: dict[str, JsonValue] = dict(
+                model_revisions={key: path.name for key, path in snapshots.items()},
+                serving_snapshots={
+                    key: str(path)
+                    for key, path in snapshots.items()
+                    if key != settings.engine.model_id
+                },
+                configured_draft_revisions=configured_drafts,
+                launch_config=str(effective_config),
+                launch_config_sha256=hashlib.sha256(
+                    effective_config.read_bytes()
+                ).hexdigest(),
+                command=model_server_command(settings),
+                aligner_command=aligner_command(settings, str(aligner_snapshot)),
             )
+            model_receipt_path = receipt_dir / "models.json"
+            model_receipt_path.write_text(json.dumps(model_receipt, indent=2) + "\n")
+            with model_server(
+                settings,
+                receipt_dir / "server.log",
+                aligner_model=str(aligner_snapshot),
+            ):
+                subprocess.run(
+                    [
+                        *fdx,
+                        "run",
+                        "--items",
+                        str(items_path),
+                        "--endpoint",
+                        settings.realtime_url,
+                        "--profile",
+                        "cascade",
+                        "--cascade-playback",
+                        playback,
+                        "--served-config",
+                        json.dumps(model_receipt),
+                        "--repeat",
+                        str(REPEATS),
+                        "--warmup",
+                        "1",
+                        "--warmup-timeout-s",
+                        "180",
+                        "--concurrency",
+                        str(concurrency),
+                        "--output",
+                        str(run_dir),
+                    ],
+                    check=True,
+                )
         subprocess.run(
             [
                 *fdx,

@@ -358,7 +358,6 @@ jobs:
           # Cold Inkling graph capture can outlive the default ten-minute service deadline.
           SGLANG_OMNI_STARTUP_TIMEOUT: "1500"
           HF_ENDPOINT: https://huggingface.co
-          TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/fdx-cascade-cache/torchinductor
 
       - name: Post-stage cleanup
         if: always() && steps.verified_checkout.outcome == 'success'

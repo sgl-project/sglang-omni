@@ -1657,19 +1657,40 @@ def test_items_linked_from_a_hub_cache_find_their_audio(
     assert [loaded[0].u1, loaded[0].u2] == [item.u1.resolve(), item.u2.resolve()]
 
 
+@pytest.mark.parametrize(
+    ("profile", "status", "onset", "accepted"),
+    [
+        ("minicpmo", "error", None, True),
+        ("cascade", "ok", 0.0, True),
+        ("cascade", "untriggered", 0.5, True),
+        ("cascade", "untriggered", None, False),
+        ("cascade", "error", 0.5, False),
+    ],
+)
 def test_cold_warmup_never_extends_the_scored_session_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    status: str,
+    onset: float | None,
+    accepted: bool,
 ) -> None:
     write_items(tmp_path / "items.jsonl", [tone_item(tmp_path, t_ms=300)])
     timeouts: list[float] = []
+    onset_timeouts: list[float] = []
 
     async def observe(
-        items: list[Item], endpoint: EndpointSettings, *_: object
+        items: list[Item], endpoint: EndpointSettings, *args: object
     ) -> list[SessionResult]:
         timeouts.append(endpoint.timeout_s)
-        return []
+        onset_timeouts.append(items[0].onset_timeout_s)
+        return [dict(status=status, onset_s=onset)] if len(timeouts) == 1 else []
+
+    async def preflight(*_: object) -> dict:
+        return dict(model="test", effective={})
 
     monkeypatch.setattr(cli, "run_items", observe)
+    monkeypatch.setattr(cli, "check_cascade_resume", preflight)
     args = cli.build_parser().parse_args(
         [
             "run",
@@ -1678,7 +1699,7 @@ def test_cold_warmup_never_extends_the_scored_session_timeout(
             "-e",
             "ws://unused",
             "-p",
-            "minicpmo",
+            profile,
             "-o",
             str(tmp_path / "run"),
             "--timeout-s",
@@ -1687,10 +1708,21 @@ def test_cold_warmup_never_extends_the_scored_session_timeout(
             "1",
             "--warmup-timeout-s",
             "180",
+            *(["--cascade-playback", "priority"] if profile == "cascade" else []),
         ]
     )
-    args.func(args)
-    assert timeouts == [180, 30]
+    if accepted:
+        args.func(args)
+    else:
+        with pytest.raises(ValueError, match="audible output"):
+            args.func(args)
+    assert timeouts == ([180, 30] if accepted else [180])
+    assert onset_timeouts == (
+        ([180, 10] if accepted else [180]) if profile == "cascade" else [10, 10]
+    )
+    if profile == "cascade":
+        manifest = json.loads((tmp_path / "run" / "run.json").read_text())
+        assert manifest["warmup"][0]["onset_s"] == onset
 
 
 def test_calibration_rejects_health_from_another_process(

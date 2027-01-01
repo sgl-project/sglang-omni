@@ -174,7 +174,19 @@ def run_command(args: argparse.Namespace) -> None:
         warmup_dir.mkdir()
         warmup_results = asyncio.run(
             run_items(
-                items[:1],
+                (
+                    [
+                        replace(
+                            items[0],
+                            onset_timeout_s=max(
+                                items[0].onset_timeout_s,
+                                args.warmup_timeout_s or args.timeout_s,
+                            ),
+                        )
+                    ]
+                    if args.profile == "cascade"
+                    else items[:1]
+                ),
                 replace(
                     endpoint_settings, timeout_s=args.warmup_timeout_s or args.timeout_s
                 ),
@@ -185,10 +197,31 @@ def run_command(args: argparse.Namespace) -> None:
             )
         )
         manifest["warmup"] = [
-            dict(status=result["status"], error=result.get("error"))
+            (
+                dict(
+                    status=result["status"],
+                    error=result.get("error"),
+                    onset_s=result.get("onset_s"),
+                )
+                if args.profile == "cascade"
+                else dict(status=result["status"], error=result.get("error"))
+            )
             for result in warmup_results
         ]
         write_manifest(output_dir / "run.json", manifest)
+        if args.profile == "cascade" and (
+            len(warmup_results) != args.warmup
+            or any(
+                result["status"] not in {"ok", "untriggered"}
+                or result.get("onset_s") is None
+                for result in warmup_results
+            )
+        ):
+            raise ValueError(
+                "Cascade warmup needs a completed session with audible output"
+            )
+        else:
+            pass
     else:
         pass
     results = recorded + asyncio.run(
