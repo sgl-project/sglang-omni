@@ -179,6 +179,8 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
         self.composing_clients: set[WebSocket] = set()
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
+        # Cleans up the words that the input box under the bar shows next.
+        self.cleaning: asyncio.Task[None] | None = None
         self.bar_cleanup: asyncio.Task | None = None
         # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
         self.local_pages: list[WebSocket] = []
@@ -549,6 +551,12 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
             return
+        if event["type"] in ("task", "question_answered") and self.cleaning is not None:
+            # These words are newer.
+            self.cleaning.cancel()
+            self.cleaning = None
+        else:
+            pass
         if event["type"] == "task":
             self.task_event = event
         elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
@@ -815,6 +823,10 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
             elif event.get("answer"):
                 await self.front_inject(f"Task result: {event['answer']}")
         await self.hooks.on_executor_event(event)
+        if event["type"] == "speech_verdict":
+            event = self.show_verdict(event)
+        else:
+            pass
         if event["type"] != "frame":
             await self.broadcast(event)
 
