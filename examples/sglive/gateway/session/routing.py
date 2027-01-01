@@ -131,8 +131,8 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
-# The reasons of a stop by the user: a word, a Stop button, Escape, or a click or key of their own.
-USER_STOPS = ("voice", "button", "bar", "key", "user input")
+# The reasons of a stop by the user: a word, a Stop button, or Escape.
+USER_STOPS = ("voice", "button", "bar", "key")
 
 
 @dataclass(frozen=True)
@@ -3140,7 +3140,8 @@ class Routing:
                             else:
                                 await executor.enter_text(action["text"], number=number)
                     else:
-                        await executor.enter_text(action["text"])
+                        with executor.beside_user(target, action):
+                            await executor.enter_text(action["text"])
                 finally:
                     # note (0oSigma): A rejected phrase can outlive its field check. Only paused words may continue.
                     if executor.may_act.is_set():
@@ -3156,9 +3157,11 @@ class Routing:
                 if key_target is not None and key_target != self.tabs.typing_target:
                     raise PlaywrightError("The page changed before the dictation key")
                 async with released_on_cancel(page):
-                    await press_shortcut(page, action["key"])
+                    with self.executor.beside_user(target, action):
+                        await press_shortcut(page, action["key"])
             elif kind == "open_app":
-                await page.open_app(action["name"])
+                with self.executor.beside_user(target, action):
+                    await page.open_app(action["name"])
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
