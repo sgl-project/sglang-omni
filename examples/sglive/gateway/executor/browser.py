@@ -800,6 +800,18 @@ EMPTY_DRAFT = (
     ":not([maxlength],[inputmode],[pattern],[autocomplete])')&&!e.value"
 )
 
+# Whether a part of a multi-line text is selected, and not all of it. A range also reads the line breaks of the HTML
+# around the paragraphs, which a selection of everything leaves out. A double click beside a line of a textarea selects
+# only its line break.
+PART_SELECTED_JS = (
+    "(e=>{let part='',all='';"
+    "if(e?.matches('textarea'))[part,all]=[e.value.slice(e.selectionStart,e.selectionEnd),e.value];"
+    "else if(e?.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
+    "if(e.contains(s.anchorNode)&&e.contains(s.focusNode)){"
+    "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`]}}"
+    "return !!part.trim()&&part.trim()!==all.trim()})"
+)
+
 
 class BrowserActions:
     """The part of the executor that sees and acts."""
@@ -1788,16 +1800,26 @@ class BrowserActions:
                     self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused, press=press):
                     return
-                number = await self.check_text_length(action["text"], mode=kind)
+                over_part = (
+                    kind == "type"
+                    and focused is not None
+                    and await answered(focused.evaluate(PART_SELECTED_JS))
+                )
+                number = await self.check_text_length(
+                    action["text"], mode="dictate" if over_part else kind
+                )
                 self.check_typing(page, generation)
-                await page.keyboard.press("ControlOrMeta+a")
+                if not over_part:
+                    await page.keyboard.press("ControlOrMeta+a")
+                else:
+                    pass
                 if focused is not None and not await answered(
                     focused.evaluate(
                         "(e,[replace,draft])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
                         f"if(draft)return {EMPTY_DRAFT};"
                         "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
                         "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
-                        [kind == "type", draft],
+                        [kind == "type" and not over_part, draft],
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
