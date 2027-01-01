@@ -452,6 +452,7 @@ class _PrefillGraphBucket:
     plan: _SharedCacheStepPlan
     logits_out: torch.Tensor
     dummy_slot: int
+    forward_batch: Any = None
 
 
 @dataclass
@@ -477,6 +478,7 @@ class _DecodeGraphBucket:
     gdn_conv_states: Optional[Dict[int, torch.Tensor]] = None
     gdn_worker_sigs: Optional[List[Optional[Tuple[Any, ...]]]] = None
     ple_stub_backend: Any = None
+    forward_batch: Any = None
 
 
 def _apply_rmsnorm(
@@ -1725,6 +1727,7 @@ class SharedCacheScheduler:
                 gdn_conv_states=gdn_conv_states,
                 gdn_worker_sigs=[None] * w if (gdn_states is not None or has_ple) else None,
                 ple_stub_backend=ple_stub_backend,
+                forward_batch=fb,
             )
 
     def enable_auto_decode_graphs(
@@ -1988,6 +1991,7 @@ class SharedCacheScheduler:
                 plan=plan,
                 logits_out=captured_logits,
                 dummy_slot=dummy_slot,
+                forward_batch=fb,
             )
 
     def _find_decode_graph(
@@ -2363,10 +2367,12 @@ class SharedCacheScheduler:
                         ngram_pool = router.part_view(NGRAM_PART)
                         conv_pool = router.part_view(SHORT_CONV_PART)
                     for w_i, (_, _, ctx_blocks, out_blk) in enumerate(gdn_requests):
-                        # Note: out_blk.num_tokens was already incremented by 1 before replay
+                        # Note: out_blk.num_tokens was already incremented by 1 before replay.
+                        # Use monotonic block_id (never id()) so freed/reallocated blocks
+                        # cannot collide on CPython addresses.
                         expected_sig = (
-                            tuple(id(b) for b in ctx_blocks),
-                            id(out_blk),
+                            tuple(b.block_id for b in ctx_blocks),
+                            out_blk.block_id,
                             out_blk.num_tokens - 1,
                         )
                         if bucket.gdn_worker_sigs[w_i] != expected_sig:
@@ -2445,8 +2451,8 @@ class SharedCacheScheduler:
                                     else:
                                         conv_pool.reset_slots(slot_idx)
                         bucket.gdn_worker_sigs[w_i] = (
-                            tuple(id(b) for b in ctx_blocks),
-                            id(out_blk),
+                            tuple(b.block_id for b in ctx_blocks),
+                            out_blk.block_id,
                             out_blk.num_tokens,
                         )
 
