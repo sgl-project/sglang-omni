@@ -41,6 +41,12 @@ func TestHeadMatch(t *testing.T) {
 		{"one of two last characters in the answer", "帮我打开这个文", "帮我打开这个文件夹。", "帮我打开这个文件。", ""},
 		{"another end in the answer", "我明天想去北", "我明天想去北京。", "我明天想去北方。", ""},
 		{"another last character, and more in the answer", "这是他的名", "这是他的命。", "这是他的名字。", ""},
+		{"a first word the answer has", "think we should ship it", "I think we should ship it.", "I think we should ship it.", "I think we should ship it."},
+		{"a first character the answer has", "天我想去北京", "明天我想去北京。", "明天我想去北京。", "明天我想去北京。"},
+		{"a first word after a quotation mark", "天我想去北京", "明天我想去北京。", "“明天我想去北京。”", "“明天我想去北京。”"},
+		{"another start in the answer", "天我想去北京", "明天我想去北京。", "今天我想去北京。", ""},
+		{"another first character, and more in the answer", "天我想去北京", "前我想去北京。", "明天我想去北京。", ""},
+		{"a first word misheard", "sink we should ship it", "think we should ship it.", "Sink we should ship it.", "think we should ship it."},
 		{"a character said twice", "我想说谢", "我想说谢谢。", "我想说谢。", "我想说谢谢。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
