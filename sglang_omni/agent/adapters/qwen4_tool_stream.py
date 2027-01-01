@@ -749,7 +749,12 @@ def detect_stuck_loop_hint(state: SessionState) -> str | None:
             "Do NOT re-add an already-confirmed item unless you verified it is missing "
             "in the main window; proceed to the next missing item or call finish_task."
         )
-    elif latest_ax_out and '"truncated":true' in latest_ax_out.replace(" ", ""):
+    elif (
+        latest_ax_out
+        and '"truncated":true' in latest_ax_out.replace(" ", "")
+        and last_name != "observe"
+        and not any(n == "observe" for n, _, _ in recent_calls[-3:])
+    ):
         return (
             "[Truncated AX4] This snapshot is truncated — some menu bar items or rows may be missing. "
             "If the exact control/menu title you need is NOT shown above, do NOT guess another ID; "
