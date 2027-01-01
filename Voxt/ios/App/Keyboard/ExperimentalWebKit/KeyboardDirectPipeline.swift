@@ -52,6 +52,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private var startBatteryPct: Int?
     private var startBatteryCharging: Bool = false
     private var startResidentMB: Double?
+    private var startEnergyMJ: Int?
     private let pendingRawSlot = PendingRawSlot()
 
     private struct PendingRawContext: Sendable {
@@ -73,6 +74,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let startBatteryPct: Int?
         let startBatteryCharging: Bool
         let startResidentMB: Double?
+        let startEnergyMJ: Int?
         let onComplete: @MainActor (Result<String, Error>) -> Void
     }
 
@@ -138,6 +140,27 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return (pct, charging)
     }
 
+    nonisolated private static func currentEnergyMJ() -> Int? {
+        #if arch(arm64)
+        var p = task_power_info_v2_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_power_info_v2_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &p) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_POWER_INFO_V2), $0, &n)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return Int(p.task_energy / 1_000_000)
+        #else
+        return nil
+        #endif
+    }
+
+    nonisolated private static func energyDeltaMJ(start: Int?, end: Int?) -> Int? {
+        guard let start, let end else { return nil }
+        return max(0, end - start)
+    }
+
     nonisolated private static func currentResidentMB() -> Double? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -186,12 +209,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startBatteryPct: Int?,
         startBatteryCharging: Bool,
         startResidentMB: Double?,
+        startEnergyMJ: Int? = nil,
         endBatteryPct: Int?,
         endBatteryCharging: Bool,
+        endEnergyMJ: Int? = nil,
         detail: String? = nil,
         breakdown: PerformanceStageBreakdown? = nil
     ) {
         let endResident = currentResidentMB()
+        let resolvedEndEnergy = endEnergyMJ ?? currentEnergyMJ()
+        let energyDelta = energyDeltaMJ(start: startEnergyMJ, end: resolvedEndEnergy)
         let charging = startBatteryCharging || endBatteryCharging
         let batDelta: Double? = {
             guard !charging, let before = startBatteryPct, let after = endBatteryPct else { return nil }
@@ -223,6 +250,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             thermalState: currentThermalState(),
             memoryMode: "remote",
             detail: detail,
+            energyMJ: energyDelta,
             breakdown: breakdown
         ))
     }
@@ -273,6 +301,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         Task.detached(priority: .userInitiated) {
             let endBat = await MainActor.run { Self.currentBatterySample() }
             let endResident = Self.currentResidentMB()
+            let endEnergy = Self.currentEnergyMJ()
+            let energyDelta = Self.energyDeltaMJ(start: ctx.startEnergyMJ, end: endEnergy)
             let charging = ctx.startBatteryCharging || endBat.charging
             let batDelta: Double? = {
                 guard !charging, let b = ctx.startBatteryPct, let a = endBat.percent else { return nil }
@@ -318,6 +348,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 residentMB: endResident,
                 peakResidentMB: peakMB,
                 thermalState: thermal,
+                energyMJ: energyDelta,
                 breakdown: rawBreakdown
             )
             Self.recordDirectTelemetry(
@@ -334,8 +365,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryPct: ctx.startBatteryPct,
                 startBatteryCharging: ctx.startBatteryCharging,
                 startResidentMB: ctx.startResidentMB,
+                startEnergyMJ: ctx.startEnergyMJ,
                 endBatteryPct: endBat.percent,
                 endBatteryCharging: endBat.charging,
+                endEnergyMJ: endEnergy,
                 breakdown: rawBreakdown
             )
             ctx.channelRef?.appendKeyboardDiagnostic(
@@ -528,6 +561,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startBatteryPct = bat.percent
         startBatteryCharging = bat.charging
         startResidentMB = Self.currentResidentMB()
+        startEnergyMJ = Self.currentEnergyMJ()
         let activeStreamer = realtimeStreamer
         let onChunk: (@MainActor (Data) -> Void) = { [weak self, weak activeStreamer] pcm in
             guard let self else { return }
@@ -596,6 +630,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let batBeforePct = startBatteryPct
         let batBeforeCharging = startBatteryCharging
         let resBeforeMB = startResidentMB
+        let energyBeforeMJ = startEnergyMJ
         capture.stop { [weak self] audioResult in
             guard let self else {
                 activeStreamer?.cancel()
@@ -637,6 +672,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     startBatteryPct: batBeforePct,
                     startBatteryCharging: batBeforeCharging,
                     startResidentMB: resBeforeMB,
+                    startEnergyMJ: energyBeforeMJ,
                     endBatteryPct: endBat.percent,
                     endBatteryCharging: endBat.charging,
                     detail: String(error.localizedDescription.prefix(120))
@@ -675,6 +711,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         startBatteryPct: batBeforePct,
                         startBatteryCharging: batBeforeCharging,
                         startResidentMB: resBeforeMB,
+                        startEnergyMJ: energyBeforeMJ,
                         pendingRawSlot: rawSlot,
                         onPartial: partialHandler,
                         onRawSpeech: rawHandler,
@@ -713,6 +750,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
             let batBefore = Self.currentBatterySample()
             let resBeforeMB = Self.currentResidentMB()
+            let energyBeforeMJ = Self.currentEnergyMJ()
             let degradedHandler = onPolishDegraded
             inFlight = Task.detached(priority: .userInitiated) {
                 let llmKey: String
@@ -736,6 +774,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 let totalStopMs = Self.elapsedMs(since: stopAt)
                 let endBat = await MainActor.run { Self.currentBatterySample() }
                 let endResident = Self.currentResidentMB()
+                let endEnergy = Self.currentEnergyMJ()
+                let energyDelta = Self.energyDeltaMJ(start: energyBeforeMJ, end: endEnergy)
                 let charging = batBefore.charging || endBat.charging
                 let batDelta: Double? = {
                     guard !charging, let b = batBefore.percent, let a = endBat.percent else { return nil }
@@ -786,6 +826,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     residentMB: endResident,
                     peakResidentMB: peakMB,
                     thermalState: thermal,
+                    energyMJ: energyDelta,
                     breakdown: liveBreakdown
                 )
                 Self.recordDirectTelemetry(
@@ -800,8 +841,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     startBatteryPct: batBefore.percent,
                     startBatteryCharging: batBefore.charging,
                     startResidentMB: resBeforeMB,
+                    startEnergyMJ: energyBeforeMJ,
                     endBatteryPct: endBat.percent,
                     endBatteryCharging: endBat.charging,
+                    endEnergyMJ: endEnergy,
                     breakdown: liveBreakdown
                 )
                 // Strictly write-before-onComplete for dismiss durability; O(1) move from active spool when no carriedPrefix.
@@ -854,6 +897,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
         let batBefore = Self.currentBatterySample()
         let resBeforeMB = Self.currentResidentMB()
+        let energyBeforeMJ = Self.currentEnergyMJ()
         pendingRawSlot.reset()
         let rawSlot = pendingRawSlot
         let rawHandler = onRawSpeech
@@ -879,6 +923,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryPct: batBefore.percent,
                 startBatteryCharging: batBefore.charging,
                 startResidentMB: resBeforeMB,
+                startEnergyMJ: energyBeforeMJ,
                 pendingRawSlot: rawSlot,
                 onPartial: partialHandler,
                 onRawSpeech: rawHandler,
@@ -957,6 +1002,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startBatteryPct: Int? = nil,
         startBatteryCharging: Bool = false,
         startResidentMB: Double? = nil,
+        startEnergyMJ: Int? = nil,
         pendingRawSlot: PendingRawSlot? = nil,
         onPartial: (@MainActor (String) -> Void)? = nil,
         onRawSpeech: (@MainActor (String) -> Void)? = nil,
@@ -1139,6 +1185,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     startBatteryPct: startBatteryPct,
                     startBatteryCharging: startBatteryCharging,
                     startResidentMB: startResidentMB,
+                    startEnergyMJ: startEnergyMJ,
                     onComplete: onComplete
                 ))
                 await MainActor.run { onRawSpeech?(transcript) }
@@ -1244,6 +1291,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let translateFailed = (feature == .translate && llmStatus != "ok")
             let endBat = await MainActor.run { Self.currentBatterySample() }
             let endResident = Self.currentResidentMB()
+            let endEnergy = Self.currentEnergyMJ()
+            let energyDelta = Self.energyDeltaMJ(start: startEnergyMJ, end: endEnergy)
             let charging = startBatteryCharging || endBat.charging
             let batDelta: Double? = {
                 guard !charging, let b = startBatteryPct, let a = endBat.percent else { return nil }
@@ -1292,6 +1341,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 residentMB: endResident,
                 peakResidentMB: peakMB,
                 thermalState: thermal,
+                energyMJ: energyDelta,
                 breakdown: runBreakdown
             )
             Self.recordDirectTelemetry(
@@ -1308,8 +1358,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryPct: startBatteryPct,
                 startBatteryCharging: startBatteryCharging,
                 startResidentMB: startResidentMB,
+                startEnergyMJ: startEnergyMJ,
                 endBatteryPct: endBat.percent,
                 endBatteryCharging: endBat.charging,
+                endEnergyMJ: endEnergy,
                 breakdown: runBreakdown
             )
             if let pendingRawSlot, !pendingRawSlot.tryClaimCompletion() {
@@ -1384,6 +1436,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let errMessage = surfacedError.localizedDescription.isEmpty ? "Transcription failed." : surfacedError.localizedDescription
             let endBat = await MainActor.run { Self.currentBatterySample() }
             let endResident = Self.currentResidentMB()
+            let endEnergy = Self.currentEnergyMJ()
+            let energyDelta = Self.energyDeltaMJ(start: startEnergyMJ, end: endEnergy)
             let charging = startBatteryCharging || endBat.charging
             let batDelta: Double? = {
                 guard !charging, let b = startBatteryPct, let a = endBat.percent else { return nil }
@@ -1407,8 +1461,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryPct: startBatteryPct,
                 startBatteryCharging: startBatteryCharging,
                 startResidentMB: startResidentMB,
+                startEnergyMJ: startEnergyMJ,
                 endBatteryPct: endBat.percent,
                 endBatteryCharging: endBat.charging,
+                endEnergyMJ: endEnergy,
                 detail: String(errMessage.prefix(120))
             )
             channelRef?.appendKeyboardDiagnostic(
@@ -1440,7 +1496,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     batteryCharging: charging,
                     residentMB: endResident,
                     peakResidentMB: peakMB,
-                    thermalState: thermal
+                    thermalState: thermal,
+                    energyMJ: energyDelta
                 )
                 channelRef?.appendPendingHistory(failedItem, pcm16: pcm16)
             }

@@ -729,4 +729,72 @@ import Testing
         #expect(llm.p50Ms == 200)
         #expect(llm.p95Ms == 200)
     }
+
+    @Test func energyDeltaAndSummaryAggregateMillijoulesSafely() throws {
+        #expect(TelemetryAnalytics.energyDeltaMJ(start: 100, end: 145) == 45)
+        #expect(TelemetryAnalytics.energyDeltaMJ(start: 200, end: 180) == 0)
+        #expect(TelemetryAnalytics.energyDeltaMJ(start: nil, end: 120) == nil)
+        #expect(TelemetryAnalytics.energyDeltaMJ(start: 120, end: nil) == nil)
+
+        let now = Date()
+        let runs: [DiagnosticsStore.TelemetryRun] = [
+            .init(timestamp: now.addingTimeInterval(-60), stage: "utterance", speechProvider: "Soniox", totalMs: 500, success: true, batteryDeltaPct: 1.0, batteryCharging: false, energyMJ: 120),
+            .init(timestamp: now.addingTimeInterval(-120), stage: "utterance", speechProvider: "Soniox", totalMs: 600, success: true, batteryDeltaPct: 0.0, batteryCharging: false, energyMJ: 280),
+            .init(timestamp: now.addingTimeInterval(-180), stage: "utterance", speechProvider: "Soniox", totalMs: 700, success: true, energyMJ: nil),
+            .init(timestamp: now.addingTimeInterval(-240), stage: "utterance", speechProvider: "Soniox", totalMs: 800, success: true, energyMJ: -50),
+        ]
+        let summary = TelemetryAnalytics.summarize(runs: runs, window: .hour1, now: now)
+        #expect(summary.totalEnergyMJ == 400)
+        #expect(summary.avgEnergyMJ == 200)
+        #expect(summary.energySampleCount == 2)
+        #expect(summary.totalUnpluggedBatteryDrainPct == 1.0)
+    }
+
+    @MainActor @Test func pendingKeyboardItemRoundTripsEnergyMJAndForwardsToTelemetry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-energy-fwd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let groupDir = dir.appendingPathComponent("group")
+        try FileManager.default.createDirectory(at: groupDir, withIntermediateDirectories: true)
+        let channel = DictationChannel(directory: groupDir, name: "group.voxt.energy.fwd")
+
+        let item = PendingKeyboardHistoryItem(
+            date: Date(),
+            feature: .transcribe,
+            speech: "测试",
+            result: "测试。",
+            totalMs: 420,
+            energyMJ: 315
+        )
+        let encoded = try JSONEncoder().encode(item)
+        let decoded = try JSONDecoder().decode(PendingKeyboardHistoryItem.self, from: encoded)
+        #expect(decoded.energyMJ == 315)
+
+        // Legacy payload without energyMJ decodes cleanly as nil.
+        let legacyObj: [String: Any] = [
+            "id": UUID().uuidString,
+            "date": Date().timeIntervalSinceReferenceDate,
+            "feature": "transcribe",
+            "speech": "旧数据",
+            "result": "旧数据。",
+        ]
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObj)
+        let legacyDecoded = try JSONDecoder().decode(PendingKeyboardHistoryItem.self, from: legacyData)
+        #expect(legacyDecoded.energyMJ == nil)
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: channel,
+            microphoneAllowed: { true }
+        )
+        DiagnosticsLog.shared.clearTelemetryRuns()
+        channel.appendPendingHistory(decoded, pcm16: nil)
+        model.ingestPendingKeyboardHistory()
+        let recorded = try #require(model.telemetryRuns(for: .hour1).first { $0.id == item.id })
+        #expect(recorded.energyMJ == 315)
+    }
 }

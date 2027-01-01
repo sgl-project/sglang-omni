@@ -832,6 +832,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
             throw SpeechError.unavailable("Qwen3-ASR ANE requires iOS 27 / macOS 27.")
         }
         let batBefore = await Self.sampleBatteryState()
+        let energyBefore = TelemetryAnalytics.currentEnergyMJ()
         let startWall = CFAbsoluteTimeGetCurrent()
         do {
             let elapsed = try await runtime.prepareAndCompile(store: store)
@@ -857,6 +858,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                 guard !charging, let b = batBefore.percent, let a = battery.percent else { return nil }
                 return Double(max(0, b - a))
             }()
+            let energyDelta = TelemetryAnalytics.energyDeltaMJ(start: energyBefore, end: TelemetryAnalytics.currentEnergyMJ())
             DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
                 source: "app",
                 stage: "ane_compile",
@@ -869,7 +871,8 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                 batteryCharging: charging,
                 residentMB: footprintMB,
                 peakResidentMB: footprintMB,
-                thermalState: thermal
+                thermalState: thermal,
+                energyMJ: energyDelta
             ))
             return elapsed
         } catch {
@@ -877,6 +880,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
             let battery = await Self.sampleBatteryState()
             let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
             let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            let energyDelta = TelemetryAnalytics.energyDeltaMJ(start: energyBefore, end: TelemetryAnalytics.currentEnergyMJ())
             DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
                 source: "app",
                 stage: "ane_compile",
@@ -889,7 +893,8 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                 batteryCharging: charging,
                 residentMB: footprintMB,
                 peakResidentMB: footprintMB,
-                thermalState: Qwen3ASRANEMemory.thermalStateLabel()
+                thermalState: Qwen3ASRANEMemory.thermalStateLabel(),
+                energyMJ: energyDelta
             ))
             throw error
         }

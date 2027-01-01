@@ -405,6 +405,7 @@ public final class VoiceSession: ObservableObject {
     private var telemetryStartBatteryPct: Int?
     private var telemetryStartBatteryCharging: Bool = false
     private var telemetryStartResidentMB: Double?
+    private var telemetryStartEnergyMJ: Int?
     @Published public private(set) var liveTranscript = ""
     @Published public private(set) var liveSegments: [KotoSpeakerSegment] = []
     @Published public private(set) var liveNotes: [KotoSessionNote] = []
@@ -858,6 +859,7 @@ public final class VoiceSession: ObservableObject {
             telemetryStartBatteryPct = bat.percent
             telemetryStartBatteryCharging = bat.charging
             telemetryStartResidentMB = TelemetryAnalytics.currentResidentMB()
+            telemetryStartEnergyMJ = TelemetryAnalytics.currentEnergyMJ()
             let startSnapshot = effectiveSettingsSnapshot()
             env.diagnostics.record(.session, "session.start", fields: [
                 "feature": feature.rawValue,
@@ -2555,6 +2557,7 @@ public final class VoiceSession: ObservableObject {
             )
             let endBat = TelemetryAnalytics.currentBatterySample()
             let endResident = TelemetryAnalytics.currentResidentMB()
+            let energyDelta = TelemetryAnalytics.energyDeltaMJ(start: telemetryStartEnergyMJ, end: TelemetryAnalytics.currentEnergyMJ())
             let batDelta: Double? = {
                 guard let before = telemetryStartBatteryPct, let after = endBat.percent, !telemetryStartBatteryCharging, !endBat.charging else { return nil }
                 return Double(max(0, before - after))
@@ -2586,6 +2589,7 @@ public final class VoiceSession: ObservableObject {
                 memoryMode: Self.telemetryMemoryMode(for: settings.speech),
                 idleUnloadSec: Self.telemetryIdleUnloadSec(for: settings.speech),
                 detail: localRunDetail,
+                energyMJ: energyDelta,
                 breakdown: breakdown
             ))
             result = answer.text
@@ -2806,6 +2810,7 @@ public final class VoiceSession: ObservableObject {
         }()
         let endBat = TelemetryAnalytics.currentBatterySample()
         let endResident = TelemetryAnalytics.currentResidentMB()
+        let energyDelta = TelemetryAnalytics.energyDeltaMJ(start: telemetryStartEnergyMJ, end: TelemetryAnalytics.currentEnergyMJ())
         let batDelta: Double? = {
             guard let before = telemetryStartBatteryPct, let after = endBat.percent, !telemetryStartBatteryCharging, !endBat.charging else { return nil }
             return Double(max(0, before - after))
@@ -2830,7 +2835,8 @@ public final class VoiceSession: ObservableObject {
             peakResidentMB: peakMB,
             thermalState: TelemetryAnalytics.currentThermalState(),
             memoryMode: Self.telemetryMemoryMode(for: snap.speech),
-            idleUnloadSec: Self.telemetryIdleUnloadSec(for: snap.speech)
+            idleUnloadSec: Self.telemetryIdleUnloadSec(for: snap.speech),
+            energyMJ: energyDelta
         ))
         keepTake(.failed, problem: problem)
         elapsedRecordedSeconds = 0

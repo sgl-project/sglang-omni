@@ -100,6 +100,9 @@ public struct TelemetrySummary: Codable, Equatable, Sendable {
     public let avgAsrMs: Int?
     public let avgLlmMs: Int?
     public let totalUnpluggedBatteryDrainPct: Double
+    public let totalEnergyMJ: Int
+    public let avgEnergyMJ: Int?
+    public let energySampleCount: Int
     public let maxPeakMB: Double?
     public let thermalCounts: [String: Int]
     public let avgModelLoadMs: Int?
@@ -108,6 +111,86 @@ public struct TelemetrySummary: Codable, Equatable, Sendable {
     public let stageBreakdown: [TelemetryStageMetrics]
     public let providerBreakdown: [TelemetryProviderMetrics]
     public let buckets: [TelemetryTimeBucket]
+
+    public init(
+        window: TelemetryTimeWindow,
+        generatedAt: Date,
+        totalRuns: Int,
+        successCount: Int,
+        errorCount: Int,
+        errorRate: Double,
+        avgTotalMs: Int?,
+        p50TotalMs: Int?,
+        p95TotalMs: Int?,
+        avgDspMs: Int?,
+        avgAsrMs: Int?,
+        avgLlmMs: Int?,
+        totalUnpluggedBatteryDrainPct: Double,
+        totalEnergyMJ: Int = 0,
+        avgEnergyMJ: Int? = nil,
+        energySampleCount: Int = 0,
+        maxPeakMB: Double?,
+        thermalCounts: [String: Int],
+        avgModelLoadMs: Int?,
+        coldLoadCount: Int,
+        utteranceGapCounts: [String: Int],
+        stageBreakdown: [TelemetryStageMetrics],
+        providerBreakdown: [TelemetryProviderMetrics],
+        buckets: [TelemetryTimeBucket]
+    ) {
+        self.window = window
+        self.generatedAt = generatedAt
+        self.totalRuns = totalRuns
+        self.successCount = successCount
+        self.errorCount = errorCount
+        self.errorRate = errorRate
+        self.avgTotalMs = avgTotalMs
+        self.p50TotalMs = p50TotalMs
+        self.p95TotalMs = p95TotalMs
+        self.avgDspMs = avgDspMs
+        self.avgAsrMs = avgAsrMs
+        self.avgLlmMs = avgLlmMs
+        self.totalUnpluggedBatteryDrainPct = totalUnpluggedBatteryDrainPct
+        self.totalEnergyMJ = totalEnergyMJ
+        self.avgEnergyMJ = avgEnergyMJ
+        self.energySampleCount = energySampleCount
+        self.maxPeakMB = maxPeakMB
+        self.thermalCounts = thermalCounts
+        self.avgModelLoadMs = avgModelLoadMs
+        self.coldLoadCount = coldLoadCount
+        self.utteranceGapCounts = utteranceGapCounts
+        self.stageBreakdown = stageBreakdown
+        self.providerBreakdown = providerBreakdown
+        self.buckets = buckets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        window = try c.decode(TelemetryTimeWindow.self, forKey: .window)
+        generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        totalRuns = try c.decode(Int.self, forKey: .totalRuns)
+        successCount = try c.decode(Int.self, forKey: .successCount)
+        errorCount = try c.decode(Int.self, forKey: .errorCount)
+        errorRate = try c.decode(Double.self, forKey: .errorRate)
+        avgTotalMs = try c.decodeIfPresent(Int.self, forKey: .avgTotalMs)
+        p50TotalMs = try c.decodeIfPresent(Int.self, forKey: .p50TotalMs)
+        p95TotalMs = try c.decodeIfPresent(Int.self, forKey: .p95TotalMs)
+        avgDspMs = try c.decodeIfPresent(Int.self, forKey: .avgDspMs)
+        avgAsrMs = try c.decodeIfPresent(Int.self, forKey: .avgAsrMs)
+        avgLlmMs = try c.decodeIfPresent(Int.self, forKey: .avgLlmMs)
+        totalUnpluggedBatteryDrainPct = try c.decodeIfPresent(Double.self, forKey: .totalUnpluggedBatteryDrainPct) ?? 0
+        totalEnergyMJ = try c.decodeIfPresent(Int.self, forKey: .totalEnergyMJ) ?? 0
+        avgEnergyMJ = try c.decodeIfPresent(Int.self, forKey: .avgEnergyMJ)
+        energySampleCount = try c.decodeIfPresent(Int.self, forKey: .energySampleCount) ?? 0
+        maxPeakMB = try c.decodeIfPresent(Double.self, forKey: .maxPeakMB)
+        thermalCounts = try c.decodeIfPresent([String: Int].self, forKey: .thermalCounts) ?? [:]
+        avgModelLoadMs = try c.decodeIfPresent(Int.self, forKey: .avgModelLoadMs)
+        coldLoadCount = try c.decodeIfPresent(Int.self, forKey: .coldLoadCount) ?? 0
+        utteranceGapCounts = try c.decodeIfPresent([String: Int].self, forKey: .utteranceGapCounts) ?? [:]
+        stageBreakdown = try c.decodeIfPresent([TelemetryStageMetrics].self, forKey: .stageBreakdown) ?? []
+        providerBreakdown = try c.decodeIfPresent([TelemetryProviderMetrics].self, forKey: .providerBreakdown) ?? []
+        buckets = try c.decodeIfPresent([TelemetryTimeBucket].self, forKey: .buckets) ?? []
+    }
 }
 
 public struct TelemetryExportPayload: Codable, Equatable, Sendable {
@@ -156,6 +239,8 @@ public enum TelemetryAnalytics {
         let llmDurations = scoped.compactMap(\.llmMs).filter { $0 >= 0 }
 
         let totalDrain = scoped.reduce(0.0) { $0 + unpluggedDrain(for: $1) }
+        let energySamples = scoped.compactMap(\.energyMJ).filter { $0 >= 0 }
+        let totalEnergyMJ = energySamples.reduce(0, +)
         let maxPeak = scoped.compactMap(\.peakResidentMB).max()
 
         var thermalCounts: [String: Int] = [:]
@@ -349,6 +434,9 @@ public enum TelemetryAnalytics {
             avgAsrMs: averageInt(asrDurations),
             avgLlmMs: averageInt(llmDurations),
             totalUnpluggedBatteryDrainPct: totalDrain,
+            totalEnergyMJ: totalEnergyMJ,
+            avgEnergyMJ: averageInt(energySamples),
+            energySampleCount: energySamples.count,
             maxPeakMB: maxPeak,
             thermalCounts: thermalCounts,
             avgModelLoadMs: averageInt(loadDurations),
@@ -422,6 +510,27 @@ public enum TelemetryAnalytics {
         #else
         return (nil, false)
         #endif
+    }
+
+    public static func currentEnergyMJ() -> Int? {
+        #if canImport(Darwin) && arch(arm64)
+        var p = task_power_info_v2_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_power_info_v2_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &p) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_POWER_INFO_V2), $0, &n)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return Int(p.task_energy / 1_000_000)
+        #else
+        return nil
+        #endif
+    }
+
+    public static func energyDeltaMJ(start: Int?, end: Int?) -> Int? {
+        guard let start, let end else { return nil }
+        return max(0, end - start)
     }
 
     public static func currentResidentMB() -> Double? {
@@ -507,6 +616,7 @@ public enum TelemetryAnalytics {
             thermalState: item.thermalState ?? "nominal",
             memoryMode: item.memoryMode ?? "remote",
             detail: failedError.map { String($0.prefix(120)) },
+            energyMJ: item.energyMJ,
             breakdown: item.breakdown
         ))
     }
