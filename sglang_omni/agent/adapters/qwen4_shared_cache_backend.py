@@ -30,11 +30,12 @@ from sglang_omni.agent.adapters.qwen4_tool_stream import (
     Qwen4StreamParser,
     StreamTokenIds,
     ToolParseResult,
+    build_model_facing_tools,
     build_qwen4_messages,
     build_retry_feedback,
     extract_latest_observation_id,
-    normalize_chat_tools,
     parse_tool_body_lenient,
+    repair_tool_call_by_args,
     resolve_tool_name,
     sentence_chunks,
     validate_parsed_tool_calls,
@@ -55,18 +56,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
-1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use ONLY exact tool names from <tools> and pass arguments directly as <parameter=arg_name> entries (never nest them under a parameter named after the tool).
-2. AX4 snapshots start with "# AX4 BEGIN {JSON}" (observation_id is inside meta) and nodes "- [id] AXRole ...". Element leases expire after ~15 seconds, so act immediately using the latest snapshot.
-3. Exact formats (follow tags and newlines literally):
-<tool_call>
-<function=observe>
-</function>
-</tool_call>
+1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use exact tool names from <tools>.
+2. The runtime automatically binds the latest observation_id for you. NEVER write observation_id in your tool calls. Only give element_id and action (and value for set_value).
+3. Exact format (follow tags and newlines literally):
 <tool_call>
 <function=element_action>
-<parameter=observation_id>
-PASTE_OBSERVATION_ID_FROM_META
-</parameter>
 <parameter=element_id>
 12
 </parameter>
@@ -75,9 +69,14 @@ press
 </parameter>
 </function>
 </tool_call>
-4. For element_action ALWAYS include all three parameters observation_id (copy from meta), element_id (integer from [id]), and action ("press" or "set_value" with parameter value). To get a fresh full snapshot call observe with empty body (no observation_id + max_depth combo).
-5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). type_text types into the currently focused control (focus/press target field first if needed).
-6. Be silent and fast while acting: output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English (one sentence) ONLY when answering a user's spoken question. The say tool text is not heard by the user. Call finish_task once the goal is achieved."""
+For observe call with empty body:
+<tool_call>
+<function=observe>
+</function>
+</tool_call>
+4. After activate_app or any state-changing action, always call observe first before using element_id (old observations expire in 15s). Use element_action action="set_value" with parameter value to set text (including newlines) in one fast call instead of typing long text.
+5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). Keep elements on top via Window menu or floating option when asked.
+6. Be silent and fast while acting: output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English ONLY when answering a user's spoken question. Call finish_task once the goal is achieved."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -214,7 +213,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         tools: list[dict[str, object]],
         instructions: str,
     ) -> None:
-        self.chat_tools = normalize_chat_tools(tools)
+        self.chat_tools = build_model_facing_tools(tools)
         self.tool_schemas = {}
         for entry in tools:
             name = entry.get("name")
@@ -398,10 +397,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 last_invalid_count = len(parser.invalid_drafts)
                 self.stats["invalid_drafts"] += last_invalid_count
 
-                clean_calls = [
-                    (resolve_tool_name(n, sorted(self.tool_schemas)), args)
-                    for n, args in raw_calls
-                ]
+                clean_calls = []
+                for n, args in raw_calls:
+                    resolved_name = resolve_tool_name(n, sorted(self.tool_schemas))
+                    r_name, r_args = repair_tool_call_by_args(resolved_name, args)
+                    clean_calls.append((r_name, r_args))
                 validated: list[tuple[str, str]] = []
                 err: str | None = None
                 if clean_calls:
