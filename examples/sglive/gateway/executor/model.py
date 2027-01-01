@@ -1434,9 +1434,13 @@ class ModelCalls:
         self.draw_help, self.hold_help, offered = await self.offers(
             task, history[-1] if history else ""
         )
-        if "picker" in offered:
+        if "picker" in offered or self.opened_dropdown:
             with suppress(PlaywrightError, IndexError):
-                if position := await self.open_dropdown_position():
+                position = (
+                    await self.open_dropdown_position()
+                    or await self.closed_dropdown_position()
+                )
+                if position:
                     controls += (
                         f"A dropdown is open. Use select {position} OPTION with the exact option label, "
                         "or key Escape to close it.\n"

@@ -60,6 +60,7 @@ from gateway.executor.page_scripts import (
     SNAP_JS,
     SUBMITS,
     TEXT_INPUTS,
+    WATCH_SELECT_JS,
 )
 from gateway.executor.screen import (
     ScreenSample,
@@ -825,13 +826,59 @@ class PageChecks:
         else:
             return self.shown_point(*position[1:])
 
+    async def watch_dropdown(self, action: dict) -> None:
+        """Done with the checks, because nothing may be awaited right before the press."""
+        self.dropdown_watch = None
+        with suppress(PlaywrightError):
+            field = await self.answered(self.innermost(*self.pixel(action)))
+            if field is not None:
+                self.dropdown_watch = await self.answered(
+                    field.evaluate_handle(WATCH_SELECT_JS)
+                )
+            else:
+                pass
+
+    async def note_dropdown(self, action: dict) -> None:
+        """Keeps the dropdown that this action opened, and forgets an earlier one."""
+        watch, self.dropdown_watch = self.dropdown_watch, None
+        self.opened_dropdown = None
+        if watch is not None:
+            with suppress(PlaywrightError):
+                if await self.answered(watch.evaluate("seen=>!!seen.field")):
+                    place = f"{action['x']} {action['y']}"
+                    self.opened_dropdown = self.page, watch, place
+                else:
+                    pass
+        else:
+            pass
+
+    async def closed_dropdown_position(self) -> str:
+        """Where the dropdown is that the last action opened, in model coordinates, while the page still waits for a choice in it."""
+        if self.opened_dropdown is None:
+            return ""
+        else:
+            page, watch, place = self.opened_dropdown
+        try:
+            is_waiting = page is self.page and await self.answered(
+                watch.evaluate("seen=>!!seen.field?.matches(':focus')")
+            )
+        except PlaywrightError:
+            # The page has moved on.
+            return ""
+        else:
+            return place if is_waiting else ""
+
     async def dropdown_blocks(self, action: dict, *, can_remind: bool = False) -> bool:
         """Chromium can dispatch a click or a selection to the page behind a native picker."""
-        if (
-            DESKTOP
-            or action["action"] not in AIMED
-            or not await self.open_dropdown_position()
+        if DESKTOP or action["action"] not in AIMED:
+            return False
+        elif not await self.open_dropdown_position() and (
+            action["action"] == "select" or not await self.closed_dropdown_position()
         ):
+            if action["action"] in ("click", "long_press"):
+                await self.watch_dropdown(action)
+            else:
+                pass
             return False
         elif action["action"] == "select" and await self.answered(
             self.read_pressed("e=>[!!e?.closest('select:open')]", *self.pixel(action))

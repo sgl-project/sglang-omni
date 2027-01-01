@@ -410,6 +410,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
     acted_at_s: float = 0.0
+    # What the page notes about the dropdown that the next press opens.
+    dropdown_watch: JSHandle | None = None
+    # The page, that note and the place of the dropdown that the last action opened.
+    opened_dropdown: tuple[Page, JSHandle, str] | None = None
     # How many waits in this request ended without anything having happened.
     quiet_waits: int = 0
     # The screen of the newest step.

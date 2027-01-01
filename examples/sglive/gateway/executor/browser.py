@@ -1654,7 +1654,16 @@ class BrowserActions:
         if CLICK_MARK:
             await self.mark(None)
         check_dispatch(press)
-        if kind == "goto":
+        if (
+            kind == "key"
+            and normalize_shortcut(action["key"], desktop=DESKTOP) == "Escape"
+            and await self.closed_dropdown_position()
+            and not await self.open_dropdown_position()
+        ):
+            self.opened_dropdown = None
+            # The list is closed already, and the key would close the dialog around the dropdown.
+            return
+        elif kind == "goto":
             before = self.page.url
             try:
                 await self.page.goto(
@@ -2025,6 +2034,12 @@ class BrowserActions:
         else:
             raise ValueError(f"unknown action {kind}")
         self.acted_at_s = time.perf_counter()
+        if kind in ("click", "long_press"):
+            await self.note_dropdown(action)
+        elif kind != "wait":
+            self.opened_dropdown = None
+        else:
+            pass
 
     async def scroll_and_wait_for_frame(self, dy: int) -> None:
         frame = None

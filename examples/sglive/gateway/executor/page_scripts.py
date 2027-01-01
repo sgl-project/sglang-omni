@@ -472,6 +472,15 @@ OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
 )
+# Notes the dropdown whose list the next press opens. Without a window full Chromium on macOS closes the list again within
+# about 20 ms, so only the page sees it open. A list that stays open needs no note, and a choice ends the wait for one.
+WATCH_SELECT_JS = (
+    "e=>{const seen={field:null};(e?.ownerDocument.defaultView||window).addEventListener('mouseup',event=>{"
+    "const field=event.composedPath()[0];if(!field.matches?.('select:open'))return;"
+    "const forget=()=>{seen.field=null};seen.field=field;field.addEventListener('change',forget,{once:true});"
+    "setTimeout(()=>{if(field.matches(':open'))forget()},200)},{capture:true,once:true});"
+    "return seen}"
+)
 ANY_OPEN_SELECT_JS = (
     "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
     "if(found)return found;for(const element of root.querySelectorAll('*')){"
