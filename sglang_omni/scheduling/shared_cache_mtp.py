@@ -707,7 +707,12 @@ class SharedCacheMTPEngine:
     # ------------------------------------------------------------------
 
     def mtp_prefill(
-        self, prompt_ids: Sequence[int], write_to: SharedCacheBlock
+        self,
+        prompt_ids: Sequence[int],
+        write_to: SharedCacheBlock,
+        *,
+        cache_view: Optional[Sequence[SharedCacheBlock]] = None,
+        prev_hc: Optional[torch.Tensor] = None,
     ) -> Tuple[int, torch.Tensor]:
         """Run target prefill + warm 1-layer draft KV; return ``(first_tok, last_hc)``."""
         ids = torch.as_tensor(prompt_ids, dtype=torch.int64, device="cpu").flatten()
@@ -716,30 +721,81 @@ class SharedCacheMTPEngine:
             raise ValueError("mtp_prefill requires at least 1 token")
         scheduler = self.scheduler
 
+        ctx_blocks = (
+            [b for b in cache_view if b is not write_to and b.num_tokens > 0]
+            if cache_view
+            else []
+        )
+        old_tokens = write_to.num_tokens
         new_pages = scheduler._alloc_pages(write_to.pages_needed(s_len))
         new_slots = write_to.append_with_pages(new_pages, ids.tolist())
 
+        local_arange = torch.arange(s_len, dtype=torch.int32, device=self.device)
+        rope_s = local_arange + old_tokens if old_tokens > 0 else local_arange
+        q_rows = local_arange.to(torch.long)
+        n_ctx = len(ctx_blocks)
+        max_segments = 1 + n_ctx
+
+        if n_ctx > 0:
+            ctx_total = sum(b.num_tokens for b in ctx_blocks)
+            ctx_q_row_parts: List[torch.Tensor] = []
+            ctx_q_rope_parts: List[torch.Tensor] = []
+            ctx_pad_parts: List[torch.Tensor] = []
+            ctx_slots_parts: List[torch.Tensor] = []
+            ctx_slot_off_parts: List[torch.Tensor] = []
+            ctx_slot_len_parts: List[torch.Tensor] = []
+            ctx_slot_cursor = 0
+            seg_start = 0
+            for seg_idx, cb in enumerate(ctx_blocks):
+                cb_len = cb.num_tokens
+                cb_slots_t = torch.tensor(cb.slots, dtype=torch.int32, device=self.device)
+                ctx_q_row_parts.append(q_rows)
+                ctx_q_rope_parts.append(rope_s + (ctx_total - seg_start))
+                ctx_pad_parts.append(q_rows * max_segments + seg_idx)
+                ctx_slots_parts.append(cb_slots_t.repeat(s_len))
+                ctx_slot_off_parts.append(local_arange * cb_len + ctx_slot_cursor)
+                ctx_slot_len_parts.append(
+                    torch.full((s_len,), cb_len, dtype=torch.int32, device=self.device)
+                )
+                ctx_slot_cursor += cb_len * s_len
+                seg_start += cb_len
+            sub_q_row = torch.cat(ctx_q_row_parts, dim=0)
+            sub_q_rope_pos = torch.cat(ctx_q_rope_parts, dim=0)
+            sub_pad_slot = torch.cat(ctx_pad_parts, dim=0)
+            ctx_slots = torch.cat(ctx_slots_parts, dim=0)
+            ctx_slot_offsets = torch.cat(ctx_slot_off_parts, dim=0)
+            ctx_slot_lens = torch.cat(ctx_slot_len_parts, dim=0)
+        else:
+            sub_q_row = torch.empty((0,), dtype=torch.long, device=self.device)
+            sub_q_rope_pos = torch.empty((0,), dtype=torch.int32, device=self.device)
+            sub_pad_slot = torch.empty((0,), dtype=torch.long, device=self.device)
+            ctx_slots = torch.empty((0,), dtype=torch.int32, device=self.device)
+            ctx_slot_offsets = torch.empty((0,), dtype=torch.int32, device=self.device)
+            ctx_slot_lens = torch.empty((0,), dtype=torch.int32, device=self.device)
+
         plan = _SharedCacheStepPlan(
             out_cache_loc=torch.tensor(new_slots, dtype=torch.long, device=self.device),
-            key_rope_pos=torch.arange(s_len, dtype=torch.int32, device=self.device),
-            sub_q_row=torch.empty((0,), dtype=torch.long, device=self.device),
-            sub_q_rope_pos=torch.empty((0,), dtype=torch.int32, device=self.device),
-            sub_pad_slot=torch.empty((0,), dtype=torch.long, device=self.device),
-            slots=torch.empty((0,), dtype=torch.int32, device=self.device),
-            slot_offsets=torch.empty((0,), dtype=torch.int32, device=self.device),
-            slot_lens=torch.empty((0,), dtype=torch.int32, device=self.device),
+            key_rope_pos=rope_s,
+            sub_q_row=sub_q_row,
+            sub_q_rope_pos=sub_q_rope_pos,
+            sub_pad_slot=sub_pad_slot,
+            slots=ctx_slots,
+            slot_offsets=ctx_slot_offsets,
+            slot_lens=ctx_slot_lens,
             num_q_tokens=s_len,
-            max_segments=1,
+            max_segments=max_segments,
             last_indices=torch.tensor([s_len - 1], dtype=torch.long, device=self.device),
             use_causal_self=True,
             self_req_slots=torch.tensor(write_to.slots, dtype=torch.int32, device=self.device),
             self_req_slot_offsets=torch.tensor([0], dtype=torch.int32, device=self.device),
             self_q_req_id=torch.zeros((s_len,), dtype=torch.int32, device=self.device),
-            self_q_causal_len=torch.arange(1, s_len + 1, dtype=torch.int32, device=self.device),
-            self_q_rope_pos=torch.arange(s_len, dtype=torch.int32, device=self.device),
-            self_pad_slot=torch.arange(s_len, dtype=torch.long, device=self.device),
-            gdn_requests=((0, s_len, (), write_to),),
-            npu_prefill_self_ranges=((0, s_len, 0, len(write_to.slots), len(write_to.slots) - s_len),),
+            self_q_causal_len=rope_s + 1,
+            self_q_rope_pos=rope_s,
+            self_pad_slot=q_rows * max_segments + n_ctx,
+            gdn_requests=((0, s_len, tuple(ctx_blocks), write_to),),
+            npu_prefill_self_ranges=(
+                (0, s_len, 0, len(write_to.slots), old_tokens),
+            ),
         )
         ids_dev = ids.to(self.device)
         pos_dev = torch.zeros_like(ids_dev)
@@ -755,8 +811,89 @@ class SharedCacheMTPEngine:
             dist.broadcast(t, src=0, group=scheduler.tp_group.device_group)
             first_tok = int(t.item())
 
-        # Warm draft KV on positions 0..s_len-2 (token_ids[1:] paired with hc_all[:-1])
-        if s_len > 1:
+        # Warm draft KV: when prefix cache + prev_hc are supplied, warm the exact
+        # cross-block boundary slot (ctx_blocks[-1].slots[-1]) together with new_slots[:-1]
+        # so zero draft KV slots are left cold!
+        if n_ctx > 0 and prev_hc is not None:
+            last_ctx_blk = ctx_blocks[-1]
+            d_ids = ids_dev
+            d_hc = torch.cat(
+                [
+                    prev_hc.to(device=self.device, dtype=torch.bfloat16).reshape(1, -1),
+                    hc_all[:-1].to(torch.bfloat16),
+                ],
+                dim=0,
+            ).contiguous()
+            d_write_slots = [last_ctx_blk.slots[-1], *new_slots[:-1]]
+            d_len = int(d_ids.numel())
+            d_arange = torch.arange(d_len, dtype=torch.int32, device=self.device)
+            d_q_rows = d_arange.to(torch.long)
+            # Context for draft: all earlier ctx blocks + last_ctx_blk[:-1]
+            d_ctx_segs: List[List[int]] = [list(cb.slots) for cb in ctx_blocks[:-1]]
+            if last_ctx_blk.num_tokens > 1:
+                d_ctx_segs.append(list(last_ctx_blk.slots[:-1]))
+            d_n_ctx = len(d_ctx_segs)
+            d_max_seg = 1 + d_n_ctx
+            d_ctx_total = sum(len(seg) for seg in d_ctx_segs)
+            if d_n_ctx > 0:
+                dq_r, dq_p, dq_pad, dq_sl, dq_off, dq_ln = [], [], [], [], [], []
+                cur_c = 0
+                seg_st = 0
+                for si, seg_slots in enumerate(d_ctx_segs):
+                    cl = len(seg_slots)
+                    st_t = torch.tensor(seg_slots, dtype=torch.int32, device=self.device)
+                    dq_r.append(d_q_rows)
+                    dq_p.append(d_arange + (d_ctx_total - seg_st))
+                    dq_pad.append(d_q_rows * d_max_seg + si)
+                    dq_sl.append(st_t.repeat(d_len))
+                    dq_off.append(d_arange * cl + cur_c)
+                    dq_ln.append(torch.full((d_len,), cl, dtype=torch.int32, device=self.device))
+                    cur_c += cl * d_len
+                    seg_st += cl
+                d_sub_r = torch.cat(dq_r, dim=0)
+                d_sub_p = torch.cat(dq_p, dim=0)
+                d_sub_pad = torch.cat(dq_pad, dim=0)
+                d_sl_cat = torch.cat(dq_sl, dim=0)
+                d_off_cat = torch.cat(dq_off, dim=0)
+                d_ln_cat = torch.cat(dq_ln, dim=0)
+            else:
+                d_sub_r = torch.empty((0,), dtype=torch.long, device=self.device)
+                d_sub_p = torch.empty((0,), dtype=torch.int32, device=self.device)
+                d_sub_pad = torch.empty((0,), dtype=torch.long, device=self.device)
+                d_sl_cat = torch.empty((0,), dtype=torch.int32, device=self.device)
+                d_off_cat = torch.empty((0,), dtype=torch.int32, device=self.device)
+                d_ln_cat = torch.empty((0,), dtype=torch.int32, device=self.device)
+            d_kpos = torch.tensor(
+                [last_ctx_blk.num_tokens - 1, *range(old_tokens, old_tokens + s_len - 1)],
+                dtype=torch.int32,
+                device=self.device,
+            )
+            d_plan = _SharedCacheStepPlan(
+                out_cache_loc=torch.tensor(d_write_slots, dtype=torch.long, device=self.device),
+                key_rope_pos=d_kpos,
+                sub_q_row=d_sub_r,
+                sub_q_rope_pos=d_sub_p,
+                sub_pad_slot=d_sub_pad,
+                slots=d_sl_cat,
+                slot_offsets=d_off_cat,
+                slot_lens=d_ln_cat,
+                num_q_tokens=d_len,
+                max_segments=d_max_seg,
+                last_indices=torch.tensor([d_len - 1], dtype=torch.long, device=self.device),
+                use_causal_self=True,
+                self_req_slots=torch.tensor(d_write_slots, dtype=torch.int32, device=self.device),
+                self_req_slot_offsets=torch.tensor([0], dtype=torch.int32, device=self.device),
+                self_q_req_id=torch.zeros((d_len,), dtype=torch.int32, device=self.device),
+                self_q_causal_len=d_arange + 1,
+                self_q_rope_pos=d_arange,
+                self_pad_slot=d_q_rows * d_max_seg + d_n_ctx,
+                npu_prefill_self_ranges=((0, d_len, 0, d_len, 0),),
+            )
+            d_pos = torch.zeros_like(d_ids)
+            d_fb = scheduler._make_forward_batch(d_ids, d_pos, d_plan.out_cache_loc, d_len)
+            with torch.inference_mode():
+                self._run_draft_forward(d_ids, d_hc, d_pos, d_fb, d_plan)
+        elif s_len > 1:
             d_len = s_len - 1
             d_ids = ids_dev[1:]
             d_hc = hc_all[:-1].to(torch.bfloat16)
@@ -1084,7 +1221,11 @@ class SharedCacheMTPEngine:
             out_blk = ctx.output_block
             ctx_only = worker_ctx_only[wi]
             all_ctx = ctx.cache_view.non_empty_blocks()
-            expected_sig = (tuple(id(b) for b in all_ctx), id(out_blk), worker_old_tokens[wi])
+            expected_sig = (
+                tuple(b.block_id for b in all_ctx),
+                out_blk.block_id,
+                worker_old_tokens[wi],
+            )
             if v_bucket.gdn_worker_sigs[wi] != expected_sig:
                 write_in_ctx = any(b is out_blk for b in all_ctx)
                 for lid, _, _, _, _, _, cdtype in scheduler._gdn_layer_specs:
@@ -1298,8 +1439,8 @@ class SharedCacheMTPEngine:
             next_tokens.append(bonus_tok)
             hc_indices.append(wi * k_ver + (n_acc - 1))
             v_bucket.gdn_worker_sigs[wi] = (
-                tuple(id(b) for b in ctx.cache_view.non_empty_blocks()),
-                id(out_blk),
+                tuple(b.block_id for b in ctx.cache_view.non_empty_blocks()),
+                out_blk.block_id,
                 out_blk.num_tokens,
             )
 

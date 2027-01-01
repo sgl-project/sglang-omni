@@ -288,14 +288,145 @@ class TpMirrorMaster:
         close_pipe(self.pipe)
 
 
+class MirrorMtpEngine(Protocol):
+    def mtp_prefill(
+        self,
+        prompt_ids: Sequence[int],
+        write_to: object,
+        *,
+        cache_view: Sequence[object] | None = None,
+        prev_hc: object = None,
+    ) -> tuple[int, object]: ...
+
+    def mtp_step(
+        self,
+        contexts: Sequence[object],
+        cur_tokens: Sequence[int],
+        cur_hc: object,
+        *,
+        num_draft_tokens: int | None = None,
+    ) -> tuple[list[list[int]], list[int], object, dict[str, object]]: ...
+
+
+class MtpMirrorMaster:
+    """Lockstep TP wrapper for SharedCacheMTPEngine using TpMirrorMaster pipe."""
+
+    def __init__(
+        self,
+        mtp_engine: MirrorMtpEngine,
+        mirror: TpMirrorMaster | None,
+        num_draft_tokens: int = 4,
+    ) -> None:
+        self.mtp = mtp_engine
+        self.mirror = mirror
+        self.num_draft_tokens = int(num_draft_tokens)
+        self.hc_by_block_id: dict[int, object] = {}
+
+    def mtp_prefill(
+        self,
+        prompt_ids: Sequence[int],
+        write_to: object,
+        *,
+        cache_view: Sequence[object] | None = None,
+        prev_hc_block: object = None,
+    ) -> int:
+        view_list = list(cache_view) if cache_view else []
+        prev_hc = (
+            self.hc_by_block_id.get(id(prev_hc_block))
+            if prev_hc_block is not None
+            else None
+        )
+        if self.mirror is not None:
+            w_h = self.mirror.handle_of(write_to)
+            v_hs = [self.mirror.handle_of(b) for b in view_list]
+            p_h = (
+                self.mirror.handle_of(prev_hc_block)
+                if prev_hc_block is not None
+                else None
+            )
+            send_frame(
+                self.mirror.pipe,
+                {
+                    "kind": "mtp_prefill",
+                    "ids": [int(x) for x in prompt_ids],
+                    "write": w_h,
+                    "view": v_hs,
+                    "prev_hc": p_h,
+                },
+            )
+        else:
+            pass
+        first_tok, last_hc = self.mtp.mtp_prefill(
+            prompt_ids,
+            write_to,
+            cache_view=view_list if view_list else None,
+            prev_hc=prev_hc,
+        )
+        if self.mirror is not None:
+            ack = recv_frame(self.mirror.pipe)
+            if ack is None:
+                raise RuntimeError("TP mirror worker closed pipe during mtp_prefill")
+            else:
+                pass
+        else:
+            pass
+        self.hc_by_block_id[id(write_to)] = last_hc
+        return int(first_tok)
+
+    def mtp_step(
+        self,
+        context: MirrorContextLike,
+        cur_token: int,
+        *,
+        num_draft_tokens: int | None = None,
+    ) -> tuple[list[int], int, dict[str, object]]:
+        k_val = (
+            self.num_draft_tokens if num_draft_tokens is None else int(num_draft_tokens)
+        )
+        out_blk = context.output_block
+        view_blocks = as_sequence_list(context.cache_view)
+        if self.mirror is not None:
+            send_frame(
+                self.mirror.pipe,
+                {
+                    "kind": "mtp_step",
+                    "view": [self.mirror.handle_of(b) for b in view_blocks],
+                    "out": self.mirror.handle_of(out_blk),
+                    "cur_tokens": [int(cur_token)],
+                    "k_draft": k_val,
+                },
+            )
+        else:
+            pass
+        cur_hc = self.hc_by_block_id.get(id(out_blk))
+        acc_per_w, next_tokens, next_hc, stats = self.mtp.mtp_step(
+            [context], [int(cur_token)], cur_hc, num_draft_tokens=k_val
+        )
+        if self.mirror is not None:
+            ack = recv_frame(self.mirror.pipe)
+            if ack is None:
+                raise RuntimeError("TP mirror worker closed pipe during mtp_step")
+            else:
+                pass
+        else:
+            pass
+        self.hc_by_block_id[id(out_blk)] = next_hc
+        return [int(x) for x in acc_per_w[0]], int(next_tokens[0]), dict(stats)
+
+    def drop_hc(self, block: object) -> None:
+        self.hc_by_block_id.pop(id(block), None)
+
+
 def run_mirror_loop(
     scheduler: MirrorScheduler,
     pipe: PipeLike,
     context_factory: MirrorContextFactory,
     sampling_factory: MirrorSamplingFactory,
+    mtp_engine: MirrorMtpEngine | None = None,
 ) -> int:
     """Runs on non-zero TP rank until shutdown or pipe EOF. Returns tick count."""
     blocks: dict[int, object] = {}
+    hc_state: dict[int, object] = {}
     tick_count = 0
 
     def block_for(handle: object) -> object:
@@ -315,11 +446,58 @@ def run_mirror_loop(
                 pass
             kind = msg.get("kind")
             if kind == "free":
-                blk = blocks.pop(as_int(msg.get("h")), None)
+                hk = as_int(msg.get("h"))
+                hc_state.pop(hk, None)
+                blk = blocks.pop(hk, None)
                 if blk is not None:
                     scheduler.free_block(blk)
                 else:
                     pass
+            elif kind == "mtp_prefill":
+                if mtp_engine is None:
+                    raise RuntimeError(
+                        "TP mirror received mtp_prefill with no mtp_engine"
+                    )
+                else:
+                    pass
+                w_handle = as_int(msg.get("write"))
+                write_blk = block_for(w_handle)
+                view_handles = as_int_list(msg.get("view"))
+                view_blks = (
+                    [block_for(h) for h in view_handles] if view_handles else None
+                )
+                prev_hc_handle = msg.get("prev_hc")
+                prev_hc_obj = (
+                    hc_state.get(as_int(prev_hc_handle))
+                    if prev_hc_handle is not None
+                    else None
+                )
+                _, last_hc = mtp_engine.mtp_prefill(
+                    as_int_list(msg.get("ids")),
+                    write_blk,
+                    cache_view=view_blks,
+                    prev_hc=prev_hc_obj,
+                )
+                hc_state[w_handle] = last_hc
+                send_frame(pipe, {"kind": "ack"})
+            elif kind == "mtp_step":
+                if mtp_engine is None:
+                    raise RuntimeError("TP mirror received mtp_step with no mtp_engine")
+                else:
+                    pass
+                out_handle = as_int(msg.get("out"))
+                out_blk = block_for(out_handle)
+                ctx_view = [block_for(h) for h in as_int_list(msg.get("view"))]
+                ctx = context_factory(cache_view=ctx_view, output_block=out_blk)
+                cur_tokens = as_int_list(msg.get("cur_tokens"))
+                k_raw = msg.get("k_draft")
+                k_draft = as_int(k_raw) if k_raw is not None else None
+                cur_hc = hc_state.get(out_handle)
+                _, _, next_hc, _ = mtp_engine.mtp_step(
+                    [ctx], cur_tokens, cur_hc, num_draft_tokens=k_draft
+                )
+                hc_state[out_handle] = next_hc
+                send_frame(pipe, {"kind": "ack"})
             elif kind == "merge":
                 left = blocks[as_int(msg.get("hl"))]
                 right = blocks[as_int(msg.get("hr"))]

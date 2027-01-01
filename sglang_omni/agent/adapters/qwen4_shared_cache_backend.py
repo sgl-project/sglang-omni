@@ -181,6 +181,29 @@ class SnapshotProvider(Protocol):
     async def __call__(self, session_id: str) -> SessionState: ...
 
 
+class MtpRunnerLike(Protocol):
+    num_draft_tokens: int
+
+    def mtp_prefill(
+        self,
+        prompt_ids: Sequence[int],
+        write_to: object,
+        *,
+        cache_view: Sequence[object] | None = None,
+        prev_hc_block: object = None,
+    ) -> int: ...
+
+    def mtp_step(
+        self,
+        context: object,
+        cur_token: int,
+        *,
+        num_draft_tokens: int | None = None,
+    ) -> tuple[list[int], int, dict[str, object]]: ...
+
+    def drop_hc(self, block: object) -> None: ...
+
+
 def load_official_qwen4_module(model_path: str) -> ModuleType:
     path = os.path.join(model_path, "encoding_qwen4.py")
     spec = importlib.util.spec_from_file_location(
@@ -221,6 +244,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         root_chunk_tokens: int = DEFAULT_ROOT_CHUNK_TOKENS,
         enable_prefix_cache: bool = True,
         max_think_tokens: int = 240,
+        mtp_runner: MtpRunnerLike | None = None,
     ) -> None:
         super().__init__(
             llm,
@@ -234,6 +258,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.root_chunk_tokens = max(256, root_chunk_tokens)
         self.enable_prefix_cache = enable_prefix_cache
         self.max_think_tokens = max(32, max_think_tokens)
+        self.mtp_runner = mtp_runner
         self.sampling_params = SharedCacheSamplingParams(
             temperature=temperature,
             top_p=top_p,
@@ -396,6 +421,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             else:
                 pass
             _, blk = entry
+            if self.mtp_runner is not None:
+                self.mtp_runner.drop_hc(blk)
+            else:
+                pass
             self.allocated_blocks.get(session_id, {}).pop(id(blk), None)
             try:
                 await self.llm.free_block(blk)
@@ -468,19 +497,22 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         prefix_blk = await self.llm.create_block()
         self.track_block(prefix_blk, session_id)
         try:
-            for s_idx in range(0, prefix_len, self.root_chunk_tokens):
-                chunk = sys_ids[s_idx : s_idx + self.root_chunk_tokens]
-                await asyncio.wait_for(
-                    asyncio.shield(
-                        self.llm.prefill_block(
-                            chunk,
-                            cache_view=None,
-                            write_to=prefix_blk,
-                            return_logits=False,
-                        )
-                    ),
-                    timeout=120.0,
-                )
+            if self.mtp_runner is not None and prefix_len <= self.root_chunk_tokens:
+                self.mtp_runner.mtp_prefill(sys_ids, prefix_blk)
+            else:
+                for s_idx in range(0, prefix_len, self.root_chunk_tokens):
+                    chunk = sys_ids[s_idx : s_idx + self.root_chunk_tokens]
+                    await asyncio.wait_for(
+                        asyncio.shield(
+                            self.llm.prefill_block(
+                                chunk,
+                                cache_view=None,
+                                write_to=prefix_blk,
+                                return_logits=False,
+                            )
+                        ),
+                        timeout=120.0,
+                    )
         except Exception:
             self.allocated_blocks.get(session_id, {}).pop(id(prefix_blk), None)
             try:
@@ -699,20 +731,43 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             pass
                 else:
                     pass
-                logits, dt_pre = await self.prefill_prompt_tokens(
-                    tail_tokens, out_block, cache_view=prefix_view
+                use_mtp = (
+                    self.mtp_runner is not None
+                    and attempt == 0
+                    and len(tail_tokens) <= self.root_chunk_tokens
                 )
-                prefill_s += dt_pre
+                if use_mtp and self.mtp_runner is not None:
+                    t_mp0 = time.perf_counter()
+                    first_tok = self.mtp_runner.mtp_prefill(
+                        tail_tokens,
+                        out_block,
+                        cache_view=[prefix_blk] if prefix_blk is not None else None,
+                        prev_hc_block=prefix_blk,
+                    )
+                    prefill_s += time.perf_counter() - t_mp0
+                    parser, raw_calls, steps = await self.run_decode_attempt_mtp(
+                        decode_blocks,
+                        out_block,
+                        first_tok,
+                        effort_override="off" if finish_accepted else None,
+                        max_steps_override=80 if finish_accepted else None,
+                    )
+                    self.mtp_runner.drop_hc(out_block)
+                else:
+                    logits, dt_pre = await self.prefill_prompt_tokens(
+                        tail_tokens, out_block, cache_view=prefix_view
+                    )
+                    prefill_s += dt_pre
 
-                parser, raw_calls, steps = await self.run_decode_attempt(
-                    decode_blocks,
-                    out_block,
-                    logits,
-                    force_tool_open=attempt > 0 and not finish_accepted,
-                    effort_override="off" if finish_accepted else None,
-                    max_steps_override=80 if finish_accepted else None,
-                    temperature_override=0.45 if attempt > 0 else None,
-                )
+                    parser, raw_calls, steps = await self.run_decode_attempt(
+                        decode_blocks,
+                        out_block,
+                        logits,
+                        force_tool_open=attempt > 0 and not finish_accepted,
+                        effort_override="off" if finish_accepted else None,
+                        max_steps_override=80 if finish_accepted else None,
+                        temperature_override=0.45 if attempt > 0 else None,
+                    )
                 total_steps += steps
                 last_invalid_count = len(parser.invalid_drafts)
                 self.stats["invalid_drafts"] += last_invalid_count
@@ -1201,4 +1256,183 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
             else:
                 pass
+        return parser, raw_calls, steps
+
+    async def run_decode_attempt_mtp(
+        self,
+        decode_blocks: list[SharedCacheBlock],
+        out_block: SharedCacheBlock,
+        first_tok: int,
+        effort_override: str | None = None,
+        max_steps_override: int | None = None,
+    ) -> tuple[Qwen4StreamParser, list[tuple[str, dict[str, object]]], int]:
+        mtp = self.mtp_runner
+        if mtp is None:
+            raise RuntimeError("run_decode_attempt_mtp called without mtp_runner")
+        else:
+            pass
+        parser_effort = (
+            effort_override if effort_override is not None else self.reasoning_effort
+        )
+        max_steps = (
+            max_steps_override
+            if max_steps_override is not None
+            else self.max_new_tokens
+        )
+        parser = Qwen4StreamParser(
+            self.control_ids,
+            self.decode_ids,
+            self.parse_tool_tokens,
+            reasoning_effort=parser_effort,
+        )
+        ctx = SharedCacheContext(
+            cache_view=SharedCacheView(decode_blocks), output_block=out_block
+        )
+        raw_calls: list[tuple[str, dict[str, object]]] = []
+        steps = 0
+        mtp_steps = 0
+        acc_draft = 0
+        cur_tok = int(first_tok)
+        got_complete_tool = False
+        forced_think_close = False
+        stop_early = False
+
+        while steps < max_steps and not stop_early:
+            if cur_tok in self.stop_token_ids:
+                break
+            else:
+                pass
+            acc_seq, next_tok, st = mtp.mtp_step(ctx, cur_tok)
+            mtp_steps += 1
+            raw_acc = st.get("accepted_draft", 0)
+            if isinstance(raw_acc, int):
+                acc_draft += raw_acc
+            else:
+                pass
+            for tok in acc_seq:
+                if steps >= max_steps:
+                    stop_early = True
+                    break
+                elif tok in self.stop_token_ids:
+                    stop_early = True
+                    break
+                else:
+                    pass
+                steps += 1
+                self.stats["tokens_decoded"] += 1
+                if (
+                    parser.in_think
+                    and not forced_think_close
+                    and parser.reasoning_token_count >= self.max_think_tokens
+                ):
+                    forced_think_close = True
+                    logger.info(
+                        f"[Qwen4ThinkCap] forcing </think> at {parser.reasoning_token_count} tokens"
+                    )
+                    parser.feed(self.control_ids.think_close)
+                    next_tok = self.control_ids.think_close
+                    break
+                elif parser.in_tool and (
+                    tok == self.control_ids.tool_open or len(parser.buf) > 84
+                ):
+                    if (
+                        tok == self.control_ids.tool_open
+                        and not parser.buf
+                        and self.newline_token_id is not None
+                    ):
+                        self.stats["duplicate_tool_open_escaped"] += 1
+                        logger.info(
+                            "[Qwen4Esc] escaped duplicate <tool_call> at empty body -> newline"
+                        )
+                        parser.feed(self.newline_token_id)
+                        next_tok = self.newline_token_id
+                        break
+                    else:
+                        self.stats["monologue_early_cuts"] += 1
+                        parser.monologue_cut = True
+                        stop_early = True
+                        break
+                else:
+                    pass
+                for seg in parser.feed(tok):
+                    if isinstance(seg, ToolCallSegment):
+                        try:
+                            decoded_args = json.loads(seg.arguments_json)
+                        except json.JSONDecodeError:
+                            decoded_args = {}
+                        if isinstance(decoded_args, dict):
+                            raw_calls.append((seg.name, decoded_args))
+                            got_complete_tool = True
+                        else:
+                            pass
+                    else:
+                        pass
+                if parser.done or got_complete_tool:
+                    stop_early = True
+                    break
+                else:
+                    pass
+                if parser.in_tool and len(parser.buf) >= 10:
+                    tail = parser.buf
+                    hit_tok_rep = len(tail) >= 12 and any(
+                        tail[-k:] == tail[-2 * k : -k] == tail[-3 * k : -2 * k]
+                        for k in (1, 2, 3)
+                    )
+                    body_head = self.decode_ids(list(parser.buf)).lstrip()
+                    no_function = not body_head.startswith("<function")
+                    tag_runaway = (
+                        body_head.startswith("<function=")
+                        and ">" not in body_head
+                        and len(body_head) > 34
+                    )
+                    if (
+                        no_function
+                        or tag_runaway
+                        or hit_tok_rep
+                        or "\\n\\n\\n" in body_head
+                        or "\n\n\n" in body_head
+                    ):
+                        self.stats["monologue_early_cuts"] += 1
+                        parser.monologue_cut = True
+                        stop_early = True
+                        break
+                    else:
+                        pass
+                else:
+                    pass
+                if not parser.in_tool and parser.tool_calls_emitted == 0:
+                    spoken_so_far = "".join(parser.text_parts)
+                    stripped_low = spoken_so_far.lstrip().lower()
+                    mono_min_len = 220 if parser_effort != "off" else 56
+                    max_spoken_len = 360 if parser_effort != "off" else 220
+                    hit_mono_prefix = len(spoken_so_far) >= mono_min_len and (
+                        stripped_low.startswith(MONOLOGUE_PREFIXES)
+                    )
+                    if len(spoken_so_far) > max_spoken_len or hit_mono_prefix:
+                        self.stats["monologue_early_cuts"] += 1
+                        parser.monologue_cut = True
+                        stop_early = True
+                        break
+                    else:
+                        pass
+                else:
+                    pass
+            cur_tok = int(next_tok)
+        for seg in parser.finish():
+            if isinstance(seg, ToolCallSegment) and not got_complete_tool:
+                decoded_args = json.loads(seg.arguments_json)
+                if isinstance(decoded_args, dict):
+                    raw_calls.append((seg.name, decoded_args))
+                else:
+                    pass
+            else:
+                pass
+        if mtp_steps > 0:
+            mean_acc = (mtp_steps + acc_draft) / mtp_steps
+            logger.info(
+                f"[Qwen4MTP] steps={steps} mtp_steps={mtp_steps} "
+                f"accepted_draft={acc_draft} mean_acc={mean_acc:.2f}"
+            )
+        else:
+            pass
         return parser, raw_calls, steps
