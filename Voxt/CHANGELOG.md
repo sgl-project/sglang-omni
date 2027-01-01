@@ -26,6 +26,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. What you say then goes through the text clean-up of Transcribe, and SGLive shows and uses the result, so names from your dictionary are spelled as in a dictation. Stop does not wait for that.
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default is now 50.
 - **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
+- **SGLive opens faster**: while SGLive is on, Voxt keeps its process ready in the background, so its bar opens in about 0.8 seconds instead of 1.4 (measured on one Mac). This takes about 110 MB of memory.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: one shortcut to start and stop**: press it to open SGLive with the microphone on. Press it again to stop a running task, or else to turn the microphone off. There is no separate stop shortcut to set.
 - **Clearer Settings → Shortcuts**: every feature has its own name and the same way to start and stop, and the keys to paste the last result and to cancel a recording have a group of their own.
@@ -200,6 +201,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：整理语音指令**：在“设置 → SGLive”中开启，默认关闭。开启后，语音指令会先经过“转录”的文字整理，SGLive 显示并使用整理后的文字，词典中的名称也会与听写时写法一致。停止指令不受影响。
 - **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认改为 50 步。
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
+- **SGLive 打开更快**：SGLive 开启期间，Voxt 会在后台备好它的进程，悬浮条从约 1.4 秒打开缩短到约 0.8 秒（在一台 Mac 上测得）。这会多占约 110 MB 内存。
 - **SGLive：开始和停止用同一个快捷键**：按一次打开 SGLive 并开启麦克风；再按一次停止正在执行的任务，没有任务时关闭麦克风。不再单独设置停止快捷键。
 - **“设置 → 快捷键”更清楚**：各功能直接用自己的名字，都是按一次开始、再按一次结束；“粘贴最近结果”和“取消录音”单独一组。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
