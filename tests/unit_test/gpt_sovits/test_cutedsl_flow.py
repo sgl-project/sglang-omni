@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
     HAS_CUTE_DSL,
@@ -182,6 +183,73 @@ def test_block_cache_reuses_what_the_middle_blocks_added(
     else:
         assert ran == int(sampler.tile_list[0])
         assert noise_ratio(actual, expected) > 40
+
+
+@pytest.mark.parametrize("stride", [4, 5, 48, 64, 128, 200])
+@torch.inference_mode()
+def test_block_cache_samples_every_stride_th_frame_of_a_row(stride: int) -> None:
+    """Each row changes in another frame. Only the rows where that frame is sampled run again, and they keep new residuals of the sampled frames."""
+    device, tile_tokens = torch.device("cuda"), flow_sampler.TILE_TOKENS
+    frames, row_tiles = 2 * tile_tokens + 30, 4
+    capacity = frames * (row_tiles - 1)
+
+    def states(value: float) -> torch.Tensor:
+        filled = torch.full((frames, frames, flow_sampler.WIDTH), value, device=device)
+        tiles = flow_sampler.to_tiles(filled.half(), row_tiles - 1)
+        return F.pad(tiles, (0, 0, 0, 0, 0, 0, 1, 0)).flatten(0, 1).contiguous()
+
+    entered, front_added, added, hidden = (states(value) for value in (0, 1, 0, 9))
+    changed = torch.ones(frames, frames, flow_sampler.WIDTH, device=device).half()
+    changed[torch.arange(frames), torch.arange(frames)] = 5
+    front = F.pad(
+        flow_sampler.to_tiles(changed, row_tiles - 1), (0, 0, 0, 0, 0, 0, 1, 0)
+    )
+    front = front.flatten(0, 1).contiguous()
+    rows = torch.zeros(frames, flow_sampler.ROW_WORDS, dtype=torch.int32, device=device)
+    rows[:, 0] = frames
+    listed = torch.arange(frames * row_tiles, device=device).view(frames, -1)[:, 1:]
+    count = torch.tensor([capacity], device=device)
+    tiles = torch.cat((count, listed.flatten())).int()
+    work = torch.zeros_like(tiles)
+    flow_sampler.compile_choose()(
+        entered,
+        front,
+        front_added,
+        torch.zeros(frames * row_tiles, 2, device=device),
+        work,
+        tiles,
+        rows.flatten(),
+        frames,
+        row_tiles,
+        capacity,
+        stride,
+        0,
+        0.05,
+        flow_sampler.current_stream(),
+    )
+    sampled = torch.arange(frames, device=device) % stride == 0
+    assert torch.equal(rows[:, 3] == 0, sampled)
+    assert torch.equal(work[1 : 1 + work[0]], listed[sampled].flatten().int())
+    flow_sampler.compile_settle()(
+        entered,
+        states(3),
+        hidden,
+        added,
+        front_added,
+        torch.zeros(
+            frames * row_tiles, flow_sampler.MOST_PARTS, tile_tokens, 2, device=device
+        ),
+        tiles,
+        rows.flatten(),
+        row_tiles,
+        capacity,
+        stride,
+        flow_sampler.current_stream(),
+    )
+    kept = front_added.view(frames, row_tiles, -1, tile_tokens, 8)[:, 1:]
+    kept = kept.transpose(2, 3).reshape(frames, -1, flow_sampler.WIDTH)[:, :frames]
+    expected = torch.where(sampled[:, None] & sampled, 3.0, 1.0)
+    assert torch.equal(kept.float(), expected[..., None].expand_as(kept))
 
 
 @torch.inference_mode()

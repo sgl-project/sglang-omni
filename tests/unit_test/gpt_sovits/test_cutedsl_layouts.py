@@ -279,14 +279,12 @@ def test_flow_layouts_follow_the_number_of_processors() -> None:
 
 
 @pytest.mark.parametrize(
-    "warmup_steps,full_steps,downsample,stride",
-    [(0, 1, 4, 4), (1, 1, 64, 64), (3, 3, 200, 64)],
+    "warmup_steps,full_steps,stride", [(0, 1, 4), (1, 1, 64), (3, 3, 200)]
 )
-def test_the_block_cache_starts_full_and_always_samples_a_frame_of_each_tile(
+def test_the_block_cache_starts_full_and_takes_any_stride(
     monkeypatch: pytest.MonkeyPatch,
     warmup_steps: int,
     full_steps: int,
-    downsample: int,
     stride: int,
 ) -> None:
     choose, settle = Mock(), Mock()
@@ -296,7 +294,7 @@ def test_the_block_cache_starts_full_and_always_samples_a_frame_of_each_tile(
     sampler = Mock(
         spec=flow_sampler.FlowSampler,
         block_cache=BlockCacheConfig(
-            mode="f1", threshold=0.05, warmup_steps=warmup_steps, downsample=downsample
+            mode="f1", threshold=0.05, warmup_steps=warmup_steps, downsample=stride
         ),
     )
     for name in ("entered", "front", "front_added", "middle_added", "hidden"):

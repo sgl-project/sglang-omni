@@ -109,7 +109,7 @@ def compare_kernel(
     row_tiles: cutlass.Int32,
     stride: cutlass.Int32,
 ) -> None:
-    """The sums of |front - entered - front_added| and |front_added| of a tile over every stride-th token."""
+    """The sums of |front - entered - front_added| and |front_added| of a tile over every stride-th token of its row."""
     release_next()
     thread, _, _ = cute.arch.thread_idx()
     block, _, _ = cute.arch.block_idx()
@@ -121,10 +121,12 @@ def compare_kernel(
         tile = (listed + 1 + block).load()
         first = (tile % row_tiles - 1) * TILE_TOKENS
         tokens = row_field(rows, tile // row_tiles, RowField.TOKENS)
-        picked = TILE_TOKENS // stride
+        # note (XXXXRT666): the first sampled token of the tile, which lies past its end in some tiles of a stride above 64.
+        offset = (stride - first % stride) % stride
+        picked = (TILE_TOKENS + stride - 1 - offset) // stride
         moved, size = cutlass.Float32(0.0), cutlass.Float32(0.0)
         for index in range(thread, WIDTH // STRIP_CHANNELS * picked, STEP_THREADS):
-            token = index % picked * stride
+            token = offset + index % picked * stride
             if first + token < tokens:
                 place = tile * tile_words(WIDTH) + (
                     (index // picked * TILE_TOKENS + token) * WORDS
@@ -230,6 +232,7 @@ def settle_kernel(
     if block < listed.load():
         tile = (listed + 1 + block).load()
         reuses = row_field(rows, tile // row_tiles, RowField.REUSE) != 0
+        sampled = ((tile % row_tiles - 1) * TILE_TOKENS + token) % stride == 0
         place = tile * tile_words(WIDTH) + (
             ((part * shares + share) * THREAD_STRIPS * TILE_TOKENS + token) * WORDS
         )
@@ -252,7 +255,7 @@ def settle_kernel(
                     added + offset,
                     round_words([a - b for a, b in zip(values, start, strict=True)]),
                 )
-                if token % stride == 0:
+                if sampled:
                     inputs = halves(load_words(before + offset))
                     store_words(
                         last + offset,
