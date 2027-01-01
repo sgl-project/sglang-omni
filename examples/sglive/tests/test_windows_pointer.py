@@ -270,6 +270,30 @@ def test_windows_agent_pointer_animates_presses_draws_caches_and_hides() -> None
     assert offscreen_surface.is_shown
     offscreen_pointer.close()
 
+    # Off-bounds click target from an on-screen pointer hides immediately without motion or press polling.
+    draws_before_off = len(surface.shown)
+    off_click = BarView(
+        voice="",
+        status="Working",
+        phase=Phase.WORKING,
+        connected=True,
+        cursor_point=(1920, 400),
+        pointer_press_count=1,
+        has_acted=True,
+    )
+    pointer.apply(off_click, now=12.5)
+    pointer.refresh(now=12.5)
+    assert not surface.is_shown
+    assert pointer.shown_cursor_point is None
+    assert pointer.motion is None
+    assert pointer.pending_press_count == 0
+    assert not pointer.pressed
+    assert not pointer.is_animating
+    assert len(surface.shown) == draws_before_off
+
+    # Restore on-screen pointer for disconnect test.
+    pointer.place_cursor((250, 260))
+
     # Disconnecting hides the panel and clears cursor state.
     disconnected = BarView(
         voice="",
@@ -386,6 +410,20 @@ def test_windows_bar_shows_animates_and_hides_the_agent_pointer(
         drawing = state.apply({"type": "pointer", "desktop_point": (310, 220)})
         bar.show(drawing)
         assert bar.cursor.frame[:2] == (310 - CURSOR_SIZE // 2, 220 - CURSOR_SIZE // 2)
+        assert bar.delays[-1] == bar.module.POLL_MILLISECONDS
+
+        # Off-bounds click (e.g. normalized x=1000 on 1280x800) hides immediately and keeps idle polling.
+        offscreen_click = state.apply(
+            {
+                "type": "action",
+                "step": 2,
+                "action": {"action": "click", "x": 1000, "y": 420, "element": "Edge"},
+                "status": "succeeded",
+                "desktop_point": (1280, 420),
+            }
+        )
+        bar.show(offscreen_click)
+        assert not bar.cursor.is_shown
         assert bar.delays[-1] == bar.module.POLL_MILLISECONDS
 
         # Disconnect hides the agent pointer.

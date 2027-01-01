@@ -220,6 +220,15 @@ class WindowsAgentPointer:
     def approach(self, target: tuple[float, float] | None, now: float) -> None:
         start = self.shown_cursor_point
         self.press_started = None
+        if target is not None and not point_in_bounds(target, self.bounds):
+            self.motion = None
+            self.motion_target_pixels = None
+            self.pending_press_count = 0
+            self.pressed = False
+            self.place_cursor(None)
+            return
+        else:
+            pass
         self.set_pressed(False)
         if target is not None and start is not None and start != target:
             self.motion = CursorMotion(
@@ -284,11 +293,14 @@ class WindowsAgentPointer:
                 pass
         else:
             pass
-        if self.motion is None and self.pending_press_count:
-            self.press_started = current_seconds
-            self.press_count = self.pending_press_count
-            self.pending_press_count = 0
-            self.set_pressed(True)
+        if self.motion is None:
+            if self.pending_press_count and self.shown_cursor_point is not None:
+                self.press_started = current_seconds
+                self.press_count = self.pending_press_count
+                self.pending_press_count = 0
+                self.set_pressed(True)
+            else:
+                self.pending_press_count = 0
         else:
             pass
         if self.press_started is not None:
