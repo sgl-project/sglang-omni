@@ -377,7 +377,7 @@ def test_the_windows_caption_makes_way_for_a_long_request(
     windows.run(script)
 
 
-@pytest.mark.parametrize("place", ["text", "blank", "scroller", "beside the cross"])
+@pytest.mark.parametrize("place", ["blank", "scroller", "beside the cross"])
 @pytest.mark.parametrize(
     "events",
     [
@@ -389,7 +389,7 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         [PROGRESS, {"type": "speech_started"}],
     ],
 )
-def test_the_windows_caption_is_dragged_at_any_text_or_empty_place(
+def test_the_windows_caption_is_dragged_at_any_empty_place(
     monkeypatch: pytest.MonkeyPatch, events: list[dict[str, object]], place: str
 ) -> None:
     pytest.importorskip("tkinter")
@@ -402,7 +402,6 @@ def test_the_windows_caption_is_dragged_at_any_text_or_empty_place(
             windows.show(session.follow(event))
         left, top, width, height = caption.frame
         x, y = {
-            "text": (left + 20, top + 28),
             "blank": (left + width // 2, top + height - 8),
             "scroller": (left + width - 7, top + height // 2),
             "beside the cross": (left + width - 48, top + 28),
@@ -631,11 +630,13 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         left, top, width, height = reply.frame
         assert (left, top) == (674, 358)
         windows.sent()
-        reply.pull((left + 100, top + 100), (left, top + 50))
+        # Under the last line, as a drag of the text selects it.
+        blank = top + height - 8
+        reply.pull((left + 100, blank), (left, blank - 50))
         assert reply.frame == (left - 100, top - 50, width, height)
-        reply.pull((left, top + 50), (left + 9000, top + 9000))
+        reply.pull((left, blank - 50), (left + 9000, blank + 9000))
         assert reply.frame == (1280 - width, 800 - height, width, height)
-        reply.pull((1100, 700), (700, 300))
+        reply.pull((1100, 792), (700, 392))
         left, top, *_ = reply.frame
         reply.mouse("<Motion>", left + width - 2, top + height - 2)
         assert reply.tk.configure.call_args.kwargs == {"cursor": "size_nw_se"}
@@ -771,7 +772,7 @@ def test_a_capsule_in_the_middle_makes_only_the_first_reply_lower(
         # 800 points high are left for no reply here, and 370 are.
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 4)))
         left, top, width, height = windows.reply.frame
-        windows.reply.pull((left + 100, top + height - 1), (left + 100, 700))
+        windows.reply.pull((left + 100, top + height - 1), (left + 100, 640))
         tall = windows.reply.frame[3]
         assert tall > 500
         x, y = windows.places[-1]
