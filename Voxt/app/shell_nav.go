@@ -17,8 +17,22 @@ import (
 // navGroupGap is the room over a group of pages.
 const navGroupGap = 8
 
-// railWidth is the icon rail's width, DIPs at 100 %.
+// railWidth is the icon rail's width, DIPs at 100 %, without window buttons in it.
 const railWidth = 52
+
+// railButtonsPad is the room right of the window buttons of a Mac in the rail,
+// as much as is left of them.
+const railButtonsPad = 18
+
+// railW is the rail's width in this window: with the window buttons at the top
+// of it, all three fit. They keep their size at every interface size.
+func railW(c *ui.Context) float32 {
+	w := px(c.Theme(), railWidth)
+	if left := c.TitleBar().Left; left > 0 {
+		w = max(w, left+railButtonsPad)
+	}
+	return w
+}
 
 // navLocalUI is the sidebar's interface-local state: the choice, the
 // rail's popover, what the view measures and the drag of the width.
@@ -62,7 +76,6 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		opacity := 1 - state.Transparency
 		sidebarBg, background = sidebarBg.Alpha(opacity), background.Alpha(opacity)
 	}
-	headerInset = 0
 	w, _ := c.Size()
 	*local.narrow = w < px(t, autoRailWidth)
 	// The layout: the user's choice, else the rail while the window is
@@ -73,12 +86,9 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	}
 	local.rail = rail
 	if rail {
-		sidebarInset = px(t, railWidth) + 1
-		// The window controls (the traffic lights) reach past the rail:
-		// page titles move over to keep clear of them.
-		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp4)+px(t, sp2))
+		sidebarInset = railW(c) + 1
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
+			ui.Column(c).Width(railW(c)).Shrink(0).Background(sidebarBg).Children(func() {
 				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
 			})
 			ui.Box(c).Width(1).BorderWidth(0, 0, 0, hairline).BorderColor(k.Line)

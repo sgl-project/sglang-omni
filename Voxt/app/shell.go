@@ -152,7 +152,7 @@ func toastsView(c *ui.Context, state *shellViewState, local *shellLocalUI) {
 		w, _ := c.Size()
 		page := w - local.nav.sideW
 		if local.nav.rail {
-			page = w - px(t, railWidth)
+			page = w - railW(c)
 		}
 		vp.AlignItems(ui.Center).Gap(px(t, sp2))
 		// At the foot of the page, as the design's: the top bar has the search and the actions.
