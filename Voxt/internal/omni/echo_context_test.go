@@ -32,6 +32,7 @@ func TestContextEcho(t *testing.T) {
 		{"in place of what was said", role, nil, role, "Open reminder.", said, "Open reminder.", 2},
 		{"in place of the end of what was said", role, nil, "先开会。" + role, "先开会。然后把报告发给小李。", said, "先开会。然后把报告发给小李。", 2},
 		{"in place of the start of what was said", role, nil, role + "明天再说。", "把报告发给小李。明天再说。", said, "把报告发给小李。明天再说。", 2},
+		{"after names that are spelled out without it", role, nil, "用 SGLang 和 vLLM 部署。" + role, "用 S G 浪和 V L L M 部署。", said, "用 SGLang 和 vLLM 部署。", 2},
 		{"more words without the context, but no speech", role, nil, "嗨。" + role, "Okay, thank you very much.", click, "嗨。", 2},
 		{"after what was said", role, nil, "用 SGLang 部署。" + role, "用 S G 浪部署。", said, "用 SGLang 部署。", 2},
 		{"before what was said", role, nil, role + "用 SGLang 部署。", "用 S G 浪部署。", said, "用 SGLang 部署。", 2},
