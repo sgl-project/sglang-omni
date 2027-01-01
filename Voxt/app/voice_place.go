@@ -37,6 +37,11 @@ func (a *app) screenArea(display mygo.Display) mygo.Rectangle {
 		a.screens = map[mygo.Rectangle]string{}
 	}
 	a.screens[display.WorkArea] = display.Label
+	if a.bottomInsets == nil {
+		a.bottomInsets = make(map[mygo.Rectangle]int)
+	}
+	bounds, area := display.Bounds, display.WorkArea
+	a.bottomInsets[area] = max(0, bounds.Y+bounds.Height-(area.Y+area.Height))
 	return display.WorkArea
 }
 

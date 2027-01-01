@@ -101,8 +101,9 @@ type sessionState struct {
 	emptyCard        bool
 	// hold is the voice panel being dragged; screens names the screens by
 	// work area (voice_place.go).
-	hold    voiceHold
-	screens map[mygo.Rectangle]string
+	hold         voiceHold
+	screens      map[mygo.Rectangle]string
+	bottomInsets map[mygo.Rectangle]int
 	// renaming: session renameID's title is being typed on the session
 	// row; the card's keys go to the text meanwhile.
 	renaming bool

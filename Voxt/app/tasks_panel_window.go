@@ -259,7 +259,7 @@ func (a *app) panelFace() (int, int) {
 	}
 }
 
-// A new voice draft defaults to the lower centre until the user places the panel.
+// Keep the bottom of a new voice draft above the Dock as the draft grows.
 func (a *app) panelFrame() mygo.Rectangle {
 	pw := &a.panel.win
 	w, h := a.panelFace()
@@ -268,7 +268,14 @@ func (a *app) panelFrame() mygo.Rectangle {
 		if _, placed := a.prefs.Panel.Place(a.screens[pw.area]); !placed {
 			native := scaledCardFrame(frame, a.prefs.Appearance.Scale)
 			frame.X = pw.area.X + (pw.area.Width-native.Width)/2
-			frame.Y = pw.area.Y + 2*pw.area.Height/3 - native.Height/2
+			// WorkArea already excludes the Dock. Leave one more Dock height
+			// plus 8 points below the visible face, excluding its shadow.
+			dock := a.bottomInsets[pw.area]
+			if dock == 0 {
+				dock = 59 // Hidden or side Dock.
+			}
+			pad := scaledCardFrame(mygo.Rectangle{Height: layout.Pad}, a.prefs.Appearance.Scale).Height
+			frame.Y = pw.area.Y + pw.area.Height - dock - 8 - native.Height + pad
 			frame = a.onScreen(frame, pw.area)
 		}
 	}

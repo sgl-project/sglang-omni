@@ -9,18 +9,19 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func TestTaskShortcutKeepsOneLowerCentreCard(t *testing.T) {
+func TestTaskShortcutKeepsCardAboveDock(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
 	area := mygo.Rectangle{X: -1440, Y: 36, Width: 1440, Height: 900}
-	a.panel.win.area = area
+	a.panel.win.area = a.screenArea(mygo.Display{Bounds: mygo.Rectangle{X: -1440, Width: 1440, Height: 1008}, WorkArea: area})
 	a.prefs.Panel = settings.Panel{}
 	a.prefs.Appearance.Scale = 1.25
 	a.taskKeyPressed()
 	a.listenForTaskShortcut()
 	start := a.panelFrame()
 	native := scaledCardFrame(start, a.prefs.Appearance.Scale)
-	if !r.view().Quick || native.X+native.Width/2 != area.X+area.Width/2 || native.Y+native.Height/2 != area.Y+area.Height*2/3 {
+	// At 125% the 18-point shadow inset rounds to 23 screen points.
+	if !r.view().Quick || native.X+native.Width/2 != area.X+area.Width/2 || native.Y+native.Height-23 != area.Y+area.Height-72-8 {
 		t.Fatalf("initial card: %+v", native)
 	}
 	a.sess = session.Snapshot{ID: "voice", Task: true, State: session.Recording, Partial: "draft", Target: panelNotes}
@@ -34,6 +35,13 @@ func TestTaskShortcutKeepsOneLowerCentreCard(t *testing.T) {
 			t.Fatalf("%v: frame %+v, want %+v", state, a.panelFrame(), start)
 		}
 	}
+	a.prefs.Appearance.Scale = 1
+	laptop := mygo.Rectangle{Y: 33, Width: 1470, Height: 864}
+	a.panel.win.area = a.screenArea(mygo.Display{Bounds: mygo.Rectangle{Width: 1470, Height: 956}, WorkArea: laptop})
+	if f := a.panelFrame(); f.Y+f.Height-layout.Pad != 897-67 {
+		t.Fatalf("card above 59-point Dock: %+v", f)
+	}
+	a.prefs.Appearance.Scale = 1.25
 	small := mygo.Rectangle{X: 1440, Y: -600, Width: 900, Height: 500}
 	a.panel.win.area = small
 	a.prefs.Features.TaskTold = false
