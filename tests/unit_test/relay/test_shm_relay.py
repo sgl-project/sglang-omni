@@ -132,3 +132,39 @@ def test_shm_round_trips_zero_byte_tensor() -> None:
         assert dest.numel() == 0
 
     asyncio.run(scenario())
+
+
+def test_concurrent_stream_chunks_do_not_split_the_last_two_credits() -> None:
+    """Two targets could hold one slot each and wait forever for metadata."""
+
+    async def run() -> None:
+        relay = ShmRelay("sender", credits=2)
+        tensor = torch.arange(4)
+
+        async def send(target: str) -> None:
+            ref, operations = await stage_io.write_stream_chunk(
+                relay,
+                request_id="r",
+                from_stage="a",
+                target_stage=target,
+                chunk_id=0,
+                data=tensor,
+                metadata={"ids": tensor},
+                transport=TransportKind.SHM,
+            )
+            data, metadata = await stage_io.read_stream_chunk(relay, ref)
+            assert torch.equal(data, tensor) and torch.equal(metadata["ids"], tensor)
+            for operation in operations:
+                operation.mark_receiver_done()
+                await operation.wait_for_completion()
+
+        await relay.sem.acquire()
+        await relay.sem.acquire()
+        sends = asyncio.gather(send("b"), send("c"))
+        await asyncio.sleep(0)
+        relay.sem.release()
+        await asyncio.sleep(0)
+        relay.sem.release()
+        await asyncio.wait_for(sends, 2)
+
+    asyncio.run(run())
