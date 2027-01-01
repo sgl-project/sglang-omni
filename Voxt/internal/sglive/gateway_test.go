@@ -262,6 +262,42 @@ func TestGatewayEndsWithVoxt(t *testing.T) {
 	}
 }
 
+// TestGatewayStartsWithASpare: the start uses the process that waits, which got no
+// key before and told nobody of itself, and a new one if that process is gone.
+func TestGatewayStartsWithASpare(t *testing.T) {
+	fake := sglivetest.NewGateway(t, "")
+	var hooks []int
+	g := Gateway{Program: fake.Program, MaxSteps: 7, Started: func(pid int) { hooks = append(hooks, pid) }, Ended: func(pid int) { hooks = append(hooks, -pid) }}
+	for _, gone := range []bool{false, true} {
+		hooks = nil
+		spare, err := g.Warm(testModel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gone {
+			spare.Discard()
+		}
+		if len(hooks) > 0 {
+			t.Errorf("hooks of a spare process: %v", hooks)
+		}
+		g.Spare = spare
+		r := startGateway(t, g)
+		pid := r.cmd.Process.Pid
+		if used := pid == spare.cmd.Process.Pid; used == gone {
+			t.Errorf("gone %t, used %t", gone, used)
+		}
+		runs := fake.Runs(t)
+		if run := runs[len(runs)-1]; run.PID != pid || !strings.Contains(run.Input, testModel.Key) || strings.Contains(strings.Join(run.Args, " "), testModel.Key) || !slices.Contains(run.Args, "7") {
+			t.Errorf("run %+v, want process %d", run, pid)
+		}
+		r.Stop()
+		if !slices.Equal(hooks, []int{pid, -pid}) {
+			t.Errorf("hooks %v for process %d", hooks, pid)
+		}
+	}
+	noneLeft(t, fake)
+}
+
 func TestGatewayPermissions(t *testing.T) {
 	fake := sglivetest.NewGateway(t, "")
 	g := Gateway{Program: fake.Program}

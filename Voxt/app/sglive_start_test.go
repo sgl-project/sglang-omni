@@ -55,6 +55,64 @@ func TestSGLiveStartFeedback(t *testing.T) {
 	}
 }
 
+// TestSGLiveOpensWithTheSpareProcess: once Voxt runs, a process waits for the
+// shortcut, without a key. Another setting or a closed bar makes a new one.
+func TestSGLiveOpensWithTheSpareProcess(t *testing.T) {
+	needsAllOfMacOS(t)
+	b := newBarApp(t, "")
+	spare := func() *sglive.Run {
+		t.Helper()
+		b.pump("the spare process", func() bool { return b.bar.spare.run != nil })
+		return b.bar.spare.run
+	}
+	b.warmSGLive()
+	first := spare()
+	b.warmSGLive()
+	if spare() != first {
+		t.Error("the same settings made another process")
+	}
+	b.updateSGLive(func(s *settings.SGLive) { s.MaxSteps = settings.SGLiveSteps[1] })
+	second := spare()
+	if second == first {
+		t.Error("the process has the old settings")
+	}
+	if runs := b.gateway.Runs(t); len(runs) != 0 {
+		t.Fatalf("a spare process got its input: %+v", runs)
+	}
+	b.press()
+	b.phase(sgliveOpen)
+	if b.bar.process != second || b.bar.spare.run != nil {
+		t.Error("the bar did not open with the spare process")
+	}
+	b.closeSGLive()
+	if third := spare(); third == second {
+		t.Error("the process of a closed bar is the spare one")
+	}
+	b.updateSGLive(func(s *settings.SGLive) { s.On = false })
+	if b.bar.spare.run != nil {
+		t.Error("a process waits although SGLive is off")
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveHasNoSpareWithoutPermissions: macOS could go on refusing that process.
+func TestSGLiveHasNoSpareWithoutPermissions(t *testing.T) {
+	needsAllOfMacOS(t)
+	b := newBarApp(t, "")
+	b.gateway.Allow(t, `{"accessibility": true, "screen_recording": false, "input_monitoring": true}`)
+	b.warmSGLive()
+	for deadline := time.Now().Add(10 * time.Second); b.gateway.Probes(t) < 2; b.drain(5 * time.Millisecond) { // one as the app opened
+		if time.Now().After(deadline) {
+			t.Fatal("no probe")
+		}
+	}
+	b.drain(300 * time.Millisecond)
+	if b.bar.spare.run != nil {
+		t.Error("a process waits without the permissions")
+	}
+}
+
 func TestSGLiveStartReadyClearsFeedback(t *testing.T) {
 	b := newBarApp(t, "")
 	b.press()
