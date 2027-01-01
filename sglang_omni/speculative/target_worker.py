@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+from typing import Protocol
+
 import torch
 from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -14,12 +17,17 @@ from sglang.srt.model_executor.forward_batch_info import (
     ForwardBatch,
     PPProxyTensors,
 )
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.scheduling.types import SchedulerRequest
+
+
+class SamplingBarrier(Protocol):
+    def __call__(self) -> dict[Req, list[int]]: ...
 
 
 class SpeculativeTargetWorker:
@@ -38,11 +46,11 @@ class SpeculativeTargetWorker:
         self.tokenizer: None = None
         # An EAGLE draft extends on the embeddings the target prefilled with.
         self.publishes_prefill_input_embeds: bool = speculative_algorithm.is_eagle()
-        # SGLang's EAGLE sampler scales verify rows by acc_scaling_penalties, its relaxed repetition_penalty.
-        self.verify_applies_relaxed_penalty: bool = speculative_algorithm.is_eagle()
         self.omni_runner: ModelRunner | None = None
         # note (0xtoward): the step in flight, in verify-row order; set by the scheduler.
         self.verify_requests: list[SchedulerRequest] = []
+        # Returns the output ids the queued results have yet to append; set by a scheduler that launches before them.
+        self.sampling_barrier: SamplingBarrier | None = None
 
     def attach_runner(self, omni_runner: ModelRunner) -> None:
         if omni_runner.tp_worker is not self.model_worker:
@@ -53,7 +61,9 @@ class SpeculativeTargetWorker:
             )
             self.omni_runner = omni_runner
 
-    def get_memory_pool(self) -> tuple[ReqToTokenPool, BaseTokenToKVPoolAllocator]:
+    def get_memory_pool(
+        self,
+    ) -> tuple[ReqToTokenPool, BaseTokenToKVPoolAllocator, SamplingParamsPool]:
         return self.model_worker.get_memory_pool()
 
     def forward_batch_generation(
@@ -91,30 +101,7 @@ class SpeculativeTargetWorker:
                 rows_per_request = logits.shape[0] // len(requests)
                 if self.omni_runner.speculative_verify_takes_logits_hooks:
                     self.omni_runner.apply_speculative_verify_logits(
-                        output.logits_output, requests, rows_per_request
-                    )
-                else:
-                    pass
-                if (
-                    self.omni_runner.speculative_repetition_penalty_owner
-                    == "verify_logits"
-                ):
-                    self.omni_runner.apply_speculative_output_penalties(
-                        logits.view(len(requests), rows_per_request, -1),
-                        forward_batch,
-                        requests,
-                    )
-                    if self.verify_applies_relaxed_penalty:
-                        # note (wilsonzheng0327): repetition_penalty is SGLang's only scaling penalty and the rows
-                        # above already carry it exactly, so the sampler must not scale them again.
-                        forward_batch.sampling_info.acc_scaling_penalties = None
-                    else:
-                        pass
-                else:
-                    pass
-                if self.omni_runner.speculative_verify_masks_min_p:
-                    self.omni_runner.apply_speculative_min_p(
-                        logits.view(len(requests), rows_per_request, -1), requests
+                        output.logits_output, forward_batch, requests, rows_per_request
                     )
                 else:
                     pass

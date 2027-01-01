@@ -162,7 +162,7 @@ func PutSpeech(s *settings.Settings, p settings.Provider) { s.Providers.ASR = pu
 // that use it (they go back to automatic).
 func RemoveSpeech(s *settings.Settings, id string) {
 	s.Providers.ASR = slices.DeleteFunc(slices.Clone(s.Providers.ASR), func(p settings.Provider) bool { return p.ID == id })
-	for _, f := range []*settings.Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature} {
+	for _, f := range []*settings.Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature, &s.Features.Meeting.Feature} {
 		if f.ASR == id {
 			f.ASR = ""
 		}

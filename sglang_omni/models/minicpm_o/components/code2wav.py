@@ -9,6 +9,7 @@ import threading
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -16,15 +17,13 @@ import torch
 import torch.nn as nn
 from torch.nn.utils.rnn import pad_sequence
 
-from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
-    HiftBodyCudaGraphRunner,
-)
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
     SpeakerReferenceFeatures,
     Token2Wav,
 )
 from sglang_omni.models.weight_loader import resolve_dtype, resolve_model_path
+from sglang_omni.modules.hift.cuda_graph import HiftBodyCudaGraphRunner
 from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
 from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
@@ -108,9 +107,13 @@ class MiniCPMOCode2Wav(nn.Module):
     ) -> None:
         super().__init__()
         resolved_device = torch.device(device)
-        if resolved_device.type not in {"cuda", "xpu", "npu"}:
+        if (
+            resolved_device.type not in {"cuda", "xpu", "npu"}
+            and not current_platform.is_cpu()
+        ):
             raise ValueError(
-                f"Token2wav requires a CUDA, XPU, or NPU device, got {device}"
+                f"Token2wav requires a CUDA, XPU, or NPU device, or the CPU engine "
+                f"(SGLANG_USE_CPU_ENGINE=1), got {device}"
             )
         elif reference_workers < 1 or prompt_cache_capacity < 1:
             raise ValueError(
@@ -126,9 +129,12 @@ class MiniCPMOCode2Wav(nn.Module):
             )
         else:
             pass
-        self.device_context = torch.get_device_module(resolved_device).device(
-            resolved_device.index or 0
-        )
+        if resolved_device.type == "cpu":
+            self.device_context = nullcontext()
+        else:
+            self.device_context = torch.get_device_module(resolved_device).device(
+                resolved_device.index or 0
+            )
 
         model_dir = str(resolve_model_path(model_path))
         asset_dir, hift_weights_file = resolve_token2wav_assets(model_dir)

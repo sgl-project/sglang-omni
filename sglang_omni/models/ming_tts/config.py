@@ -13,9 +13,8 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
-from sglang_omni.config.schema import stage_process_name
 from sglang_omni.platforms import current_platform
-from sglang_omni.utils.cpu import compute_thread_defaults
+from sglang_omni.utils.cpu import compute_process_thread_defaults
 
 _PKG = "sglang_omni.models.ming_tts"
 
@@ -369,18 +368,12 @@ class MingTTSPipelineConfig(PipelineConfig):
                 pass
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
-        process_name = stage_process_name(self.stage_named(stage_name))
-        if any(
-            "OMP_NUM_THREADS" in stage.env
-            for stage in self.stages
-            if stage_process_name(stage) == process_name
-        ):
-            thread_defaults = {}
-        else:
-            thread_defaults = compute_thread_defaults(
-                stage_name, MODEL_STAGES, current_platform
-            )
-        return {**thread_defaults, **super().resolved_stage_env_defaults(stage_name)}
+        return {
+            **compute_process_thread_defaults(
+                self, stage_name, MODEL_STAGES, current_platform
+            ),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
 
 EntryClass = MingTTSPipelineConfig

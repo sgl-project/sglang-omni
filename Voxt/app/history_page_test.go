@@ -606,3 +606,39 @@ func chooseHistoryMenu(t *testing.T, tt *ui.Tester, item string) {
 	}
 	frames(tt)
 }
+
+// TestHistoryRecordingsFilterLooksPastTheNewest: "Only with recordings"
+// finds a recording older than the entries the page reads at once.
+func TestHistoryRecordingsFilterLooksPastTheNewest(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	ctx, now := context.Background(), time.Now()
+	put := func(id, audio string, at time.Time) {
+		if err := a.lib.store.History().Put(ctx, store.Entry{ID: id, Kind: store.KindTranscribe, CreatedAt: at, Status: store.StatusDone, RawText: id, Result: id, Audio: audio}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("old-recording", "old-recording.wav", now.Add(-24*time.Hour))
+	for i := range historyLimit {
+		put(fmt.Sprintf("plain-%03d", i), "", now.Add(-time.Duration(i)*time.Second))
+	}
+	a.navigate("/history")
+	frames(tt)
+	a.setHistoryFilter(false, true)
+	frames(tt)
+	if rows := a.historyPageModel(now).Rows; len(rows) != 1 || rows[0].ID != "old-recording" {
+		t.Fatalf("with the filter on: %d rows, want the old recording", len(rows))
+	}
+	a.setHistoryFilter(false, false)
+	frames(tt)
+	if rows := a.historyPageModel(now).Rows; len(rows) != historyLimit {
+		t.Fatalf("with the filter off: %d rows, want %d", len(rows), historyLimit)
+	}
+	// An entry opened from elsewhere shows also when the filter left it out.
+	a.setHistoryFilter(false, true)
+	frames(tt)
+	a.openHistoryEntry(store.Entry{ID: "plain-000", Kind: store.KindTranscribe})
+	frames(tt)
+	if state := a.historyPageModel(now); state.Detail == nil || state.Detail.ID != "plain-000" {
+		t.Fatal("the entry opened with the filter on does not show")
+	}
+}

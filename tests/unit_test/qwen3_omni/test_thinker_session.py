@@ -152,14 +152,14 @@ def test_each_turn_is_one_native_append_after_the_last_reply(
     adapter: QwenThinkerSessionAdapter,
 ) -> None:
     first = adapter.build(IDENTITY, unit_chunk(1), payload(1, [5, 6]))
-    assert first.req.origin_input_ids == SYSTEM_PREFIX + [5, 6]
+    assert list(first.req.origin_input_ids) == SYSTEM_PREFIX + [5, 6]
     assert first.enforce_request_limits is True
     finish(adapter, first, [50, END])
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
-    assert second.req.origin_input_ids == [NEWLINE, 7]
+    assert list(second.req.origin_input_ids) == [NEWLINE, 7]
     finish(adapter, second, [60])
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
-    assert third.req.origin_input_ids == [END, NEWLINE, 8]
+    assert list(third.req.origin_input_ids) == [END, NEWLINE, 8]
     assert (
         adapter.prepare_unit(IDENTITY, unit_chunk(3), payload(3, [8])).reset_history
         is False
@@ -177,7 +177,7 @@ def test_an_interrupted_turn_is_refilled_with_what_was_heard(
     adapter.control(IDENTITY, truncate(2, t_ms=heard_ms))
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8], audio_rows=[3.0]))
     heard = PREFILL_TEXT_ROWS + 2
-    assert third.req.origin_input_ids == [
+    assert list(third.req.origin_input_ids) == [
         NEWLINE,
         7,
         *[61, 62, 63, 64, 65, 66][:heard],
@@ -191,7 +191,7 @@ def test_an_interrupted_turn_is_refilled_with_what_was_heard(
     assert request.omni_model_inputs["audio_embeds"].tolist() == [[1.0], [2.0], [3.0]]
     finish(adapter, third, [70, END])
     fourth = adapter.build(IDENTITY, unit_chunk(4), payload(4, [9]))
-    assert fourth.req.origin_input_ids == [NEWLINE, 9]
+    assert list(fourth.req.origin_input_ids) == [NEWLINE, 9]
 
 
 @pytest.mark.parametrize(
@@ -220,7 +220,14 @@ def test_without_truncate_the_whole_generated_reply_stays(
     adapter.build(IDENTITY, unit_chunk(1), payload(1, [5]))
     abort(adapter, [51, 52])
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
-    assert second.req.origin_input_ids == SYSTEM_PREFIX + [5, 51, 52, END, NEWLINE, 7]
+    assert list(second.req.origin_input_ids) == SYSTEM_PREFIX + [
+        5,
+        51,
+        52,
+        END,
+        NEWLINE,
+        7,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -272,7 +279,7 @@ def test_an_interrupted_reply_keeps_at_most_the_smaller_of_delivered_and_heard(
         else:
             pass
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
-    assert second.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(second.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *generated[:heard],
         END,
@@ -290,7 +297,7 @@ def test_truncating_past_the_end_of_a_finished_reply_keeps_its_kv(
     preparation = adapter.prepare_unit(IDENTITY, unit_chunk(2), payload(2, [7]))
     assert preparation.reset_history is False
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
-    assert second.req.origin_input_ids == [NEWLINE, 7]
+    assert list(second.req.origin_input_ids) == [NEWLINE, 7]
 
 
 def test_a_truncate_of_an_earlier_reply_keeps_the_history(
@@ -304,7 +311,7 @@ def test_a_truncate_of_an_earlier_reply_keeps_the_history(
     preparation = adapter.prepare_unit(IDENTITY, unit_chunk(3), payload(3, [8]))
     assert preparation.reset_history is False
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
-    assert third.req.origin_input_ids == [NEWLINE, 8]
+    assert list(third.req.origin_input_ids) == [NEWLINE, 8]
 
 
 def test_truncating_a_finished_reply_rebuilds_the_native_session(
@@ -317,7 +324,7 @@ def test_truncating_a_finished_reply_rebuilds_the_native_session(
     assert preparation.reset_history is True
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7], audio_rows=[2.0]))
     heard = PREFILL_TEXT_ROWS + 1
-    assert second.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(second.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *[51, 52, 53, 54, 55][:heard],
         END,
@@ -334,7 +341,7 @@ def test_truncating_a_finished_reply_rebuilds_the_native_session(
         is False
     )
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
-    assert third.req.origin_input_ids == [END, NEWLINE, 8]
+    assert list(third.req.origin_input_ids) == [END, NEWLINE, 8]
 
 
 def test_a_reply_cut_at_the_thinker_token_budget_tells_the_talker(
@@ -384,7 +391,7 @@ def test_a_second_truncate_of_a_finished_reply_only_cuts_further(
     adapter.control(IDENTITY, truncate(1, t_ms=0))
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
     heard = PREFILL_TEXT_ROWS
-    assert second.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(second.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *[51, 52, 53, 54, 55, 56, 57][:heard],
         END,
@@ -402,7 +409,7 @@ def test_a_later_truncate_of_an_interrupted_reply_only_cuts_further(
     adapter.control(IDENTITY, truncate(1, t_ms=2 * CODEC_FRAME_MS))
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
     heard = PREFILL_TEXT_ROWS + 1
-    assert second.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(second.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *[51, 52, 53, 54, 55, 56][:heard],
         END,
@@ -422,7 +429,7 @@ def test_an_interrupted_turn_the_dialog_asks_again_leaves_only_what_preceded_it(
     third = adapter.build(
         IDENTITY, unit_chunk(3, (2,)), payload(3, [8], audio_rows=[3.0])
     )
-    assert third.req.origin_input_ids == SYSTEM_PREFIX + [5, 51, END, NEWLINE, 8]
+    assert list(third.req.origin_input_ids) == SYSTEM_PREFIX + [5, 51, END, NEWLINE, 8]
     request = SimpleNamespace(origin_input_ids=third.req.origin_input_ids)
     third.req = request
     adapter.bind_request(IDENTITY, third, SimpleNamespace())
@@ -440,7 +447,7 @@ def test_a_committed_turn_the_dialog_asks_again_leaves_the_history(
     carried = unit_chunk(3, (2,))
     assert adapter.prepare_unit(IDENTITY, carried, payload(3, [8])).reset_history
     third = adapter.build(IDENTITY, carried, payload(3, [8], audio_rows=[3.0]))
-    assert third.req.origin_input_ids == SYSTEM_PREFIX + [5, 50, END, NEWLINE, 8]
+    assert list(third.req.origin_input_ids) == SYSTEM_PREFIX + [5, 50, END, NEWLINE, 8]
     request = SimpleNamespace(origin_input_ids=third.req.origin_input_ids)
     third.req = request
     adapter.bind_request(IDENTITY, third, SimpleNamespace())
@@ -458,7 +465,7 @@ def test_an_aborted_rebuild_keeps_the_history_for_the_next_unit(
     abort(adapter, [71])
     assert adapter.prepare_unit(IDENTITY, unit_chunk(3), payload(3, [8])).reset_history
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
-    assert third.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(third.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *[51, 52, 53, 54, 55][:PREFILL_TEXT_ROWS],
         END,
@@ -523,7 +530,7 @@ def test_a_truncate_of_an_aborted_reply_the_unit_in_flight_refills_still_cuts_it
         is reset_history
     )
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
-    assert third.req.origin_input_ids == third_ids
+    assert list(third.req.origin_input_ids) == third_ids
 
 
 def test_a_cut_refilled_reply_stays_cut_when_the_dialog_asks_the_next_turn_again(
@@ -536,7 +543,7 @@ def test_a_cut_refilled_reply_stays_cut_when_the_dialog_asks_the_next_turn_again
     adapter.control(IDENTITY, truncate(1, t_ms=CODEC_FRAME_MS))
     abort(adapter, [60])
     third = adapter.build(IDENTITY, unit_chunk(3, (2,)), payload(3, [8]))
-    assert third.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(third.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         51,
         52,
@@ -558,12 +565,12 @@ def test_a_truncate_between_a_units_preparation_and_its_build_rebuilds_the_next_
     assert preparation.reset_history is False
     adapter.control(IDENTITY, truncate(1, t_ms=CODEC_FRAME_MS))
     second = adapter.build(IDENTITY, unit_chunk(2), payload(2, [7]))
-    assert second.req.origin_input_ids == [NEWLINE, 7]
+    assert list(second.req.origin_input_ids) == [NEWLINE, 7]
     finish(adapter, second, [60, END])
     assert adapter.prepare_unit(IDENTITY, unit_chunk(3), payload(3, [8])).reset_history
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
     heard = PREFILL_TEXT_ROWS + 1
-    assert third.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(third.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *[51, 52, 53, 54, 55][:heard],
         END,
@@ -596,7 +603,7 @@ def test_a_truncate_of_a_committed_reply_while_the_next_unit_is_in_flight_outliv
     assert adapter.prepare_unit(IDENTITY, unit_chunk(3), payload(3, [8])).reset_history
     third = adapter.build(IDENTITY, unit_chunk(3), payload(3, [8]))
     heard = PREFILL_TEXT_ROWS + 1
-    assert third.req.origin_input_ids == SYSTEM_PREFIX + [
+    assert list(third.req.origin_input_ids) == SYSTEM_PREFIX + [
         5,
         *[51, 52, 53, 54, 55][:heard],
         END,

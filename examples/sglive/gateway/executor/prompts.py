@@ -10,6 +10,13 @@ from gateway.tool_calls import ToolDefinition
 
 COMPUTER = "Mac" if MACOS or CLIENT else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS or CLIENT else "Control+s, Alt+F4"
+# Note (Jiaxin Deng): only a Mac finds a listed control again after it moved; Windows clicks where it was. Without this,
+# "a list reorders" in LINE_RULES made a list of 85 invitations cost one look, and one step of the limit, per click.
+SAME_CLICKS = (
+    ", also when a click before it moved the list: when several items need the same click, write a line for each at once"
+    if MACOS
+    else ""
+)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -42,9 +49,9 @@ BROWSER_LINES = (
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes
+type TEXT            replaces the focused field, or the selected part of a multi-line text, with literal single-line TEXT; no JSON quotes or escapes
 append TEXT          adds literal single-line TEXT at the end; for a line break, use append_json "\\neggs\\nbread"
-type_json JSON_STRING    replaces the focused field with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short type_json then append_json chunks
+type_json JSON_STRING    replaces the focused field, or the selected part, with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text for a whole field into short type_json then append_json chunks
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
@@ -64,7 +71,7 @@ A request with no natural end, such as playing a game, is never done: keep actin
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
-click #N             click control N of the Controls list; use it whenever the target is listed, it never misses
+click #N             click control N of the Controls list; use it whenever the target is listed, it never misses{same_clicks}
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
@@ -249,6 +256,7 @@ SYSTEM_PROMPT = (
         computer=COMPUTER,
         editor="TextEdit" if MACOS or CLIENT else "notepad",
         shortcuts=SHORTCUTS,
+        same_clicks=SAME_CLICKS,
     )
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
@@ -285,7 +293,7 @@ if not CLIENT:
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
-    + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
+    + "Typing replaces the content of the focused field, or only the selected part of a multi-line text, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
     "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason "
@@ -349,7 +357,7 @@ TOOLS = [
     tool("drag", "Drag from (x, y) to (to_x, to_y) coordinates", {**XY, **DRAG_END_XY}),
     tool(
         "type",
-        "Type text into the focused field, replacing its content",
+        "Type text into the focused field, replacing its content, or only the selected part of a multi-line text",
         {"text": {"type": "string"}},
     ),
     tool(

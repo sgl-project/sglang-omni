@@ -21,9 +21,11 @@ import httpx
 from gateway import sophon
 from gateway.executor.requests import executor_headers, model_call, with_call_id
 from gateway.model_profiles import model_profile
+from gateway.session.first_step import PLANS_AHEAD, FirstStep
 from gateway.session.options import VISION_MODEL, VISION_URL
 from gateway.session.phrases import is_stop
 from gateway.sophon import SophonFront
+from playwright.async_api import Error as PlaywrightError
 
 
 def tool(name: str, description: str, **properties: str) -> dict:
@@ -149,12 +151,12 @@ def clear_no(words: str) -> bool:
 GREETING = r"(?:hi|hello|hey|good (?:morning|afternoon|evening)|你好|您好|嗨|喂|哈喽|(?:早上|下午|晚上)好)"
 
 
+def plain(text: str) -> str:
+    return " ".join(re.sub(r"[^\w']+", " ", text.lower()).split())
+
+
 def is_greeting(words: str, spoken: str) -> bool:
     """Only a greeting, or the model's own one: it says "Hi, what can I do for you?" and can hand the same words over as the request."""
-
-    def plain(text: str) -> str:
-        return " ".join(re.sub(r"[^\w']+", " ", text.lower()).split())
-
     text, own = plain(words), plain(spoken)
     greeting = re.match(rf"(?:{GREETING}(?: there| again)?\b ?)+", text)
     if greeting is None:
@@ -242,6 +244,10 @@ IS_FOR_SGLIVE_PROMPT = """SGLive is a voice assistant that works on the user's c
 yes: they greet or thank it, or ask about it; or they want something done, found or changed that is on a computer, also when they only state the wish or what is wrong.
 no: they are about things in the room, about people or about the day; they tell a story, teach, sell something or read out numbers; or it is a remark that needs no answer."""
 IS_FOR_SGLIVE = "Are the words in the recording for SGLive? yes or no"
+# Asked with the page in front, because an order can begin with what happened: "Ruth Berg moved out. Her flat is free again."
+IS_FOR_PAGE_PROMPT = """A user has a page open on the computer and a voice assistant that works on it. The microphone hears some words. Would the assistant have something to do on this page after hearing them? Answer yes or no.
+yes: something on the page is to be changed, booked, noted, sorted out, compared or looked up, also when the user only says what has happened to a person or thing that the page keeps track of.
+no: the words are a chat, a remark, a story, a broadcast, one side of a phone call, or ask a person in the room for something that needs hands."""
 # The question while a task runs, which knows the task: a remark to somebody else changed it otherwise.
 IS_FOR_TASK_PROMPT = """SGLive is a voice assistant that is doing a task on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a video. Given the task and the new words, whom are the new words for? Answer with one word. task: they correct the task, add something to it or take something away, stop or delay it, ask how it goes, or ask for something else that a computer can do or find, also when they are only a name, a number, a color or a time that fits the task. person: another person in the room, often addressed by name, or asked for something that has nothing to do with the task. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud about something else.
 Examples:
@@ -275,6 +281,16 @@ Order two lamps. SGLive asks: Pay 40 dollars now? | Okay, Nora, I'm coming. -> p
 ASKS = {"en": " SGLive asks: {}", "zh": " SGLive 问：{}"}
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
+PAGE_NAMES = "These names are on the user's page: {}\n\n"
+A_NAME = r"\b[A-Z][^\W\d_A-Z]{1,19}\b"
+# Chinese has no spaces, so only short pieces between other characters count.
+A_WORD = r"[^\W\d_\u4e00-\u9fff]{2,20}|[\u4e00-\u9fff]{2,6}(?![\u4e00-\u9fff])"
+SPELL = " Names the user says may be on the page: spell those as the page does. Write what was said, not what the page says."
+ON_SCREEN_CHARS = 4000
+# Ends a transcript that was too long to finish
+CUT = " [cut]"
+# Answers after which the page is not asked: the words were for somebody.
+TO_SOMEBODY = "person|phone"
 STOP_OR_CHANGE_PROMPT = """An assistant is carrying out a task on the user's computer when the user says something. Does the task end, or does it go on in a changed way? Answer with one word. stop: the user wants the work to end or to pause, or will do it alone, whatever the reason. change: the user says what the assistant should do differently, or next.
 Examples:
 Stop, that's the wrong file. -> stop
@@ -304,12 +320,16 @@ SAME_TALK_ASKED_S = 20.0
 PAUSE = bytes(32000)
 # The most a call waits for the answer; without one the words count as the user's request.
 WHOM_WAIT_S = 1.0
+# The most a call waits for the transcript of the user's words; without one the model's own words count.
+WORDS_WAIT_S = 2.0
 # The same for a yes, which never counts without the answer
 YES_WAIT_S = 5.0
 # For the end of an utterance that the model already made a call about
 UTTERANCE_WAIT_S = 8.0
 # After those words, the model often calls again with what they really were.
 SECOND_CALL_S = 1.5
+# How long the first step that was planned ahead waits for the model's call: the screen it was planned on gets old
+FIRST_STEP_WAIT_S = 4.0
 
 
 def call_words(event: dict) -> str:
@@ -356,9 +376,18 @@ class MiniCPMFront(SophonFront):
         self.reminded_of: float | None = None
         # perf_counter times of the last request taken and the last question asked
         self.taken_at = self.asked_at = 0.0
+        # The user's last words were a yes to SGLive's question.
+        self.has_said_yes = False
         # The utterances of the talk that goes on, and the question whom all of it is for
         self.talk: list[bytes] = []
         self.whom: asyncio.Task[str] | None = None
+        # The transcript of all of it
+        self.written: asyncio.Task[str] | None = None
+        # The first step of what was just said, and its start
+        self.first_step: FirstStep | None = None
+        self.planning: asyncio.Task[None] | None = None
+        # The last request is a transcript, which leaves out nothing that a second call could add
+        self.has_exact_words = False
         # The gateway's speech_generation of the words last asked about
         self.asked_about = 0
         self.last_words = b""
@@ -449,10 +478,11 @@ class MiniCPMFront(SophonFront):
         longest = SAME_TALK_ASKED_S if self.is_asking() else SAME_TALK_S
         if time.perf_counter() - ended > longest:
             self.forget_talk()
-        self.is_new_utterance = True
+        self.is_new_utterance, self.has_said_yes = True, False
         # A sound too short to be asked about must not stand for the words before it.
         self.last_words = b""
         self.show_again()
+        self.drop_first_step()
         super().on_speech_start()
 
     def on_utterance_end(self, since: float) -> None:
@@ -474,21 +504,144 @@ class MiniCPMFront(SophonFront):
         self.is_new_utterance = False
         self.last_words = b"".join(gateway.speech)
         self.talk.append(self.last_words)
-        if self.whom is not None:
-            self.whom.cancel()
-        self.whom = asyncio.create_task(self.whom_for(PAUSE.join(self.talk)))
+        self.drop_answers()
+        sound = recording(PAUSE.join(self.talk))
+        self.written = asyncio.create_task(self.write_down(sound))
+        self.whom = asyncio.create_task(self.whom_for(sound, self.written))
+        self.drop_first_step()
+        if PLANS_AHEAD:
+            self.planning = asyncio.create_task(
+                self.plan_first_step(self.written, self.whom)
+            )
+        else:
+            pass
+
+    def is_free(self) -> bool:
+        return not (self.running() or self.is_asking() or self.gateway.pending)
+
+    async def plan_first_step(
+        self, written: asyncio.Task[str], whom: asyncio.Task[str]
+    ) -> None:
+        """Plans the first step from the transcript, before the model calls for it. Nothing is done unless the call comes."""
+        # wait, so that the end of this task does not end theirs
+        await asyncio.wait([written])
+        if written.cancelled() or written.exception() is not None:
+            return
+        words = written.result().strip()
+        if (
+            not self.is_free()
+            or not words
+            or words.endswith(CUT)
+            or is_stop(words)
+            or clear_yes(words)
+            or clear_no(words)
+            or is_greeting(words, "")
+            or (whom.done() and self.talk_for() == OTHERS)
+        ):
+            return
+        try:
+            step = FirstStep(self.gateway, words, self.task_prompt(words))
+        except PlaywrightError:
+            return
+        self.first_step = step
+        try:
+            async with asyncio.timeout(FIRST_STEP_WAIT_S):
+                await asyncio.wait([whom])
+                # A call that is taken ends the question too.
+                if self.talk_for() != OTHERS:
+                    await asyncio.Event().wait()
+                else:
+                    pass
+        except TimeoutError:
+            pass
+        finally:
+            # Only its own: when this was cancelled, the next words may have a step already.
+            if self.first_step is step:
+                self.drop_first_step()
+            else:
+                pass
+
+    def drop_first_step(self) -> None:
+        step, self.first_step = self.first_step, None
+        planning, self.planning = self.planning, None
+        if step is not None:
+            step.drop()
+        else:
+            pass
+        if planning is not None and planning is not asyncio.current_task():
+            planning.cancel()
+        else:
+            pass
+
+    def take_first_step(self, task: str) -> FirstStep | None:
+        step, self.first_step = self.first_step, None
+        self.drop_first_step()
+        if step is None:
+            return None
+        elif step.fits(task) and not self.gateway.speech:
+            return step
+        else:
+            step.drop()
+            return None
 
     def forget_talk(self) -> None:
         """What is said next is judged by itself."""
-        self.talk, self.whom = [], None
+        self.drop_answers()
+        self.talk = []
 
-    async def whom_for(self, pcm: bytes) -> str:
+    def drop_answers(self) -> None:
+        for asked in (self.whom, self.written):
+            if asked is not None:
+                asked.cancel()
+        self.whom = self.written = None
+
+    async def on_page(self, pattern: str) -> str:
+        """Single words of the page in the order of the alphabet. As a text, a page could write the user's request or answer for the model."""
+        shown = (await self.gateway.tabs.words())[:ON_SCREEN_CHARS]
+        words = set(re.findall(pattern, shown))
+        return ", ".join(sorted(w for w in words if w.lower() not in ("yes", "no")))
+
+    async def is_for_page(self, words: str) -> bool:
+        shown = await self.on_page(A_WORD)
+        if not shown:
+            return False
+        question = f"The page:\n{shown}\n\nThe words: {words}\nyes or no?"
+        try:
+            return "yes" in await self.ask_chat(IS_FOR_PAGE_PROMPT, question)
+        except (httpx.HTTPError, LookupError, ValueError):
+            return False
+
+    async def write_down(self, sound: dict) -> str:
+        # During a task the page can change a remark to somebody else, and a yes to them would then confirm a payment.
+        names = "" if self.running() else await self.on_page(A_NAME)
+        if names:
+            asked = PAGE_NAMES.format(names) + TRANSCRIBE + SPELL
+        else:
+            asked = TRANSCRIBE
+        return await self.ask_chat(None, sound, asked)
+
+    async def exact_words(self) -> str:
+        """All that the user just said, word for word: in its own calls the model shortens a request and changes names and numbers."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.utterance_closed.wait(), UTTERANCE_WAIT_S)
+        self.ask_whom()
+        written = None
+        while self.written is not None and written is not self.written:
+            # The user who goes on talking gets a new transcript.
+            written = self.written
+            await asyncio.wait([written], timeout=WORDS_WAIT_S)
+        if written is None or not written.done() or written.cancelled():
+            return ""
+        elif written.exception() is not None or written.result().endswith(CUT):
+            return ""
+        else:
+            return written.result()
+
+    async def whom_for(self, sound: dict, written: asyncio.Task[str]) -> str:
         """OTHERS when neither the sound nor its transcript is for SGLive; during a task, when the transcript has nothing to do with it."""
-        sound = recording(pcm)
         before = NO_REQUEST
         if self.request:
             before = f"The user's last request to SGLive was: {self.request[-300:]}"
-        written = asyncio.create_task(self.ask_chat(None, sound, TRANSCRIBE))
         try:
             if self.running():
                 asks = ASKS[self.task_lang].format(self.question)
@@ -500,19 +653,23 @@ class MiniCPMFront(SophonFront):
             heard = await self.ask_chat(WHOM_PROMPT, sound, question)
             if SGLIVE in heard:
                 return SGLIVE
-            question = f"Heard: {await written}\n{before}\n{WHOM.format('')}"
-            read = await self.ask_chat(WHOM_PROMPT, question)
-            if SGLIVE in read:
+            words = await written
+            question = f"Heard: {words}\n{before}\n{WHOM.format('')}"
+            if re.search(TO_SOMEBODY, heard):
+                read, is_for_page = await self.ask_chat(WHOM_PROMPT, question), False
+            else:
+                read, is_for_page = await asyncio.gather(
+                    self.ask_chat(WHOM_PROMPT, question), self.is_for_page(words)
+                )
+            if SGLIVE in read or is_for_page and not re.search(TO_SOMEBODY, read):
                 return SGLIVE
             elif "nobody" not in heard + read:
                 return OTHERS
             else:
                 answer = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
                 return SGLIVE if "yes" in answer else OTHERS
-        except (httpx.HTTPError, LookupError, ValueError):
+        except (httpx.HTTPError, LookupError, ValueError, PlaywrightError):
             return UNKNOWN
-        finally:
-            written.cancel()
 
     async def ask_chat(self, system: str | None, *parts: dict | str) -> str:
         content = [
@@ -522,7 +679,7 @@ class MiniCPMFront(SophonFront):
         body = {
             "model": VISION_MODEL,
             "temperature": 0,
-            "max_tokens": 5 if system else 150,
+            "max_tokens": 5 if system else 300,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [*messages, {"role": "user", "content": content}],
         }
@@ -533,13 +690,17 @@ class MiniCPMFront(SophonFront):
                 headers=executor_headers(),
                 timeout=10,
             )
-        said = reply.raise_for_status().json()["choices"][0]["message"]["content"]
-        return (said or "").strip().lower() if system else (said or "").strip()
+        choice = reply.raise_for_status().json()["choices"][0]
+        said = (choice["message"]["content"] or "").strip()
+        if system:
+            return said.lower()
+        else:
+            return said + CUT if choice.get("finish_reason") == "length" else said
 
     def talk_for(self) -> str:
         """Whom all that was just heard is for, as far as it is known."""
         whom = self.whom
-        if whom is None or not whom.done() or whom.cancelled():
+        if whom is None or not whom.done() or whom.cancelled() or whom.exception():
             return UNKNOWN
         else:
             return whom.result()
@@ -657,7 +818,17 @@ class MiniCPMFront(SophonFront):
         await gateway.answer_question(gateway.question_id, words)
         self.settle()
 
+    def on_task(self, text: str, since: float | None) -> None:
+        # A typed task takes the place of what was just said.
+        self.drop_first_step()
+        super().on_task(text, since)
+
+    def on_front_lost(self) -> None:
+        self.drop_first_step()
+        super().on_front_lost()
+
     async def on_stop(self, reason: str) -> None:
+        self.drop_first_step()
         if reason == "voice":
             # The model itself stopped it, so its reply goes on: it may hold the request that comes instead.
             waiter, self.outcome_waiter = self.outcome_waiter, None
@@ -707,7 +878,14 @@ class MiniCPMFront(SophonFront):
         else:
             must_ask = name == "computer"
         if must_ask:
+            said = ""
+            if name == "computer" and not asked:
+                said = await self.exact_words()
             whom = await self.words_for()
+            if said:
+                event = {**event, "arguments": json.dumps({"request": said})}
+            if said or self.heard_since(self.taken_at):
+                self.has_exact_words = bool(said)
         elif is_clear_stop and self.running() and not asked:
             executor = gateway.executor
             is_change = await self.is_change(words)
@@ -781,11 +959,15 @@ class MiniCPMFront(SophonFront):
         elif name == "computer":
             # A call can come again without new words, also after the user said no. Only a second part of the same words counts, sent as a call of its own.
             is_second_part = (
-                self.asked_at < self.taken_at
+                not self.has_exact_words
+                and self.asked_at < self.taken_at
                 and time.perf_counter() - self.taken_at < SAME_TURN_S
                 and sophon.novelty(words, self.request) >= 0.5
             )
-            if (
+            # Beside a yes the model can send its earlier calls again, which would replace the step just approved.
+            # Only the very same words are one: novelty can miss a "don't"
+            is_repeat = self.has_said_yes and plain(words) in plain(self.request)
+            if not is_repeat and (
                 self.heard_since(max(self.taken_at, self.asked_at))
                 or not self.taken_at
                 or is_second_part
@@ -811,12 +993,15 @@ class MiniCPMFront(SophonFront):
             elif not clear_yes(words) and not clear_no(words):
                 self.asked_at = time.perf_counter()
                 refusal = "Not done: that is neither yes nor no, and SGLive still waits. Answer the user, or ask again: yes or no?"
+            else:
+                self.has_said_yes = clear_yes(words)
             name, arguments = "answer_confirmation", {"approve": clear_yes(words)}
         elif name == "stop":
             name = "stop_task"
             if not self.running():
                 refusal = "Nothing is running. Say nothing about it."
         if refusal is not None:
+            self.drop_first_step()
             self.settle()
             return super().send(sophon.tool_result(event.get("call_id", ""), refusal))
         return super().on_call({**event, "name": name, "arguments": arguments})

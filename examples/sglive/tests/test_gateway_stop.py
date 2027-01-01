@@ -697,7 +697,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         return asyncio.create_task(holding())
 
-    async def test_a_burst_of_physical_input_stops_once(self) -> None:
+    async def test_a_burst_of_escapes_stops_once(self) -> None:
         """A busy loop ran a burst of hook callbacks before the first stop began; every further stop reported
         stopped while the task was still ending."""
         ended = asyncio.Event()
@@ -713,43 +713,21 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.task = self.slow_to_end(ended)
         await asyncio.sleep(0)
         for _ in range(5):
-            self.gateway.on_input(False)
+            self.gateway.on_input(True)
         await asyncio.wait_for(ended.wait(), timeout=5)
         for _ in range(20):
             await asyncio.sleep(0)
-        self.assertEqual(stopped, [("user input", True)])
-
-    async def test_escape_in_a_burst_still_reports_the_key(self) -> None:
-        """One stop covers a burst; with an Escape in it, the client is told the stop key was pressed."""
-        reasons: list[str] = []
-
-        async def broadcast(event: dict) -> None:
-            if event["type"] == "stopped":
-                reasons.append(event["reason"])
-            else:
-                pass
-
-        ended = asyncio.Event()
-        self.gateway.broadcast = broadcast
-        self.gateway.task = self.slow_to_end(ended)
-        await asyncio.sleep(0)
-        self.gateway.on_input(False)
-        self.gateway.on_input(True)
-        self.gateway.on_input(False)
-        await asyncio.wait_for(ended.wait(), timeout=5)
-        for _ in range(20):
-            await asyncio.sleep(0)
-        self.assertEqual(reasons, ["key"])
+        self.assertEqual(stopped, [("key", True)])
 
     async def test_input_during_a_stop_still_stops_the_next_task(self) -> None:
         ended = asyncio.Event()
         self.gateway.task = self.slow_to_end(ended)
         await asyncio.sleep(0)
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         await asyncio.sleep(0)
-        # The first stop has begun and is waiting for the old task; the user starts something new and taps.
+        # The first stop has begun and is waiting for the old task; the user starts something new and presses Escape.
         follow_up = self.gateway.task = self.slow_to_end(asyncio.Event())
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         await asyncio.wait_for(ended.wait(), timeout=5)
         await asyncio.wait([follow_up], timeout=5)
         self.assertTrue(follow_up.cancelled())
@@ -759,12 +737,12 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """Only loop shutdown cancels a queued stop before it begins; the finished task it leaves must not block later input."""
         self.gateway.task = self.slow_to_end(asyncio.Event())
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         queued = self.gateway.input_stop
         self.assertIsNotNone(queued)
         queued.cancel()
         await asyncio.gather(queued, return_exceptions=True)
-        self.gateway.on_input(False)
+        self.gateway.on_input(True)
         self.assertIsNot(self.gateway.input_stop, queued)
         self.assertIsNotNone(self.gateway.input_stop)
         await self.gateway.input_stop
@@ -800,7 +778,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                 cleaning, release = asyncio.Event(), asyncio.Event()
                 task = gateway.task = self.cleaning_task(cleaning, release, fail=fail)
                 await asyncio.sleep(0)
-                gateway.on_input(False)
+                gateway.on_input(True)
                 first = gateway.input_stop
                 await asyncio.wait_for(cleaning.wait(), timeout=5)
                 escapes = []
@@ -828,7 +806,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         follow_up = gateway.task = self.slow_to_end(asyncio.Event())
@@ -848,7 +826,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         gateway.speech.append(bytes(640))
@@ -868,7 +846,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         gateway.tts.cancel.reset_mock()
@@ -893,7 +871,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         audio = asyncio.Event()
 
         async def cancel_audio(reason: str, **options: bool) -> None:
-            if reason == "key":
+            if gateway.tts.cancel.await_count > 1:
                 await audio.wait()
             else:
                 pass
@@ -903,7 +881,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         cleaning, release = asyncio.Event(), asyncio.Event()
         gateway.task = self.cleaning_task(cleaning, release)
         await asyncio.sleep(0)
-        gateway.on_input(False)
+        gateway.on_input(True)
         first = gateway.input_stop
         await asyncio.wait_for(cleaning.wait(), timeout=5)
         gateway.on_input(True)
@@ -1563,6 +1541,9 @@ def test_stop_phrases_stop_the_agent() -> None:
         "stop it please",
         "Stop now, please.",
         "Stop it, stop it!",
+        # "Wait" leads a stop as 等等 does in Chinese.
+        "Wait, stop!",
+        "Wait wait, stop it.",
         "Keep going. Stop it.",
         "Don't. Stop it.",
         "Don't. Stop now.",
@@ -1595,6 +1576,8 @@ def test_stop_phrases_stop_the_agent() -> None:
         "输入停一下",
         "停。改搜 vLLM。",
         "等一下。先打开设置。",
+        "Wait, stop the music",
+        "Wait.",
         "Stop. Open Safari instead.",
         "对，继续",
         "好的，别停",

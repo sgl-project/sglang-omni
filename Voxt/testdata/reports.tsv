@@ -175,3 +175,4 @@ report	fix	symptom	level	check
 #6107	#6114	Google Gemini settings dialog and thinking menu do not offer per-model effort levels	L	TestGeminiGenerationDialogAndMenu
 #5406	#6726	Choosing a non-default built-in microphone while macOS default input is Bluetooth stalls on noCallback and falls back to silent Bluetooth audio	M	testChosenNonDefaultInputPrefersDirectReadWhenDefaultIsBluetooth
 #6985	#6986	Setup and Settings keep showing Accessibility as allowed after macOS revokes access while the helper still reports it as trusted	L	TestPermissionsAccessibilityRevoked
+#6048	#7278	On Windows releasing a bound bare Alt shortcut activates the foreground app menu bar and breaks subsequent Ctrl+V paste	M	TestAltMenuMasking
