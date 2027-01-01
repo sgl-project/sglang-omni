@@ -481,8 +481,20 @@ def test_stages_accept_the_host_accelerator_and_reject_cpu(
 ) -> None:
     monkeypatch.setattr(current_platform, "device_type", "xpu", raising=False)
     monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
-    xpu = torch.device("xpu", 0)
-    assert serving_device(xpu, "weights") == xpu
+    load_runtime = Mock()
+    monkeypatch.setattr(Yue2Runtime, "from_pretrained", load_runtime)
+    create_acoustic_executor(
+        "model",
+        vae_path="vae",
+        vae_core_frames=16,
+        vae_halo_frames=64,
+        fuse_projections=False,
+        fused_kernels=False,
+        share_ar_weights=True,
+        shared_weights_dir="weights",
+        gpu_id=3,
+    )
+    assert load_runtime.call_args.args[2] == torch.device("xpu", 3)
     with pytest.raises(ValueError, match="accelerator"):
         serving_device(torch.device("cpu"), None)
     with pytest.raises(ValueError, match="accelerator"):
