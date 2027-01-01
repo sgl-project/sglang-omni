@@ -74,10 +74,19 @@ def create_acoustic_executor(
     device: str | None = None,
 ) -> Yue2AcousticScheduler:
     borrowed_weights_dir = shared_weights_dir if share_ar_weights else None
+    resolved = serving_device(
+        resolve_concrete_device(device, gpu_id), borrowed_weights_dir
+    )
+    if fused_kernels and resolved.type == "cpu":
+        raise ValueError(
+            "YuE2 fused_kernels requires CUDA. Remove the fused_kernels override on CPU."
+        )
+    else:
+        pass
     runtime = Yue2Runtime.from_pretrained(
         model_path,
         vae_path,
-        serving_device(resolve_concrete_device(device, gpu_id), borrowed_weights_dir),
+        resolved,
         vae_core_frames=vae_core_frames,
         vae_halo_frames=vae_halo_frames,
         fuse_projections=fuse_projections,
