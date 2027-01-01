@@ -49,7 +49,6 @@ type prior struct {
 	guessAutoLanguage bool
 	heard             bool
 	early             bool
-	keepSilence       bool
 }
 
 // finalRequest is one request of a Final.
@@ -57,7 +56,6 @@ type finalRequest struct {
 	pcm       []byte // PCM16 mono at 16 kHz
 	language  string // "" detects
 	context   string
-	prompt    string
 	maxTokens int
 	layout    string
 	// preview: a provisional request, whose end the server notices sooner when

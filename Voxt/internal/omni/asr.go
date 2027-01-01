@@ -201,7 +201,7 @@ func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, 
 	}
 	defer l.release()
 	start := time.Now()
-	text, language, err := a.final(ctx, l, pcm, a.spec.languageHint(req.Lang), a.finalBias(a.spec.ASR.contextBias(req.Hints, req.Prompt)), prior{keepSilence: req.Utterance})
+	text, language, err := a.final(ctx, l, pcm, a.spec.languageHint(req.Lang), a.finalBias(a.spec.ASR.contextBias(req.Hints, req.Prompt)), prior{})
 	if err != nil {
 		return asr.Result{}, err
 	}
@@ -298,7 +298,6 @@ func (a *ASR) finalBias(b bias) bias {
 // the first detected language. known is of the recording's start: the
 // chunks after the first have no part of it.
 func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias, known prior) (string, string, error) {
-	keepSilence := known.keepSilence
 	t := a.spec.ASR
 	batchWhisper := a.spec.Kind == kindWhisper && a.draft == ""
 	chunks := t.splitChunks(pcm)
@@ -351,15 +350,8 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		chunks = chunks[1:]
 		start := known
 		known = prior{}
-		if (t.SkipSpeechFree || keepSilence) && !start.heard && a.speechFree(ctx, c.pcm) {
-			if !keepSilence {
-				continue
-			}
-			language = ""
-			b.context, b.terms = "", nil
-		} else if (t.SkipSpeechFree || keepSilence) && !start.heard && a.stricterSpeechFree(ctx, c.pcm) {
-			language = ""
-			b.context, b.terms = "", nil
+		if t.SkipSpeechFree && !start.heard && a.speechFree(ctx, c.pcm) {
+			continue
 		}
 		requestID := nextOfflineRequestID()
 		chunkPCM := c.pcm
@@ -370,18 +362,16 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				continue
 			}
 		}
-		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM), prompt: b.prompt,
+		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM),
 			maxTokens: t.tokenBudget(asr.Duration(chunkPCM, sampleRate)), layout: t.AudioLayout, known: start,
 			preview: start.early, independentChunks: a.wantsPlainText()}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err
 		}
-		text, trimErr := a.trimEcho(ctx, l, req, a.plainText(r.text), r.length, b.terms)
-		if trimErr != nil {
-			return "", "", trimErr
+		if r.text, err = a.trimEcho(ctx, l, req, a.plainText(r.text), r.length, b.terms); err != nil {
+			return "", "", err
 		}
-		r.text = text
 		firstDetected = cmp.Or(firstDetected, r.language)
 		if a.pinsDetected() {
 			language = cmp.Or(language, r.language)

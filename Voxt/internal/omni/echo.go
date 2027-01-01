@@ -2,11 +2,14 @@ package omni
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // listMarks and sentenceEnds may stand between echoed dictionary terms;
@@ -101,32 +104,34 @@ func echoTail(text string, terms []string, cutOff bool) (cut int, found []string
 	return len(string(originalRunes[:originalEnd])), found, certain
 }
 
-// spokenTokens counts text's words: a Chinese, Japanese or Korean
+// spokenTokens counts text's words (spokenWords).
+func spokenTokens(text string) int { return len(spokenWords(text)) }
+
+// spokenWords is text's words, folded: a Chinese, Japanese or Korean
 // character each, a run of letters or digits of other scripts each;
-// fillers (嗯, 呃, um…) do not count.
-func spokenTokens(text string) int {
-	n, word := 0, []rune{}
-	flush := func() {
-		if len(word) > 0 && !fillers[strings.ToLower(string(word))] {
-			n++
+// fillers (嗯, 呃, um…) are left out.
+func spokenWords(text string) []string {
+	var words []string
+	var word []rune
+	add := func(w string) {
+		if w != "" && !fillers[w] {
+			words = append(words, w)
 		}
-		word = word[:0]
 	}
-	for _, r := range text {
-		switch {
-		case !latinWord(r) && (unicode.IsLetter(r) || unicode.IsDigit(r)):
-			flush()
-			if !fillers[string(r)] {
-				n++
-			}
-		case latinWord(r):
+	for _, r := range lang.CanonicalChinese(text) {
+		r = foldRune(r)
+		if latinWord(r) {
 			word = append(word, r)
-		default:
-			flush()
+			continue
+		}
+		add(string(word))
+		word = word[:0]
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			add(string(r))
 		}
 	}
-	flush()
-	return n
+	add(string(word))
+	return words
 }
 
 var fillers = map[string]bool{"嗯": true, "呃": true, "啊": true, "额": true, "唔": true, "哦": true, "噢": true, "呣": true,
@@ -173,65 +178,126 @@ func matchBack(folded []rune, end int, key []rune) (int, bool) {
 
 func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
 
-// echoKey folds the text and drops the marks that separate context terms.
-func echoKey(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || strings.ContainsRune(listMarks+sentenceEnds, r) {
-			return -1
+// contextWords is the fewest words a sentence needs to be taken for one of
+// the context. A shorter one ("SGLive。") is as likely a command.
+const contextWords = 4
+
+// fromContext finds the sentences of text that stand word for word in the
+// context sent with the audio, where nothing else shows whether the user said
+// them. Sentences made only of dictionary terms are echoTail's.
+func fromContext(sentences []string, sent string, terms []string, cutOff bool) []bool {
+	all := " " + strings.Join(spokenWords(sent), " ")
+	found := make([]bool, len(sentences))
+	for i, s := range sentences {
+		words := spokenWords(s)
+		if len(words) < contextWords || !strings.Contains(all, " "+strings.Join(words, " ")) {
+			continue
 		}
-		return foldRune(r)
-	}, lang.CanonicalChinese(s))
+		cut, _, _ := echoTail(s, terms, cutOff && i == len(sentences)-1)
+		found[i] = cut != 0
+	}
+	return found
 }
 
-// wholeEcho finds a whole sentence or long segment of the text that matches
-// the free-text context. Short ASCII words and very short dictionary words
-// are handled separately: they are not enough to trigger a second listen.
-func wholeEcho(text, context string, terms []string) ([]string, bool) {
-	want := echoKey(text)
-	if want == "" {
-		return nil, false
-	}
-	runes := utf8.RuneCountInString(strings.TrimSpace(text))
-	hasCJK := false
-	for _, r := range text {
-		if r >= 0x2E80 {
-			hasCJK = true
-			break
+// dropUnheard is sentences without the suspected ones that plain, the same
+// audio recognised without the context, does not have. A sentence is heard
+// when plain shares a quarter of its letters beyond what the other sentences
+// account for: at most 8 % for noise and at least 29 % for a sentence read
+// aloud (#5645), and a word misheard without the context ("打开油箱" for
+// "打开邮箱") keeps the better text.
+func dropUnheard(sentences []string, suspected []bool, plain string) string {
+	heard := spokenWords(plain)
+	kept := slices.Clone(sentences)
+	for i, s := range sentences {
+		if !suspected[i] {
+			continue
+		}
+		with := sharedLetters(spokenWords(strings.Join(kept, " ")), heard)
+		kept[i] = ""
+		without := sharedLetters(spokenWords(strings.Join(kept, " ")), heard)
+		if 4*(with-without) >= letters(spokenWords(s)) {
+			kept[i] = s
 		}
 	}
-	if runes < 4 || runes < 12 && !hasCJK {
-		return nil, false
-	}
-	key := echoKey(context)
-	if key == "" {
-		return nil, false
-	}
-	if want == key || strings.Contains(key, want) {
-		return []string{context}, true
-	}
-	// A real sentence inside the result can match the context anywhere in
-	// the text, not just at its end.
-	rest := text
-	for rest != "" {
-		sentence := rest
-		if i := strings.IndexAny(rest, sentenceEnds); i >= 0 {
-			sentence = rest[:i]
-			_, size := utf8.DecodeRuneInString(rest[i:])
-			rest = rest[i+size:]
-		} else {
-			rest = ""
-		}
-		sentenceKey := echoKey(sentence)
-		if len([]rune(sentenceKey)) >= 12 && strings.Contains(key, sentenceKey) {
-			return []string{context}, true
-		}
-	}
-	return nil, false
+	return strings.TrimSpace(strings.Join(kept, ""))
 }
 
-// trimEcho is a request's text without the context's terms echoed at
-// its end (echoTail; cutOff: the token budget ended the text). The
-// evidence is the same audio recognised without the context (plain):
+func letters(words []string) int { return utf8.RuneCountInString(strings.Join(words, "")) }
+
+// sharedLetters counts the letters of the words a and b have in common, in
+// order.
+func sharedLetters(a, b []string) int {
+	row := make([]int, len(b)+1)
+	for _, w := range a {
+		diagonal := 0
+		for j, v := range b {
+			above := row[j+1]
+			if w == v {
+				row[j+1] = max(above, diagonal+utf8.RuneCountInString(w))
+			} else {
+				row[j+1] = max(above, row[j])
+			}
+			diagonal = above
+		}
+	}
+	return row[len(b)]
+}
+
+// trimEcho is a request's text without what the model echoed of the context:
+// whole sentences of it anywhere (fromContext), then the dictionary's terms at
+// the end (trimTerms). The evidence for both is one more recognition of the
+// same audio without the context, made only when the text looks like an echo.
+// When the echo replaced everything that was said, the text is that
+// recognition's. The error is the recognition's, when nothing else is left and
+// the audio may have speech.
+func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, terms []string) (string, error) {
+	listen := sync.OnceValues(func() (string, error) {
+		plainReq := req
+		plainReq.context = ""
+		// The session's text and position come from the request that echoed.
+		plainReq.known, plainReq.pieceEnd, plainReq.preview = prior{}, 0, false
+		r, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
+		return a.plainText(r.text), err
+	})
+	silent := sync.OnceValue(func() bool {
+		vadContext, cancel := context.WithTimeout(ctx, vad.ModelTimeout)
+		defer cancel()
+		return a.noSpeech(vadContext, req.pcm)
+	})
+	var sentences []string
+	for at := 0; at < len(text); {
+		next := nextSentence(text, at)
+		sentences = append(sentences, text[at:next])
+		at = next
+	}
+	suspected := fromContext(sentences, req.context, terms, cutOff)
+	if !slices.Contains(suspected, true) {
+		return a.trimTerms(text, cutOff, terms, listen, silent), nil
+	}
+	plain, err := listen()
+	if ctx.Err() != nil {
+		return "", err
+	}
+	kept := dropUnheard(sentences, suspected, plain)
+	if kept == strings.TrimSpace(text) {
+		return a.trimTerms(text, cutOff, terms, listen, silent), nil
+	}
+	a.rt.logf("info", "%s: dropped sentences the model echoed from its context", a.spec.ID)
+	if kept = a.trimTerms(kept, cutOff, terms, listen, silent); spokenTokens(kept) > 0 {
+		return kept, nil
+	}
+	if silent() {
+		return "", nil
+	}
+	if err != nil || spokenTokens(plain) == 0 {
+		return "", err
+	}
+	return plain, nil
+}
+
+// trimTerms is text without the dictionary's terms echoed at its end
+// (echoTail; cutOff: the token budget ended the text). The evidence is the
+// same audio recognised without the context (plain):
 //   - when plain writes one of the matched terms more often than the
 //     text before them does (the speech has it), the sentence starting
 //     the tail stays and any echoed term sentences after it are checked
@@ -240,51 +306,16 @@ func wholeEcho(text, context string, terms []string) ([]string, bool) {
 //   - one that may be speech goes when plain holds fewer words than the
 //     text before the terms and half of theirs (it heard nothing more),
 //     or when the voice activity model finds no speech in the audio.
-func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, terms []string) (string, error) {
-	var cut int
-	var found []string
-	var certain bool
-	whole := false
-	if f, ok := wholeEcho(text, req.prompt, terms); ok {
-		cut, found, certain, whole = 0, f, false, true
-	} else {
-		cut, found, certain = echoTail(text, terms, cutOff)
-	}
+func (a *ASR) trimTerms(text string, cutOff bool, terms []string, listen func() (string, error), silent func() bool) string {
+	cut, found, certain := echoTail(text, terms, cutOff)
 	if cut < 0 {
-		return text, nil
+		return text
 	}
-	plainReq := req
-	plainReq.context = ""
-	if whole {
-		plainReq.language = ""
-		plainReq.prompt = ""
-	}
-	plainReq.known = prior{}
-	plain, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
-	if whole {
-		if err != nil {
-			if a.noSpeech(ctx, req.pcm) {
-				return "", nil
-			}
-			return "", err
-		}
-		// The plain re-listen is the answer for a suspicious whole text:
-		// empty means silence, and a real speaker's words survive.
-		a.rt.logf("info", "%s: dropped a suspicious context echo", a.spec.ID)
-		return strings.TrimSpace(plain.text), nil
-	}
-	noSpeechChecked, silent := false, false
-	isSilent := func() bool {
-		if !noSpeechChecked {
-			noSpeechChecked = true
-			silent = a.noSpeech(ctx, req.pcm)
-		}
-		return silent
-	}
+	plain, err := listen()
 	for {
 		kept := strings.TrimSpace(text[:cut])
 		drop := certain
-		heard := err == nil && heardAgain(plain.text, kept, found)
+		heard := err == nil && heardAgain(plain, kept, found)
 		switch {
 		case err != nil:
 		case heard:
@@ -294,22 +325,22 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 			for _, f := range found {
 				said += spokenTokens(f)
 			}
-			drop = 2*spokenTokens(plain.text) < 2*spokenTokens(kept)+said || isSilent()
+			drop = 2*spokenTokens(plain) < 2*spokenTokens(kept)+said || silent()
 		}
 		if drop {
 			a.rt.logf("info", "%s: dropped %d dictionary terms the model echoed after the speech", a.spec.ID, len(found))
-			return kept, nil
+			return kept
 		}
 		if !heard {
-			return text, nil
+			return text
 		}
 		next := nextSentence(text, cut)
 		if next <= cut || next >= len(text) {
-			return text, nil
+			return text
 		}
 		relCut, relFound, relCertain := echoTail(text[next:], terms, cutOff)
 		if relCut < 0 {
-			return text, nil
+			return text
 		}
 		cut, found, certain = next+relCut, relFound, relCertain
 	}

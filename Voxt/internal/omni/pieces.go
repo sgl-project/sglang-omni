@@ -121,34 +121,24 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			if sessionPiece {
 				// The session moves its Final's start to a piece's end when it
 				// decodes the piece: one token of it, whose text is not kept.
-				req := finalRequest{pcm: piece, language: language, context: b.context, prompt: b.prompt, maxTokens: 1,
+				req := finalRequest{pcm: piece, language: language, context: b.context, maxTokens: 1,
 					layout: t.AudioLayout, known: prior{session: s.session}, pieceEnd: end}
 				_, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			}
 		} else if sessionPiece {
-			req := finalRequest{pcm: piece, language: language, context: b.context, prompt: b.prompt,
+			req := finalRequest{pcm: piece, language: language, context: b.context,
 				maxTokens: t.tokenBudget(asr.Duration(piece, sampleRate)), layout: t.AudioLayout, known: known, pieceEnd: end}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			if err == nil {
-				text, trimErr := s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
-				if trimErr != nil {
-					err = trimErr
-				} else {
-					r.text = text
-				}
+				r.text, err = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
 			}
 		} else if sent, ok := s.a.speechOnly(s.ctx, piece); ok {
 			padded := padPiece(sent, &t)
-			req := finalRequest{pcm: padded, language: language, context: s.a.contextFor(b.context, padded), prompt: b.prompt,
+			req := finalRequest{pcm: padded, language: language, context: s.a.contextFor(b.context, padded),
 				maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout, independentChunks: s.a.wantsPlainText()}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			if err == nil {
-				text, trimErr := s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
-				if trimErr != nil {
-					err = trimErr
-				} else {
-					r.text = text
-				}
+				r.text, err = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
 			}
 		}
 		took := time.Since(begin)

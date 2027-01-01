@@ -217,4 +217,9 @@ func TestLivePiecesEcho(t *testing.T) {
 	if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || strings.Contains(last.Text, "VoxtNew") || !strings.Contains(last.Text, "p") {
 		t.Fatalf("final %+v", last)
 	}
+	for _, r := range f.records("final") {
+		if r.Fields["prompt"] == "" && (r.Fields["realtime_session"] != "" || r.Fields["realtime_piece_end"] != "") {
+			t.Errorf("the check goes through the session whose text it checks: %v", r.Fields)
+		}
+	}
 }

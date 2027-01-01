@@ -30,9 +30,6 @@ func (a *ASR) speechOnly(ctx context.Context, pcm []byte) ([]byte, bool) {
 
 func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte) ([]byte, bool) {
 	if !a.spec.ASR.SpeechOnly || a.vad == nil {
-		if a.spec.ASR.SpeechOnly && a.vad == nil && a.energyNoSpeech(pcm) {
-			return nil, false
-		}
 		return pcm, true
 	}
 	started := time.Now()
@@ -57,14 +54,6 @@ func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte)
 	compacted := vad.Compact(pcm, sampleRate, vad.Analysis{Segments: segs, Speech: true}, params)
 	logRequestStage(a.rt, requestID, "compact", "total", started, len(pcm), len(compacted.PCM))
 	return compacted.PCM, true
-}
-
-// energyNoSpeech is the fallback when Silero is unavailable: no energy-based
-// speech was ever heard in pcm.
-func (a *ASR) energyNoSpeech(pcm []byte) bool {
-	d := vad.NewDetector(sampleRate, vad.Defaults())
-	d.Write(pcm)
-	return !d.Heard()
 }
 
 // speechFreeBelow is Silero's speech probability under which audio counts
@@ -106,23 +95,6 @@ func (a *ASR) speechFree(ctx context.Context, pcm []byte) bool {
 	}
 	a.rt.logf("info", "%s: no speech in %v of audio, which is not recognised", a.spec.ID, asr.Duration(pcm, sampleRate).Round(10*time.Millisecond))
 	return true
-}
-
-// stricterSpeechFree is the second, stricter look used before recognising
-// noisy audio without the prompt and language. It returns false without
-// Silero, on error, or on timeout; those cases are covered by trimEcho's
-// plain re-listen instead.
-func (a *ASR) stricterSpeechFree(ctx context.Context, pcm []byte) bool {
-	if a.vad == nil {
-		return false
-	}
-	tuning := *a.vad.spec.VAD
-	tuning.Threshold = 0.5
-	tuning.MinSpeech = 250 * time.Millisecond
-	vadContext, cancel := context.WithTimeout(ctx, vad.ModelTimeout)
-	segs, err := a.vad.speechTimed(vadContext, 0, pcm, sampleRate, tuning)
-	cancel()
-	return err == nil && len(segs) == 0
 }
 
 // pauseCut keeps a SpeechOnly model's live pauses and background noise off its

@@ -39,7 +39,6 @@ func (m *Manager) Utterance(ctx context.Context, pcm []byte, model string, words
 	upload, _ := r.prepare(pcm)
 	req := r.fileRequest(upload)
 	req.Hints = slices.Concat(words, req.Hints)
-	req.Utterance = true
 	var res asr.Result
 	var err error
 	if ft, ok := ready.ASR.(asr.FileTranscriber); ok {
