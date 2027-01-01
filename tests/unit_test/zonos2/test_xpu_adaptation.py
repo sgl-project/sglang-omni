@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Intel XPU adaptation tests for ZONOS2.
 
-The two platform-policy cases need no device. The accelerator cases run the
-per-frame tail graph, the per-request sampler, the decode-state pool and the
-one-shot codec decode on an Intel XPU, and skip elsewhere.
+The platform-policy and staging-bound cases need no device. The accelerator
+cases run the per-frame tail graph, the per-request sampler, the decode-state
+pool and the one-shot codec decode on an Intel XPU, and skip elsewhere.
 """
 
 from __future__ import annotations
@@ -158,18 +158,9 @@ class RunnerStub:
     model: ModelStub
 
 
-def require_xpu() -> torch.device:
-    device = require_device_streams()
-    if device.type != "xpu":
-        pytest.skip(f"needs an Intel XPU, found {device.type}")
-    else:
-        pass
-    return device
-
-
 @pytest.fixture
 def xpu_device() -> torch.device:
-    return require_xpu()
+    return require_device_streams(frozenset({"xpu"}))
 
 
 @pytest.fixture(scope="module")
@@ -180,7 +171,7 @@ def captured_tail() -> tuple[Zonos2TailHarness, TTSSamplingParams]:
     min_p included, while making the draw reproducible, so a replay can be
     compared with an eager run of the same tail.
     """
-    device = require_xpu()
+    device = require_device_streams(frozenset({"xpu"}))
     graph_backend = current_platform.get_device_graph_backend(device)
     harness = Zonos2TailHarness(device, torch.bfloat16, seed=7)
     params = TTSSamplingParams(temperature=0.0)
@@ -197,13 +188,17 @@ def tail_inputs(
     """Staging tensors, keyed by the names run_tail_graph and the buffers share."""
     device = harness.device
     generator = torch.Generator(device=device).manual_seed(seed)
+    hidden = torch.randn(
+        (batch_rows, TAIL_CONFIG.dim),
+        generator=generator,
+        device=device,
+        dtype=harness.dtype,
+    )
+    top_codes = harness.compute_logits(hidden).argmax(dim=-1)
+    rep_ids = top_codes.unsqueeze(-1).repeat(1, 1, int(params.repetition_window))
+    rep_ids[:, 0] = -1
     return {
-        "hidden": torch.randn(
-            (batch_rows, TAIL_CONFIG.dim),
-            generator=generator,
-            device=device,
-            dtype=harness.dtype,
-        ),
+        "hidden": hidden,
         "temperature": torch.full((batch_rows,), params.temperature, device=device),
         "top_k": torch.full(
             (batch_rows,), params.top_k, device=device, dtype=torch.long
@@ -211,13 +206,10 @@ def tail_inputs(
         "top_p": torch.full((batch_rows,), params.top_p, device=device),
         "min_p": torch.full((batch_rows,), params.min_p, device=device),
         "rep_pen": torch.full((batch_rows,), params.repetition_penalty, device=device),
-        "rep_ids": torch.full(
-            (batch_rows, TAIL_CONFIG.n_codebooks, int(params.repetition_window)),
-            -1,
-            device=device,
-            dtype=torch.long,
-        ),
-        "break_mask": torch.zeros((batch_rows, TAIL_CONFIG.audio_vocab), device=device),
+        "rep_ids": rep_ids,
+        "break_mask": torch.zeros(
+            (batch_rows, TAIL_CONFIG.audio_vocab), device=device
+        ).scatter_(1, top_codes[:, :1], float("-inf")),
     }
 
 
@@ -320,6 +312,10 @@ def test_tail_graph_replay_matches_an_eager_tail_on_xpu(
         staged = tail_inputs(harness, params, batch_rows, seed)
         codes, keys, feedback = harness.run_tail_graph(**staged)
         replayed.append([codes.clone(), keys.clone(), feedback.clone()])
+        logits = harness.compute_logits(staged["hidden"]).float()
+        masked_codes = (logits[:, 0] + staged["break_mask"]).argmax(dim=-1)
+        assert torch.equal(replayed[-1][0][:, 0], masked_codes)
+        assert not torch.equal(replayed[-1][0][:, 1:], logits[:, 1:].argmax(dim=-1))
 
         for name, value in staged.items():
             harness.cg[name][:batch_rows].copy_(value)
@@ -482,13 +478,12 @@ def test_decode_state_pool_stages_each_row_on_the_xpu(
     assert torch.all(pool.feedback_embeds[rows[1]] == 5)
 
 
-@pytest.mark.accelerator
-def test_staging_refuses_more_requests_than_the_decode_buffer_holds(
-    xpu_device: torch.device,
-) -> None:
+def test_staging_refuses_more_requests_than_the_decode_buffer_holds() -> None:
     """Both bounds guard an in-place write into fixed device memory: a forward
     batch narrower than the request list, and a request past the pool's last row."""
-    model = Zonos2TailHarness(xpu_device, torch.bfloat16, seed=3, decode_rows=2)
+    model = Zonos2TailHarness(
+        torch.device("cpu"), torch.bfloat16, seed=3, decode_rows=2
+    )
     pool = Zonos2DecodeStatePool(model)
     runner = RunnerStub(
         model=ModelStub(
@@ -539,7 +534,11 @@ def test_delayed_frames_decode_to_aligned_audio_on_xpu(
         monkeypatch, str(xpu_device), delayed_codes, eos_frame
     )
 
-    assert {decoded.device for decoded in codec.decoded_codes} == {xpu_device}
+    (codec_input,) = codec.decoded_codes
+    assert codec_input.device == xpu_device
+    assert torch.equal(
+        codec_input.cpu(), aligned_codes[:kept_frames].T.unsqueeze(0).float()
+    )
     assert waveform.dtype == torch.float32
     assert waveform.device == torch.device("cpu")
     assert torch.equal(
