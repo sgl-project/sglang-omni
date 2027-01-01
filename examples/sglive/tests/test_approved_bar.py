@@ -338,11 +338,11 @@ def test_what_the_user_says_to_a_confirmation_goes_to_the_input_box(
 
 
 @pytest.mark.parametrize("is_running", [True, False])
-@pytest.mark.parametrize("words", ["停下", "现在到哪一步了？"])
+@pytest.mark.parametrize("words", ["取消吧", "现在到哪一步了？"])
 def test_any_words_for_sglive_go_through_the_bar_to_the_input_box(
     desktop: Desktop, words: str, is_running: bool
 ) -> None:
-    """Chenyang: whatever the user says to SGLive goes there, also a stop or a question while a task goes on."""
+    """Chenyang: whatever the user says to SGLive goes there, also a question or words that call it off while a task goes on."""
 
     def scenario() -> None:
         start(desktop)

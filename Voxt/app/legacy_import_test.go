@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -174,6 +175,9 @@ func TestParseLegacyExport(t *testing.T) {
 	}
 	if terms[0].Term != "SGLang-Omni" || len(terms[0].Aliases) != 2 || terms[2].Aliases[0] != "张三峰" {
 		t.Errorf("%+v", terms)
+	}
+	if marked, _, err := parseImport("export.json", append([]byte("\ufeff"), data...)); err != nil || !reflect.DeepEqual(marked, terms) {
+		t.Errorf("with a byte order mark: %+v, %v", marked, err)
 	}
 	if _, _, err := parseLegacyExport([]byte(`{"hello": 1}`)); err == nil {
 		t.Error("a JSON file that is not an export was accepted")

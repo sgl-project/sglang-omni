@@ -98,7 +98,7 @@ class Session:
 
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """Runs a scenario as in Voxt, where no word stops a task. The router gives this verdict on words during one."""
+    """Runs a scenario as in Voxt, where of words only a stop said alone ends a task. The router gives this verdict on words during one."""
     patch_all(monkeypatch, "session", "DESKTOP", True)
     patch_all(monkeypatch, "session", "MACOS", False)
     patch_all(monkeypatch, "session", "LISTEN_AHEAD", False)
@@ -142,23 +142,25 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     return start
 
 
-@pytest.mark.parametrize("verdict", ["stop", "change", None])
-@pytest.mark.parametrize("words", ["停下", "停。", "别点了，停下。"])
+@pytest.mark.parametrize("verdict", ["stop", "ignore", None])
+@pytest.mark.parametrize(
+    "words", ["停下", "停。", "别点了，停下。", "算了，不用了", "算了不用了"]
+)
 @pytest.mark.parametrize("speech_in_steps", [False, True])
-def test_a_spoken_stop_during_a_task_is_in_the_box(
+def test_a_stop_said_alone_ends_the_task_and_is_in_the_box(
     run: Callable[..., None], verdict: str | None, words: str, speech_in_steps: bool
 ) -> None:
-    """Inside Voxt the task goes on, and the bar must not say that the words were for someone else."""
+    """Chenyang: "停下" said alone must stop SGLive. The bar must not say, not even at first, that it was for someone else."""
 
     async def scenario(session: Session) -> None:
         session.work(speech_in_steps=speech_in_steps)
-        before = session.status
+        task = session.gateway.task
         await session.say(words)
         assert session.box == words
-        assert session.status == before
+        assert session.status == "已停止"
         assert NOT_FOR_SGLIVE not in session.statuses
         assert session.boxes == ["", REQUEST, words]
-        assert not session.gateway.task.done()
+        assert session.gateway.task is None and task.cancelled()
 
     run(scenario, verdict)
 
@@ -169,9 +171,10 @@ def test_a_stop_said_to_someone_else_is_not_in_the_box(
 ) -> None:
     async def scenario(session: Session) -> None:
         session.work()
-        await session.say("停。")
+        await session.say("午饭在冰箱里。停下。")
         assert session.box == REQUEST
         assert session.status == NOT_FOR_SGLIVE
+        assert not session.gateway.task.done()
 
     run(scenario, verdict)
 
@@ -191,8 +194,8 @@ def test_other_words_that_call_off_the_task_are_in_the_box(
 ) -> None:
     async def scenario(session: Session) -> None:
         session.work()
-        await session.say("算了不用了")
-        assert session.box == "算了不用了"
+        await session.say("这个任务不要了")
+        assert session.box == "这个任务不要了"
         assert NOT_FOR_SGLIVE not in session.statuses
         assert not session.gateway.task.done()
 
@@ -524,8 +527,25 @@ def test_a_reply_to_a_paused_task_is_in_the_box(
     run(scenario, "change")
 
 
-@pytest.mark.parametrize("way", ["spoken", "answer box"])
-@pytest.mark.parametrize("words", ["停下", "算了"])
+def test_a_stop_said_to_a_question_ends_the_task_and_is_in_the_box(
+    run: Callable[..., None],
+) -> None:
+    async def scenario(session: Session) -> None:
+        session.work()
+        gateway = session.gateway
+        gateway.pending_question = asyncio.Future()
+        gateway.owns_question = Mock(return_value=True)
+        await session.say("停下")
+        assert session.box == "停下"
+        assert session.status == "已停止" and gateway.task is None
+
+    run(scenario, "ignore")
+
+
+@pytest.mark.parametrize(
+    ("words", "way"),
+    [("停下", "answer box"), ("算了", "spoken"), ("算了", "answer box")],
+)
 def test_a_stop_while_sglive_asks_is_in_the_box(
     run: Callable[..., None], words: str, way: str
 ) -> None:

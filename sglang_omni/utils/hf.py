@@ -25,6 +25,7 @@ from transformers import AutoConfig, PretrainedConfig
 from transformers.initialization import no_init_weights
 from transformers.utils.hub import cached_file
 
+from sglang_omni.utils.checkpoint import names_hub_repo
 from sglang_omni.utils.json import JsonValue
 
 _CONFIG_MODEL_TYPE_TO_ARCH = {
@@ -300,6 +301,21 @@ def try_resolve_arch_from_raw_config(
         pass
 
     return None
+
+
+def try_resolve_arch_from_glm_tts_layout(model_path: str) -> str | None:
+    """Only the llm subdirectory has a config, and it identifies plain Llama."""
+    if names_hub_repo(model_path, "zai-org/GLM-TTS") or all(
+        (Path(model_path) / marker).is_file()
+        for marker in (
+            "llm/config.json",
+            "speech_tokenizer/config.json",
+            "vq32k-phoneme-tokenizer/tokenizer.model",
+        )
+    ):
+        return "GlmTtsForConditionalGeneration"
+    else:
+        return None
 
 
 def try_resolve_arch_from_cosyvoice3_layout(

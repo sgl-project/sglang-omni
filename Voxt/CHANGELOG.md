@@ -34,7 +34,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
-- **SGLive: your mouse is yours** (macOS): your own clicks, scrolling and keys no longer stop a running task. If they meet an action of SGLive, it waits until you pause, looks at the screen again and goes on. Only the stop button of the bar, SGLive's shortcut and quitting Voxt stop it: Esc and the word “stop” no longer do.
+- **SGLive: your mouse is yours** (macOS): your own clicks, scrolling and keys no longer stop a running task. If they meet an action of SGLive, it waits until you pause, looks at the screen again and goes on. The stop button of the bar, SGLive's shortcut, quitting Voxt and a stop that you say on its own, such as “stop” or “停下”, stop it. Esc no longer does.
 - **The Rewrite card opens with room**: the text field is a few lines at the foot with empty space above it, grows with the text and then scrolls. Making the card larger adds space instead of a larger field.
 - **Add any pictures and files to the Rewrite card**: paste, drop or upload several at once, PDF, text and Markdown files included. HEIC pictures from an iPhone work in every way, and pictures go to the model at their full size. PDF and HEIC need a Mac. They show inside the text field, each with a cross, and a click opens one. Voxt sets no limit on their number or size: when the model refuses a request, the card gives its reason and keeps what you added. Long text and speech scroll on their own, and Send stays in view.
 - **Type, speak and interrupt in Rewrite**: the text field stays yours while you speak, and what you say shows below it. What you copied last is there when it opens, with a cross to take it out. Stopping the recording sends nothing: press the shortcut again to say more, and Return or Send when you are ready. While an answer is written, send a new instruction, typed or spoken, and Voxt stops and answers that one. What was already written stays.
@@ -108,6 +108,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Questions in another language read the end of a long meeting**: when a meeting is too long to send whole and the transcript has none of the words of your question, such as a Chinese question about an English meeting, only the start was sent. Now the start and the end are.
 - **Questions about a long meeting find the part they are about**: when a meeting is too long to send whole, Voxt sends the part that shares the most words with your question. Words such as “the” and “what” counted as much as a name or a topic, so “What did Alice say about the budget?” could read the wrong hour. Words that are in every part now count for little.
 - **A short word after a long silence in a meeting**: the final transcript joined a word such as “yes” to the sentence before it, with all the silence between them in one request. After many minutes the request could be longer than the speech service takes, and the final transcript failed. The word is now sent on its own.
+- **The last character or word printed twice**: with clean-up set to Fastest and a remote language model, a dictation could end in “北京京。”. The live text had stopped at “北”, the clean-up had already written “北京”, and Voxt added “京” again. It now adds only what is missing.
+- **The first character or word printed twice**: in the same setup, a dictation could start with “I I think”. The live text had missed the “I”, the clean-up had already put it back, and Voxt added it again. It now adds only what is missing.
+- **A dictionary term with another term’s alias inside**: with the terms 晓明 (alias 小明) and 王小明, Voxt wrote 王晓明 for 王小明. In English, the alias “Sam” changed the term “Sam Altman” the same way. A term in your dictionary now stays as it is.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
@@ -204,7 +207,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
-- **SGLive：你的鼠标随便用**（macOS）：任务进行时，你自己点击、滚动或按键不再让它停下。正好撞上 SGLive 的操作时，它等你停手，重新看一眼屏幕再继续。只有悬浮条上的停止按钮、SGLive 的快捷键和退出 Voxt 能停止任务，按 Esc 和说“停”不再停止它。
+- **SGLive：你的鼠标随便用**（macOS）：任务进行时，你自己点击、滚动或按键不再让它停下。正好撞上 SGLive 的操作时，它等你停手，重新看一眼屏幕再继续。悬浮条上的停止按钮、SGLive 的快捷键、退出 Voxt，以及单独说一句“停下”“算了”能停止任务；按 Esc 不再停止它。
 - **改写卡片打开时更清爽**：输入框只在底部占几行，上面留白，字多了往上长高，再多就滚动。拖大卡片，多出来的是留白，输入框不会跟着占满。
 - **改写卡片可以加任意图片和文件**：粘贴、拖入或上传，一次可以多个，也支持 PDF、文本和 Markdown。iPhone 的 HEIC 图片用哪种方式加都行，图片按原尺寸发给模型。PDF 和 HEIC 只在 Mac 上支持。它们显示在输入框里，各有一个叉，点一下就能打开看。Voxt 不限制数量和大小：模型不收时，卡片说明原因，加的内容都留着。很长的文字和说的话各自滚动，“发送”一直看得到。
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
@@ -277,6 +280,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **用另一种语言对长会议提问能读到结尾**：会议太长、不能一次发给模型，而问题里的词在转录稿里一个也没有时，例如用中文问一场英文会议，以前只发开头。现在开头和结尾都会发。
 - **就长会议提问时，能找到相关的那一段**：会议太长、无法整篇发送时，Voxt 会发送与问题相同的词最多的那一段。以前“什么”“我们”这类词和人名、话题算得一样重，所以问“小林关于预算说了什么？”可能读错段落。现在，每一段都有的词只占很小的比重。
 - **会议里长时间安静后的一个短词**：生成最终转录稿时，“嗯”这样的短词会和前一句连同中间的安静放进同一个请求。安静很久时，请求可能超过语音服务允许的长度，最终转录稿就会失败。现在这个词单独发送。
+- **最后一个字或词重复出现**：整理时机为“最快”并使用远程语言模型时，听写结果的结尾可能变成“北京京。”。原因是实时文字停在“北”，整理结果已经写出“北京”，Voxt 又补了一个“京”。现在只补缺少的字。
+- **第一个字或词重复出现**：在同样的设置下，听写结果的开头可能变成“明明天”。原因是实时文字漏了“明”，整理结果已经补上，Voxt 又补了一次。现在只补缺少的字。
+- **词典词条里含有另一个词条的别名**：词典里有“晓明”（别名“小明”）和“王小明”时，“王小明”会被写成“王晓明”。英文也一样，别名 “Sam” 会改动词条 “Sam Altman”。现在词典里的词条保持原样。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。

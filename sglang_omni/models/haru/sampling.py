@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import torch
+from sglang.srt.utils import async_h2d
 from tokenizers import Tokenizer
 
 DRY_MULTIPLIER = 0.8
@@ -60,15 +61,26 @@ class DryState:
             ]
             self.penalties = dry_penalties(self.history)
 
-    def apply(self, logits: torch.Tensor) -> None:
-        """Subtract the current penalties from one row of logits in place."""
-        if self.penalties:
-            token_ids = torch.tensor(list(self.penalties), device=logits.device)
-            logits[token_ids] -= torch.tensor(
-                list(self.penalties.values()), device=logits.device, dtype=logits.dtype
-            )
+
+def apply_dry_batch(logits: torch.Tensor, states: list[DryState | None]) -> None:
+    """Subtract the batch's sparse DRY penalties from logits in place."""
+    rows: list[int] = []
+    tokens: list[int] = []
+    penalties: list[float] = []
+    for row, state in enumerate(states):
+        if state is not None:
+            rows.extend([row] * len(state.penalties))
+            tokens.extend(state.penalties)
+            penalties.extend(state.penalties.values())
         else:
             pass
+    if not penalties:
+        return
+    else:
+        pass
+    pairs = async_h2d(rows + tokens, dtype=torch.long, device=logits.device).view(2, -1)
+    values = async_h2d(penalties, dtype=logits.dtype, device=logits.device)
+    logits[pairs[0], pairs[1]] -= values
 
 
 def sample_token(

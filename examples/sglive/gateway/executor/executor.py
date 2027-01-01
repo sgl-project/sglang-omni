@@ -239,6 +239,13 @@ SAYS_NOT_SENT = re.compile(
     r"(?:\b(?:not|never)|n['’]t)\s+(?:\w+\s+){0,2}(?:sent|submitted|replied)\b|[没沒未]\S{0,3}(?:发|發|回复|回覆|提交)\S{0,3}",
     re.I,
 )
+# note (Yanchuan Tang): a refresh that shows nothing new is another look at what the task waits for, not a click that missed.
+REFRESHES = re.compile(
+    # Twice, as a button can show one name and announce another ("Reload Reload this page").
+    r"(?:\W*(?:reload|refresh)(?:\W+(?:the|this|page|button))*|"
+    r"\W*(?:重新(?:加载|加載|载入|載入|整理)|刷新)(?:此|本|这个|這個|网页|網頁|页面?|頁面?|按钮|按鈕)*){1,2}\W*",
+    re.I,
+)
 # The screenshot cannot show that a page is the one before, or that it was loaded again, and the model pressed the key once more.
 PAGE_STEP_NOTES = {
     "go_back": "   (the browser went back one page)",
@@ -1509,6 +1516,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     idle_waits >= 3
                     and rounds == rounds[-2:] * 3
                     and self.metrics[-2].action["action"] == "click"
+                    and not REFRESHES.fullmatch(
+                        one_word(
+                            self.metrics[-2].action.get("target")
+                            or self.metrics[-2].action.get("element")
+                            or ""
+                        )
+                    )
                     and len(self.expected_clicks) != 1
                 )
                 if waited_out:
