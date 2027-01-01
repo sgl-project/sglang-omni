@@ -24,7 +24,15 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-The pipeline has two stages, both on GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to a second GPU. The AR stage runs the BF16 transformer on the SGLang engine with continuous batching, paged KV cache and, on accelerators that support them, CUDA graphs; it generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding. On one GPU it reads the transformer's AR weights from the AR stage's memory instead of loading a second copy, which saves about 3.3 GiB; `--yue2_acoustic.factory.share_ar_weights false` makes it load its own. `--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. The KV cache holds 65,536 tokens by default, enough for several full songs at once; requests beyond it wait for a free slot, and a request too large to ever fit is rejected. Raise it with `--yue2_ar.engine.max_total_tokens`, or size it in bytes with `--yue2_ar.engine.kv_cache_bytes`.
+Before generating a song, run `curl -fS http://localhost:8000/health` in another terminal. Retry until it returns HTTP 200.
+
+The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns each stage a NUMA node by default, and the same flag selects node 1 instead. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
+
+The AR stage runs the BF16 transformer on the SGLang engine with continuous batching and paged KV cache. Decode graphs are enabled by default on accelerators that support them. The AR stage generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding.
+
+When each stage has one replica and both use the same CUDA GPU, the acoustic stage shares the AR weights by default, saving about 3.3 GiB. Set `--yue2_acoustic.factory.share_ar_weights false` to load a separate copy. On CPU, the acoustic stage always loads its own copy.
+
+`--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. The KV cache holds 65,536 tokens by default, enough for several full songs at once; requests beyond it wait for a free slot, and a request too large to ever fit is rejected. Raise it with `--yue2_ar.engine.max_total_tokens`, or size it in bytes with `--yue2_ar.engine.kv_cache_bytes`.
 
 Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is `m-a-p/YuE2-Vae`. Select the benchmark decoder with `--yue2_acoustic.factory.vae_path m-a-p/YuE2-Vae-legacy`. Checkpoint identifiers can pin a revision with `repository@revision`.
 
