@@ -22,15 +22,12 @@ var (
 
 func (a *app) updateSGLive(change func(*settings.SGLive)) {
 	save := a.savingSettings(func(s *settings.Settings) { change(&s.Features.SGLive) })
-	before, done := a.sgliveSave, make(chan struct{})
+	done := make(chan struct{})
 	a.sgliveSave = done
 	a.sgliveEdits = append(a.sgliveEdits, change)
 	a.sgliveChanged()
 	// Finish the writes in edit order even after the UI loop stops.
-	a.async(func() {
-		if before != nil {
-			<-before
-		}
+	a.saveInOrder(func() {
 		save()
 		a.post(a.sgliveEditSaved)
 		close(done)

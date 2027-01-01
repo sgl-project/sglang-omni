@@ -208,6 +208,7 @@ func (c *Client) chat(ctx context.Context, req Request, repairJSON bool) (Respon
 			e = ctxErr(ctx, c.Backend.Info().ID, ctx.Err(), timeout)
 		}
 		if !e.Retryable || attempt >= c.Retry.attempts() || ctx.Err() != nil {
+			e = c.blamePictures(ctx, req, e)
 			c.Meter.record(c.Backend.Info().ID, req, failed, e, time.Since(start))
 			return failed, e
 		}

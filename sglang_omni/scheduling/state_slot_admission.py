@@ -12,7 +12,10 @@ hold it).
 
 from __future__ import annotations
 
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 
 from sglang_omni.scheduling.hybrid_state_slots import (
     available_state_slots,

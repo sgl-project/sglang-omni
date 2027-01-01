@@ -26,6 +26,7 @@ from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
 from patching import FakeObservation, patched, patched_all, unfocused_page
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 from pydantic import JsonValue
 
 
@@ -251,8 +252,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             await gateway.http.aclose()
 
     async def test_wait_still_reuses_decoded_frames(self) -> None:
-        """Compare every capture, decoding each distinct consecutive frame once."""
-        for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
+        """Decode the step's screen and each distinct consecutive capture once."""
+        for levels, expected_decodes in (((0, 2, 4, 5), 5), ((42, 42), 2)):
             with self.subTest(levels=levels):
                 frames = []
                 for gray in levels:
@@ -266,6 +267,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     AsyncMock(),
                     AsyncMock(),
                 )
+                agent.seen = screen.ScreenSample(frames[0])
                 with (
                     patched("executor", "DESKTOP", True),
                     patch.object(agent, "screenshot", side_effect=frames) as capture,
@@ -1709,6 +1711,50 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(event["status"], "uncertain")
                         self.assertEqual(last["type"], "done")
                     page.act.assert_awaited_once()
+                finally:
+                    await gateway.http.aclose()
+
+    async def test_an_app_opens_although_another_window_came_to_the_front(
+        self,
+    ) -> None:
+        """ "Open the clock" said while the calculator was opening was cancelled, as the calculator came to the front."""
+        for action, is_cancelled in (
+            ({"action": "open_app", "name": "Clock"}, False),
+            ({"action": "set_system_mute", "state": "muted"}, False),
+            ({"action": "press_key", "key": "Enter"}, True),
+        ):
+            with self.subTest(action=action["action"]):
+                gateway = Gateway()
+                page = MagicMock()
+                page.act = AsyncMock()
+                page.page_ready = AsyncMock(return_value=False)
+                page.action_hits = AsyncMock(return_value=())
+                page.foreground.return_value = "calculator"
+                page.security_switch.return_value = None
+                page.set_system_mute = lambda muted: muted
+                gateway.tabs = Tabs([page])
+                gateway.task_target = ("finder", None)
+                gateway.executor = agent = executor.Executor(
+                    "", "local", gateway.tabs, AsyncMock(), AsyncMock(return_value=True)
+                )
+                agent.may_act.set()
+                agent.is_risky = AsyncMock(return_value=False)
+                gateway.on_executor_event = AsyncMock()
+                gateway.broadcast = AsyncMock()
+                try:
+                    with (
+                        patched("session", "MACOS", True),
+                        patched("session", "DESKTOP", True),
+                        patched("session", "CLIENT", False),
+                        patched("executor", "MACOS", True),
+                        patched("executor", "DESKTOP", True),
+                    ):
+                        if is_cancelled:
+                            with self.assertRaisesRegex(PlaywrightError, "Foreground"):
+                                await gateway.fast(action, 0)
+                            page.act.assert_not_awaited()
+                        else:
+                            self.assertTrue(await gateway.fast(action, 0))
                 finally:
                     await gateway.http.aclose()
 

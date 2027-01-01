@@ -77,7 +77,8 @@ func TestDownloadLinks(t *testing.T) {
 			// The tutorials' Beta route points at the releases listing: the
 			// newest pre-release there is the newest Beta, so no fixed link
 			// can be one click.
-			if f.tagPage && u == "https://github.com/sgl-project/sglang-omni/releases" {
+			// The news in ../README.md links the SGLive beta the same way.
+			if (f.tagPage || file == "../README.md") && u == "https://github.com/sgl-project/sglang-omni/releases" {
 				continue
 			}
 			if tm := tag.FindStringSubmatch(u); f.tagPage && tm != nil {

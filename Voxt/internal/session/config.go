@@ -40,6 +40,10 @@ type Config struct {
 	// BoxReview waits while the user reviews a newly captured automatic
 	// window image, before its request. Nil: send without another review.
 	BoxReview func(context.Context) error
+	// BoxSent says whether the user has sent what was said in the box: the
+	// end of a recording is not a send. Without one the session ends there
+	// (Snapshot.Held). Nil: a recording's end sends.
+	BoxSent func() bool
 	// History keeps finished sessions (nil: none); Glossary lists the
 	// dictionary's enabled terms (nil: none).
 	History  store.History

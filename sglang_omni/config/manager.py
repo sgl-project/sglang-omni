@@ -23,7 +23,10 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
-from sglang_omni.utils.hf import is_index_translate_omni
+from sglang_omni.utils.hf import (
+    is_index_translate_omni,
+    try_resolve_arch_from_glm_tts_layout,
+)
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -35,6 +38,11 @@ def resolve_config_cls_for_model_path(model_path: str):
     if "@" in model_path and not os.path.isdir(model_path):
         repo_id, _, pinned = model_path.partition("@")
         revision = pinned or None
+    else:
+        pass
+    glm_tts_arch = try_resolve_arch_from_glm_tts_layout(repo_id)
+    if glm_tts_arch is not None:
+        return PIPELINE_CONFIG_REGISTRY.get_config(glm_tts_arch)
     else:
         pass
     dense_arch = try_resolve_ming3_dense_tts(repo_id, revision=revision)

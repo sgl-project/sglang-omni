@@ -22,6 +22,8 @@ stages:
     engine:
       # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
       disable_radix_cache: true
+      # Below about 6,000 tokens a prefill waits on kernel launches, so replay it from graphs.
+      cuda_graph_backend_prefill: breakable
       mem_fraction_static: 0.94
       max_running_requests: 32
       max_total_tokens: 131072

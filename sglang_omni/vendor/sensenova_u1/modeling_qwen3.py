@@ -1,13 +1,14 @@
 # Modified for SGLang; see this directory's README.md for upstream source.
 
 import copy
+from dataclasses import dataclass
 from typing import Callable, Optional, Union
 
 import torch
 import torch._dynamo
 import torch.nn.functional as F
 from sglang.srt.layers.layernorm import RMSNorm
-from sglang.srt.utils import is_xpu
+from sglang.srt.utils import is_cpu, is_xpu
 from torch import nn
 from transformers import Qwen3Config
 from transformers.activations import ACT2FN
@@ -274,12 +275,13 @@ def create_block_causal_mask(
 
 def make_qwen3_rms_norm(hidden_size: int, eps: float) -> RMSNorm:
     # The XPU RMSNorm kernel drops the HF multiply order that the CUDA path keeps,
-    # and the deviation reaches NaN across these 42 two-branch layers.
+    # and the deviation reaches NaN across these 42 two-branch layers. The CPU
+    # kernel rejects the 4-D per-head input of the query and key norms.
     return RMSNorm(
         hidden_size,
         eps=eps,
         cast_x_before_out_mul=True,
-        force_native=is_xpu(),
+        force_native=is_xpu() or is_cpu(),
     )
 
 
@@ -554,6 +556,18 @@ class Qwen3RotaryEmbedding(nn.Module):
         return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
 
 
+RotaryPair = tuple[torch.Tensor, torch.Tensor]
+RotaryTables = tuple[RotaryPair, RotaryPair, RotaryPair]
+
+
+@dataclass(eq=False)
+class ForwardRotaryCache:
+    """Share tables only for the decoder call's unchanged position indexes."""
+
+    indexes: torch.Tensor
+    tables: RotaryTables | None = None
+
+
 class Qwen3Attention(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
@@ -661,6 +675,34 @@ class Qwen3Attention(nn.Module):
         hw_config.max_position_embeddings = config.max_position_embeddings_hw
         self.rotary_emb_hw = Qwen3RotaryEmbedding(config=hw_config)
 
+    def build_rotary_tables(
+        self,
+        hidden_states: torch.Tensor,
+        indexes: torch.Tensor,
+        cache: ForwardRotaryCache | None = None,
+    ) -> RotaryTables:
+        # Dynamic rotary modules update their own frequencies as sequence lengths change.
+        static_types = (None, "default")
+        if (
+            cache is None
+            or cache.indexes is not indexes
+            or self.rotary_emb.rope_type not in static_types
+            or self.rotary_emb_hw.rope_type not in static_types
+        ):
+            cache = None
+        if cache is not None and cache.tables is not None:
+            cos = cache.tables[0][0]
+            if cos.dtype == hidden_states.dtype:
+                return cache.tables
+        tables = (
+            self.rotary_emb(hidden_states, position_ids_from_indexes(indexes, 0)),
+            self.rotary_emb_hw(hidden_states, position_ids_from_indexes(indexes, 1)),
+            self.rotary_emb_hw(hidden_states, position_ids_from_indexes(indexes, 2)),
+        )
+        if cache is not None:
+            cache.tables = tables
+        return tables
+
     def forward_und(
         self,
         hidden_states: torch.Tensor,
@@ -668,6 +710,7 @@ class Qwen3Attention(nn.Module):
         attention_mask: Optional[torch.Tensor],
         past_key_values: Optional[Cache] = None,
         cache_position: Optional[torch.LongTensor] = None,
+        rotary_cache: ForwardRotaryCache | None = None,
         **kwargs: Unpack[FlashAttentionKwargs],
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         assert self.config._attn_implementation == "eager"
@@ -688,23 +731,17 @@ class Qwen3Attention(nn.Module):
 
         value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
 
-        cos_t, sin_t = self.rotary_emb(
-            hidden_states, position_ids_from_indexes(indexes, 0)
+        (cos_t, sin_t), (cos_h, sin_h), (cos_w, sin_w) = self.build_rotary_tables(
+            hidden_states, indexes, rotary_cache
         )
         query_states_t, key_states_t = apply_rotary_pos_emb(
             query_states_t, key_states_t, cos_t, sin_t
         )
 
-        cos_h, sin_h = self.rotary_emb_hw(
-            hidden_states, position_ids_from_indexes(indexes, 1)
-        )
         query_states_h, key_states_h = apply_rotary_pos_emb(
             query_states_h, key_states_h, cos_h, sin_h
         )
 
-        cos_w, sin_w = self.rotary_emb_hw(
-            hidden_states, position_ids_from_indexes(indexes, 2)
-        )
         query_states_w, key_states_w = apply_rotary_pos_emb(
             query_states_w, key_states_w, cos_w, sin_w
         )
@@ -760,6 +797,7 @@ class Qwen3Attention(nn.Module):
         attention_mask: Optional[torch.Tensor],
         past_key_values: Optional[Cache] = None,
         cache_position: Optional[torch.LongTensor] = None,
+        rotary_cache: ForwardRotaryCache | None = None,
         **kwargs: Unpack[FlashAttentionKwargs],
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         input_shape = hidden_states.shape[:-1]
@@ -790,23 +828,17 @@ class Qwen3Attention(nn.Module):
             self.v_proj_mot_gen(hidden_states).view(hidden_shape).transpose(1, 2)
         )  # [B,H,S,D]
 
-        cos_t, sin_t = self.rotary_emb(
-            hidden_states, position_ids_from_indexes(indexes, 0)
+        (cos_t, sin_t), (cos_h, sin_h), (cos_w, sin_w) = self.build_rotary_tables(
+            hidden_states, indexes, rotary_cache
         )
         query_states_t, key_states_t = apply_rotary_pos_emb(
             query_states_t, key_states_t, cos_t, sin_t
         )
 
-        cos_h, sin_h = self.rotary_emb_hw(
-            hidden_states, position_ids_from_indexes(indexes, 1)
-        )
         query_states_h, key_states_h = apply_rotary_pos_emb(
             query_states_h, key_states_h, cos_h, sin_h
         )
 
-        cos_w, sin_w = self.rotary_emb_hw(
-            hidden_states, position_ids_from_indexes(indexes, 2)
-        )
         query_states_w, key_states_w = apply_rotary_pos_emb(
             query_states_w, key_states_w, cos_w, sin_w
         )
@@ -1290,6 +1322,8 @@ class Qwen3Model(Qwen3PreTrainedModel):
             self.current_index = position_ids_from_indexes(indexes, 0).max()
 
         hidden_states = inputs_embeds
+        # Build tables only after the first executed layer has run its pre-hooks and input norm.
+        rotary_cache = ForwardRotaryCache(indexes)
 
         if (
             self.generation_blocks is not None
@@ -1304,6 +1338,7 @@ class Qwen3Model(Qwen3PreTrainedModel):
                 exist_non_image_gen_tokens=exist_non_image_gen_tokens,
                 exist_image_gen_tokens=exist_image_gen_tokens,
                 indexes=indexes,
+                rotary_cache=rotary_cache,
                 attention_mask=causal_mask_mapping[self.layers[0].attention_type],
                 position_ids=position_ids,
                 past_key_values=past_key_values,
@@ -1319,6 +1354,7 @@ class Qwen3Model(Qwen3PreTrainedModel):
                     exist_non_image_gen_tokens=exist_non_image_gen_tokens,
                     exist_image_gen_tokens=exist_image_gen_tokens,
                     indexes=indexes,
+                    rotary_cache=rotary_cache,
                     attention_mask=causal_mask_mapping[decoder_layer.attention_type],
                     position_ids=position_ids,
                     past_key_values=past_key_values,

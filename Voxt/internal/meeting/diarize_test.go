@@ -96,6 +96,24 @@ func TestDiarizeTrackDropsOverlapRepeat(t *testing.T) {
 	}
 }
 
+// Requests that share no audio repeat nothing: the same answer given again
+// after a long silence is another line.
+func TestDiarizeTrackKeepsARepeatedReply(t *testing.T) {
+	yes := func(speaker string) asr.Result {
+		return asr.Result{Segments: []asr.SpeakerSegment{{Start: 0, End: time.Second, Speaker: speaker, Text: "Yes."}}}
+	}
+	d := &seqDiarizer{results: []asr.Result{yes("S01"), yes("S02")}}
+	rate := asr.SampleRate
+	speech := []vad.Segment{{Start: 0, End: rate}, {Start: 200 * rate, End: 201 * rate}}
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, make([]byte, 201*rate*2), speech, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 2 || segs[1].Text != "Yes." || segs[1].Start < 199*time.Second {
+		t.Fatalf("segments %+v, want both answers", segs)
+	}
+}
+
 // The model can number a voice again in a later chunk: the repeated line
 // in the overlap anchors the new number to the earlier speaker instead of
 // merging two voices into one, and the carry shows the earlier numbers.
