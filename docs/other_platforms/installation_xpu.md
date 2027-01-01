@@ -1572,7 +1572,7 @@ curl -s -X POST http://localhost:8000/v1/chat/completions \
 
 **Expected result:** Check `choices[0].message.content` for a text reply.
 
-Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker, Code2Wav and both encoders cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker and the encoders do not fit beside one. On SGLang 1.0.1 the talker's decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so the config serves the talker eagerly until that is fixed upstream:
+Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker, Code2Wav and both encoders cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker. With the encoders on card 0, 10 of 32 image requests at 8 concurrent succeeded before the server stopped; on cards 6 and 7, all 32 did. On SGLang 1.0.1 the talker's decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so the config serves the talker eagerly until that is fixed upstream:
 
 **Launch**
 
