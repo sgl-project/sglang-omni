@@ -977,6 +977,41 @@ def test_late_asr_for_answered_question_cannot_answer_its_replacement(
     asyncio.run(run())
 
 
+def test_a_short_pause_does_not_finish_a_spoken_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pause three seconds into a clarification committed only the beginning of the answer."""
+
+    async def run() -> None:
+        async with asyncio.timeout(5), dialogue(monkeypatch) as gateway:
+            gateway.task_words = [gateway.task_text]
+            question = asyncio.create_task(
+                gateway.ask_user("画笔选蓝色还是红色？", gateway.executor)
+            )
+            await asyncio.sleep(0)
+            beginning = [LOUD] * 22 + [QUIET] * 2
+            answer = "不是蓝色，是红色"
+
+            async def transcribe(pcm: bytes, sample: str = "asr_ms") -> str:
+                if sample == "partial_asr_ms":
+                    return ""
+                else:
+                    return answer if b"".join(beginning) + LOUD in pcm else "不是"
+
+            gateway.transcribe = transcribe
+            for chunk in beginning:
+                await gateway.on_mic(chunk)
+            await speak(gateway)
+            assert await question == answer
+            assert [
+                event.text
+                for event in gateway.memory.events
+                if event.kind is EventKind.REPLY
+            ] == [answer]
+
+    asyncio.run(run())
+
+
 def test_partial_reply_waits_for_final_and_rechecks_question_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
