@@ -142,21 +142,29 @@ jobs:
           artifact-search-root: ${{ env.TTS_MPS_OUTPUT_ROOT }}
           summary-only: "true"
 
-      - name: Upload TTS MPS evidence
+      - name: Prepare TTS MPS evidence for upload
+        id: evidence
         if: always()
+        shell: bash
+        run: |
+          directory=$(python3 .github/scripts/export_mps_evidence.py "${TTS_MPS_OUTPUT_ROOT}" '*.json' '*.jsonl' 'canonical/*.json' 'overlap-canary/*.json')
+          if grep -rEiq 'GPU-|MIG-|[0-9a-f]{8}-[0-9a-f]{4}-' "$directory"; then
+            echo "::error::Device identifiers remain in exported evidence"
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+
+      - name: Upload TTS MPS evidence
+        if: always() && steps.evidence.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: tts-stage-mps-nonstream-evidence-attempt-${{ github.run_attempt }}
-          # Evidence only: the canonical directory also holds 1088 generated
-          # wavs, which the TTS stages likewise never upload.
-          path: |
-            ${{ env.TTS_MPS_OUTPUT_ROOT }}/*.json
-            ${{ env.TTS_MPS_OUTPUT_ROOT }}/*.jsonl
-            ${{ env.TTS_MPS_OUTPUT_ROOT }}/canonical/*.json
-            ${{ env.TTS_MPS_OUTPUT_ROOT }}/overlap-canary/*.json
-            ${{ env.TTS_MPS_OUTPUT_ROOT }}/raw/**
+          path: ${{ steps.evidence.outputs.directory }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
       - name: Remove TTS MPS run outputs
         if: always()
@@ -228,16 +236,31 @@ jobs:
         run: |
           mkdir -p test-results/native-mps
           find /tmp -maxdepth 1 -type f -name 'mps-native-ci-*.log' -exec cp -t test-results/native-mps {} +
-          nvidia-smi -q > test-results/native-mps/nvidia-smi.txt 2>&1 || true
+          nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv > test-results/native-mps/gpu-metrics.csv 2>/dev/null || true
+
+      - name: Prepare native MPS evidence for upload
+        id: evidence
+        if: always()
+        shell: bash
+        run: |
+          directory=$(python3 .github/scripts/export_mps_evidence.py test-results/native-mps 'junit.xml' 'gpu-metrics.csv')
+          if grep -rEiq 'GPU-|MIG-|[0-9a-f]{8}-[0-9a-f]{4}-' "$directory"; then
+            echo "::error::Device identifiers remain in exported evidence"
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
       - name: Upload native MPS evidence
-        if: always()
+        if: always() && steps.evidence.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: native-mps-lifecycle-evidence-attempt-${{ github.run_attempt }}
-          path: test-results/native-mps/**
+          path: ${{ steps.evidence.outputs.directory }}
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 3
 
       - name: Post-stage cleanup
         if: always()
@@ -309,16 +332,31 @@ jobs:
           if [ -f /tmp/weight-share-ci.log ]; then
             cp /tmp/weight-share-ci.log test-results/native-weight-share/
           fi
-          nvidia-smi -q > test-results/native-weight-share/nvidia-smi.txt 2>&1 || true
+          nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv > test-results/native-weight-share/gpu-metrics.csv 2>/dev/null || true
+
+      - name: Prepare native weight-sharing evidence for upload
+        id: evidence
+        if: always()
+        shell: bash
+        run: |
+          directory=$(python3 .github/scripts/export_mps_evidence.py test-results/native-weight-share 'junit.xml' 'gpu-metrics.csv')
+          if grep -rEiq 'GPU-|MIG-|[0-9a-f]{8}-[0-9a-f]{4}-' "$directory"; then
+            echo "::error::Device identifiers remain in exported evidence"
+            exit 1
+          else
+            status=$?
+            test "$status" -eq 1
+          fi
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
 
       - name: Upload native weight-sharing evidence
-        if: always()
+        if: always() && steps.evidence.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: native-weight-share-lifecycle-evidence-attempt-${{ github.run_attempt }}
-          path: test-results/native-weight-share/**
+          path: ${{ steps.evidence.outputs.directory }}
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 3
 
       - name: Post-stage cleanup
         if: always()
