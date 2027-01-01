@@ -140,6 +140,27 @@ def execute_on(content: str, prepare, action: dict, read: str = READ_LINES):
     return asyncio.run(run())
 
 
+def test_pixel_drag_keeps_the_first_letter_of_a_selection() -> None:
+    """Rounding the drag end from 363 to 363.52 pixels left the r out of reply."""
+    content = STYLE + "<div class=note contenteditable>Send a reply</div>"
+
+    async def prepare(page: Page) -> None:
+        # Put the middle of the r between the requested endpoint and the rounded one.
+        await page.locator(".note").evaluate(
+            """e => {const r = document.createRange();
+            r.setStart(e.firstChild, 7); r.setEnd(e.firstChild, 8);
+            const box = r.getBoundingClientRect();
+            e.style.left = (363.25 - box.left - box.width / 2) + 'px'}"""
+        )
+
+    runner = Executor("", "kimi-k3", Tabs([]), None, None)
+    drag = runner.read_action("drag 487 20 363 20 reply")
+    assert execute_on(content, prepare, drag, "String(getSelection())") == (
+        "reply",
+        None,
+    )
+
+
 def test_a_triple_click_selects_the_last_paragraph_of_an_editor() -> None:
     async def triple_click(page: Page) -> None:
         await page.mouse.click(30, 100, click_count=3)
