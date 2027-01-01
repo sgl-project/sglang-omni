@@ -297,6 +297,7 @@ def test_replay_speech_reaches_the_next_step_or_the_separate_router(
     monkeypatch.setattr("interrupt_run.measure", hear_words)
     with (
         patch("interrupt_run.async_playwright") as playwright,
+        patch.object(Trial, "start_connecting"),
         patched("session", "judge_for_task", return_value="ignore") as judge,
     ):
         playwright.return_value.__aenter__.return_value = AsyncMock()
