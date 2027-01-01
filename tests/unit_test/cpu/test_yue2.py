@@ -196,22 +196,35 @@ def test_ar_stage_starts_on_cpu_by_default(
 @pytest.mark.skipif(
     not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
 )
-def test_mixed_case_float32_override_is_refused_before_the_engine_is_built(
-    monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
+@pytest.mark.parametrize(
+    ("has_amx", "overrides", "message"),
+    [
+        (True, {"dtype": "Float32"}, "bfloat16 backbone"),
+        (False, {"prefill_attention_backend": "intel_amx"}, "without AMX"),
+        (False, {"decode_attention_backend": "intel_amx"}, "without AMX"),
+    ],
+    ids=["amx-float32", "no-amx-prefill", "no-amx-decode"],
+)
+def test_unsupported_override_is_refused_before_the_engine_is_built(
+    monkeypatch: pytest.MonkeyPatch,
+    checkpoints: tuple[str, str],
+    has_amx: bool,
+    overrides: dict[str, str],
+    message: str,
 ) -> None:
     create_infrastructure = Mock()
-    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: True)
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
     monkeypatch.setattr(
         bootstrap,
         "create_sglang_infrastructure_defer_cuda_graph",
         create_infrastructure,
     )
 
-    with pytest.raises(ValueError, match="bfloat16 backbone"):
+    with pytest.raises(ValueError, match=message):
         engine_builder.create_ar_executor(
             checkpoints[0],
             max_concurrency=1,
-            server_args_overrides={"dtype": "Float32"},
+            server_args_overrides={"attention_backend": "torch_native", **overrides},
         )
     create_infrastructure.assert_not_called()
 
@@ -257,9 +270,11 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
             deadline = time.monotonic() + 300
             while True:
                 assert server.poll() is None, log_path.read_text()
-                assert time.monotonic() < deadline, log_path.read_text()
+                probe_timeout = min(3.0, deadline - time.monotonic())
+                assert probe_timeout > 0, log_path.read_text()
                 try:
-                    if client.get("/health").status_code == 200:
+                    if client.get("/health", timeout=probe_timeout).status_code == 200:
+                        assert time.monotonic() < deadline, log_path.read_text()
                         break
                     else:
                         pass
@@ -293,6 +308,7 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
     audio, sample_rate = sf.read(io.BytesIO(response.content), always_2d=True)
     assert sample_rate == 48000
     assert audio.shape == (16 * 4, 2)
+    assert audio.any(), "YuE2 returned a silent WAV"
 
 
 @pytest.mark.parametrize(
@@ -343,7 +359,12 @@ def test_amx_engine_refuses_a_float32_backbone(
     monkeypatch.setattr(engine_builder, "current_platform", platform)
     monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
     builder = Yue2EngineBuilder(max_running_requests=16)
-    server_args = SimpleNamespace(dtype=dtype)
+    server_args = SimpleNamespace(
+        dtype=dtype,
+        attention_backend="torch_native",
+        prefill_attention_backend=None,
+        decode_attention_backend=None,
+    )
 
     if is_rejected:
         with pytest.raises(ValueError, match="bfloat16 backbone"):
