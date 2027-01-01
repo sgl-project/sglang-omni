@@ -37,8 +37,10 @@ from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     Qwen3TTSIncrementalCodecCudaGraphRunner,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.utils import channels_last_conv, snake_beta
 from sglang_omni.utils.channels_last_conv import channels_last_weight
+from tests.unit_test.fixtures.accelerator import CODEC_ROPE_PLATFORMS, patch_codec_rope
 from tests.unit_test.fixtures.qwen3_tts_codec import (
     CausalConv,
     CausalTransConv,
@@ -522,9 +524,7 @@ def relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
     return float((actual.float() - expected).norm() / expected.norm())
 
 
-@pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_fused_transformer_tracks_fp32_as_closely_as_the_plain_step() -> None:
+def make_decoder_transformer(seed: int) -> nn.Module:
     apply_qwen_tts_transformers_compatibility_patches()
     from qwen_tts.core.tokenizer_12hz.configuration_qwen3_tts_tokenizer_v2 import (
         Qwen3TTSTokenizerV2DecoderConfig,
@@ -533,7 +533,7 @@ def test_fused_transformer_tracks_fp32_as_closely_as_the_plain_step() -> None:
         Qwen3TTSTokenizerV2DecoderTransformerModel,
     )
 
-    torch.manual_seed(5)
+    torch.manual_seed(seed)
     config = Qwen3TTSTokenizerV2DecoderConfig(
         hidden_size=512,
         latent_dim=1024,
@@ -544,7 +544,72 @@ def test_fused_transformer_tracks_fp32_as_closely_as_the_plain_step() -> None:
         num_hidden_layers=2,
         max_position_embeddings=64,
     )
-    reference = Qwen3TTSTokenizerV2DecoderTransformerModel(config).cuda().eval()
+    return Qwen3TTSTokenizerV2DecoderTransformerModel(config).eval()
+
+
+@pytest.mark.parametrize("platform", CODEC_ROPE_PLATFORMS)
+@torch.inference_mode()
+def test_cpu_codec_rotates_buffered_and_ring_steps_without_cuda_jit(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> None:
+    """The first decode used to invoke the CUDA compiler on non-CUDA platforms."""
+    npu_rope_kernel = patch_codec_rope(monkeypatch, incremental_codec, platform)
+    decoder = Decoder()
+    transformer = make_decoder_transformer(seed=13)
+    decoder.pre_transformer = transformer
+    incremental = Qwen3TTSIncrementalDecoder(decoder)
+    fused = FusedIncrementalTransformer(transformer)
+    incremental.fused_transformer = fused
+    inputs = torch.randn(2, 3, transformer.config.latent_dim)
+    arena = Qwen3TTSCodecStateArena(
+        incremental,
+        num_slots=3,
+        device=inputs.device,
+        dtype=inputs.dtype,
+        in_place_frames=3,
+    )
+    ring_state = arena.gather_by_index(torch.tensor([2, 0]))
+    ring_frames = arena.ring_frames
+    ring_state.frame_positions = torch.tensor([ring_frames - 1, 1])
+    write_rows = torch.tensor(
+        [3 * ring_frames - 1, 2 * ring_frames, 2 * ring_frames + 1, 1, 2, 3]
+    )
+    expected_state = incremental.init_state(2, device=inputs.device, dtype=inputs.dtype)
+    expected_state.frame_positions = ring_state.frame_positions
+    buffered = expected_state.clone()
+    expected = incremental_transformer(transformer, inputs, expected_state)
+    torch.testing.assert_close(fused(inputs, buffered), expected)
+    torch.testing.assert_close(fused(inputs, ring_state), expected)
+    for layer_index in range(len(transformer.layers)):
+        for reference, actual, cache in (
+            (
+                expected_state.transformer_keys,
+                buffered.transformer_keys,
+                arena.key_rings,
+            ),
+            (
+                expected_state.transformer_values,
+                buffered.transformer_values,
+                arena.value_rings,
+            ),
+        ):
+            frames = reference[layer_index]
+            torch.testing.assert_close(actual[layer_index], frames)
+            torch.testing.assert_close(
+                cache[layer_index][write_rows],
+                frames[:, :, -inputs.shape[1] :]
+                .transpose(1, 2)
+                .reshape(-1, cache[layer_index].shape[1]),
+            )
+    assert npu_rope_kernel.call_count == (
+        2 * len(transformer.layers) if platform.is_npu() else 0
+    )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_fused_transformer_tracks_fp32_as_closely_as_the_plain_step() -> None:
+    reference = make_decoder_transformer(seed=5).cuda()
     with torch.no_grad():
         for layer in reference.layers:
             layer.self_attn_layer_scale.scale.uniform_(0.3, 0.7)
@@ -616,26 +681,8 @@ def test_fused_transformer_tracks_fp32_as_closely_as_the_plain_step() -> None:
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 def test_ring_steps_track_fp32_and_wide_ring_steps_equal_the_buffered_step() -> None:
-    apply_qwen_tts_transformers_compatibility_patches()
-    from qwen_tts.core.tokenizer_12hz.configuration_qwen3_tts_tokenizer_v2 import (
-        Qwen3TTSTokenizerV2DecoderConfig,
-    )
-    from qwen_tts.core.tokenizer_12hz.modeling_qwen3_tts_tokenizer_v2 import (
-        Qwen3TTSTokenizerV2DecoderTransformerModel,
-    )
-
-    torch.manual_seed(7)
-    config = Qwen3TTSTokenizerV2DecoderConfig(
-        hidden_size=512,
-        latent_dim=1024,
-        num_attention_heads=16,
-        num_key_value_heads=16,
-        head_dim=64,
-        intermediate_size=1024,
-        num_hidden_layers=2,
-        max_position_embeddings=64,
-    )
-    reference = Qwen3TTSTokenizerV2DecoderTransformerModel(config).cuda().eval()
+    reference = make_decoder_transformer(seed=7).cuda()
+    config = reference.config
     with torch.no_grad():
         for layer in reference.layers:
             layer.self_attn_layer_scale.scale.uniform_(0.3, 0.7)
@@ -1173,7 +1220,7 @@ def test_first_decode_from_its_reach_matches_the_whole_reference(
     )
 
 
-@pytest.fixture(params=("cuda", "npu", "xpu"))
+@pytest.fixture
 def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
     if request.param == "npu":
         if not current_platform.is_npu():
@@ -1213,6 +1260,7 @@ def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
     ("mode", "batch_size", "batch_bucket"),
     [("cold", 1, 1), ("warm", 2, 2), ("warm", 3, 4)],
 )
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "npu", "xpu"), indirect=True)
 def test_incremental_codec_cuda_graph_matches_eager_state(
     mode: str, batch_size: int, batch_bucket: int, codec_graph_device: torch.device
 ) -> None:
@@ -1292,6 +1340,7 @@ def test_incremental_codec_cuda_graph_matches_eager_state(
 
 
 @pytest.mark.accelerator
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "npu", "xpu"), indirect=True)
 def test_incremental_codec_cuda_graph_alternates_shared_pool_keys(
     codec_graph_device: torch.device,
 ) -> None:

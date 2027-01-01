@@ -11,13 +11,10 @@ import torch
 import torch._dynamo as dynamo
 import torch.nn.functional as F
 from sglang.kernels.ops.activation import silu_and_mul
-from sglang.kernels.ops.attention.rope import (
-    apply_rope_inplace,
-    apply_rope_inplace_with_kvcache,
-)
 from sglang.srt.utils.custom_op import register_custom_op
 
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.interface import reference_rmsnorm
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,
@@ -25,8 +22,6 @@ from sglang_omni.utils.channels_last_conv import (
     is_channels_last_conv_device,
 )
 from sglang_omni.utils.merged_projections import merge_projection_weights
-
-rmsnorm = current_platform.get_rmsnorm()
 
 if current_platform.is_cuda():
     from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
@@ -783,6 +778,15 @@ class FusedIncrementalTransformer:
         assert rotary.rope_type == "default", "cos and sin come from inv_freq"
         assert transformer.window_size > 1, "the decoder retains a sliding window"
         self.transformer = transformer
+        device = rotary.inv_freq.device
+        self.rope, self.rope_with_kvcache = current_platform.resolve_joint_rope_kernels(
+            device
+        )
+        self.rmsnorm = (
+            current_platform.get_rmsnorm()
+            if device.type == current_platform.device_type
+            else reference_rmsnorm
+        )
         self.inverse_frequencies = rotary.inv_freq.float()
         self.attention_scaling = float(rotary.attention_scaling)
         assert all(
@@ -796,20 +800,15 @@ class FusedIncrementalTransformer:
             self.inverse_frequencies.device
         )
 
-    @staticmethod
     def normalize(
-        hidden_states: torch.Tensor, norm: "Qwen3TTSTokenizerV2DecoderRMSNorm"
+        self, hidden_states: torch.Tensor, norm: "Qwen3TTSTokenizerV2DecoderRMSNorm"
     ) -> torch.Tensor:
         # note (ratish): Dynamo cannot trace the fused kernel's dispatch,
         # so the precompiled shapes trace the same norm in torch ops.
-        if torch.compiler.is_dynamo_compiling():
-            normalized = hidden_states.float()
-            normalized = normalized * torch.rsqrt(
-                normalized.pow(2).mean(dim=-1, keepdim=True) + norm.variance_epsilon
-            )
-            return (normalized * norm.weight).to(hidden_states.dtype)
-        else:
-            return rmsnorm(hidden_states, norm.weight, norm.variance_epsilon)
+        normalize = (
+            reference_rmsnorm if torch.compiler.is_dynamo_compiling() else self.rmsnorm
+        )
+        return normalize(hidden_states, norm.weight, norm.variance_epsilon)
 
     def cos_sin(self, query_positions: torch.Tensor) -> torch.Tensor:
         """The rope kernels' cos/sin table, one row per query."""
@@ -881,7 +880,7 @@ class FusedIncrementalTransformer:
         normalized = self.normalize(hidden_states, layer.post_attention_layernorm)
         gate_up = F.linear(normalized, layer.mlp.gate_up_weight)
         # note (ratish): torch ops under Dynamo, as in normalize.
-        if torch.compiler.is_dynamo_compiling():
+        if torch.compiler.is_dynamo_compiling() or gate_up.device.type == "cpu":
             gate, up = gate_up.chunk(2, dim=-1)
             activated = F.silu(gate) * up
         else:
@@ -925,7 +924,7 @@ class FusedIncrementalTransformer:
         for layer_index, layer in enumerate(transformer.layers):
             head_dim = int(layer.self_attn.head_dim)
             query, key, value = self.projected_qkv(layer, hidden_states)
-            apply_rope_inplace(query, key, cos_sin, rotary_rows, is_neox=True)
+            self.rope(query, key, cos_sin, rotary_rows, is_neox=True)
             key = key.view(batch_size, fresh_frames, -1, head_dim).transpose(1, 2)
             value = value.view(batch_size, fresh_frames, -1, head_dim).transpose(1, 2)
             prior_key = state.transformer_keys.get(layer_index)
@@ -1063,7 +1062,7 @@ class FusedIncrementalTransformer:
                 prior_values = value_ring[prior_rows]
             else:
                 pass
-            apply_rope_inplace_with_kvcache(
+            self.rope_with_kvcache(
                 query,
                 key,
                 value.view(rows, -1, head_dim),
