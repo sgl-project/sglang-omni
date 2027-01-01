@@ -350,12 +350,88 @@ def build_completed_action_ledger(state: SessionState, max_entries: int = 10) ->
     return "Recent actions: " + "; ".join(f"{i + 1}.{e}" for i, e in enumerate(recent))
 
 
+def compact_old_ax4_snapshots(messages: list[dict[str, object]]) -> None:
+    """Drop stale AX4 bodies from older tool outputs, keeping only the latest one."""
+    latest_ax_idx = -1
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "tool" and isinstance(msg.get("content"), str):
+            if "# AX4 BEGIN" in str(msg["content"]):
+                latest_ax_idx = i
+            else:
+                pass
+        else:
+            pass
+    if latest_ax_idx < 0:
+        return
+    else:
+        pass
+    for i, msg in enumerate(messages):
+        if i == latest_ax_idx:
+            continue
+        else:
+            pass
+        if msg.get("role") == "tool" and isinstance(msg.get("content"), str):
+            txt = str(msg["content"])
+            pos = txt.find("# AX4 BEGIN")
+            if pos >= 0:
+                head = txt[:pos].strip()
+                msg["content"] = (head + " " if head else "") + "(older AX4 omitted)"
+            else:
+                pass
+        else:
+            pass
+
+
+def apply_history_sliding_window(
+    messages: list[dict[str, object]], max_recent_turns: int
+) -> list[dict[str, object]]:
+    """Keep system, all user messages, and the last N assistant+tool turns."""
+    if max_recent_turns <= 0:
+        return messages
+    else:
+        pass
+    asst_indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(asst_indices) <= max_recent_turns:
+        return messages
+    else:
+        pass
+    cutoff_idx = asst_indices[-max_recent_turns]
+    kept: list[dict[str, object]] = []
+    omitted_count = 0
+    inserted_note = False
+    for i, msg in enumerate(messages):
+        role = msg.get("role")
+        if i < cutoff_idx and role in ("assistant", "tool"):
+            if role == "assistant":
+                omitted_count += 1
+            else:
+                pass
+            continue
+        else:
+            if not inserted_note and i >= cutoff_idx and omitted_count > 0:
+                kept.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[Earlier {omitted_count} assistant/tool turns omitted to stay within "
+                            "fast context budget; rely on the latest # AX4 snapshot and recent turns.]"
+                        ),
+                    }
+                )
+                inserted_note = True
+            else:
+                pass
+            kept.append(msg)
+    return kept
+
+
 def build_qwen4_messages(
     state: SessionState,
     fallback_instructions: str = "",
     system_addendum: str = "",
     goal_recency_anchor: bool = False,
     include_action_ledger: bool = False,
+    max_recent_turns: int = 8,
 ) -> list[dict[str, object]]:
     """Build canonical Qwen4 chat messages from live SessionStore items.
 
@@ -473,6 +549,8 @@ def build_qwen4_messages(
         else:
             pass
     flush_assistant_turn()
+    compact_old_ax4_snapshots(messages)
+    messages = apply_history_sliding_window(messages, max_recent_turns)
     if goal_recency_anchor:
         goal_text = extract_primary_user_goal(state)
         if goal_text:
@@ -1221,7 +1299,7 @@ def repair_tool_call_by_args(
     element_val = args.get("element_id", args.get("element"))
     has_xy = "x" in args or "y" in args
     if (
-        name in ("click", "double_click")
+        name in ("click", "double_click", "execute", "perform", "act", "element_act")
         and isinstance(element_val, int)
         and not isinstance(element_val, bool)
         and not has_xy
@@ -1231,7 +1309,12 @@ def repair_tool_call_by_args(
             repaired["action"] = "set_value"
             repaired["value"] = args["value"]
         else:
-            repaired["action"] = "press"
+            raw_act = args.get("action")
+            repaired["action"] = (
+                raw_act.strip()
+                if isinstance(raw_act, str) and raw_act.strip()
+                else "press"
+            )
         return "element_action", repaired
     elif name == "element_action" and not has_xy:
         fixed = dict(args)
@@ -1243,11 +1326,11 @@ def repair_tool_call_by_args(
             fixed["element_id"] = element_val
         else:
             pass
-        if isinstance(fixed.get("value"), str) and (
-            "action" not in fixed or fixed.get("action") == "focus"
-        ):
+        cur_act = fixed.get("action")
+        act_empty = not isinstance(cur_act, str) or not cur_act.strip()
+        if isinstance(fixed.get("value"), str) and (act_empty or cur_act == "focus"):
             fixed["action"] = "set_value"
-        elif "action" not in fixed and isinstance(element_val, int):
+        elif act_empty and isinstance(element_val, int):
             fixed["action"] = "press"
         else:
             pass

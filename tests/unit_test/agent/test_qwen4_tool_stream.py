@@ -1129,3 +1129,57 @@ def test_completed_action_ledger_and_lenient_missing_gt():
     )
     assert parsed[0].name == "element_action"
     assert parsed[0].arguments == {"element_id": 214, "action": "press"}
+
+
+def test_history_sliding_window_and_execute_alias_repair():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        build_qwen4_messages,
+        repair_tool_call_by_args,
+    )
+
+    st = SessionState(session_id="s_win", instructions="sys")
+    st.items.append(
+        ItemRecord(
+            item_id="u0",
+            item_type=ItemKind.MESSAGE,
+            role="user",
+            text="Add London and Tokyo.",
+        )
+    )
+    for i in range(12):
+        cid = f"c{i}"
+        st.items.append(
+            ItemRecord(
+                item_id=f"fc{i}",
+                item_type=ItemKind.FUNCTION_CALL,
+                call_id=cid,
+                tool_name="observe",
+                arguments_json="{}",
+            )
+        )
+        st.items.append(
+            ItemRecord(
+                item_id=f"fo{i}",
+                item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+                call_id=cid,
+                text=f'{{"ok": true}}\n# AX4 BEGIN {{"ax4":2,"meta":{{"ok":true}}}}\n- [{i}] AXButton "B{i}"\n# AX4 END',
+            )
+        )
+    msgs = build_qwen4_messages(st, max_recent_turns=4)
+    asst_msgs = [m for m in msgs if m.get("role") == "assistant"]
+    assert len(asst_msgs) == 4
+    ax_msgs = [
+        m
+        for m in msgs
+        if m.get("role") == "tool" and "# AX4 BEGIN" in str(m.get("content"))
+    ]
+    assert len(ax_msgs) == 1
+    assert '"B11"' in str(ax_msgs[0]["content"])
+    assert any("Add London and Tokyo." in str(m.get("content")) for m in msgs)
+
+    rn1, ra1 = repair_tool_call_by_args("execute", {"element_id": 24, "action": "press"})
+    assert rn1 == "element_action" and ra1 == {"element_id": 24, "action": "press"}
+    rn2, ra2 = repair_tool_call_by_args(
+        "element_action", {"element_id": 24, "action": ""}
+    )
+    assert rn2 == "element_action" and ra2 == {"element_id": 24, "action": "press"}
