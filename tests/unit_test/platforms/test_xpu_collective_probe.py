@@ -3,12 +3,13 @@
 
 A regression here would let a TP decode graph capture with collectives that never replay, which
 serves wrong tokens silently, so the replay checks and the all-rank MIN are covered directly.
-The device plumbing runs against a fake torch.xpu on CPU tensors; the collectives themselves are
-covered by the value checks below and, on hardware, by the capture the probe performs.
+The probe runs against a fake torch.xpu that records the collectives a capture issues and applies
+them to CPU tensors on replay.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -55,55 +56,87 @@ def test_a_dropped_all_gather_is_rejected():
     assert replayed_collectives_match(reduced, gathered, WORLD_SIZE) is False
 
 
-def install_fake_device(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the probe's device half on CPU tensors: XPU graph capture and replay are no-ops."""
+class RecordingDevice:
+    """torch.xpu and torch.distributed for rank 0 on CPU tensors, recording what a capture issues.
+
+    Every other rank holds (its rank + 1) times this rank's value, as the probe stages it. A
+    collective named in dropped is issued during the capture but missing from the replay.
+    """
+
+    def __init__(self, *, dropped: frozenset[str], peer_verdict: int) -> None:
+        self.dropped = dropped
+        self.peer_verdict = peer_verdict
+        self.is_capturing = False
+        self.recorded: list[Callable[[], object]] = []
 
     @contextmanager
-    def graph(*args, **kwargs):
+    def graph(self, graph: object, stream: object) -> Iterator[None]:
+        self.is_capturing = True
         yield
+        self.is_capturing = False
 
-    fake_xpu = SimpleNamespace(
-        current_device=lambda: 0,
-        synchronize=lambda: None,
-        current_stream=lambda: object(),
-        Stream=lambda: SimpleNamespace(wait_stream=lambda stream: None),
-        XPUGraph=lambda: SimpleNamespace(replay=lambda: None),
-        graph=graph,
-    )
+    def replay(self) -> None:
+        for run in self.recorded:
+            run()
+
+    def issue(self, name: str, run: Callable[[], object]) -> None:
+        if not self.is_capturing:
+            run()
+        elif name not in self.dropped:
+            self.recorded.append(run)
+        else:
+            pass
+
+    def all_reduce(
+        self, tensor: torch.Tensor, op: object = None, group: object = None
+    ) -> None:
+        if op is torch.distributed.ReduceOp.MIN:
+            tensor.clamp_(max=self.peer_verdict)
+        else:
+            self.issue("all_reduce", lambda: tensor.mul_(sum(range(1, WORLD_SIZE + 1))))
+
+    def all_gather_into_tensor(
+        self, output: torch.Tensor, local: torch.Tensor, group: object = None
+    ) -> None:
+        self.issue(
+            "all_gather",
+            lambda: output.copy_(
+                torch.cat([local * (rank + 1) for rank in range(WORLD_SIZE)])
+            ),
+        )
+
+
+def probe_with(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    dropped: frozenset[str] = frozenset(),
+    peer_verdict: int = 1,
+) -> bool:
+    fake = RecordingDevice(dropped=dropped, peer_verdict=peer_verdict)
     fake_torch = SimpleNamespace(
         **{
             name: getattr(torch, name)
             for name in ("full", "zeros", "arange", "tensor", "all", "equal")
         },
         device=lambda *args: torch.device("cpu"),
-        xpu=fake_xpu,
+        xpu=SimpleNamespace(
+            current_device=lambda: 0,
+            synchronize=lambda: None,
+            current_stream=lambda: object(),
+            Stream=lambda: SimpleNamespace(wait_stream=lambda stream: None),
+            XPUGraph=lambda: SimpleNamespace(replay=fake.replay),
+            graph=fake.graph,
+        ),
     )
     monkeypatch.setattr(xpu_platform, "torch", fake_torch)
-
-
-def probe_with(monkeypatch: pytest.MonkeyPatch, *, local: bool, peer: bool) -> bool:
-    """Run the probe with a fixed local verdict and one peer reporting its own."""
-    install_fake_device(monkeypatch)
-    monkeypatch.setattr(
-        xpu_platform,
-        "replayed_collectives_match",
-        lambda reduced, gathered, world_size: local,
-    )
-
-    def all_reduce(tensor, op=None, group=None):
-        if op is None:  # the probe's own captured collective, not the verdict reduction
-            return
-        assert op is xpu_platform.dist.ReduceOp.MIN
-        tensor.fill_(min(int(tensor.item()), int(peer)))
-
     monkeypatch.setattr(
         xpu_platform,
         "dist",
         SimpleNamespace(
-            all_reduce=all_reduce,
-            all_gather_into_tensor=lambda output, input, group=None: None,
-            barrier=lambda group=None: None,
-            ReduceOp=xpu_platform.dist.ReduceOp,
+            all_reduce=fake.all_reduce,
+            all_gather_into_tensor=fake.all_gather_into_tensor,
+            barrier=lambda group: None,
+            ReduceOp=torch.distributed.ReduceOp,
         ),
     )
     group = SimpleNamespace(
@@ -115,17 +148,31 @@ def probe_with(monkeypatch: pytest.MonkeyPatch, *, local: bool, peer: bool) -> b
     return XPUOmniPlatform().graph_capture_records_collectives(group)
 
 
-def test_every_rank_accepts_when_all_of_them_replayed(monkeypatch) -> None:
-    assert probe_with(monkeypatch, local=True, peer=True) is True
+def test_every_rank_accepts_when_both_collectives_replayed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert probe_with(monkeypatch) is True
 
 
-def test_one_rank_failing_makes_every_rank_reject(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        frozenset({"all_reduce"}),
+        frozenset({"all_gather"}),
+        frozenset({"all_reduce", "all_gather"}),
+    ],
+)
+def test_a_collective_missing_from_the_replay_rejects(
+    monkeypatch: pytest.MonkeyPatch, dropped: frozenset[str]
+) -> None:
+    assert probe_with(monkeypatch, dropped=dropped) is False
+
+
+def test_one_rank_failing_makes_every_rank_reject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The verdict is MIN-reduced, so a peer that saw a dropped collective vetoes capture."""
-    assert probe_with(monkeypatch, local=True, peer=False) is False
-
-
-def test_a_local_failure_rejects(monkeypatch) -> None:
-    assert probe_with(monkeypatch, local=False, peer=True) is False
+    assert probe_with(monkeypatch, peer_verdict=0) is False
 
 
 def test_a_single_rank_group_skips_the_probe() -> None:
