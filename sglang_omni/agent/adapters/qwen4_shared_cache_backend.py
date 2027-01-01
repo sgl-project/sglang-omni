@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
-0. User text often comes from ASR speech recognition and may contain phonetic/homophone mistakes on item names in lists. Use context and sound similarity to infer the intended English words rather than copying obvious mishearings literally.
+0. User text often comes from ASR speech recognition and may contain phonetic/homophone mistakes on item names in lists. Infer plausible words by context and sound similarity, and act immediately: NEVER write analysis or planning sentences in plain text outside <tool_call>.
 1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use exact tool names from <tools>.
 2. The runtime automatically binds the latest observation_id for you. NEVER write observation_id in your tool calls. Only give element_id and action (and value for set_value).
 3. Exact format (follow tags and newlines literally):
@@ -441,8 +441,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
 
                 full_text = "".join(parser.text_parts).strip()
+                monologue_too_long = (
+                    not raw_calls and not parser.invalid_drafts and len(full_text) > 220
+                )
                 if validated:
-                    if full_text:
+                    if full_text and len(full_text) <= 220:
                         emitted_text_parts.append(full_text)
                         await sink.emit_text(full_text, epoch)
                     else:
@@ -458,17 +461,28 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             epoch,
                         )
                     break
-                elif not raw_calls and not parser.invalid_drafts:
+                elif (
+                    not raw_calls
+                    and not parser.invalid_drafts
+                    and not monologue_too_long
+                ):
                     for chunk in sentence_chunks(full_text):
                         emitted_text_parts.append(chunk)
                         await sink.emit_text(chunk, epoch)
                     break
                 else:
-                    last_feedback = build_retry_feedback(
-                        err or "Unknown tool draft validation failure",
-                        self.tool_schemas,
-                        default_observation_id=latest_obs_id,
-                    )
+                    if monologue_too_long:
+                        last_feedback = (
+                            "INTERNAL FEEDBACK: Do NOT write analysis or thoughts as plain text. "
+                            "Emit the next valid <tool_call> block immediately with no prose, "
+                            "or at most one very short spoken sentence under 15 words."
+                        )
+                    else:
+                        last_feedback = build_retry_feedback(
+                            err or "Unknown tool draft validation failure",
+                            self.tool_schemas,
+                            default_observation_id=latest_obs_id,
+                        )
                     if attempt < self.max_internal_retries:
                         self.stats["internal_schema_retries"] += 1
                         logger.warning(
