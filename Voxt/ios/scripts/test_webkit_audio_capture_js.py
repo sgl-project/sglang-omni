@@ -18,7 +18,8 @@ def extract_capture_js() -> str:
 
 def run_node_harness(test_body: str) -> str:
     js_src = extract_capture_js()
-    harness = r"""
+    harness = (
+        r"""
 const assert = require('node:assert/strict');
 
 function makeHarness(config) {
@@ -210,20 +211,29 @@ function dominantFreqHz(samples, start, len, sampleRate) {
 }
 
 (async () => {
-""" + test_body + r"""
+"""
+        + test_body
+        + r"""
 })().catch((err) => {
   console.error(err);
   process.exit(1);
 });
 """
+    )
     harness = harness.replace("__VOXT_JS__", repr(js_src))
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".js", delete=False, encoding="utf-8"
+    ) as f:
         f.write(harness)
         js_path = f.name
     try:
-        res = subprocess.run(["node", js_path], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(
+            ["node", js_path], capture_output=True, text=True, timeout=15
+        )
         if res.returncode != 0:
-            raise AssertionError(f"Node harness failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+            raise AssertionError(
+                f"Node harness failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+            )
         return res.stdout.strip()
     finally:
         Path(js_path).unlink(missing_ok=True)
@@ -231,7 +241,8 @@ function dominantFreqHz(samples, start, len, sampleRate) {
 
 class WebKitAudioCaptureJSTests(unittest.TestCase):
     def test_builtin_preference_not_hijacked_by_tesla_car_bt(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   inputs: [
     { deviceId: 'builtin-id', kind: 'audioinput', label: 'iPhone Microphone', rate: 48000 },
@@ -253,10 +264,12 @@ assert(
   h.getUserMediaCalls.some(c => c.audio && c.audio.deviceId && c.audio.deviceId.exact === 'builtin-id'),
   'expected exact fallback constraint for built-in mic'
 );
-""")
+"""
+        )
 
     def test_auto_mode_picks_airpods_when_external_connected(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   inputs: [
     { deviceId: 'builtin-id', kind: 'audioinput', label: 'iPhone Microphone', rate: 48000 },
@@ -267,10 +280,12 @@ await h.window.__voxtStart(false, true, 'auto', '');
 const started = h.posted.find(m => m.type === 'started');
 assert(started, 'expected started message');
 assert.equal(started.micLabel, 'AirPods Pro');
-""")
+"""
+        )
 
     def test_mid_recording_hotswap_16khz_to_48khz_preserves_samples_and_pitch(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   initialLabel: 'Tesla Model 3 Hands-Free',
   initialRate: 16000,
@@ -302,10 +317,12 @@ const f1 = dominantFreqHz(pcm, 1000, 6000, 16000);
 const f2 = dominantFreqHz(pcm, pcm.length - 7000, 6000, 16000);
 assert(Math.abs(f1 - 440) < 20, `first half freq mismatch: ${f1}`);
 assert(Math.abs(f2 - 880) < 20, `second half freq mismatch: ${f2}`);
-""")
+"""
+        )
 
     def test_failed_switch_preserves_active_stream_and_audio(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   initialLabel: 'iPhone Microphone',
   initialRate: 48000,
@@ -324,10 +341,12 @@ h.emitSine(440, 0.25, 48000, 0.4);
 h.window.__voxtStop();
 const pcm = h.decodeAllPCM16();
 assert(pcm.length >= 7400 && pcm.length <= 8600, `unexpected samples after failed switch: ${pcm.length}`);
-""")
+"""
+        )
 
     def test_auto_builtin_fast_path_skips_enumerate_devices(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   inputs: [
     { deviceId: 'builtin-id', kind: 'audioinput', label: 'iPhone Microphone', rate: 48000 },
@@ -337,10 +356,12 @@ await h.window.__voxtStart(false, false, 'auto', '');
 const started = h.posted.find(m => m.type === 'started');
 assert(started, 'expected started message');
 assert.equal(h.enumerateCalls, 0, 'fast path must skip enumerateDevices IPC');
-""")
+"""
+        )
 
     def test_started_emits_structured_devices_when_external_connected(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   inputs: [
     { deviceId: 'builtin-id', kind: 'audioinput', label: 'iPhone Microphone', rate: 48000 },
@@ -354,10 +375,12 @@ assert(Array.isArray(started.devices), 'expected structured devices array on sta
 assert.equal(started.devices.length, 2, `expected 2 devices, got ${JSON.stringify(started.devices)}`);
 assert(started.devices.some(d => d.isBuiltIn && d.label === 'iPhone Microphone'), 'missing built-in entry');
 assert(started.devices.some(d => !d.isBuiltIn && d.label === 'Tesla Model 3 Hands-Free'), 'missing external entry');
-""")
+"""
+        )
 
     def test_fast_path_falls_back_to_post_enumerate_if_external_mic_selected(self):
-        run_node_harness(r"""
+        run_node_harness(
+            r"""
 const h = makeHarness({
   initialLabel: 'Tesla Model 3 Hands-Free',
   initialRate: 16000,
@@ -374,7 +397,8 @@ assert(started, 'expected started message');
 const inputsMsg = h.posted.find(m => m.type === 'inputs');
 assert(inputsMsg && Array.isArray(inputsMsg.devices), 'expected post-start inputs message when external mic picked on fast path');
 assert.equal(inputsMsg.devices.length, 2, `expected 2 devices, got ${JSON.stringify(inputsMsg.devices)}`);
-""")
+"""
+        )
 
 
 if __name__ == "__main__":

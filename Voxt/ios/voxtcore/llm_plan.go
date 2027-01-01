@@ -207,9 +207,10 @@ func normalizePresetExtraBody(presetID, model string, extra map[string]any) {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch strings.ToLower(strings.TrimSpace(presetID)) {
 	case "gemini":
-		if eff, _ := extra["reasoning_effort"].(string); eff == "none" {
-			gm := strings.TrimPrefix(m, "models/")
-			if !strings.HasPrefix(gm, "gemini-2.5-flash") {
+		if eff, _ := extra["reasoning_effort"].(string); eff == "none" || eff == "minimal" {
+			if minEff := llm.GeminiThinking(model).MinEffort; minEff != "" {
+				extra["reasoning_effort"] = minEff
+			} else {
 				delete(extra, "reasoning_effort")
 			}
 		}

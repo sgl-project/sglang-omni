@@ -211,15 +211,15 @@ func TestResolveLLMPlan_AllDialectsAndSecretFree(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gemini-3.5-flash-lite error: %v", err)
 		}
-		if strings.Contains(g3.ExtraBodyJSON, "reasoning_effort") {
-			t.Fatalf("gemini-3.5-flash-lite must drop reasoning_effort:none, got %q", g3.ExtraBodyJSON)
+		if !strings.Contains(g3.ExtraBodyJSON, `"minimal"`) {
+			t.Fatalf("gemini-3.5-flash-lite must use minimal effort, got %q", g3.ExtraBodyJSON)
 		}
 		g25p, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-2.5-pro"})
 		if err != nil {
 			t.Fatalf("gemini-2.5-pro error: %v", err)
 		}
-		if strings.Contains(g25p.ExtraBodyJSON, "reasoning_effort") {
-			t.Fatalf("gemini-2.5-pro must drop reasoning_effort:none, got %q", g25p.ExtraBodyJSON)
+		if !strings.Contains(g25p.ExtraBodyJSON, `"low"`) {
+			t.Fatalf("gemini-2.5-pro must use low effort, got %q", g25p.ExtraBodyJSON)
 		}
 		g25f, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-2.5-flash"})
 		if err != nil {
@@ -227,6 +227,13 @@ func TestResolveLLMPlan_AllDialectsAndSecretFree(t *testing.T) {
 		}
 		if !strings.Contains(g25f.ExtraBodyJSON, `"none"`) {
 			t.Fatalf("gemini-2.5-flash must keep reasoning_effort:none, got %q", g25f.ExtraBodyJSON)
+		}
+		g20, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-2.0-flash"})
+		if err != nil {
+			t.Fatalf("gemini-2.0-flash error: %v", err)
+		}
+		if strings.Contains(g20.ExtraBodyJSON, "reasoning_effort") {
+			t.Fatalf("gemini-2.0-flash must drop reasoning_effort, got %q", g20.ExtraBodyJSON)
 		}
 
 		s55, err := ResolveLLMPlan(LLMPlanRequest{Preset: "anthropic", Model: "claude-sonnet-5-5", API: llm.APIMessages})

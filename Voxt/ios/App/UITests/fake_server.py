@@ -50,26 +50,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         print("GET", self.path, flush=True)
         if self.path.startswith("/moss/"):
-            self._send({
+            self._send(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": model_id,
+                            "object": "model",
+                            "created": 1767225600,
+                            "owned_by": "MOSS",
+                        }
+                        for model_id in MOSS_MODELS
+                    ],
+                }
+            )
+            return
+        self._send(
+            {
                 "object": "list",
                 "data": [
-                    {
-                        "id": model_id,
-                        "object": "model",
-                        "created": 1767225600,
-                        "owned_by": "MOSS",
-                    }
-                    for model_id in MOSS_MODELS
+                    {"id": "fake", "object": "model", "type": "chat"},
+                    {"id": "whisper-fake", "object": "model", "type": "audio"},
                 ],
-            })
-            return
-        self._send({
-            "object": "list",
-            "data": [
-                {"id": "fake", "object": "model", "type": "chat"},
-                {"id": "whisper-fake", "object": "model", "type": "audio"},
-            ],
-        })
+            }
+        )
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
