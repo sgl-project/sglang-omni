@@ -584,6 +584,7 @@
   "Voxt no longer uses these. Delete them to free up space.": "Voxt 已不再使用这些模型，可以删除以释放空间",
   "Speech models can’t run here": "语音识别模型无法在这里运行",
   "Backup models": "备用模型",
+  "If a language model fails or cannot be opened, the next one here takes over, in this order. Only for Transcribe, Translate and Rewrite, not for meetings or SGLive.": "语言模型出错或打不开时，按这里的顺序换下一个。只用于转录、翻译和改写，不用于会议和 SGLive。",
   "Rewrite and Translate need one. Voxt sends it text, never your audio": "改写和翻译需要它，Voxt 只发送文字，不发送录音",
   "Language models no longer used": "不再使用的语言模型",
   "Never switches": "不切换",
