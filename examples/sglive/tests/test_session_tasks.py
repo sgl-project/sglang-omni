@@ -3036,6 +3036,71 @@ def test_routed_typing_sets_a_date_in_a_focused_frame(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "kind, text, initial, change",
+    [
+        ("date", "2027-03-18", "2027-01-02", "replace"),
+        ("time", "16:25", "08:40", "navigate"),
+        ("date", "2027-03-18", "New title", "title"),
+        ("date", "2027-03-18", "2027-01-02", "other"),
+    ],
+)
+def test_routed_date_stays_in_the_original_frame(
+    monkeypatch: pytest.MonkeyPatch, kind: str, text: str, initial: str, change: str
+) -> None:
+    """A new note that took focus during routing received the date dictated for the old note."""
+    monkeypatch.setattr(routing, "SPECULATE", False)
+    content = f'<iframe id=note srcdoc="<input type={kind}>"></iframe><iframe id=other></iframe>'
+
+    async def run() -> None:
+        async with session(content) as (gateway, client, page):
+            gateway.tabs.watch(page.context)
+            field = page.frame_locator("#note").locator("input")
+            await field.focus()
+
+            async def route(*args, **kwargs) -> dict:
+                next_kind = "text" if change == "title" else kind
+                doc = (
+                    "<p>Updated</p>"
+                    if change == "other"
+                    else f'<input type={next_kind} value="{initial}">'
+                )
+                await page.evaluate(
+                    """([change, doc])=>new Promise(resolve=>{
+                        const old=change==='other'?other:note;
+                        const frame=change==='replace'?old.cloneNode(false):old;
+                        frame.onload=()=>resolve();
+                        frame.srcdoc=doc;
+                        if(frame!==old)old.replaceWith(frame);
+                    })""",
+                    [change, doc],
+                )
+                if change != "other":
+                    await field.focus()
+                else:
+                    pass
+                return {"action": "type_text", "text": text}
+
+            monkeypatch.setattr(routing, "route_request", route)
+            await ask(gateway, f"Type {text}")
+            assert await field.input_value() == (text if change == "other" else initial)
+            assert client.of("action")[-1]["status"] == (
+                "succeeded" if change == "other" else "failed"
+            )
+            assert client.of("done")[-1]["status"] == (
+                "completed" if change == "other" else "stuck"
+            )
+            assert not gateway.executor.handles
+            if change == "navigate":
+                route_browser_typing(monkeypatch, text)
+                await ask(gateway, f"Type {text}")
+                assert await field.input_value() == text
+            else:
+                pass
+
+    asyncio.run(run())
+
+
 def test_routed_typing_sets_a_date_only_while_the_field_keeps_focus(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

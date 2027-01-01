@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 from urllib.parse import urldefrag
+from weakref import WeakKeyDictionary
 
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext, Dialog, Download
@@ -108,6 +109,9 @@ class Tabs:
     index: int = 0
     generation: int = field(default=0, init=False)
     main_frame_revision: int = field(default=0, init=False)
+    subframe_loaded_at: WeakKeyDictionary[Frame, float] = field(
+        default_factory=WeakKeyDictionary, init=False
+    )
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
     # Windows that have not loaded yet, so they cannot be shown.
@@ -258,6 +262,10 @@ class Tabs:
         """Only a committed navigation replaces the form result that a reload would send again."""
         if self.pages and frame is self.page.main_frame:
             self.main_frame_revision += 1
+        elif frame.parent_frame is not None:
+            self.subframe_loaded_at[frame] = time.perf_counter()
+        else:
+            pass
         request = self.navigations.get(frame)
         if request is None or urldefrag(request.url).url != urldefrag(frame.url).url:
             return

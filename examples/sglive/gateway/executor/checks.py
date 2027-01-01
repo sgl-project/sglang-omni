@@ -218,6 +218,8 @@ def is_bar_field(field: object | None, read: Callable[[object, str], object]) ->
 class PageChecks:
     """The part of the executor that looks before it acts."""
 
+    typing_requested_at: float | None = None
+
     def expected_round(
         self, pattern: list[tuple[int, int, str | tuple]], fence
     ) -> tuple[tuple[int, int, str], ...]:
@@ -576,6 +578,15 @@ class PageChecks:
                     handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
                     self.handles.append(handle)
                     if not isinstance(handle, ElementHandle):
+                        return None
+                    elif (
+                        not point
+                        and self.typing_requested_at is not None
+                        and frame is not self.page
+                        and self.tabs.subframe_loaded_at.get(frame, 0)
+                        > self.typing_requested_at
+                    ):
+                        # Note (XXXXRT666): A new document can take focus in the same frame while the router is deciding what to type.
                         return None
                     elif len(self.page.frames) == 1:
                         return handle
