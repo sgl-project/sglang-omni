@@ -290,6 +290,30 @@ def test_a_picture_counts_as_a_part_of_the_text(selected: str, left: list[str]) 
     assert found == (left, None)
 
 
+def test_reformatting_the_selection_does_not_replace_the_whole_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Making the selected word bold while checking focus left only the replacement in the note."""
+    focused_kind = Executor.focused_kind
+
+    async def reformat(self: Executor) -> str:
+        focus = await focused_kind(self)
+        await self.page.evaluate(
+            """() => {
+                const line = document.querySelector('.note p');
+                line.innerHTML = 'Meet <strong>Monday</strong> at 10';
+            }"""
+        )
+        return focus
+
+    monkeypatch.setattr(Executor, "focused_kind", reformat)
+    lines, error = execute_on(
+        EDITOR, double_click, {"action": "type", "text": "Tuesday"}
+    )
+    assert lines == ["Meet Monday at 10", "Bring the plan", "Thanks"]
+    assert error
+
+
 def test_nothing_is_typed_when_the_selection_is_lost_before_the_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
