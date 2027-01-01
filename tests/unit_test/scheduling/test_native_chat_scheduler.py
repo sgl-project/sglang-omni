@@ -410,6 +410,16 @@ def test_native_engine_cannot_escape_declared_placement(overrides):
         native_chat_server_kwargs("checkpoint", 0, overrides)
 
 
+def test_a_native_media_allowlist_must_leave_the_handed_files_readable():
+    """With only a domain allowlist the engine refuses every media file the stage fetched for it."""
+    overrides = {"allowed_media_domains": ["example.com"]}
+    with pytest.raises(ValueError, match="--allowed-media-domain"):
+        native_chat_server_kwargs("checkpoint", 0, overrides)
+    overrides["allowed_local_media_paths"] = ["/tmp"]
+    kwargs = native_chat_server_kwargs("checkpoint", 0, overrides)
+    assert kwargs["allowed_media_domains"] == ["example.com"]
+
+
 def test_native_sizes_the_stage_unless_its_config_does():
     for overrides, budget, expected in [
         (None, None, None),

@@ -128,16 +128,12 @@ func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 // applies to the whole device: it makes what Voxt records at that time quiet.
 func (r *Run) SetRawMic(on bool) { r.send(map[string]bool{"raw_mic": on}) }
 
-// StopTask stops what SGLive does, as Esc does.
+// StopTask stops what SGLive does.
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
 
 // StopTaskOrSetMic stops a task that runs, or else does what SetMic does. The
 // gateway decides, because only it knows at once whether one runs.
 func (r *Run) StopTaskOrSetMic(on bool) { r.send(map[string]bool{"stop_or_mic": on}) }
-
-// SetStopKeys names the shortcut that the user stops SGLive with, as the bar
-// shows it, and then Esc alone stops nothing. "" is Esc.
-func (r *Run) SetStopKeys(name string) { r.send(map[string]string{"stop_keys": name}) }
 
 // said takes a line of the gateway's output.
 func (r *Run) said(line []byte, g Gateway) {

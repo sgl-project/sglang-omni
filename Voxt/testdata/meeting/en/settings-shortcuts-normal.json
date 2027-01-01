@@ -234,19 +234,19 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "Save a note",
+          "title": "Notes",
           "icon": "note",
           "key_text": "Right ⌘",
           "trigger_text": "Tap",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "Save a note",
+            "label": "Notes",
             "text": "Right ⌘"
           },
           "second": {
             "id": "note/0/second",
-            "label": "Shortcut 1: Save a note",
+            "label": "Shortcut 1: Notes",
             "text": "Right ⌘"
           },
           "has_shortcut": true,
@@ -257,19 +257,19 @@
           "feature": "meeting",
           "index": 0,
           "while_recording": false,
-          "title": "Start or end a meeting",
+          "title": "Meetings",
           "icon": "transcribe",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "meeting/0",
-            "label": "Start or end a meeting",
+            "label": "Meetings",
             "text": "Not set"
           },
           "second": {
             "id": "meeting/0/second",
-            "label": "Shortcut 1: Start or end a meeting",
+            "label": "Shortcut 1: Meetings",
             "text": "Not set"
           },
           "has_shortcut": false,
@@ -283,7 +283,6 @@
           "title": "Vocode",
           "icon": "transcribe",
           "key_text": "⌃⌥C",
-          "hint": "Press once to record a task. Press again to finish and review the draft.",
           "trigger_text": "Tap",
           "trigger": 0,
           "triggers": true,
@@ -328,19 +327,19 @@
           "feature": "cancel",
           "index": 0,
           "while_recording": true,
-          "title": "Cancel",
+          "title": "Cancel recording",
           "icon": "cancel",
           "key_text": "Esc",
           "trigger_text": "Tap",
           "trigger": 0,
           "key": {
             "id": "cancel/0",
-            "label": "Cancel",
+            "label": "Cancel recording",
             "text": "Esc"
           },
           "second": {
             "id": "cancel/0/second",
-            "label": "Shortcut 1: Cancel",
+            "label": "Shortcut 1: Cancel recording",
             "text": "Esc"
           },
           "has_shortcut": true,
@@ -348,6 +347,7 @@
           "problems": null
         }
       ],
+      "start_stop": true,
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",

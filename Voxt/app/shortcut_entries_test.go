@@ -22,7 +22,7 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 	t.Cleanup(func() { sgliveShipped = previous })
 	features := []string{
 		hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite,
-		hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.SGLiveStop,
+		hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive,
 	}
 	routes := map[string]string{
 		hotkey.Transcribe: "/settings/transcribe",
@@ -32,7 +32,6 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 		hotkey.Meeting:    "/settings/meetings",
 		hotkey.Task:       tasksSettingsPath,
 		hotkey.SGLive:     sglivePath,
-		hotkey.SGLiveStop: sglivePath,
 	}
 	for _, feature := range features {
 		t.Run(feature, func(t *testing.T) {
@@ -59,19 +58,19 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 			if feature == hotkey.Task && central.Title != "Vocode" {
 				t.Errorf("Vocode's central shortcut name = %q, want the sidebar name Vocode", central.Title)
 			}
-			if feature == hotkey.Task && central.Hint != "Press once to record a task. Press again to finish and review the draft." {
-				t.Errorf("Vocode recording hint: %q", central.Hint)
+			if central.Hint != "" {
+				t.Errorf("%s alone has a hint in Settings → Shortcuts: %q", feature, central.Hint)
 			}
 			a.navigate(routes[feature])
 			frames(tt)
 			want := central.Key.Label + " " + central.Key.Text
-			if feature != hotkey.SGLive && feature != hotkey.SGLiveStop {
+			if feature != hotkey.SGLive {
 				want = "Shortcut " + central.Key.Text
 			}
 			if !slices.Contains(tt.AccessLabels(), want) {
 				t.Errorf("%s page has no direct shortcut recorder %q: %q", feature, want, tt.AccessLabels())
 			}
-			if feature != hotkey.SGLive && feature != hotkey.SGLiveStop {
+			if feature != hotkey.SGLive {
 				if !hasExact(tt, "Shortcut") {
 					t.Errorf("%s page's shortcut row is not titled Shortcut: %q", feature, tt.Texts())
 				}
@@ -95,9 +94,9 @@ func TestShortcutRecorderSkipsHiddenSearchIndex(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
 	a.settingsForm.search = "Shortcut"
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
-	if a.keyRec.ID != "note/0" || !tt.Focused("Save a note Type shortcut…") {
-		t.Errorf("the hidden search copy took the recorder: %+v, focused visible=%t", a.keyRec, tt.Focused("Save a note Type shortcut…"))
+	clickControl(t, tt, "Notes Right ⌘")
+	if a.keyRec.ID != "note/0" || !tt.Focused("Notes Type shortcut…") {
+		t.Errorf("the hidden search copy took the recorder: %+v, focused visible=%t", a.keyRec, tt.Focused("Notes Type shortcut…"))
 	}
 }
 
@@ -181,5 +180,61 @@ func TestVocodeDoubleTapHints(t *testing.T) {
 		if want := "Press " + uitext.HotkeyTextFor(tr, tc.keys) + " twice to speak and " + tc.stop + " to stop, or type here."; page.Hint != want {
 			t.Errorf("%s page hint: %q, want %q", tc.keys, page.Hint, want)
 		}
+	}
+}
+
+// TestShortcutsPageDesign holds the page as it was approved: every feature under its
+// own name, one line for all of them on how to start and stop, no hint of one feature
+// alone, one shortcut for SGLive, and the two other keys in a group of their own.
+func TestShortcutsPageDesign(t *testing.T) {
+	f := settings.Defaults().Features
+	f.TasksOn, f.SGLive.On = true, true
+	for locale, want := range map[string][2][]string{
+		"en":      {{"Transcribe", "Translate", "Rewrite", "Notes", "Meetings", "Vocode", "SGLive"}, {"Paste the last result", "Cancel recording"}},
+		"zh-Hans": {{"转录", "翻译", "改写", "笔记", "会议", "Vocode", "SGLive"}, {"粘贴最近结果", "取消录音"}},
+	} {
+		state := buildSettingsShortcutsViewState(i18n.NewTranslator(locale), settingsShortcutsStateInput{Features: f, AccessibilityInstalled: true})
+		var got [2][]string
+		for _, row := range state.Rows {
+			group := 0
+			if row.WhileRecording {
+				group = 1
+			}
+			got[group] = append(got[group], row.Title)
+			if row.Hint != "" {
+				t.Errorf("%s: %s alone has a hint: %q", locale, row.Title, row.Hint)
+			}
+		}
+		if !slices.Equal(got[0], want[0]) || !slices.Equal(got[1], want[1]) {
+			t.Errorf("%s: rows %q, want %q", locale, got, want)
+		}
+		if !state.StartStop {
+			t.Errorf("%s: the group does not say how to start and stop", locale)
+		}
+	}
+	if tr := i18n.NewTranslator("zh-Hans"); tr.T("Press once to start, again to stop") != "按一次开始，再按一次结束" || tr.T("Features") != "功能" || tr.T("Other") != "其他" {
+		t.Error("the words of the page changed")
+	}
+
+	f.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "RightShift", Trigger: settings.TriggerLong}}
+	state := buildSettingsShortcutsViewState(i18n.NewTranslator("en"), settingsShortcutsStateInput{Features: f, AccessibilityInstalled: true})
+	if state.StartStop {
+		t.Error("it says to press twice while one shortcut is held")
+	}
+}
+
+// TestShortcutsPageShowsTheLine: the line and the two groups are on the page.
+func TestShortcutsPageShowsTheLine(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2800)
+	a.navigate("/settings/shortcuts")
+	frames(tt)
+	for _, text := range []string{"Features", "Press once to start, again to stop", "Other"} {
+		if !hasExact(tt, text) {
+			t.Errorf("no %q: %q", text, tt.Texts())
+		}
+	}
+	if has(tt, "While you record") {
+		t.Error("the earlier group title is back")
 	}
 }

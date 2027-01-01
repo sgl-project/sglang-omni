@@ -32,7 +32,7 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
+from gateway.executor.browser import EMPTY_DRAFT, LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -71,6 +71,7 @@ from gateway.executor.targets import (
     name_words,
     same_target,
 )
+from gateway.executor.task_speech import button_label, can_continue
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
@@ -122,6 +123,10 @@ class NeedlessMark(PlaywrightError):
     """The model marked an ordinary send, so it decides again before the user is asked."""
 
 
+class SpeechChanged(PlaywrightError):
+    """New words reached the task while it was checking an action or reporting its answer."""
+
+
 class Unanswered(PlaywrightError):
     """The app did not answer in time, so the action may have been done."""
 
@@ -138,6 +143,26 @@ BAR_DEPTH = 40
 BAR_VISITS = 400
 # A submit verb alone warrants a check on a second press. The first press may only open a form.
 SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
+
+
+def listed_at(
+    controls: Sequence[dict], action: dict, size: tuple[float, float]
+) -> dict | None:
+    """The smallest listed control at the point of an action on a display of this size."""
+    if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+        return None
+    x, y = (action[k] / 1000 * extent for k, extent in zip("xy", size))
+    under = [
+        control
+        for control in controls
+        for left, top, right, bottom in [control["rect"]]
+        if left <= x < right and top <= y < bottom
+    ]
+    return min(
+        under,
+        key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
+        default=None,
+    )
 
 
 def confirmation_title(label: str) -> str:
@@ -519,9 +544,11 @@ class PageChecks:
         element = await self.innermost(*(() if activates else self.pixel(action)))
         if element is None:
             return False
-        # A script can submit on Enter without a form, so any one-line field counts.
+        # A script can submit on Enter without a form, so any one-line field counts, and so does any other control
+        # whose Enter presses the submit button of its form.
         submits = presses_enter(action) and await element.evaluate(
-            f"e=>e.matches('{TEXT_INPUTS}')"
+            f"e=>{{{PRESS_TARGET_JS}"
+            f"return e.matches('{TEXT_INPUTS}')||!e.matches('{SUBMITS}')&&!!pressTarget(e,true).form}}"
         )
         if not submits and not await element.evaluate(PRESSES_BUTTON_JS, not activates):
             return False
@@ -790,14 +817,7 @@ class PageChecks:
             # note (guoeho): A frame reports coordinates relative to itself. The model sees the whole page.
             return "X Y"
         else:
-            _, x, y = position
-            x *= self.browser_zoom
-            y *= self.browser_zoom
-            if self.pixel_coordinates:
-                return f"{round(x)} {round(y)}"
-            else:
-                width, height = self.image_size
-                return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
+            return self.shown_point(*position[1:])
 
     async def dropdown_blocks(self, action: dict, *, can_remind: bool = False) -> bool:
         """Chromium can dispatch a click or a selection to the page behind a native picker."""
@@ -816,6 +836,10 @@ class PageChecks:
         else:
             return True
 
+    async def decline(self, action: dict[str, str | int | float]) -> None:
+        self.declined = True
+        await self.emit({"type": "declined", "action": action})
+
     async def allowed(
         self,
         action: dict,
@@ -830,7 +854,12 @@ class PageChecks:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
         self.heard_out_at = None
-        await self.may_act.wait()
+        may_act = self.may_act
+        if may_act.speech is not None:
+            may_act.be_careful(False)
+        else:
+            pass
+        await may_act.wait()
         if self.stopped.is_set():
             return False
         if CLIENT:
@@ -931,7 +960,47 @@ class PageChecks:
         # no list of that wait, and the press went out 0.33 s after its first sound.
         if final:
             self.heard_out_at = SpeechCheck(limit_s=None)
-        if (final or await self.may_lose(action, pressed)) and self.hear_out:
+        careful = final or await self.may_lose(action, pressed)
+        speech = may_act.speech
+        if speech is not None:
+            # Note (Zihao Wang): hear_out already bounds the wait for an ordinary Mac click. A second wait for silence can stall the whole sequence.
+            bounded_click = (
+                MACOS
+                and careful
+                and not final
+                and self.hear_out is not None
+                and speech.clicks > 0
+                and action["action"] == "click"
+                and (
+                    button_label(action) == speech.click_label or speech.revised_choice
+                )
+                and not action.get("ask")
+                and hit is not None
+                and all(
+                    item is not None
+                    and item[1] == action.get("element")
+                    and self.page.is_named_choice(*item)
+                    for item in pressed
+                )
+            )
+            if speech.refused and (final or track_send):
+                await self.decline(action)
+                return False
+            elif (
+                (careful and not bounded_click)
+                or track_send
+                or not can_continue(action)
+                or (
+                    action["action"] == "type"
+                    and not await self.in_text_field(empty_draft=True)
+                )
+            ):
+                may_act.be_careful()
+            else:
+                pass
+        else:
+            pass
+        if careful and self.hear_out:
             # After the user's answer the step is not heard out a second time.
             if await self.hear_out(self.heard_out_at or SpeechCheck()):
                 self.heard_out_at = None
@@ -1033,12 +1102,12 @@ class PageChecks:
             else:
                 pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
-            await self.may_act.wait()
+            await may_act.wait()
             if self.stopped.is_set():
                 return False
             if (
                 decision_permission is not None
-                and decision_permission != self.may_act.generation
+                and decision_permission != may_act.generation
             ):
                 raise PlaywrightError("Press interrupted before confirmation")
             else:
@@ -1056,9 +1125,12 @@ class PageChecks:
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
+            if speech is not None and (speech.pending or not may_act.is_set()):
+                raise SpeechChanged("New speech arrived before confirmation.")
+            else:
+                pass
             if not repeated and not await self.confirm(prompt):
-                self.declined = True
-                await self.emit({"type": "declined", "action": action})
+                await self.decline(action)
                 return False
             else:
                 self.confirmed = True
@@ -1207,12 +1279,14 @@ class PageChecks:
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 
-    async def in_text_field(self) -> bool:
+    async def in_text_field(self, *, empty_draft: bool = False) -> bool:
         """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        if empty_draft:
+            check = f"e=>[{EMPTY_DRAFT}]"
+        else:
+            check = "e=>[!!e?.matches('input,textarea')]"
         try:
-            found = await self.answered(
-                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
-            )
+            found = await self.answered(self.read_pressed(check))
         except PlaywrightError:
             return False
         else:
@@ -1328,21 +1402,9 @@ class PageChecks:
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
-        if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+        control = listed_at(self.table, action, target.size)
+        if control is None:
             return None
-        x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
-        under = [
-            control
-            for control in self.table
-            for left, top, right, bottom in [control["rect"]]
-            if left <= x < right and top <= y < bottom
-        ]
-        if not under:
-            return None
-        control = min(
-            under,
-            key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
-        )
         return bool(self.page.in_place(target, control, action))
 
     async def moved_on(
@@ -1359,11 +1421,13 @@ class PageChecks:
         check_controls: bool = False,
         check_context: bool = False,
         dispatch_screenshots: list[bytes] | None = None,
+        skip_reasons: list[str] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
         check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
+        skip_reasons collects the pointer checks that failed on the final look.
         """
         zoom = self.browser_zoom
         points = [self.pixel(action)] if "x" in action else []
@@ -1374,6 +1438,7 @@ class PageChecks:
         while True:
             fresh = None
             if not points:
+                reasons: list[str] = []
                 moved = await self.left_field(focused)
                 if not moved and "inserted" in action and "typed" not in action:
                     # note (Songyi Li): The first field may have gained focus after a click and may lose it on the first input.
@@ -1410,14 +1475,24 @@ class PageChecks:
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
-                target_moved = place is False or (changed and not (again and place))
-                moved = (
-                    self.browser_zoom != zoom
-                    or target_moved
-                    or spatial
-                    or context_changed
-                )
+                pixels_changed = changed and not (again and place)
+                reasons = [
+                    reason
+                    for reason, applies in (
+                        ("zoom_changed", self.browser_zoom != zoom),
+                        ("control_changed", place is False),
+                        ("target_pixels_changed", pixels_changed),
+                        ("layout_changed", spatial),
+                        ("context_changed", context_changed),
+                    )
+                    if applies
+                ]
+                moved = bool(reasons)
             if self.may_act.is_set():
+                if skip_reasons is not None:
+                    skip_reasons.extend(reasons)
+                else:
+                    pass
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)
                 else:
@@ -1429,6 +1504,16 @@ class PageChecks:
     def pixel(self, action: dict) -> tuple[float, float]:
         x, y = self.image_pixel(action)
         return x / self.browser_zoom, y / self.browser_zoom
+
+    def shown_point(self, x: float, y: float) -> str:
+        """A place on the page in the model's coordinates, which are those of the screenshot and not of the page."""
+        x *= self.browser_zoom
+        y *= self.browser_zoom
+        if self.pixel_coordinates:
+            return f"{round(x)} {round(y)}"
+        else:
+            width, height = self.image_size
+            return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
 
     def image_pixel(self, action: dict) -> tuple[float, float]:
         width, height = self.image_size

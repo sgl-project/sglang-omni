@@ -16,7 +16,7 @@ var ErrNoRecording = errors.New("meeting: no recording kept")
 
 func (m *Manager) releaseFinalPass(id string) {
 	m.mu.Lock()
-	delete(m.finalizing, id)
+	m.endPassLocked(id)
 	m.mu.Unlock()
 }
 
@@ -31,7 +31,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrBusy
 	}
-	m.finalizing[id] = finalPass{since: m.cfg.Now()}
+	m.beginPassLocked(id)
 	cfg := m.cfg
 	m.mu.Unlock()
 	defer m.releaseFinalPass(id)
@@ -136,7 +136,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 		m.dropCorrectOverlap(mt.ID)
 	}
 	m.mu.Lock()
-	delete(m.finalizing, mt.ID)
+	m.endPassLocked(mt.ID)
 	if m.id != mt.ID {
 		m.mu.Unlock()
 		if err == nil {
@@ -236,6 +236,18 @@ func (m *Manager) dropCorrectOverlap(id string) {
 type finalPass struct {
 	since    time.Time
 	progress float64
+	done     chan struct{} // closed when it ends
+}
+
+func (m *Manager) beginPassLocked(id string) {
+	m.finalizing[id] = finalPass{since: m.cfg.Now(), done: make(chan struct{})}
+}
+
+func (m *Manager) endPassLocked(id string) {
+	if pass, running := m.finalizing[id]; running {
+		close(pass.done)
+		delete(m.finalizing, id)
+	}
 }
 
 // Finishing reports whether meeting id's final pass runs, after the meeting

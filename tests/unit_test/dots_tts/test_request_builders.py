@@ -35,7 +35,7 @@ def test_request_budget_is_remaining_schedule_spans() -> None:
 
     assert data.prefill_end == 4
     assert data.prompt_span_positions.tolist() == [2, 3]
-    assert data.req.origin_input_ids == [1, 2, 99, 99]
+    assert list(data.req.origin_input_ids) == [1, 2, 99, 99]
     assert data.req.sampling_params.max_new_tokens == 2
     assert data.control_token_id == 99
 

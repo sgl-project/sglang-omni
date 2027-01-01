@@ -200,9 +200,11 @@ async def exercise(
         stopped = gateway.executor.stopped
         stop_task = None
 
-        async def stop_after_hits(target: Target, action: dict) -> tuple:
+        async def stop_after_hits(
+            target: Target, action: dict, expected: tuple | None = None
+        ) -> tuple:
             nonlocal stop_task
-            hits = await check_hits(target, action)
+            hits = await check_hits(target, action, expected)
             if stop_task is None:
                 stop_task = asyncio.create_task(gateway.stop("voice"))
             return hits

@@ -12,6 +12,10 @@ from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.prefill_inputs import (
+    OmniPrefillInputs,
+    attach_omni_prefill_inputs,
+)
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.routing import (
@@ -105,6 +109,24 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
         self.pending_hidden: dict[str, list[torch.Tensor]] = {}
         self.hands_hidden_to_talker = output_processor.capture_hidden
         self.speculative_hidden_queue: dict[str, deque[torch.Tensor]] = {}
+
+    def custom_prefill_forward(
+        self,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> GenerationBatchResult | None:
+        result = super().custom_prefill_forward(forward_batch, schedule_batch, requests)
+        input_embeds = forward_batch.input_embeds
+        if input_embeds is not None and self.tp_worker.enable_prefill_input_embeds:
+            # note (Jiaxuan Huang): SGLang never replays a prefill graph for a batch that carries input_embeds.
+            forward_batch.input_embeds = None
+            attach_omni_prefill_inputs(
+                forward_batch, OmniPrefillInputs(input_embeds=input_embeds)
+            )
+        else:
+            pass
+        return result
 
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]

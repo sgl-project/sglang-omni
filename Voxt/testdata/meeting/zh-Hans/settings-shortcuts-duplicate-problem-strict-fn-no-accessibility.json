@@ -271,19 +271,19 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "保存笔记",
+          "title": "笔记",
           "icon": "note",
           "key_text": "右 ⌘",
           "trigger_text": "点按",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "保存笔记",
+            "label": "笔记",
             "text": "右 ⌘"
           },
           "second": {
             "id": "note/0/second",
-            "label": "快捷键 1: 保存笔记",
+            "label": "快捷键 1: 笔记",
             "text": "右 ⌘"
           },
           "has_shortcut": true,
@@ -294,19 +294,19 @@
           "feature": "meeting",
           "index": 0,
           "while_recording": false,
-          "title": "开始或结束会议",
+          "title": "会议",
           "icon": "transcribe",
           "key_text": "未设置",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "meeting/0",
-            "label": "开始或结束会议",
+            "label": "会议",
             "text": "未设置"
           },
           "second": {
             "id": "meeting/0/second",
-            "label": "快捷键 1: 开始或结束会议",
+            "label": "快捷键 1: 会议",
             "text": "未设置"
           },
           "has_shortcut": false,
@@ -320,7 +320,6 @@
           "title": "Vocode",
           "icon": "transcribe",
           "key_text": "⌃⌥C",
-          "hint": "按一次开始录音，再按一次结束并查看任务草稿",
           "trigger_text": "点按",
           "trigger": 0,
           "triggers": true,
@@ -367,19 +366,19 @@
           "feature": "cancel",
           "index": 0,
           "while_recording": true,
-          "title": "取消",
+          "title": "取消录音",
           "icon": "cancel",
           "key_text": "⌘C",
           "trigger_text": "点按",
           "trigger": 0,
           "key": {
             "id": "cancel/0",
-            "label": "取消",
+            "label": "取消录音",
             "text": "⌘C"
           },
           "second": {
             "id": "cancel/0/second",
-            "label": "快捷键 1: 取消",
+            "label": "快捷键 1: 取消录音",
             "text": "⌘C"
           },
           "has_shortcut": true,
@@ -389,6 +388,7 @@
           ]
         }
       ],
+      "start_stop": true,
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",

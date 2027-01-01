@@ -9,12 +9,17 @@ import (
 const (
 	cutterRate         = 16000
 	cutterFrame        = 10 * time.Millisecond
+	cutterFrameBytes   = int(cutterRate*cutterFrame/time.Second) * 2
 	cutterSilenceCut   = 450 * time.Millisecond
 	cutterMinUtterance = 350 * time.Millisecond
-	cutterMaxSegment   = 7 * time.Second
-	cutterPreRoll      = 300 * time.Millisecond
-	cutterQuietSearch  = time.Second
-	cutterQuietWindow  = 100 * time.Millisecond
+	// cutterMinRest is the speech that keeps what a cut at the longest
+	// utterance leaves: it is the same sentence going on, not a cough, and
+	// may be one short word.
+	cutterMinRest     = 100 * time.Millisecond
+	cutterMaxSegment  = 7 * time.Second
+	cutterPreRoll     = 300 * time.Millisecond
+	cutterQuietSearch = time.Second
+	cutterQuietWindow = 100 * time.Millisecond
 )
 
 // Cutter splits a PCM16 mono stream into utterances for file-mode ASR (Voxt 1.x quality tier).
@@ -29,8 +34,9 @@ type Cutter struct {
 	ring          []byte
 	buf           []byte
 	utterStart    time.Duration
-	speechAt      int // byte offset where voiced audio starts in buf
-	voicedDur     time.Duration
+	speechAt      int    // byte offset where voiced audio starts in buf
+	voiced        []bool // whether each frame of buf is speech
+	minVoiced     time.Duration
 	inUtter       bool
 	silence       time.Duration
 }
@@ -45,16 +51,15 @@ func (c *Cutter) SetModel(model vad.ModelStream) {
 
 // Push ingests PCM16 mono at 16 kHz and returns any completed utterances.
 func (c *Cutter) Push(pcm []byte) []Utterance {
-	frameBytes := int(cutterRate*cutterFrame/time.Second) * 2
 	if len(c.pending) > 0 {
 		pcm = append(append([]byte(nil), c.pending...), pcm...)
 		c.pending = nil
 	}
 	var out []Utterance
-	for off := 0; off+frameBytes <= len(pcm); off += frameBytes {
-		out = append(out, c.pushFrame(pcm[off:off+frameBytes])...)
+	for off := 0; off+cutterFrameBytes <= len(pcm); off += cutterFrameBytes {
+		out = append(out, c.pushFrame(pcm[off:off+cutterFrameBytes])...)
 	}
-	if tail := pcm[len(pcm)/frameBytes*frameBytes:]; len(tail) > 0 {
+	if tail := pcm[len(pcm)/cutterFrameBytes*cutterFrameBytes:]; len(tail) > 0 {
 		c.pending = append(c.pending[:0], tail...)
 	}
 	return out
@@ -72,9 +77,9 @@ func (c *Cutter) pushFrame(frame []byte) []Utterance {
 		c.startUtterance()
 	}
 	c.buf = append(c.buf, frame...)
+	c.voiced = append(c.voiced, speech)
 	if speech {
 		c.silence = 0
-		c.voicedDur += cutterFrame
 	} else {
 		c.silence += cutterFrame
 	}
@@ -116,7 +121,8 @@ func (c *Cutter) startUtterance() {
 		}
 	}
 	c.speechAt = len(c.buf)
-	c.voicedDur = 0
+	c.voiced = make([]bool, len(c.buf)/cutterFrameBytes) // the pre-roll
+	c.minVoiced = cutterMinUtterance
 	c.silence = 0
 }
 
@@ -129,7 +135,7 @@ func (c *Cutter) appendRing(frame []byte) {
 }
 
 func (c *Cutter) finalize(end time.Duration, minLen bool) (Utterance, bool) {
-	if minLen && c.voicedDur < cutterMinUtterance {
+	if minLen && c.voicedDur() < c.minVoiced {
 		return Utterance{}, false
 	}
 	return Utterance{
@@ -153,9 +159,21 @@ func (c *Cutter) cutAtQuietest(end time.Duration) (Utterance, bool) {
 	c.buf = c.buf[cut:]
 	c.utterStart = u.End
 	c.speechAt = 0
-	c.voicedDur = 0
+	c.voiced = c.voiced[len(c.voiced)-len(c.buf)/cutterFrameBytes:]
+	c.minVoiced = cutterMinRest
 	c.silence = 0
 	return u, true
+}
+
+// voicedDur is how much of buf is speech.
+func (c *Cutter) voicedDur() time.Duration {
+	var d time.Duration
+	for _, v := range c.voiced {
+		if v {
+			d += cutterFrame
+		}
+	}
+	return d
 }
 
 func (c *Cutter) frameSpeaking(frame []byte) bool {
@@ -191,7 +209,7 @@ func (c *Cutter) frameSpeaking(frame []byte) bool {
 func (c *Cutter) resetUtter() {
 	c.buf = nil
 	c.speechAt = 0
-	c.voicedDur = 0
+	c.voiced = nil
 	c.inUtter = false
 	c.silence = 0
 }

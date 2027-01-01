@@ -37,7 +37,6 @@ from gateway.executor.options import (
     DESKTOP,
     NOTES,
     STYLE,
-    VIEWPORT,
     dump,
 )
 from gateway.executor.page_scripts import (
@@ -397,6 +396,8 @@ class ModelCalls:
     turns: Sequence[Turn] = ()
     asked = told = Asked()
     began_s: float = 0.0
+    # The conversation of a run that broke off, until it is resumed or forgotten.
+    broken_off: tuple[Sequence[Turn], Asked, float] | None = None
     turn_at_s: float = 0.0
     # The older turns with a screenshot, and the request for notes on them that runs beside the steps.
     notes_request: tuple[Sequence[Turn], asyncio.Task[str]] | None = None
@@ -405,6 +406,7 @@ class ModelCalls:
     before_drawing = b""
 
     lost_reply: Exception | None = None
+    speech_context: str = ""
     last_reply: str = ""
     last_reasoning: str = ""
     last_tool_calls: str = ""
@@ -496,12 +498,21 @@ class ModelCalls:
         return NOTES and not self.kept_screens
 
     @asynccontextmanager
-    async def conversation(self, client: httpx.AsyncClient) -> AsyncIterator[None]:
-        """The screens of one request: none from the request before it, and none left in memory after it."""
-        self.turns, self.told, self.began_s = [], Asked(), time.monotonic()
+    async def conversation(
+        self, client: httpx.AsyncClient, resumed: bool = False
+    ) -> AsyncIterator[None]:
+        """The screens of one request: none from the request before it, and after it none but those in broken_off."""
+        if resumed and self.broken_off is not None:
+            self.turns, self.told, self.began_s = self.broken_off
+        else:
+            self.turns, self.told, self.began_s = [], Asked(), time.monotonic()
+        self.broken_off = None
         self.notes_client = client
         try:
             yield
+        except Exception:
+            self.broken_off = self.turns, self.told, self.began_s
+            raise
         finally:
             if self.notes_request is not None:
                 self.notes_request[1].cancel()
@@ -1310,13 +1321,6 @@ class ModelCalls:
             offered,
         )
 
-    def shown_point(self, x: float, y: float) -> str:
-        """A place on the page in the model's coordinates."""
-        if self.pixel_coordinates:
-            return f"{round(x)} {round(y)}"
-        else:
-            return f"{round(x * 1000 / VIEWPORT['width'])} {round(y * 1000 / VIEWPORT['height'])}"
-
     def text_elsewhere(self, unseen: Sequence[list[str]]) -> list[str]:
         """The text of the page above, below and in closed parts, and that of earlier views."""
         lines = []
@@ -1480,6 +1484,7 @@ class ModelCalls:
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if self.takes_notes else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
+            + self.speech_context
         )
 
     async def kept_text(self, task: str, history: list[str], controls: str) -> str:
@@ -1493,11 +1498,16 @@ class ModelCalls:
             ]
         else:
             lines = [f"{REQUEST}{self.clarified_task(task)}"]
+            if history:
+                # The first step broke off before its screen was kept.
+                lines += ["Input sent so far, with what was seen of it:", *history]
+            else:
+                pass
         text = "\n".join(lines) + "\n"
         self.asked = Asked(text, len(history), len(self.clarifications))
         window = await self.tabs.describe_for_executor(self.coordinate_range)
         listed = f"Controls:\n{controls}" if controls else ""
-        return f"{text}{window}\n{listed}{self.hold_help}"
+        return f"{text}{window}\n{listed}{self.hold_help}{self.speech_context}"
 
     async def step_request(
         self, task: str, history: list[str], shot: bytes, *, controls=None

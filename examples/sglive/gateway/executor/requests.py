@@ -201,6 +201,12 @@ def with_reasoning(
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
+            if profile.thinking_budget:
+                del body["reasoning_effort"]
+                body["chat_template_kwargs"] = {
+                    "enable_thinking": True,
+                    "thinking_budget": profile.thinking_budget,
+                }
     elif not profile.thinking_switch:
         body["max_tokens"] += REASONING_TOKENS
     # A custom service has no request shape, even when a hosted API rejects SGLang's fields.

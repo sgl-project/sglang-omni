@@ -203,12 +203,24 @@ Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
 Privacy and where data goes	L	TestLearnNeverLogsTheEdit	none
+In the Rewrite card, typing goes on while speaking, and a new instruction, typed or spoken, interrupts the answer	L	TestRewriteShortcutAsksDuringTheAnswer	A real microphone and pasting while speaking are checked on a Mac by hand
+In the Rewrite card the selected text and the clipboard each have a cross to take them out	L	TestRewriteSelectionAndClipboardEachHaveACross	none
+The Rewrite card takes what was copied as it opens, with a cross to take it out	L	TestRewriteTakesTheClipboard	Each app's real clipboard types are seen on a Mac only
+In the Rewrite card, the end of the speech sends nothing; the shortcut again adds to it, and only Return or Send sends	L	TestRewriteOnlyTheUserSends	A real microphone is checked on a Mac by hand
 Drag the Rewrite card	L	TestRewriteCardDrags	That the card's face drags the window (DragWindow) is seen on a Mac only: the headless tester does not move windows
 The Rewrite card takes the front at each shortcut press, then other windows can cover it	L	TestRewriteCardTakesTheFront	macOS's ordering over another active app (WeChat) and Rectangle moving the card are seen on a Mac only
 The Rewrite card opens over another app's full screen without switching desktops	L	TestRewriteCardOverAFullScreenApp	That macOS shows the panel over the full-screen app and keeps the Space is seen on a Mac only
 The Transcribe pill shows over another app's full screen	L	TestOverlayShowsAPanelOverAFullScreenApp	That macOS shows the panel over the full-screen app is seen on a Mac only
 A card off the user's Space does not take the front	L	TestCardFrontStaysOnTheUsersSpace	macOS's Spaces are seen on a Mac only
 An answer card takes the front when it opens and with a new answer, previews float	L	TestCardFront	macOS's ordering over another active app and Rectangle are seen on a Mac only, and overlaySync applies it on a native window only
+Add pictures and files to the Rewrite card, any number of them	L	TestBoxAddsPicturesAndFiles	A real Finder drag and copy, the system's chooser and PDFKit are seen on a Mac only
+The Rewrite window keeps its approved design in all 42 states	L	TestRewriteDesign	Fonts and the real window are seen on a Mac only
+Drop files anywhere on the Rewrite card	L	TestBoxDropFiles	A real drag from Finder is seen on a Mac only
+The Rewrite card says why the model refused a request and keeps everything in it	L	TestBoxRefusedSendKeepsTheInput	none
+A Rewrite that failed, was stopped or was interrupted comes back whole, in front of what was added since	L	TestBoxTurnComesBackWhole	none
+However a Rewrite ends, what was sent comes back whole or goes whole, and what was added since stays	L	TestBoxEveryEndingSettlesTheTurn	none
+A file that cannot be read withdraws the Rewrite send that waited for it; sent again, the conversation goes on	L	TestBoxUnreadableFileWithdrawsTheSend	none
+A full Rewrite card keeps Send and the selected text in view at every interface size	L	TestBoxFullCardStaysInItsWindow	none
 Paste a copied picture into the Rewrite card	L	TestRewriteBoxPastesCopiedPictures	Each app's real clipboard types (Finder, browsers, chat apps) and the helper's decoding are seen on a Mac only
 Home activity calendar and its numbers	L	TestHomeActivityShows	The light-up and the look are checked by hand only
 Hover a preview's buttons while another app is in front	L	TestFloatingWindowOptions	That AppKit tracks the pointer over the window while another app is active (MyGo patch 0020) is seen on a Mac only
@@ -332,17 +344,13 @@ The SGLive in Voxt: consent for a model that failed to save does not go to the p
 The SGLive in Voxt: nothing but the shortcut and the bar opens the microphone, also not a start after a failure	L	TestSGLiveMicStaysOff	Sleep of the Mac is not checked
 The SGLive in Voxt: starts nothing without a model, a recognizer, a consent or a permission, and says what is missing	L	TestSGLiveNeeds	The permission dialogs of macOS are not checked
 The SGLive in Voxt: asks for one missing permission after the other, names it, and goes on by itself	L	TestSGLiveAsksForOnePermission	The permission dialogs of macOS are not checked
-The SGLive in Voxt: Esc stops its task also when Voxt swallows it	L	TestSGLiveEscape	The order of the real event taps is not checked
+The SGLive in Voxt: Esc never stops its task	L	TestSGLiveEscape	The order of the real event taps is not checked
 The SGLive in Voxt: also asks when it is not sure until the user turns that off, and a change of the switch closes the bar	L	TestSGLiveApproveAll	What the gateway still asks about is checked in examples/sglive
 The SGLive in Voxt: the step limit of the settings goes to its gateway, and a new limit closes the bar	L	TestSGLiveSteps	The gateway checks the number itself (examples/sglive/tests/test_config.py)
 The SGLive in Voxt: the switch for polished requests goes to its gateway, and the clean-up of Transcribe answers it	L	TestSGLivePolish	How the gateway uses the words is checked in examples/sglive/tests/test_polish.py
 SGLive uses larger text, buttons and captions on the next open when Larger floating bar is on	L	TestSGLiveBarLook	The switch has not been tested in an installed copy of Voxt
-The SGLive in Voxt: another shortcut stops its task instead of Esc, while the bar is open, also when it is late or modifiers are held	L	TestSGLiveStopShortcut	Real keys are not checked
-The SGLive in Voxt: one shortcut for opening and stopping stops a task, or else turns the microphone on or off	L	TestSGLiveOneShortcut	The gateway decides which; its side is checked in examples/sglive
-The SGLive in Voxt: the keys in view stop its task while a change of its shortcuts is saved, or when that fails	L	TestSGLiveStopWhileSaving	Real keys are not checked
-The SGLive in Voxt: the earlier keys stop its task until the helper watches the new ones	L	TestSGLiveStopBeforeTheHelperKnows	Real keys are not checked
-The SGLive in Voxt: the keys that open it can become the ones that stop it, and Esc again, while its bar is open	L	TestSGLiveStopTakesTheOpenKeys	Real keys are not checked
-The SGLive in Voxt: Esc stops its task again while the helper does not watch the keys	L	TestSGLiveStopWithoutTheHelper	A real crash of the helper is not checked
+The SGLive in Voxt: the shortcut that opens it stops its task, or else turns the microphone on or off	L	TestSGLiveOneShortcut	The gateway decides which; its side is checked in examples/sglive
+The SGLive in Voxt: its shortcut stops its task while a change of the shortcut is saved, or when that fails	L	TestSGLiveStopWhileSaving	Real keys are not checked
 The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
 The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked
 The SGLive in Voxt: the start and stop sounds play when its microphone turns on and off, not while Voxt records	L	TestSGLiveMicSounds	Whether its microphone hears the start sound as words is not checked

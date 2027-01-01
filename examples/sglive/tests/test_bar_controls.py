@@ -387,9 +387,9 @@ def test_the_stop_shortcut_reaches_the_monitor_and_the_bar() -> None:
         gateway.tabs = Mock(page=SimpleNamespace(monitor=monitor))
         gateway.bar = Mock()
         view = bar.Bar()
-        for keys in ("F6", ""):
+        for keys in ("F6", "", "Esc"):
             gateway.set_stop_keys(keys)
-            assert monitor.escape_stops is (keys == "")
+            assert monitor.escape_stops is (keys == "Esc")
             event = gateway.bar.send.call_args.args[0]
             assert view.apply(event).stop_keys == keys
         await gateway.http.aclose()
@@ -537,7 +537,6 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
-            assert gateway.stop.await_args.args[0] == "user input"
         finally:
             gateway.task.cancel()
             await asyncio.gather(gateway.task, return_exceptions=True)

@@ -15,6 +15,7 @@ from pathlib import PureWindowsPath
 
 import comtypes
 from gateway.bar.state import BarProcess
+from gateway.config import settings
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
@@ -1643,8 +1644,8 @@ class InputListeners(tuple):
 
     client_process_id: int | None
     bar: BarProcess | None
-    # False while the user has another shortcut for stopping.
-    escape_stops = True
+    # False while the user has another shortcut for stopping, as in Voxt.
+    escape_stops = not settings.supervised
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))

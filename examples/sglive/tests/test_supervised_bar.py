@@ -403,25 +403,24 @@ def test_a_hold_keeps_the_microphone_as_it_is(launch) -> None:
     assert gateway.mics() == [False, False, True, False]
 
 
-@pytest.mark.parametrize("is_swallowed", [False, True])
-def test_escape_stops_a_task_during_a_hold(launch, is_swallowed: bool) -> None:
-    """While Voxt records it swallows Esc, and passes it on."""
+def test_escape_stops_no_task_and_the_shortcut_does(launch) -> None:
+    """Esc closes many things on a Mac, and ended the task with them."""
     gateway = launch()
     gateway.begin()
     gateway.hold_a_key()
     gateway.send(hold=True)
     time.sleep(0.3)
     assert "task ended" not in gateway.read("gateway.log")
-    if is_swallowed:
-        gateway.send(stop=True)
-    else:
-        gateway.tell("keys.pipe", "escape")
+    gateway.tell("keys.pipe", "escape")
+    time.sleep(0.5)
+    assert "task ended" not in gateway.read("gateway.log")
+    gateway.send(stop=True)
     wait_for(lambda: "task ended" in gateway.read("gateway.log"))
     assert gateway.read("events").split().count(KEY_UP) == 2
     assert gateway.process.poll() is None
 
 
-def test_another_shortcut_stops_a_task_instead_of_escape(launch) -> None:
+def test_escape_stops_a_task_only_if_it_is_the_stop_key(launch) -> None:
     gateway = launch()
     gateway.begin()
     gateway.send(stop_keys="F6")
@@ -432,8 +431,8 @@ def test_another_shortcut_stops_a_task_instead_of_escape(launch) -> None:
     assert "task ended" not in gateway.read("gateway.log")
     gateway.send(stop=True)
     wait_for(lambda: gateway.read("gateway.log").count("task ended") == 1)
-    gateway.send(stop_keys="")
-    wait_for(lambda: '"keys": ""' in gateway.read("bar.events"))
+    gateway.send(stop_keys="Esc")
+    wait_for(lambda: '"keys": "Esc"' in gateway.read("bar.events"))
     gateway.hold_a_key()
     gateway.tell("keys.pipe", "escape")
     wait_for(lambda: gateway.read("gateway.log").count("task ended") == 2)
@@ -511,13 +510,15 @@ def test_a_new_start_knows_nothing_of_the_last_conversation(
 ) -> None:
     def ask(gateway: Gateway, text: str) -> str:
         """The request for the router, which has the session's memory in it."""
+        failed = '"type": "error"'
+        failures = gateway.read("bar.events").count(failed)
         gateway.tell("bar.pipe", json.dumps({"type": "bar_text", "text": text}))
         asked = f'The user now says: \\"{text}'
         found = wait_for(
             lambda: [request for request in recognizer.requests if asked in request]
         )
         # The task cannot see a screen here, so it fails, and the bar can be asked again.
-        wait_for(lambda: '"type": "error"' in gateway.read("bar.events"))
+        wait_for(lambda: gateway.read("bar.events").count(failed) > failures)
         return found[0]
 
     first = launch("requests-are-routed")

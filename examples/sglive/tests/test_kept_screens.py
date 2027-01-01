@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -20,6 +20,8 @@ from gateway.executor import browser, model, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
+from gateway.session.first_words import record_transcript
 from patching import patch_all
 from PIL import Image, ImageDraw
 
@@ -191,6 +193,19 @@ def test_each_request_is_the_last_one_and_more(monkeypatch) -> None:
     assert "Compare both records" not in json.dumps(last[2:])
     assert "Window 0" not in json.dumps(last) and "Window 2" in json.dumps(last[-1])
     assert not play.runner.turns
+
+
+def test_current_speech_is_visible_but_not_saved_with_a_screen(monkeypatch) -> None:
+    speech = '\nNew speech:\n"Use Saturday instead."'
+    monkeypatch.setattr(Executor, "speech_context", speech)
+    play = Play(
+        monkeypatch,
+        ["click 100 100 First", "done Both match."],
+        lambda inputs, looks: picture(inputs * 60),
+    ).start()
+    assert len(play.bodies) == 2
+    assert all(text.endswith(speech) for text in play.newest_texts())
+    assert "Use Saturday instead." not in json.dumps(play.bodies[1]["messages"][:-1])
 
 
 def test_a_kept_reply_says_which_control_its_number_meant(monkeypatch) -> None:
@@ -436,6 +451,76 @@ def test_a_failed_request_leaves_no_screenshot_behind(monkeypatch) -> None:
     assert play.runner.lost_reply is None and not play.runner.turns
 
 
+@pytest.mark.parametrize("model", ["kimi-k3", "deepseek-test"])
+@pytest.mark.parametrize("failed_look", [2, 3])
+def test_a_resumed_request_goes_on_with_its_screens_and_history(
+    monkeypatch, model: str, failed_look: int
+) -> None:
+    """The model saw only the request again, not what was done or that it must not be repeated."""
+    play = Play(
+        monkeypatch,
+        ["click 1 1 A", "click 2 2 B"][: failed_look - 1],
+        lambda inputs, looks: picture(inputs * 60),
+        model,
+    )
+    screenshot, failures = play.page.screenshot, [RuntimeError("no screen")]
+
+    async def look(**options: object) -> bytes:
+        if len(play.page.inputs) == failed_look - 1 and failures:
+            raise failures.pop()
+        else:
+            return await screenshot(**options)
+
+    play.page.screenshot = look
+    first_run = Executor.run
+
+    async def run(runner: Executor, task: str, **options: object) -> object:
+        try:
+            return await first_run(runner, task, **options)
+        except RuntimeError:
+            return await runner.resume()
+
+    monkeypatch.setattr(Executor, "run", run)
+    assert play.start().answer == "ok"
+    assert len(play.page.inputs) == failed_look - 1
+    before, after = play.bodies[-2:]
+    assert after["messages"][: len(before["messages"]) - 1] == before["messages"][:-1]
+    assert len(play.pictures()[-1]) == failed_look
+    newest = play.newest_texts()[-1]
+    assert play.page.inputs[-1]["element"] in newest and "do not repeat it" in newest
+
+
+def test_a_request_resumed_in_its_first_step_tells_what_was_done(monkeypatch) -> None:
+    play = Play(
+        monkeypatch,
+        ["click 1 1 A\n"],
+        lambda inputs, looks: picture(inputs * 60),
+        "kimi-k3",
+    )
+    run, deltas = Executor.run, Executor.deltas
+
+    async def broken(runner: Executor, *arguments: object) -> AsyncIterator[str]:
+        async for text in deltas(runner, *arguments):
+            yield text
+        if len(play.bodies) == 1:
+            raise RuntimeError("malformed stream")
+        else:
+            pass
+
+    async def run_twice(runner: Executor, task: str, **options: object) -> object:
+        try:
+            return await run(runner, task, **options)
+        except RuntimeError:
+            return await runner.resume()
+
+    monkeypatch.setattr(Executor, "deltas", broken)
+    monkeypatch.setattr(Executor, "run", run_twice)
+    assert play.start().answer == "ok" and len(play.page.inputs) == 1
+    newest = play.newest_texts()[-1]
+    assert newest.startswith("Request: Compare both records")
+    assert "\nclick 1 1 A\n" in newest and "do not repeat it" in newest
+
+
 def test_notes_that_never_come_leave_nothing_behind(monkeypatch) -> None:
     monkeypatch.setattr(Executor, "kept_screens", 2)
     ended = []
@@ -635,3 +720,30 @@ def test_words_of_the_user_end_a_wait(monkeypatch) -> None:
     play.page.draw = speak
     play.start()
     assert play.runner.quiet_waits == 0 and play.page.looks < 15
+
+
+def test_a_correction_but_not_side_talk_ends_a_long_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A correction on a still screen used to wait out the full ten seconds."""
+    clock = SleepTime(monkeypatch)
+    speech = TaskSpeech()
+    screen = picture(90)
+
+    def speak(inputs: int, looks: int) -> bytes:
+        if looks == 2:
+            record_transcript(speech, "它怎么又点错了")
+        elif looks == 10:
+            record_transcript(speech, "改一下，只点赞前两条，第三条不要点。")
+        else:
+            pass
+        return screen
+
+    play = Play(monkeypatch, [], speak)
+    runner = Executor("", play.model, Tabs([play.page]), AsyncMock(), AsyncMock())
+    runner.seen, runner.quiet_waits = ScreenSample(screen), 2
+    runner.may_act.speech = speech
+    runner.may_act.set()
+    asyncio.run(runner.wait_still())
+    assert clock.now_s == 10 * browser.WATCH_POLL_S
+    assert runner.quiet_waits == 0

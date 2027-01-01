@@ -257,8 +257,11 @@ func TestMeetingDetailFollowsRecording(t *testing.T) {
 	if !has(tt, "final pass line") {
 		t.Fatalf("the details missed the final pass: %q", firstTexts(tt))
 	}
-	rec.Status, rec.Title, rec.Summary = store.MeetingDone, "Launch plan", `{"title":"Launch plan","body":"We agreed the plan.","todos":[]}`
+	rec.Status = store.MeetingDone
 	if err := repo.UpdateMeeting(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetMeetingSummary(ctx, rec.ID, "Launch plan", `{"title":"Launch plan","body":"We agreed the plan.","todos":[]}`); err != nil {
 		t.Fatal(err)
 	}
 	a.meetingUpdated("live")

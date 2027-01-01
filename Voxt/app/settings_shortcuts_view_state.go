@@ -57,6 +57,8 @@ type settingsShortcutsViewState struct {
 	ReturnFinishes         bool                           `json:"return_finishes"`
 	Preset                 shortcutPresetPickerViewState  `json:"preset"`
 	Rows                   []settingsShortcutRowViewState `json:"rows"`
+	// StartStop says that one press starts each feature and the next ends it.
+	StartStop bool `json:"start_stop"`
 	// Added are the buttons of each feature's next shortcut, by feature.
 	Added map[string]keyButtonViewState `json:"added"`
 }
@@ -79,12 +81,18 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 		ReturnFinishes:         input.Features.ReturnFinishes,
 		Preset:                 buildShortcutPresetPickerViewState(translator, input.Features, input.AccessibilityInstalled, false),
 	}
-	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.SGLiveStop, hotkey.PasteLast, hotkey.CancelID) {
+	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.PasteLast, hotkey.CancelID) {
 		if feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes) || feature == hotkey.Meeting && input.Features.IsHidden(settings.HideMeetings) ||
-			feature == hotkey.Task && !input.Features.TasksOn || (feature == hotkey.SGLive || feature == hotkey.SGLiveStop) && !input.Features.SGLive.On {
+			feature == hotkey.Task && !input.Features.TasksOn || feature == hotkey.SGLive && !input.Features.SGLive.On {
 			continue
 		}
 		state.Rows = append(state.Rows, buildSettingsShortcutRows(translator, input.Features, feature, input.Recording)...)
+	}
+	state.StartStop = true
+	for i := range state.Rows {
+		row := &state.Rows[i]
+		row.Hint = "" // the caption of the group says it for all of them
+		state.StartStop = state.StartStop && (row.WhileRecording || !row.Triggered)
 	}
 	for _, feature := range hotkey.Features {
 		id := hotkey.ID(feature, len(hotkey.HotkeysOf(input.Features, feature))) + "/new"
@@ -121,7 +129,7 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		icon = "rewrite"
 	case hotkey.PasteLast:
 		icon = "paste"
-	case hotkey.CancelID, hotkey.SGLiveStop:
+	case hotkey.CancelID:
 		icon = "cancel"
 	case hotkey.Note:
 		icon = "note"
@@ -131,18 +139,8 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		Title: uitext.FeatureTitleFor(translator, feature),
 		Icon:  icon, KeyText: translator.T("Not set"), Problems: problems,
 	}
-	switch feature {
-	case hotkey.Note:
-		row.Title = translator.T("Save a note")
-	case hotkey.Meeting:
-		row.Title = translator.T("Start or end a meeting")
-	case hotkey.CancelID:
-		row.Title = translator.T("Cancel")
-	}
 	if binding != nil {
 		row.KeyText = uitext.HotkeyTextFor(translator, binding.Keys)
-	} else if feature == hotkey.SGLiveStop {
-		row.KeyText = uitext.HotkeyTextFor(translator, settings.DefaultCancel)
 	}
 	id := hotkey.ID(feature, index)
 	row.Key = buildKeyButtonViewState(translator, recording, id, row.Title, row.KeyText)

@@ -1,15 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Load-time rewrites that change how a model runs but not what it computes: the channels-last HiFi-GAN generator and the BatchNorm folded speaker encoder."""
+"""Load-time rewrites that change how a model runs but not what it computes: the channels-last HiFi-GAN generator, the BatchNorm folded speaker encoder and the masked HuBERT graphs."""
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 from torch import nn
+from transformers import HubertConfig, HubertModel
 
+from sglang_omni.models.gpt_sovits.config import ENCODED_REQUESTS
+from sglang_omni.models.gpt_sovits.encoders.reference import (
+    HUBERT_GRAPH_FRAMES,
+    HubertGraph,
+    ReferenceEncoder,
+)
 from sglang_omni.models.gpt_sovits.encoders.speaker_verification import (
+    SPEAKER_GRAPH_FRAMES,
     ERes2NetV2,
     ERes2NetV2Config,
 )
@@ -601,7 +609,113 @@ def test_speaker_graph_replays_alternating_reference_lengths() -> None:
         ]
         expected = [model.embed(waveform) for waveform in audio]
         model.capture_graphs(stream, torch.cuda.graph_pool_handle())
+        assert [graph.features.shape[1] for graph in model.graphs] == sorted(
+            SPEAKER_GRAPH_FRAMES
+        )
         with patch.object(model, "forward", side_effect=AssertionError("eager")):
             outputs = [model.embed(waveform) for waveform in audio]
         for output, reference in zip(outputs, expected, strict=True):
             torch.testing.assert_close(output, reference, rtol=2e-3, atol=2e-4)
+
+
+def small_reference_encoder(device: str) -> ReferenceEncoder:
+    hubert = HubertModel(
+        HubertConfig(
+            hidden_size=16,
+            intermediate_size=32,
+            num_attention_heads=2,
+            num_hidden_layers=2,
+            num_conv_pos_embeddings=8,
+            num_conv_pos_embedding_groups=2,
+        )
+    )
+    # note (XXXXRT666): the hidden states themselves take the place of the semantic ids, which would hide small differences.
+    codec = Mock(extract_latent=lambda states: states[:, :1, 1::2].float())
+    return ReferenceEncoder(
+        hubert=hubert.to(device).eval(),
+        semantic_codec=codec,
+        sovits_config=Mock(),
+        speaker_encoder=None,
+        device=torch.device(device),
+    )
+
+
+FULL_BATCH = (150, 201, 234, 226, 198, 213, 256)
+
+
+@pytest.mark.parametrize(
+    "lengths,capacity",
+    [
+        ((150,), 256),
+        ((256,), 256),
+        ((257,), 352),
+        ((353,), 512),
+        ((500,), 512),
+        ((*FULL_BATCH, 255), 256),
+        ((*FULL_BATCH, 257), 352),
+        ((*FULL_BATCH, 500), 512),
+    ],
+)
+@torch.inference_mode()
+def test_padded_hubert_batches_match_each_clip_alone(
+    lengths: tuple[int, ...], capacity: int
+) -> None:
+    encoder = small_reference_encoder("cpu")
+    rows = len(lengths)
+    # note (XXXXRT666): stale values stand for what an earlier replay left behind.
+    inputs = torch.ones(rows, capacity, 16)
+    valid_frames = torch.zeros(rows, 1, 1, capacity, dtype=torch.bool)
+    semantic_ids = torch.empty(rows, capacity // 2)
+    graph = Mock(
+        replay=lambda: semantic_ids.copy_(
+            encoder.hubert_semantic_ids(inputs, valid_frames)
+        )
+    )
+    clips = [torch.randn(1, length, 16) for length in lengths]
+    expected = encoder.prompt_semantic_ids(clips)
+    encoder.hubert_graphs[rows, capacity] = HubertGraph(
+        inputs=inputs,
+        valid_frames=valid_frames,
+        semantic_ids=semantic_ids,
+        graph=graph,
+    )
+    actual = encoder.prompt_semantic_ids(clips)
+    assert valid_frames[:, 0, 0].sum(1).tolist() == list(lengths)
+    encoder.prompt_semantic_ids([torch.zeros_like(clip) for clip in clips])
+    for output, reference in zip(actual, expected, strict=True):
+        torch.testing.assert_close(output, reference, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA HuBERT graphs",
+)
+@torch.inference_mode()
+def test_hubert_graphs_match_the_encoder_for_one_clip_and_a_full_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # note (XXXXRT666): cuDNN convolutions round to TF32 by default, which differs with the input length and would hide a leak from the padding.
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    encoder = small_reference_encoder("cuda")
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        batches = [
+            [torch.randn(1, length, 16, device="cuda") for length in lengths]
+            for lengths in ((500,), (150,), (*FULL_BATCH, 500), (*FULL_BATCH, 255))
+        ]
+        expected = [encoder.prompt_semantic_ids(clips) for clips in batches]
+        encoder.capture_graphs(stream, torch.cuda.graph_pool_handle())
+        assert set(encoder.hubert_graphs) == {
+            (rows, frames)
+            for rows in (1, ENCODED_REQUESTS)
+            for frames in HUBERT_GRAPH_FRAMES
+        }
+        with patch.object(
+            encoder, "hubert_semantic_ids", side_effect=AssertionError("eager")
+        ):
+            outputs = [encoder.prompt_semantic_ids(clips) for clips in batches]
+        for output, reference in zip(outputs, expected, strict=True):
+            for row, other in zip(output, reference, strict=True):
+                torch.testing.assert_close(row, other, atol=1e-5, rtol=1e-5)

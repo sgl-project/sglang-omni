@@ -160,7 +160,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
 | `privacy.sendWindow` | bool | `false` | Deprecated and ignored. No feature captures or attaches a window screenshot automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
-| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. Rewrite never reads the clipboard automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. The Rewrite card always takes the clipboard's text, picture or files as it opens, and its cross takes it out | No effect; kept for older settings documents |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | Deprecated and ignored. A selection's image is not attached to a Rewrite automatically | No effect; kept for older settings documents |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
@@ -238,10 +238,10 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.transcribe.hotkeys` | array of shortcuts | `[{"keys": "RightOption", "trigger": "tap"}]` | Transcribe |
 | `features.translate.hotkeys` | array of shortcuts | `[{"keys": "RightOption+Shift", "trigger": "tap"}]` | Translate |
 | `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Rewrite |
-| `features.meeting.hotkeys` | array of shortcuts | absent (none) | Start or end a meeting |
+| `features.meeting.hotkeys` | array of shortcuts | absent (none) | Meetings: press once to start, again to end |
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Cancel |
-| `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Save a note |
+| `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
 | `features.taskCapsule` | bool | absent (`false`) | Settings → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
 | `features.task` | shortcut | `{"keys": "Control+Option+C", "trigger": "tap"}` | Press once to record a Vocode task and again to review the draft. Existing installs keep their shortcut, including no shortcut. Double tap and long press require Accessibility access |
 | `features.taskModel.provider` | string | absent (official DeepSeek) | General → Model for tasks (shown while Tasks is on). It lists the services saved in Models. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
@@ -256,12 +256,11 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
-| `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on. After that it stops a running task, or else turns the microphone on or off. Esc also stops a task. |
 | `features.sglive.largeBar` | bool | absent (`false`) | Settings → SGLive → Larger floating bar. The next time SGLive opens, the Mac bar uses larger text, buttons and captions. |
 | `features.sglive.approveAll` | bool | absent (`false`) | Settings → SGLive → Ask only about money and permanent deletion. If it is off, SGLive also asks when it is not sure. Voxt starts the gateway with `--approve-all`. A change closes SGLive. |
-| `features.sglive.maxSteps` | integer | absent (50) | Settings → SGLive → Most steps in one task: 10, 25, 50 or 100. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
+| `features.sglive.maxSteps` | integer | absent (50) | Settings → SGLive → Most steps in one task: 10, 25, 50, 100 or 300. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
 | `features.sglive.polish` | bool | absent (`false`) | Settings → SGLive → Polish what you say to SGLive. What you say goes through the clean-up of Transcribe, also if AI polish is off there, and SGLive shows and uses the result. The model for text clean-up gets the words. Voxt starts the gateway with `--polish-requests`. A change closes SGLive. |
-| `features.sglive.stopShortcut` | shortcut | absent (Esc) | Settings → SGLive → Stop (tap only). It stops what SGLive does while its bar is open, and can be the same as `features.sglive.shortcut`. With keys that do not work, or that another feature has, it is Esc. |
 | `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
 | `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
 | `features.sglive.model.model` | string | absent | The model ID |
@@ -315,7 +314,7 @@ The changed files list offers **Show in Finder** for executables, .command scrip
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Notes, Meetings, Vocode, Paste the last result, Cancel recording, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -370,7 +369,7 @@ And their own fields:
 | `features.rewrite.cleanup` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `features.rewrite.polishInstruction` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | In this file only: the size a card opens at until its edges are dragged |
-| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
+| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` and `recording` → the card's or the recording bar's width and height in points, as its edges were dragged; the four have one width, the first of `transcribe`, `recording`, `translate`, `rewrite`; one with a size in `features.cardSizes` keeps its own | Dragging the answer card's edges or corners |
 
 ### Meetings (Settings → Meetings)
 
@@ -523,12 +522,8 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 | `setup.done` | bool | The setup guide is finished |
 | `setup.openingSeen` | string | The major version whose opening has played |
 | `setup.tried` | bool | Legacy flag for Home's removed Try area; old settings still load, and new behavior ignores it |
-| `setup.rewriteBoxOpens` | integer | Successful Rewrite input-box opens, capped at three for the first-use tip |
-| `setup.rewriteBoxTipDismissed` | bool | Got it dismissed the Rewrite input-box tip for good |
 | `setup.sessionSwitchTotal` | integer | Every session switch the user makes (a shortcut, a session on the card, or a new session); stays on this Mac |
 | `setup.sessionReturns` | integer | Session switches that came back to a session with a card; stays on this Mac |
-| `setup.tabHintRecordings` | integer | Recordings whose pill showed "Tab to switch mode", capped at five: the hint stops after them |
-| `setup.tabHintSwitches` | integer | Mode switches while the Tab hint was being learnt, capped at two: the hint stops after them |
 | `setup.picksHoldOnce` | bool | `features.translate.target` no longer holds a language an older version saved from a card or the bar |
 | `setup.systemAudio` | string | System Audio Recording as Voxt last found it, as no call reads it: `""` before Voxt asked, `"granted"` or `"denied"` from the helper's self-test, `"asked"` when the test could not tell |
 | `updates.lastCheck` | string (RFC 3339 time) or absent | When the last update check succeeded |

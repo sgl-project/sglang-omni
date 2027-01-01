@@ -57,6 +57,22 @@ def test_a_chosen_model_name_is_listed(
     server.stop()
 
 
+def test_the_named_kind_is_served_after_a_flag_without_a_value(
+    stub_server_binary: Path, model_directory: Path
+) -> None:
+    # The last --model-kind wins, so this one follows --full-precision.
+    server = SupervisedServer(
+        stub_server_binary,
+        "stub_asr",
+        model_directory,
+        ("--full-precision", "--model-kind", "stub_speech"),
+    )
+    assert re.fullmatch(
+        r"voxt-stub_speech-[0-9a-f]{12}", server.first_event["model_name"]
+    )
+    server.stop()
+
+
 def test_shutdown_reports_stopped_after_ignoring_malformed_lines(
     stub_server_binary: Path, model_directory: Path
 ) -> None:
@@ -113,6 +129,8 @@ def test_shutdown_during_the_model_load_reports_stopped(
         (("--model-kind", "stub_asr"), "--model-path is required"),
         (("--model-directory", "x", "--model-kind", "stub_asr", "--no-such-flag", "1"), "unknown argument --no-such-flag"),
         (("--model-directory", "x", "--model-kind", "whisper"), "--model-kind must be stub_asr, stub_speech, stub_ming_tts, stub_gpt_sovits, stub_gpt_sovits_v5 or stub_chat"),
+        (("--full-precision", "--model-directory", "x", "--model-kind", "whisper"), "--model-kind must be stub_asr, stub_speech, stub_ming_tts, stub_gpt_sovits, stub_gpt_sovits_v5 or stub_chat"),
+        (("--model-directory", "x", "--full-precision", "--model-kind"), "--model-kind needs a value"),
         (("--model-directory", "x", "--model-kind", "stub_asr", "--model-name"), "--model-name needs a value"),
         (("--model-directory", "x", "--model-kind", "stub_asr", "--max-queued-requests", "1"), "unknown argument --max-queued-requests"),
         (("--model-directory", "x", "--model-kind", "stub_speech", "--max-queued-requests", "-1"), "--max-queued-requests must not be negative"),

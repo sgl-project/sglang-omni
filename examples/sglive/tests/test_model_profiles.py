@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from gateway.executor.requests import with_reasoning
 from gateway.model_profiles import ModelProfile, model_profile
 
 LOW_EFFORT = {"effort": "low"}
@@ -71,3 +72,27 @@ def test_the_name_of_a_model_finds_its_profile(
     model: str, profile: ModelProfile
 ) -> None:
     assert model_profile(model) == profile
+
+
+def test_a_model_with_a_thinking_switch_and_no_levels_thinks_within_a_budget() -> None:
+    body = {"model": "MiniCPM-o-5.5", "max_tokens": 400}
+    url = "http://127.0.0.1:28951/v1"
+    thinking = with_reasoning(dict(body), "low", url)
+    assert "reasoning_effort" not in thinking
+    assert thinking["chat_template_kwargs"] == {
+        "enable_thinking": True,
+        "thinking_budget": 400,
+    }
+    assert with_reasoning(dict(body), "none", url)["reasoning_effort"] == "none"
+    assert "chat_template_kwargs" not in with_reasoning(dict(body), None, url)
+
+
+@pytest.mark.parametrize(
+    "name", ["MiniCPM-o-5.5", "/models/MiniCPM-o-5_5", "/home/minicpm55/model"]
+)
+def test_minicpm_is_known_by_its_folder_names(name):
+    assert model_profile(name).takes_sound
+
+
+def test_other_minicpm_models_keep_the_default():
+    assert not model_profile("openbmb/MiniCPM-o-2_6").takes_sound

@@ -10,7 +10,7 @@ import time
 from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
 
 from sglang_omni.models.qwen3_asr.encoder_service import Qwen3ASRPreLMEncoderService
 from sglang_omni.scheduling.pre_lm_encoder import QueueEntry, QueueSignal
