@@ -6,7 +6,7 @@ import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway.bar.state import Bar, button_command
+from gateway.bar.state import Bar, Phase, button_command
 from gateway.executor.executor import ActionPermission
 from gateway.executor.task_speech import TaskSpeech
 from gateway.session import first_words, routing
@@ -364,6 +364,17 @@ def test_a_task_that_ends_leaves_no_pause() -> None:
     view = shown({"type": "paused"}, {"type": "stopped", "reason": "key"}).view()
     assert view.brief == "已停止"
     assert button_command(view) == "toggle_mic"
+
+
+def test_routing_after_disconnect_during_a_pause() -> None:
+    """The Windows bar said PAUSED while interpreting the next session's first request."""
+    bar = shown(
+        {"type": "paused"},
+        {"type": "stopped", "reason": "disconnect"},
+        {"type": "session_state", "connected": False},
+        {"type": "session_state", "connected": True},
+    )
+    assert bar.apply({"type": "phase", "phase": "routing"}).phase is Phase.WORKING
 
 
 def test_the_bar_outside_voxt_still_stops() -> None:
