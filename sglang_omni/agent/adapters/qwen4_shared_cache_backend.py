@@ -123,7 +123,7 @@ Finish (empty body):
 </function>
 </tool_call>
 4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Hidden closed menu items are summarized to save space; open a menu bar item to see its items. If truncated=true and the control you need is missing, call observe with cursor=next_cursor. Otherwise only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
-5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
+5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). Once AXTextArea shows the requested text, do NOT call show_menu or re-edit it — move directly to the next step. For menu toggle options (such as Float on Top): macOS AX4 does NOT reliably expose checkmarks on AXMenuItem toggles; open the parent menu bar item (e.g., Window) ONCE, press the requested toggle item ONCE, and treat ok=true as done — NEVER reopen the menu to check for a checkmark or press a toggle twice. As soon as all requested steps returned ok=true, call finish_task immediately."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -569,8 +569,26 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         self.stats["actions_emitted"] += 1
                         emitted_actions_this_turn += 1
                         out_args_json = v_args_json
-                        if v_name == "observe" and v_args_json == "{}":
-                            out_args_json = '{"max_nodes": 400}'
+                        if v_name == "observe":
+                            try:
+                                obs_args = json.loads(v_args_json)
+                            except (json.JSONDecodeError, ValueError):
+                                obs_args = {}
+                            if (
+                                isinstance(obs_args, dict)
+                                and "cursor" not in obs_args
+                                and "root_id" not in obs_args
+                            ):
+                                cur_max = obs_args.get("max_nodes")
+                                if not isinstance(cur_max, int) or cur_max < 400:
+                                    obs_args["max_nodes"] = 400
+                                    out_args_json = json.dumps(
+                                        obs_args, ensure_ascii=False
+                                    )
+                                else:
+                                    pass
+                            else:
+                                pass
                         else:
                             pass
                         await sink.emit_action(
