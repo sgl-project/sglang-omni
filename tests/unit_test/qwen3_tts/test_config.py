@@ -19,6 +19,7 @@ from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 
@@ -36,6 +37,15 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
     expected["codec_state_slots"] = 128
     expected["shares_engine_speech_tokenizer"] = True
     assert config.stage_factory_kwargs("vocoder") == expected
+
+
+def test_vocoder_platform_default_keeps_xpu_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qwen3_tts_config, "current_platform", XPUOmniPlatform())
+    config = Qwen3TTSPipelineConfig(model_path="model")
+
+    assert config.stage_factory_kwargs("vocoder")["async_decode"] is False
 
 
 @pytest.mark.parametrize(

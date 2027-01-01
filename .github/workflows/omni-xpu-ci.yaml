@@ -396,6 +396,10 @@ jobs:
               tests/unit_test/nemotron3_5_asr/test_model_runner.py \
               tests/unit_test/fishaudio_drama3/test_gdn_prefill_graph.py \
               tests/unit_test/qwen3_asr/test_encoder_cuda_graph.py \
+              tests/unit_test/qwen3_tts/test_incremental_codec.py \
+              tests/unit_test/qwen3_tts/test_incremental_codec_cuda_graph.py \
+              tests/unit_test/qwen3_tts/test_reference_encoder_cuda_graph.py \
+              tests/unit_test/qwen3_tts/test_speaker_encoder_cuda_graph.py \
               tests/unit_test/cohere_asr_v2/test_encoder_service.py \
               tests/unit_test/flashhead/test_flashhead_model.py \
               tests/unit_test/liveact/test_liveact_fp8_kernels.py \
