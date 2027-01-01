@@ -143,6 +143,7 @@ jobs:
             tests/test_page_list.py tests/test_interrupt_run.py \
             tests/test_downloads.py | tee "${log_file}"
           python -m pytest -rs tests/test_browser_observation.py -k zoom | tee -a "${log_file}"
+          python -m pytest -rs tests/test_executor_lines.py -k option_in_quotes | tee -a "${log_file}"
           python -m pytest -rs tests/test_side_talk.py -k send_is_held_when_the_router_never_answers | tee -a "${log_file}"
           if grep -Fq "no Chromium for Playwright" "${log_file}"; then
             echo "::error::Playwright Chromium failed to launch during SGLive browser guard tests."

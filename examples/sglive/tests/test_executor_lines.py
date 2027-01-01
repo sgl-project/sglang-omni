@@ -5213,13 +5213,14 @@ def test_select_drops_the_dropdowns_own_name_before_the_option(
         ('"size".', '"Size"'),
         ('"Amount"', "Newest"),
         ('"Date" or "MB"', "Newest"),
+        ('" "', "Newest"),
     ],
 )
 def test_select_takes_an_option_in_quotes(
     monkeypatch: pytest.MonkeyPatch, option: str, chosen: str
 ) -> None:
     """Two local models wrote the quotes, and one repeated the failed line until the run was cut off."""
-    labels = ["Newest", "Amount, high to low", "Date", "Mb", "MB", "Size", '"Size"']
+    labels = ["Newest", "Amount, high to low", "Date", "Mb", "MB", "Size", '"Size"', ""]
     options_html = "".join(f"<option>{label}" for label in labels)
     content = f'Sort by <select style="position:absolute;left:100px;top:100px;width:200px">{options_html}</select>'
 

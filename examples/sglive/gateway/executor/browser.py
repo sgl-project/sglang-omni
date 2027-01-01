@@ -1923,7 +1923,9 @@ class BrowserActions:
             plain = [" ".join(label.split()) for label in labels]
             written = " ".join(action["option"].split())
             # Models put an option with a comma in quotes, and repeated that failed select. An option can also have quotes of its own.
-            quoted = re.fullmatch(r'["“「]([^"“”「」]+)["”」][.。]?', written)
+            quoted = re.fullmatch(
+                r'["“「] ?([^ "“”「」][^"“”「」]*)["”」][.。]?', written
+            )
             if quoted and written.lower().rstrip(".。") not in (
                 shown.lower().rstrip(".。") for shown in plain
             ):
