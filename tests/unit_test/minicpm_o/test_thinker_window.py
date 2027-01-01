@@ -3,6 +3,7 @@
 
 import random
 from array import array
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -30,7 +31,10 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
-from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
+from sglang_omni.models.minicpm_o.thinker_state import (
+    MiniCPMOThinkerSessionState,
+    ReplyUnit,
+)
 from sglang_omni.proto.session import SessionIdentity
 from sglang_omni.scheduling.sglang_backend.history_cut import (
     HistoryCut,
@@ -38,6 +42,7 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     cut_token_ids,
     retained_history_length,
 )
+from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 IDENTITY = SessionIdentity("window")
@@ -412,3 +417,45 @@ def test_window_accepts_a_hybrid_full_attention_pool_and_skips_replay() -> None:
     check_window_kv_cache(MiniCPMODuplexWindow(cut_strategy="replay"), hnd_hybrid)
     with pytest.raises(ValueError, match="window.sliding_window_mode off"):
         check_window_kv_cache(MiniCPMODuplexWindow(), hnd_hybrid)
+
+
+@pytest.mark.parametrize("slot_end", [None, 50])
+def test_reply_rewind_closes_each_replayed_listen_before_the_next_unit(
+    slot_end: int | None,
+) -> None:
+    adapter = make_adapter(MiniCPMODuplexWindow())
+    adapter.special = replace(adapter.special, ai_spoken_slot_end=slot_end)
+    special = adapter.special
+    state = adapter.states[IDENTITY]
+    audio = torch.ones(1, 4)
+    state.reply_units = [
+        ReplyUnit(
+            unit_index=index,
+            is_spoken=True,
+            kept_token_count=100 + index * 10,
+            perception_token_ids=[special.unit, special.audio_start, special.audio_end],
+            perception_embedding_spans=[
+                EmbeddingSpan(start=1, end=2, input_embeds=audio)
+            ],
+            is_turn_ended_at_start=index == 0,
+            generated_history_at_start=[],
+        )
+        for index in range(3)
+    ]
+
+    adapter.cut_reply(state, -1)
+
+    closing = [special.unit_end] if slot_end is None else [slot_end, special.unit_end]
+    replay = [
+        *closing,
+        special.unit,
+        special.audio_start,
+        special.audio_end,
+        special.listen,
+    ]
+    assert state.refill_token_ids == [special.listen, *replay, *replay]
+    first = len(closing) + 2
+    assert [(span.start, span.end) for span in state.refill_embedding_spans] == [
+        (first, first + 1),
+        (first + len(replay), first + len(replay) + 1),
+    ]
