@@ -27,14 +27,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default is now 50.
 - **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
-- **SGLive: one shortcut to start and stop**: press it to open SGLive with the microphone on. Press it again to stop a running task, or else to turn the microphone off. Esc also stops a task. There is no separate stop shortcut to set.
+- **SGLive: one shortcut to start and stop**: press it to open SGLive with the microphone on. Press it again to stop a running task, or else to turn the microphone off. There is no separate stop shortcut to set.
 - **Clearer Settings → Shortcuts**: every feature has its own name and the same way to start and stop, and the keys to paste the last result and to cancel a recording have a group of their own.
 - **SGLive: start and stop sounds**: the sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
-- **SGLive: your mouse is yours** (macOS): your own clicks, scrolling and keys no longer stop a running task. If they meet an action of SGLive, it waits until you pause, looks at the screen again and goes on. The stop button, Esc, the shortcut and a spoken stop still stop it.
+- **SGLive: your mouse is yours** (macOS): your own clicks, scrolling and keys no longer stop a running task. If they meet an action of SGLive, it waits until you pause, looks at the screen again and goes on. Only the stop button of the bar, SGLive's shortcut and quitting Voxt stop it: Esc and the word “stop” no longer do.
 - **The Rewrite card opens with room**: the text field is a few lines at the foot with empty space above it, grows with the text and then scrolls. Making the card larger adds space instead of a larger field.
 - **Add any pictures and files to the Rewrite card**: paste, drop or upload several at once, PDF, text and Markdown files included. HEIC pictures from an iPhone work in every way, and pictures go to the model at their full size. PDF and HEIC need a Mac. They show inside the text field, each with a cross, and a click opens one. Voxt sets no limit on their number or size: when the model refuses a request, the card gives its reason and keeps what you added. Long text and speech scroll on their own, and Send stays in view.
 - **Type, speak and interrupt in Rewrite**: the text field stays yours while you speak, and what you say shows below it. What you copied last is there when it opens, with a cross to take it out. Stopping the recording sends nothing: press the shortcut again to say more, and Return or Send when you are ready. While an answer is written, send a new instruction, typed or spoken, and Voxt stops and answers that one. What was already written stays.
@@ -185,14 +185,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：整理语音指令**：在“设置 → SGLive”中开启，默认关闭。开启后，语音指令会先经过“转录”的文字整理，SGLive 显示并使用整理后的文字，词典中的名称也会与听写时写法一致。停止指令不受影响。
 - **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认改为 50 步。
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
-- **SGLive：开始和停止用同一个快捷键**：按一次打开 SGLive 并开启麦克风；再按一次停止正在执行的任务，没有任务时关闭麦克风。按 Esc 也能停止任务。不再单独设置停止快捷键。
+- **SGLive：开始和停止用同一个快捷键**：按一次打开 SGLive 并开启麦克风；再按一次停止正在执行的任务，没有任务时关闭麦克风。不再单独设置停止快捷键。
 - **“设置 → 快捷键”更清楚**：各功能直接用自己的名字，都是按一次开始、再按一次结束；“粘贴最近结果”和“取消录音”单独一组。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
-- **SGLive：你的鼠标随便用**（macOS）：任务进行时，你自己点击、滚动或按键不再让它停下。正好撞上 SGLive 的操作时，它等你停手，重新看一眼屏幕再继续。停止按钮、Esc、快捷键和说“停”照常能停。
+- **SGLive：你的鼠标随便用**（macOS）：任务进行时，你自己点击、滚动或按键不再让它停下。正好撞上 SGLive 的操作时，它等你停手，重新看一眼屏幕再继续。只有悬浮条上的停止按钮、SGLive 的快捷键和退出 Voxt 能停止任务，按 Esc 和说“停”不再停止它。
 - **改写卡片打开时更清爽**：输入框只在底部占几行，上面留白，字多了往上长高，再多就滚动。拖大卡片，多出来的是留白，输入框不会跟着占满。
 - **改写卡片可以加任意图片和文件**：粘贴、拖入或上传，一次可以多个，也支持 PDF、文本和 Markdown。iPhone 的 HEIC 图片用哪种方式加都行，图片按原尺寸发给模型。PDF 和 HEIC 只在 Mac 上支持。它们显示在输入框里，各有一个叉，点一下就能打开看。Voxt 不限制数量和大小：模型不收时，卡片说明原因，加的内容都留着。很长的文字和说的话各自滚动，“发送”一直看得到。
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。

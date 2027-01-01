@@ -1105,8 +1105,8 @@ def main() -> None:
 
     def refresh_action() -> None:
         chinese = current_view.chinese
-        stop_keys = current_view.stop_keys or "Esc"
-        controls.escape_stops = not current_view.stop_keys
+        stop_keys = current_view.stop_keys
+        controls.escape_stops = stop_keys == "Esc"
         active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
@@ -1119,11 +1119,11 @@ def main() -> None:
             enabled = current_view.connected
         elif active:
             symbol = "stop.fill"
-            description = (
-                f"停止当前任务（{stop_keys}）"
-                if chinese
-                else f"Stop the current task ({stop_keys})"
-            )
+            description = "停止当前任务" if chinese else "Stop the current task"
+            if stop_keys:
+                description += f"（{stop_keys}）" if chinese else f" ({stop_keys})"
+            else:
+                pass
             controls.primary_action = lambda: send_command("stop")
             enabled = current_view.connected
         elif current_view.mic_pending:
