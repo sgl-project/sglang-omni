@@ -72,7 +72,6 @@
   "Could not write %s": "未能写入 %s",
   "Retry %d · %s": "第 %d 次重试 · %s",
   "Stopped": "已停止",
-  "Stopping…": "正在停止…",
   "Working": "进行中",
   "Needs your answer": "等你回答",
   "With the selected text: “%s”": "带上选中的文字：“%s”",

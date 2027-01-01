@@ -90,7 +90,12 @@ class Gateway:
         )
         self.events: list[dict[str, object]] = []
         threading.Thread(target=self.read_events, daemon=True).start()
-        self.send(token=TOKEN, key=KEY, asr_base_url=f"{address}/{SECRET}/v1")
+        self.send(
+            token=TOKEN,
+            key=KEY,
+            asr_base_url=f"{address}/{SECRET}/v1",
+            vocode="vocode" in modes.split(),
+        )
 
     def read_events(self) -> None:
         for line in self.process.stdout:
@@ -155,7 +160,9 @@ def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
                 self.server.may_reply.wait(20)
             # A router that names no action leaves the request to the executor.
             choice = {"message": {"content": ""}, "finish_reason": "stop"}
-            text = json.dumps({"text": "hello", "choices": [choice]}).encode()
+            text = json.dumps(
+                {"text": self.server.transcript, "choices": [choice]}
+            ).encode()
             self.send_response(self.server.status if is_speech or is_request else 401)
             self.send_header("Content-Length", str(len(text)))
             self.end_headers()
@@ -168,6 +175,7 @@ def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Reply)
+    server.transcript = "hello"
     server.heard, server.requests = [], []
     server.status, server.may_reply = 200, threading.Event()
     server.may_reply.set()
@@ -571,3 +579,50 @@ def test_a_built_microphone_is_used_without_a_compiler(
     monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
     client = native_client.NativeDesktopClient("ws://127.0.0.1:1/ws")
     assert asyncio.run(client.microphone_executable()) == str(built)
+
+
+def test_vocode_round_trip(launch, recognizer) -> None:
+    gateway = launch("requests-are-routed vocode")
+    gateway.begin()
+    for index, (words, tool) in enumerate(
+        [
+            ("交给 Vocode 后台执行，写报告", "delegate_to_vocode"),
+            ("Vocode 进度 1", "get_task_status"),
+            ("取消 Vocode 任务 1", "cancel_task"),
+        ]
+    ):
+        gateway.tell("bar.pipe", json.dumps({"type": "bar_text", "text": words}))
+        events = wait_for(
+            lambda: [e for e in gateway.events if e["event"] == "vocode"][index:]
+        )
+        assert events[0]["tool"] == tool
+        assert events[0]["number"] == 1
+        if index == 0:
+            assert events[0]["text"] == "写报告"
+        else:
+            assert "text" not in events[0]
+    gateway.send(vocode_notice="Vocode #1 stopped")
+    wait_for(lambda: "Vocode #1 stopped" in gateway.read("bar.events"))
+    assert not any("Vocode" in body for body in recognizer.requests)
+
+
+def test_spoken_vocode_request(launch, recognizer) -> None:
+    gateway = launch("requests-are-routed vocode")
+    gateway.begin()
+    recognizer.transcript = "交给 Vocode 后台执行，生成报告"
+    speaking = gateway.folder / "speaking"
+    speaking.touch()
+    gateway.send(mic=True)
+    wait_for(gateway.mics)
+    time.sleep(0.5)
+    speaking.unlink()
+    wait_for(lambda: recognizer.heard)
+    events = wait_for(lambda: [e for e in gateway.events if e["event"] == "vocode"])
+    assert events == [
+        {
+            "event": "vocode",
+            "tool": "delegate_to_vocode",
+            "number": 1,
+            "text": "生成报告",
+        }
+    ]

@@ -31,6 +31,7 @@ type sgliveBar struct {
 		// earlier process does nothing.
 		start   int
 		with    sgliveSetup
+		vocode  vocodeSession
 		process *sglive.Run // while it is open
 		// wantMic is what the user asked of the microphone last.
 		wantMic bool
@@ -139,6 +140,7 @@ func (a *app) openSGLive(mic bool) {
 				if start == b.start {
 					stop()
 					b.process = nil
+					b.vocode = vocodeSession{}
 					a.sgliveStopped(sgliveTroubleOf(err))
 				}
 			})
@@ -154,6 +156,7 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 	}
 	a.clearSGLiveStartNotice()
 	b.process = process
+	b.vocode = vocodeSession{notify: process.VocodeNotice}
 	a.showSGLive(sgliveView{Phase: sgliveOpen})
 	if a.meetingActive() {
 		process.SetRawMic(true)
@@ -229,6 +232,7 @@ func (a *app) closeSGLive() {
 	}
 	b.start++
 	b.process, b.wantMic = nil, false
+	b.vocode = vocodeSession{}
 	a.showSGLive(sgliveView{})
 }
 

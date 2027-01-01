@@ -62,6 +62,7 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
+	delegation    *vocodeJob
 	background    bool // A quick task stays out of the next recording until explicitly reopened.
 	mailEdit      *taskMailEdit
 	id, dir, name string
@@ -374,6 +375,9 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	}
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
+	if item.delegation != nil && old.State != snap.State {
+		a.vocodeChanged(item)
+	}
 	if old.State != snap.State || len(old.Words) == 0 && len(snap.Words) > 0 {
 		a.buildTrayMenu()
 	}

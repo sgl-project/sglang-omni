@@ -36,8 +36,9 @@ const (
 // startLine is the first line on the gateway's standard input, and the only
 // way that its secrets take.
 type startLine struct {
-	Token string `json:"token"`
-	Key   string `json:"key"`
+	Vocode bool   `json:"vocode,omitempty"`
+	Token  string `json:"token"`
+	Key    string `json:"key"`
 	// Request is left out for a server that takes SGLang's own fields.
 	Request    *RequestShape `json:"request,omitempty"`
 	ASRBaseURL string        `json:"asr_base_url,omitempty"`
@@ -138,6 +139,7 @@ func (r *Run) StopTaskOrSetMic(on bool) { r.send(map[string]bool{"stop_or_mic": 
 // said takes a line of the gateway's output.
 func (r *Run) said(line []byte, g Gateway) {
 	var event struct {
+		VocodeRequest
 		Event  string `json:"event"`
 		Port   int    `json:"port"`
 		Active bool   `json:"active"`
@@ -151,6 +153,8 @@ func (r *Run) said(line []byte, g Gateway) {
 		case r.ready <- event.Port:
 		default:
 		}
+	case event.Event == "vocode" && g.Vocode != nil:
+		g.Vocode(event.VocodeRequest)
 	case event.Event == "mic" && g.Mic != nil:
 		g.Mic(event.Active)
 	case event.Event == "typing" && g.Typing != nil:

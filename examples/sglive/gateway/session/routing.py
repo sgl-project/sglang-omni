@@ -100,6 +100,7 @@ from gateway.session.questions import question_replacement
 from gateway.session.speaker import VOICE
 from gateway.session.speech import HEARD_LIMIT_S, VAD_EARLY_S, Heard, TaskChange
 from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
+from gateway.vocode import Vocode
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
@@ -179,6 +180,7 @@ def agreed(verdicts: list[str | None]) -> str | None:
 class Routing:
     """The part of the gateway that turns words into a task, a key press or dictation."""
 
+    vocode: Vocode | None = None
     broadcast: EventBroadcaster
     listen_ahead: ListenAhead | None
     first_words: FirstWords
@@ -865,7 +867,10 @@ class Routing:
                         heard_text and self.locked_task() is not None
                     ):
                         # Note (Jiaxin Deng): a slow recognizer is no verdict, so what it did read of the part is judged.
-                        text = heard_text
+                        if self.vocode and self.vocode.command(heard_text) is not None:
+                            text = ""
+                        else:
+                            text = heard_text
                     elif self.pending_text is None:
                         raise
                     else:
@@ -1744,6 +1749,46 @@ class Routing:
                 return
             else:
                 pass
+        else:
+            pass
+        if (
+            self.vocode is not None
+            and not self.dictating
+            and not answer_only
+            and not is_confirming
+            and self.pending_question is None
+            and question_id is None
+            and recovery is None
+            and REQUEST_ID.get() is None
+            and not self.user_paused
+            and self.is_same_conversation()
+            and (command := self.vocode.command(text)) is not None
+        ):
+            await final.wait()
+            if self.pending is not asyncio.current_task():
+                return
+            await self.commit_transcript(text, partial)
+            if self.pending is asyncio.current_task() and self.is_same_conversation():
+                if self.bar is not None:
+                    self.bar.send({"type": "vocode_command"})
+                else:
+                    pass
+                if isinstance(command, str):
+                    if self.bar is not None:
+                        self.bar.send({"type": "vocode_notice", "text": command})
+                    else:
+                        pass
+                elif (
+                    not self.dictating
+                    and self.pending_confirm is None
+                    and self.pending_question is None
+                ):
+                    command()
+                else:
+                    pass
+            else:
+                pass
+            return
         else:
             pass
         is_offered = False

@@ -1,4 +1,9 @@
 {
+  "Vocode did not start the task. Check Vocode in Voxt.": "任务未启动，请在 Voxt 中检查 Vocode",
+  "Say the Vocode task number to stop.": "请说出要停止的 Vocode 任务编号",
+  "No matching Vocode task in this session.": "本次会话中没有对应的 Vocode 任务",
+  "Vocode is busy. Try again shortly.": "Vocode 正忙，请稍后再试",
+  "Set up Vocode in Voxt before sending a background task.": "请先在 Voxt 中设置 Vocode，再发送后台任务",
   "Choose a model for SGLive in its settings.": "请在 SGLive 设置中选择模型",
   "SGLive is starting…": "SGLive 正在启动…",
   "The service of SGLive's model changed. Choose a model again in the settings of SGLive.": "SGLive 所用模型的服务已更改，请在 SGLive 设置中重新选择模型",

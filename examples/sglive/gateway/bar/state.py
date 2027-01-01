@@ -792,7 +792,30 @@ class Bar:
             self.pending_command = self.pending_status = ""
         else:
             pass
-        if kind == "assistant_message":
+        if kind == "vocode_command":
+            self.pending_command = self.pending_status = ""
+            return self.view()
+        elif kind == "vocode_notice":
+            # A background update cannot answer or replace a foreground question.
+            if self.phase is Phase.CONFIRMING or self.question_id is not None:
+                return self.view()
+            else:
+                self.is_task_notice = working
+                self.notice = one_line(str(event["text"]), NOTICE_CHARACTERS)
+                self.assistant_revision += 1
+                if (
+                    not working
+                    and not self.is_hearing
+                    and not self.is_dictating
+                    and not self.pending_command
+                ):
+                    self.phase = Phase.IDLE
+                    self.status = self.outcome = self.notice
+                    self.is_box_over = True
+                else:
+                    pass
+                return self.view()
+        elif kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")
             side = message_kind == "progress" and event.get("side_answer") is True

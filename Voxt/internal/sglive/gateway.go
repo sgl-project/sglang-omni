@@ -53,6 +53,7 @@ type Gateway struct {
 	// may be nil.
 	Started, Ended func(pid int)
 	Mic, Typing    func(active bool)
+	Vocode         func(VocodeRequest)
 	Log            func(level, message string)
 }
 
@@ -161,7 +162,7 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 		args = append(args, "--bar-color", g.Style.Accent)
 	}
 	started := time.Now()
-	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
+	r, err := g.spawn(args, startLine{Vocode: g.Vocode != nil, Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {
 		return nil, fmt.Errorf("sglive: start SGLive: %w", err)
 	}

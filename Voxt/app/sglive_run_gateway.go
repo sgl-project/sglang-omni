@@ -81,6 +81,13 @@ func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style
 	}
 	gateway.Started = func(pid int) { a.followSGLive(pid, true) }
 	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
+	gateway.Vocode = func(req sglive.VocodeRequest) {
+		a.post(func() {
+			if start == a.bar.start && a.bar.process != nil && !a.quitting {
+				a.handleVocode(req)
+			}
+		})
+	}
 	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
 	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
 	err := a.runGateway(ctx, start, gateway, setup.model)

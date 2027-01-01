@@ -168,7 +168,11 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 	if !bound && a.tasks.sendingTo == item.id {
 		inputs = a.tasks.inputs
 	}
-	background := a.tasks.quick && !bound && a.panel.open && a.panel.draft && a.panel.current == "" && !a.tasksWatched() && !item.sglive
+	delegated := item.delegation != nil && !bound
+	if bound && rests {
+		item.delegation = nil
+	}
+	background := !delegated && a.tasks.quick && !bound && a.panel.open && a.panel.draft && a.panel.current == "" && !a.tasksWatched() && !item.sglive
 	sleeping := item.sleeping
 	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
 	back := home
@@ -225,6 +229,13 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			if a.taskModelProblem(item) != nil || keyVersion != a.tasks.keyVersion {
 				err = errTaskBlocked
 			}
+			if delegated {
+				f := a.prefs.Features
+				if !a.vocodeCurrent(item) || !a.vocodeEnabled() || a.tasksDir() != item.dir ||
+					f.TaskComputer != computer || f.TaskAccount != account || f.TaskRememberMail != remember {
+					err = errTaskBlocked
+				}
+			}
 			if item.sendStopped {
 				item.sendStopped = false
 				err = errTaskBlocked
@@ -261,6 +272,9 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 				err = item.run.SayWithBackup(words, context, backupDir, resume)
 			}
 			if err != nil {
+				if delegated {
+					a.vocodeStartFailed(item)
+				}
 				// The first words are still in the draft. Retry them where the user sent them.
 				if draft != "" {
 					a.tasks.target, a.tasks.field, a.tasks.selection = target, field, selection
@@ -312,7 +326,12 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			if background && a.panel.current == "" && a.tasksUI.draft == "" {
 				a.panel.selected = false
 			}
-			a.panelSaid(item)
+			if delegated {
+				a.bar.vocode.starting = nil
+				a.panel.include(item.id)
+			} else {
+				a.panelSaid(item)
+			}
 			snapshot := item.run.Snapshot()
 			if resume == "" && !snapshot.Started.Equal(item.snap.Started) {
 				item.resumeTurn = 0

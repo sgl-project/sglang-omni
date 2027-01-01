@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from gateway import config
 from gateway.child_process import is_credential
 from gateway.model_profiles import model_profile
+from gateway.vocode import Vocode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
@@ -43,6 +44,7 @@ class StartLine(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    vocode: bool = False
     token: str = Field(min_length=32, pattern=SECRET)
     key: str = Field("", pattern=SECRET)
     request: config.RequestShape | None = None
@@ -64,6 +66,7 @@ class Command(BaseModel):
     stop: Literal[True] | None = None
     # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
     stop_or_mic: bool | None = None
+    vocode_notice: str | None = Field(None, min_length=1, max_length=4096)
     stop_keys: str | None = Field(None, max_length=100)
 
     @model_validator(mode="after")
@@ -360,6 +363,14 @@ class SupervisedServer(uvicorn.Server):
     async def perform(self, command: Command | None) -> None:
         if command is None:
             pass
+        elif command.vocode_notice is not None:
+            if self.gateway.bar is not None:
+                self.gateway.bar.send(
+                    {"type": "vocode_notice", "text": command.vocode_notice}
+                )
+            else:
+                pass
+            return
         elif command.hold is not None:
             await self.gateway.hold_microphone(command.hold)
         elif command.raw_mic is not None:
@@ -401,5 +412,9 @@ def run() -> int:
     from gateway import server as application
 
     server = SupervisedServer(application, supervisor, start.token)
+    if start.vocode and server.has_own_bar:
+        server.gateway.vocode = Vocode(supervisor.send)
+    else:
+        pass
     server.run()
     return server.exit_code()
