@@ -165,6 +165,31 @@ def test_words_that_were_not_understood_keep_the_last_result() -> None:
     assert box_content(bar.apply(progress("甲：好了"))).text == "甲：好了"
 
 
+def test_an_old_failure_goes_when_the_task_gets_on() -> None:
+    """The failure of step 2 was still in the caption at step 51 of the retry."""
+    error = {"type": "error", "message": "模型服务出错", "terminal": True}
+    paused = {"type": "error", "message": "原任务已暂停", "terminal": False}
+    clicked = {"type": "action", "step": 0, "action": SEND, "status": "succeeded"}
+    for events in ([TASK, error, TASK], [TASK, paused]):
+        bar, view = follow(*events)
+        assert box_content(view) is not None
+        view = bar.apply({**clicked, "status": "failed"})
+        assert box_content(view) is not None
+        assert box_content(bar.apply(clicked)) is None
+        # The user may have closed the failure, and must still see the next progress.
+        told = bar.apply(progress("甲：好了"))
+        assert box_content(told).text == "甲：好了"
+        assert told.assistant_revision != view.assistant_revision
+    # What the task has told so far stays, and so does its own failure after a late event.
+    bar, _ = follow(TASK, progress("甲：好了"), error, TASK)
+    closed = bar.view()
+    view = bar.apply(clicked)
+    assert box_content(view).text == "甲：好了"
+    assert view.assistant_revision == closed.assistant_revision
+    bar, failed = follow(TASK, error)
+    assert box_content(bar.apply(clicked)) == box_content(failed)
+
+
 def test_an_answer_about_the_progress_repeats_no_line_and_does_not_get_old() -> None:
     """The lines were shown twice, and then only one of the two changed."""
 
