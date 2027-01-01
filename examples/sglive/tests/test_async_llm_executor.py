@@ -274,10 +274,14 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         res_c, _ = await ex._execute_tool("click", {"x": 500, "y": 250}, 1)
         assert res_c["ok"] is True
         assert res_c["clicked_at"] == [500, 200]
-        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 2)
+        res_c2, _ = await ex._execute_tool("click", {"coordinate": [250, 500]}, 2)
+        assert res_c2["ok"] is True
+        assert res_c2["clicked_at"] == [250, 400]
+        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 3)
         assert res_t["ok"] is True
         assert recorded == [
             ("click", (500, 200, False)),
+            ("click", (250, 400, False)),
             ("type", "line1"),
             ("key", "Enter"),
             ("type", "line2"),

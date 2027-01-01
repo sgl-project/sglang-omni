@@ -51,9 +51,10 @@ PURE_VISION_INSTRUCTIONS = (
     "every action result includes a fresh screenshot of the display. "
     "All coordinates (x, y) are integers in [0, 1000], where (0, 0) is the "
     "top-left corner of the screenshot and (1000, 1000) is the bottom-right corner. "
-    "Use open_app(app_name='Stickies') to launch/focus an app; "
-    "click(x=500, y=500, double=false) to move the mouse and click what you see; "
-    "move(x=..., y=...) to hover; drag(x=..., y=..., to_x=..., to_y=...) to drag; "
+    "Use open_app(app_name='Google Chrome') to launch/focus an app; "
+    "click(coordinate=[500, 500], double=false) to move the mouse and click what you see "
+    "(coordinate is [x, y] integers in [0, 1000]); "
+    "move(coordinate=[x, y]) to hover; drag(x=..., y=..., to_x=..., to_y=...) to drag; "
     "scroll(dy=300, x=..., y=...) to scroll (positive dy scrolls down); "
     "type_text(text='...') to type into the focused spot (newlines press Enter); "
     "press_key(key='n', modifiers=['cmd']) for shortcuts "
@@ -77,28 +78,40 @@ PURE_VISION_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "click",
-        "description": "Move the real mouse pointer to normalized screenshot coordinates (x, y) in [0, 1000] and click.",
+        "description": "Move the mouse pointer to normalized screenshot coordinates and click. Pass coordinate=[x, y] in [0, 1000].",
         "parameters": {
             "type": "object",
             "properties": {
+                "coordinate": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "minItems": 2,
+                    "maxItems": 2,
+                },
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
                 "double": {"type": "boolean"},
             },
-            "required": ["x", "y"],
+            "required": [],
         },
     },
     {
         "type": "function",
         "name": "move",
-        "description": "Move the real mouse pointer to normalized screenshot coordinates (x, y) in [0, 1000].",
+        "description": "Move the mouse pointer to normalized screenshot coordinates. Pass coordinate=[x, y] in [0, 1000].",
         "parameters": {
             "type": "object",
             "properties": {
+                "coordinate": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "minItems": 2,
+                    "maxItems": 2,
+                },
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
             },
-            "required": ["x", "y"],
+            "required": [],
         },
     },
     {
@@ -455,6 +468,14 @@ class AsyncLLMExecutor:
         ny = round(max(0.0, min(1000.0, (y - top) * 1000.0 / height)))
         return int(nx), int(ny)
 
+    def _parse_norm_xy(self, args: dict[str, Any]) -> tuple[float, float]:
+        coord = args.get("coordinate")
+        if isinstance(coord, (list, tuple)) and len(coord) >= 2:
+            return float(coord[0]), float(coord[1])
+        if "x" in args and "y" in args:
+            return float(args["x"]), float(args["y"])
+        raise ValueError(f"missing coordinate=[x, y] or x/y in args={args!r}")
+
     def _display_point_from_norm(self, target: Any, x: float, y: float) -> tuple[float, float]:
         left, top, right, bottom = target.display
         width = max(1.0, right - left)
@@ -527,7 +548,10 @@ class AsyncLLMExecutor:
                 self._check_pure_input_guard(target)
 
             if name in ("click", "click_point"):
-                px, py = self._display_point_from_norm(target, args["x"], args["y"])
+                nx, ny = self._parse_norm_xy(args)
+                px, py = self._display_point_from_norm(target, nx, ny)
+                if self.show_pen is not None:
+                    self.show_pen((px, py))
                 double = bool(args.get("double", False))
                 await macos_input.click(px, py, double, before_press, 0)
                 await asyncio.sleep(0.22)
@@ -537,8 +561,8 @@ class AsyncLLMExecutor:
                         "step": step_idx,
                         "action": {
                             "action": "double_click" if double else "click",
-                            "x": int(round(float(args["x"]))),
-                            "y": int(round(float(args["y"]))),
+                            "x": int(round(nx)),
+                            "y": int(round(ny)),
                             "px": round(px),
                             "py": round(py),
                             "method": "pure_pointer",
@@ -550,7 +574,10 @@ class AsyncLLMExecutor:
                 )
                 return {"ok": True, "clicked_at": [round(px), round(py)]}, None
             if name == "move":
-                px, py = self._display_point_from_norm(target, args["x"], args["y"])
+                nx, ny = self._parse_norm_xy(args)
+                px, py = self._display_point_from_norm(target, nx, ny)
+                if self.show_pen is not None:
+                    self.show_pen((px, py))
                 self._check_pure_input_guard(target)
                 await macos_input.hover(px, py)
                 await asyncio.sleep(0.12)
@@ -991,6 +1018,7 @@ class AsyncLLMExecutor:
 
                 pending_calls: list[tuple[str, str, dict[str, Any]]] = []
                 text_buf: list[str] = []
+                empty_nudges = 0
                 while not self.stopped.is_set() and not self.is_superseded:
                     try:
                         raw = await asyncio.wait_for(ws.recv(), timeout=0.2)
@@ -1032,7 +1060,39 @@ class AsyncLLMExecutor:
                                     }
                                 )
                         if not pending_calls:
+                            if pure_vision and empty_nudges < 2:
+                                empty_nudges += 1
+                                nudge_content: list[dict[str, Any]] = [
+                                    {
+                                        "type": "input_text",
+                                        "text": (
+                                            "Do not stop with plain text. Look at the latest "
+                                            "screenshot and issue the next tool call (e.g. click, "
+                                            "type_text, press_key, scroll), or call finish_task(answer=...) "
+                                            "if the entire task is done."
+                                        ),
+                                    }
+                                ]
+                                nudge_img = await self._capture_image_data_url()
+                                if nudge_img is not None:
+                                    nudge_content.append(
+                                        {"type": "input_image", "image_url": nudge_img}
+                                    )
+                                await ws.send(
+                                    json.dumps(
+                                        {
+                                            "type": "conversation.item.create",
+                                            "item": {
+                                                "type": "message",
+                                                "role": "user",
+                                                "content": nudge_content,
+                                            },
+                                        }
+                                    )
+                                )
+                                continue
                             break
+                        empty_nudges = 0
                         calls_to_run = pending_calls
                         pending_calls = []
                         for call_id, fn_name, fn_args in calls_to_run:
