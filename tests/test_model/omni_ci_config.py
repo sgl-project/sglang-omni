@@ -233,6 +233,49 @@ MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY = 0.6
 MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0164
 MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 0.0
 
+# MiniCPM-o 5.5 video runs on two H100s with a 40,960-token context.
+MINICPMO5_VIDEOMME_P95 = {
+    16: {
+        "throughput_qps": 1.022,
+        "output_tok_per_req_s": 15.1,
+        "latency_mean_s": 14.9,
+    }
+}
+MINICPMO5_VIDEOMME_MIN_ACCURACY = 0.32
+
+MINICPMO5_VIDEOMME_TALKER_P95 = {
+    16: {
+        "throughput_qps": 0.763,
+        "output_tok_per_req_s": 4.7,
+        "latency_mean_s": 17.409,
+        "rtf_mean": 1.099,
+    }
+}
+MINICPMO5_VIDEOMME_TALKER_MIN_ACCURACY = 0.55
+MINICPMO5_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1957
+MINICPMO5_VIDEOMME_TALKER_N_ABOVE_50_MAX = 4.0
+
+MINICPMO5_VIDEOAMME_P95 = {
+    16: {
+        "throughput_qps": 1.06,
+        "output_tok_per_req_s": 9.9,
+        "latency_mean_s": 14.524,
+    }
+}
+MINICPMO5_VIDEOAMME_MIN_ACCURACY = 0.6
+
+MINICPMO5_VIDEOAMME_TALKER_P95 = {
+    16: {
+        "throughput_qps": 0.625,
+        "output_tok_per_req_s": 12.0,
+        "latency_mean_s": 13.681,
+        "rtf_mean": 0.3686,
+    }
+}
+MINICPMO5_VIDEOAMME_TALKER_MIN_ACCURACY = 0.5
+MINICPMO5_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.2387
+MINICPMO5_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 4.0
+
 QWEN3_OMNI_SEEDTTS_RTF_MEAN_MAX = 0.9536
 
 OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
@@ -355,9 +398,7 @@ OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
             ),
         },
     ),
-    # MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse
-    # the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders, so the
-    # Omni CI stages collect and report metrics without gating on them.
+    # TTS, MMMU and MMSU still use 4.5 placeholders and cannot qualify.
     "minicpmo5": OmniCiModelPreset(
         name="minicpmo5",
         model_path="openbmb/MiniCPM-o-5_5",
@@ -396,28 +437,28 @@ OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
                 calibrated=False,
             ),
             "videomme": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOMME_P95),
-                accuracy=MINICPMO_VIDEOMME_MIN_ACCURACY,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOMME_P95),
+                accuracy=MINICPMO5_VIDEOMME_MIN_ACCURACY,
+                calibrated=True,
             ),
             "videomme_talker": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOMME_TALKER_P95),
-                accuracy=MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY,
-                wer=apply_wer_slack(MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX),
-                n_above_50=MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOMME_TALKER_P95),
+                accuracy=MINICPMO5_VIDEOMME_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO5_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO5_VIDEOMME_TALKER_N_ABOVE_50_MAX,
+                calibrated=True,
             ),
             "videoamme": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOAMME_P95),
-                accuracy=MINICPMO_VIDEOAMME_MIN_ACCURACY,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOAMME_P95),
+                accuracy=MINICPMO5_VIDEOAMME_MIN_ACCURACY,
+                calibrated=True,
             ),
             "videoamme_talker": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOAMME_TALKER_P95),
-                accuracy=MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY,
-                wer=apply_wer_slack(MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX),
-                n_above_50=MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOAMME_TALKER_P95),
+                accuracy=MINICPMO5_VIDEOAMME_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO5_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO5_VIDEOAMME_TALKER_N_ABOVE_50_MAX,
+                calibrated=True,
             ),
         },
     ),

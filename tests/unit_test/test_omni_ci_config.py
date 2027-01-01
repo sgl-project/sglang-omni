@@ -49,13 +49,15 @@ def test_minicpmo5_selects_the_5_5_checkpoint() -> None:
 
 
 @pytest.mark.parametrize("stage", tuple(OMNI_CI_PRESETS["minicpmo5"].thresholds))
-def test_minicpmo5_thresholds_are_uncalibrated(stage: str) -> None:
+def test_minicpmo5_only_video_thresholds_are_calibrated(stage: str) -> None:
     thresholds = OMNI_CI_PRESETS["minicpmo5"].thresholds[stage]
-
-    assert not thresholds.calibrated
-    with pytest.raises(AssertionError, match="thresholds are uncalibrated"):
-        thresholds.require_calibrated("minicpmo5", stage)
     OMNI_CI_PRESETS["minicpmo"].thresholds[stage].require_calibrated("minicpmo", stage)
+
+    if stage in {"videomme", "videomme_talker", "videoamme", "videoamme_talker"}:
+        thresholds.require_calibrated("minicpmo5", stage)
+    else:
+        with pytest.raises(AssertionError, match="thresholds are uncalibrated"):
+            thresholds.require_calibrated("minicpmo5", stage)
 
 
 def test_run_minicpm_o_5_5_label_selects_the_minicpmo5_preset(
