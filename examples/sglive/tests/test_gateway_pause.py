@@ -142,6 +142,29 @@ def test_a_new_request_goes_on_with_the_same_task(
     asyncio.run(run())
 
 
+def test_the_next_typed_change_keeps_the_request_that_resumed_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second edit before the next step lost the instruction to skip the third post."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            gateway.executor.may_act.speech = TaskSpeech()
+            await gateway.pause_task()
+            correction = "继续，但是跳过第三条"
+            followup = "最后再看第四条"
+            for text in (correction, followup):
+                gateway.submit_bar_text(text)
+                await asyncio.wait_for(gateway.pending, 2)
+            routing.judge_for_task.assert_awaited_once()
+            words, earlier = routing.judge_for_task.await_args.args[3:5]
+            assert words == followup
+            assert earlier == ["Like the posts", correction]
+            assert events(gateway).count("resumed") == 1
+
+    asyncio.run(run())
+
+
 def test_talk_does_not_end_a_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with working_gateway(monkeypatch) as gateway:
