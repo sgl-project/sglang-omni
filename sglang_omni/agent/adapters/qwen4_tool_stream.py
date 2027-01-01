@@ -711,8 +711,10 @@ class Qwen4StreamParser:
         self.text_parts: list[str] = []
         self.reasoning_token_count = 0
         self.monologue_cut = False
+        self.raw_ids: list[int] = []
 
     def feed(self, token_id: int) -> list[StreamSegment]:
+        self.raw_ids.append(int(token_id))
         if self.done:
             return []
         else:

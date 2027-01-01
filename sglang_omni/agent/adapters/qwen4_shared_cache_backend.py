@@ -256,6 +256,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "monologue_early_cuts": 0,
             "lease_refresh_observes": 0,
         }
+        self.lease_refresh_pending: set[str] = set()
 
     async def configure_tools(
         self,
@@ -523,7 +524,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         turn_elapsed > 9.5
                         and needs_obs
                         and "observe" in self.tool_schemas
+                        and session_id not in self.lease_refresh_pending
                     ):
+                        self.lease_refresh_pending.add(session_id)
                         self.stats["lease_refresh_observes"] += 1
                         logger.info(
                             f"[Qwen4Lease] turn_s={turn_elapsed:.2f} > 9.5s on {v_first_name}; emitting observe() first on {session_id}"
@@ -540,6 +543,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     else:
                         pass
                     for v_name, v_args_json in validated[:1]:
+                        self.lease_refresh_pending.discard(session_id)
                         self.stats["actions_emitted"] += 1
                         emitted_actions_this_turn += 1
                         await sink.emit_action(
@@ -575,9 +579,14 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         )
                     if attempt < self.max_internal_retries:
                         self.stats["internal_schema_retries"] += 1
+                        raw_prev = self.qwen_tokenizer.decode(
+                            list(parser.raw_ids[:40]),
+                            skip_special_tokens=False,
+                        )
                         logger.warning(
                             f"[Qwen4Retry] session={session_id} attempt={attempt + 1} "
-                            f"retrying invalid draft: {(err or '')[:180]}"
+                            f"retrying invalid draft: {(err or '')[:140]} "
+                            f"mono_cut={parser.monologue_cut} raw={raw_prev!r}"
                         )
                         continue
                     else:
