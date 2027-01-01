@@ -1763,12 +1763,14 @@ class SharedCacheScheduler:
             _, channels, in_width = conv_input.shape
             k_sz = int(weight.shape[-1])
             width = in_width - (k_sz - 1) * dilation
-            w = weight.view(1, channels, k_sz)
-            out = conv_input[:, :, :width] * w[:, :, 0:1]
+            orig_dtype = conv_input.dtype
+            xf = conv_input.to(torch.float32)
+            w = weight.view(1, channels, k_sz).to(torch.float32)
+            out = xf[:, :, :width] * w[:, :, 0:1]
             for j in range(1, k_sz):
                 off = j * dilation
-                out = out + conv_input[:, :, off : off + width] * w[:, :, j : j + 1]
-            return out
+                out = out + xf[:, :, off : off + width] * w[:, :, j : j + 1]
+            return out.to(orig_dtype)
 
         _q4._short_conv1d = _graph_safe_short_conv1d
         self._ple_short_conv_patched = True
