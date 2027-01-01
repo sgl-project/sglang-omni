@@ -55,6 +55,12 @@ func (s *live) finishLive(duration time.Duration) {
 	}
 	took := time.Since(start)
 	s.a.rt.logf("info", "%s: live result of %v of audio in %v", s.a.spec.ID, duration.Round(100*time.Millisecond), took.Round(time.Millisecond))
+	bias := s.a.finalBias(s.bias)
+	text, trimErr := s.a.trimEcho(s.ctx, s.l, finalRequest{pcm: s.audio, language: s.language, context: bias.context, prompt: bias.prompt}, text, false, bias.terms)
+	if trimErr != nil {
+		s.end(asr.Event{Kind: asr.EventError, Err: trimErr})
+		return
+	}
 	res := asr.Result{Text: text, Lang: s.language, Duration: duration, Model: s.a.spec.ID, Latency: took}
 	s.end(asr.Event{Kind: asr.EventFinal, Text: text, Result: res})
 }

@@ -51,6 +51,7 @@ type bias struct {
 	context  string
 	terms    []string
 	hotwords []string
+	prompt   string
 }
 
 // contextBias is the Final's context: prompt (free text), then the
@@ -95,7 +96,7 @@ func (t *ASRTuning) contextBias(hints []string, prompt string) bias {
 	if len(terms) > 0 {
 		parts = append(parts, strings.Join(terms, "\n"))
 	}
-	return bias{context: strings.Join(parts, "\n"), terms: terms}
+	return bias{context: strings.Join(parts, "\n"), terms: terms, prompt: strings.TrimSpace(prompt)}
 }
 
 // chunk is a piece of a recording for one Final request.

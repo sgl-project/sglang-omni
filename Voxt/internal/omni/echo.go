@@ -173,6 +173,62 @@ func matchBack(folded []rune, end int, key []rune) (int, bool) {
 
 func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
 
+// echoKey folds the text and drops the marks that separate context terms.
+func echoKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || strings.ContainsRune(listMarks+sentenceEnds, r) {
+			return -1
+		}
+		return foldRune(r)
+	}, lang.CanonicalChinese(s))
+}
+
+// wholeEcho finds a whole sentence or long segment of the text that matches
+// the free-text context. Short ASCII words and very short dictionary words
+// are handled separately: they are not enough to trigger a second listen.
+func wholeEcho(text, context string, terms []string) ([]string, bool) {
+	want := echoKey(text)
+	if want == "" {
+		return nil, false
+	}
+	runes := utf8.RuneCountInString(strings.TrimSpace(text))
+	hasCJK := false
+	for _, r := range text {
+		if r >= 0x2E80 {
+			hasCJK = true
+			break
+		}
+	}
+	if runes < 4 || runes < 12 && !hasCJK {
+		return nil, false
+	}
+	key := echoKey(context)
+	if key == "" {
+		return nil, false
+	}
+	if want == key || strings.Contains(key, want) {
+		return []string{context}, true
+	}
+	// A real sentence inside the result can match the context anywhere in
+	// the text, not just at its end.
+	rest := text
+	for rest != "" {
+		sentence := rest
+		if i := strings.IndexAny(rest, sentenceEnds); i >= 0 {
+			sentence = rest[:i]
+			_, size := utf8.DecodeRuneInString(rest[i:])
+			rest = rest[i+size:]
+		} else {
+			rest = ""
+		}
+		sentenceKey := echoKey(sentence)
+		if len([]rune(sentenceKey)) >= 12 && strings.Contains(key, sentenceKey) {
+			return []string{context}, true
+		}
+	}
+	return nil, false
+}
+
 // trimEcho is a request's text without the context's terms echoed at
 // its end (echoTail; cutOff: the token budget ended the text). The
 // evidence is the same audio recognised without the context (plain):
@@ -184,15 +240,39 @@ func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unico
 //   - one that may be speech goes when plain holds fewer words than the
 //     text before the terms and half of theirs (it heard nothing more),
 //     or when the voice activity model finds no speech in the audio.
-func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, terms []string) string {
-	cut, found, certain := echoTail(text, terms, cutOff)
+func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text string, cutOff bool, terms []string) (string, error) {
+	var cut int
+	var found []string
+	var certain bool
+	whole := false
+	if f, ok := wholeEcho(text, req.prompt, terms); ok {
+		cut, found, certain, whole = 0, f, false, true
+	} else {
+		cut, found, certain = echoTail(text, terms, cutOff)
+	}
 	if cut < 0 {
-		return text
+		return text, nil
 	}
 	plainReq := req
 	plainReq.context = ""
-	plainReq.known.guessAutoLanguage = false
+	if whole {
+		plainReq.language = ""
+		plainReq.prompt = ""
+	}
+	plainReq.known = prior{}
 	plain, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
+	if whole {
+		if err != nil {
+			if a.noSpeech(ctx, req.pcm) {
+				return "", nil
+			}
+			return "", err
+		}
+		// The plain re-listen is the answer for a suspicious whole text:
+		// empty means silence, and a real speaker's words survive.
+		a.rt.logf("info", "%s: dropped a suspicious context echo", a.spec.ID)
+		return strings.TrimSpace(plain.text), nil
+	}
 	noSpeechChecked, silent := false, false
 	isSilent := func() bool {
 		if !noSpeechChecked {
@@ -218,18 +298,18 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 		}
 		if drop {
 			a.rt.logf("info", "%s: dropped %d dictionary terms the model echoed after the speech", a.spec.ID, len(found))
-			return kept
+			return kept, nil
 		}
 		if !heard {
-			return text
+			return text, nil
 		}
 		next := nextSentence(text, cut)
 		if next <= cut || next >= len(text) {
-			return text
+			return text, nil
 		}
 		relCut, relFound, relCertain := echoTail(text[next:], terms, cutOff)
 		if relCut < 0 {
-			return text
+			return text, nil
 		}
 		cut, found, certain = next+relCut, relFound, relCertain
 	}

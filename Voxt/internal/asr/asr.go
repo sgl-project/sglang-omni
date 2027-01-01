@@ -83,6 +83,9 @@ type FileRequest struct {
 	// KeepSilence asks model-side silence gating (SpeechOnly) to pass the
 	// recording whole when the user turned off Settings → Audio → Skip silence.
 	KeepSilence bool
+	// Utterance marks SGLive's instruction path, which recognises noise
+	// without the prompt and language instead of skipping it.
+	Utterance bool
 }
 
 // SpeakerSegment is one timed part of a diarized transcription.
