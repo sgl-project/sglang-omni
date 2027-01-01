@@ -29,6 +29,7 @@
 
 ## News
 
+- [2027/01] 🖱️ **SGLive** operates your computer by voice. Say what you want done, and an agent looks at the screen and works in your browser or desktop apps. You can correct it while it works. The screen agent takes any OpenAI-compatible vision model. \[[Guide](./examples/sglive/README.md)\] \[[Voxt beta for Mac](https://github.com/sgl-project/sglang-omni/releases)\]
 - [2026/12] 🎙️ [Voxt 2.2.0](./Voxt/README.md) adds controls for splitting recordings and cleaning up transcripts on Mac. Our blog explains how Voxt runs speech recognition and text revision while you dictate. \[[Blog](https://www.sglang.io/blog/voxt-dictation)\] \[[Changelog](./Voxt/CHANGELOG.md)\]
 - [2026/12] 🚀 SGLang-Omni **v0.3.0** is on [PyPI](https://pypi.org/project/sglang-omni/). Install with `uv pip install --prerelease=allow "sglang-omni==0.3.0"`. \[[Installation](https://sgl-project.github.io/sglang-omni/get_started/installation.html)\]
 - [2026/11] 🗣️ With **TTS as a tool**, the model calls `tts_start` to speak. If the user interrupts, the runtime stops playback and returns the words the user likely heard in `heard_prefix`. \[[Blog](https://www.sglang.io/blog/tts-as-a-tool)\]
