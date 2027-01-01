@@ -198,6 +198,14 @@ RESUME_PREVIOUS_TASK = re.compile(
     re.IGNORECASE,
 )
 
+# What goes on with a task that the user paused. Only then is it read so.
+CONTINUES = re.compile(
+    rf"(?!.*[?？]\s*$)\W*(?:{OWN_NAME}\W*)?(?:(?:好[了的]?|嗯|可以了?|行了?|那|ok(?:ay)?|please|请|你)\W*)*"
+    r"(?:(?:继续|恢复|接着)(?:吧|做|弄|执行|来|干|任务|(?:做|执行)?(?:原来|之前|刚才|这个)的?任务)*(?:吧|了|啊|呀)?"
+    r"|(?:continue|resume|go on|carry on|keep going)(?: (?:the|this|that|previous|original|it|with|task|please)\b)*)\W*",
+    re.IGNORECASE,
+)
+
 # Note (rickymao-apple): a bare no cancels only in response to the recovery question.
 RESUME_NO_WORDS = re.compile(
     r"\s*(?:no(?: thanks)?|don't resume|do not resume|不|不要|不用|不必|不继续|否|不用了)[\s。.!！]*",

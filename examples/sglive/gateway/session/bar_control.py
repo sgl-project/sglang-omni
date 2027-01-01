@@ -66,6 +66,7 @@ class BarControl:
         )
         if settings.supervised:
             self.bar.send({"type": "stop_keys", "keys": ""})
+            self.bar.send({"type": "can_pause"})
         else:
             pass
 
@@ -247,7 +248,9 @@ class BarControl:
                     pass
             elif client in self.clients and not self.desktop_ending:
                 await self.broadcast(control)
-        elif command == "stop":
+        elif command == "resume":
+            await self.resume_task()
+        elif command == "stop" or (command == "pause" and not await self.pause_task()):
             await self.stop("bar")
         elif command == "end":
             self.closed_by_user = True
