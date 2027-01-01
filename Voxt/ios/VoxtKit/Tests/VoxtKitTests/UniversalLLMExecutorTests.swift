@@ -332,6 +332,80 @@ struct UniversalLLMExecutorTests {
         #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-pro") == nil)
         #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-pro") == nil)
         #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-codex") == nil)
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-6-luna") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-6") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "opencode-go/gpt-6-luna") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-6-pro") == nil)
+    }
+
+    @Test func responsesBareBodyAndNonBareBodySetReasoningNoneAndRetryOn400() async throws {
+        // 1. bareBody: true (Codex OAuth) with gpt-6-luna sends reasoning.effort = "none" and omits temperature/max_output_tokens.
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let barePlan = ResolvedLLMPlan(
+            preset: "codex",
+            model: "gpt-6-luna",
+            wireAPI: "responses",
+            endpoint: "https://example.test/backend/responses",
+            auth: LLMAuthPlan(kind: "bearer"),
+            bareBody: true
+        )
+        var captured: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            captured.append(body)
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        let bareOut = try await executor.execute(plan: barePlan, secret: "tok", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(bareOut == "OK")
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "none")
+        #expect(captured[0]["temperature"] == nil)
+        #expect(captured[0]["max_output_tokens"] == nil)
+
+        // 2. bareBody: false with gpt-5.4-mini sets reasoning.effort = "none" unless overridden in extraBodyJSON.
+        captured.removeAll()
+        let stdPlan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-5.4-mini",
+            wireAPI: "responses",
+            endpoint: "https://example.test/v1/responses",
+            auth: LLMAuthPlan(kind: "bearer"),
+            bareBody: false
+        )
+        _ = try await executor.execute(plan: stdPlan, secret: "sk", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "none")
+
+        captured.removeAll()
+        let overridePlan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-5.4-mini",
+            wireAPI: "responses",
+            endpoint: "https://example.test/v1/responses",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"reasoning":{"effort":"low"}}"#,
+            bareBody: false
+        )
+        _ = try await executor.execute(plan: overridePlan, secret: "sk", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "low")
+
+        // 3. HTTP 400 rejecting reasoning.effort retries once without reasoning and succeeds.
+        captured.removeAll()
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            captured.append(body)
+            if captured.count == 1 {
+                let err = #"{"error":{"message":"Unsupported parameter: 'reasoning.effort' is not supported for this model."}}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(err.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Retried\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        let retriedOut = try await executor.execute(plan: barePlan, secret: "tok", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(retriedOut == "Retried")
+        #expect(captured.count == 2)
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "none")
+        #expect(captured[1]["reasoning"] == nil)
     }
 
     @Test func reasoningEffort400RetriesOnceWithoutReasoningEffortAndSucceeds() async throws {

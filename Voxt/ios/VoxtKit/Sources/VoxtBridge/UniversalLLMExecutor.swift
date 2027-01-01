@@ -868,7 +868,11 @@ public struct UniversalLLMExecutor: Sendable {
                 let lowerDetail = detail.lowercased()
                 let isReasoningRejection = allowReasoningEffort
                     && Self.isReasoningModel(plan.model)
-                    && (lowerDetail.contains("reasoning_effort") || lowerDetail.contains("unsupported value"))
+                    && (lowerDetail.contains("reasoning_effort")
+                        || lowerDetail.contains("reasoning.effort")
+                        || lowerDetail.contains("\"reasoning\"")
+                        || lowerDetail.contains("reasoning")
+                        || lowerDetail.contains("unsupported value"))
                 if isReasoningRejection {
                     return try await executeWithAuthRetry(
                         url: url,
@@ -1091,19 +1095,31 @@ public struct UniversalLLMExecutor: Sendable {
                 : system
             let input: [[String: Any]] = [["role": "user", "content": user]]
             if plan.bareBody {
-                return [
+                var bare: [String: Any] = [
                     "model": plan.model,
                     "instructions": instructions,
                     "input": input,
                     "store": false,
                     "stream": true,
                 ]
+                if allowReasoningEffort,
+                   Self.isReasoningModel(plan.model),
+                   let effort = Self.defaultReasoningEffort(for: plan.model) {
+                    bare["reasoning"] = ["effort": effort]
+                }
+                return bare
             }
             body["model"] = plan.model
             body["instructions"] = instructions
             body["input"] = input
             body["store"] = false
             body["max_output_tokens"] = 2048
+            if allowReasoningEffort,
+               Self.isReasoningModel(plan.model),
+               body["reasoning"] == nil,
+               let effort = Self.defaultReasoningEffort(for: plan.model) {
+                body["reasoning"] = ["effort": effort]
+            }
             if stream {
                 body["stream"] = true
             }
@@ -1381,7 +1397,7 @@ public struct UniversalLLMExecutor: Sendable {
 
     private static func isReasoningModel(_ model: String) -> Bool {
         let base = normalizedModelID(model)
-        return base.hasPrefix("gpt-5") || base.hasPrefix("o1") || base.hasPrefix("o3") || base.hasPrefix("o4")
+        return base.hasPrefix("gpt-5") || base.hasPrefix("gpt-6") || base.hasPrefix("o1") || base.hasPrefix("o3") || base.hasPrefix("o4")
     }
 
     private static func normalizedModelID(_ model: String) -> String {
@@ -1406,6 +1422,12 @@ public struct UniversalLLMExecutor: Sendable {
             if minor >= "1" && minor <= "9" {
                 return "none"
             }
+        }
+        if m == "gpt-6-pro" || m.hasPrefix("gpt-6-pro-") {
+            return nil
+        }
+        if m == "gpt-6" || m.hasPrefix("gpt-6-") || m.hasPrefix("gpt-6.") {
+            return "none"
         }
         if m == "gpt-5" || m.hasPrefix("gpt-5-") {
             return "minimal"
