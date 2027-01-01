@@ -104,6 +104,41 @@ func (v appVoiceprintVerifier) Verify(ctx context.Context, pcm []byte) (bool, fl
 	return res.Matched, res.Score, nil
 }
 
+func (v appVoiceprintVerifier) FilterOwner(ctx context.Context, pcm []byte) (session.VoiceprintOutcome, error) {
+	a := v.a
+	a.vpMu.Lock()
+	var profile voiceprint.Profile
+	hasProfile := a.vpProfile != nil && a.vpProfile.Valid()
+	if hasProfile {
+		profile = *a.vpProfile
+	}
+	a.vpMu.Unlock()
+	if !hasProfile {
+		return session.VoiceprintOutcome{}, voiceprint.ErrNotEnrolled
+	}
+	client, err := a.voiceprintClient()
+	if err != nil {
+		return session.VoiceprintOutcome{}, err
+	}
+	threshold := voiceprint.ClampThreshold(a.settings.Get().Audio.Voiceprint.Threshold)
+	res, err := voiceprint.FilterOwnerPCM(ctx, client, profile, pcm, threshold)
+	if err != nil {
+		return session.VoiceprintOutcome{}, err
+	}
+	return session.VoiceprintOutcome{
+		Matched:         res.Matched,
+		Filtered:        res.Filtered,
+		PCM:             res.PCM,
+		Score:           res.Score,
+		BestScore:       res.BestScore,
+		MinScore:        res.MinScore,
+		KeptSegments:    res.KeptSegments,
+		DroppedSegments: res.DroppedSegments,
+		KeptDuration:    res.KeptDuration,
+		DroppedDuration: res.DroppedDuration,
+	}, nil
+}
+
 func (a *app) voiceprintSampleCount() int {
 	a.vpMu.Lock()
 	defer a.vpMu.Unlock()

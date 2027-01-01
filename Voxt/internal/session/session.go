@@ -151,6 +151,26 @@ type VoiceprintVerifier interface {
 	Verify(ctx context.Context, pcm []byte) (matched bool, score float64, err error)
 }
 
+// VoiceprintOutcome reports segment-level owner speech verification and optional filtering.
+type VoiceprintOutcome struct {
+	Matched         bool
+	Filtered        bool
+	PCM             []byte
+	Score           float64
+	BestScore       float64
+	MinScore        float64
+	KeptSegments    int
+	DroppedSegments int
+	KeptDuration    time.Duration
+	DroppedDuration time.Duration
+}
+
+// VoiceprintFilter optionally removes non-owner speech segments from a recording
+// instead of rejecting the entire utterance when another voice is mixed in.
+type VoiceprintFilter interface {
+	FilterOwner(ctx context.Context, pcm []byte) (VoiceprintOutcome, error)
+}
+
 // HeardNothing reports whether the session ended for want of words, not
 // because something failed.
 func (p *Problem) HeardNothing() bool {

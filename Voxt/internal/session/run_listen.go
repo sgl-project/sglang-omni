@@ -395,17 +395,17 @@ func (r *run) listen() (string, bool) {
 		r.m.end(r, Cancelled, func(s *Snapshot) { s.Problem = &Problem{Code: ProblemTooShort} }, nil)
 		return "", false
 	}
-	if !r.verifyVoiceprint(stream) {
+	filteredPCM, vpOK := r.verifyVoiceprint(stream, said)
+	if !vpOK {
 		return "", false
 	}
-	r.head.ask(said)
 	asrStart := r.now()
-
 	if r.init.split || !r.resolved {
 		if !r.awaitASRReadiness(stream, startOpen, maybeWarm, &sceneDone) {
 			return "", false
 		}
 	}
+	useFilteredFile := r.switchToFilteredFile(filteredPCM, &stream, &early, &openDone)
 
 	// Recognition.
 	r.asrLimit = cfg.asrLimit(audioLen)
@@ -414,7 +414,7 @@ func (r *run) listen() (string, bool) {
 	var res asr.Result
 	var err error
 	salvaged := ""
-	if _, ok := r.streamer(); ok {
+	if _, ok := r.streamer(); ok && !useFilteredFile {
 		octx, ready, stop := r.openBound(actx)
 		defer stop()
 		for openDone != nil {
@@ -519,7 +519,7 @@ func (r *run) listen() (string, bool) {
 			return "", false
 		}
 	} else if ft, ok := r.svc.ASR.(asr.FileTranscriber); ok {
-		pcm, readErr := r.pcm.bytes()
+		pcm, readErr := r.fileAudioPCM(useFilteredFile, filteredPCM)
 		if readErr != nil {
 			r.recognitionFailed = true
 			r.endFailed(&Problem{Code: ProblemInternal, Err: readErr}, nil)
