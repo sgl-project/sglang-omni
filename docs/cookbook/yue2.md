@@ -42,6 +42,8 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 Full songs were validated with BF16 on an AMX-capable Xeon, using 64 cores per stage. Full songs at the default NUMA placement and CPUs without AMX have not been tested.
 
+The first song with score planning after startup can differ from later songs generated with the same seed.
+
 ### Check readiness
 
 Run `curl -fS http://localhost:8000/health` in another terminal and wait until it returns HTTP 200.

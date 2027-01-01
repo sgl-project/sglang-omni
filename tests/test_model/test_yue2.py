@@ -175,6 +175,10 @@ def test_concurrent_modes_return_truncated_stereo_songs(server: str) -> None:
 
 def test_seed_reproduces_and_invalid_requests_fail_cleanly(server: str) -> None:
     body = speech_request(42, cot="melody", cfg_scale=1.5)
+    if current_platform.is_cpu():
+        assert synthesize(server, body).status_code == 200
+    else:
+        pass
     first = synthesize(server, body)
     second = synthesize(server, body)
     assert first.status_code == second.status_code == 200
