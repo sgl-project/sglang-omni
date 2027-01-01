@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import time
 from dataclasses import dataclass, field
+from itertools import count
+from pathlib import Path
 from urllib.parse import urldefrag
 
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
-from playwright.async_api import BrowserContext, Dialog
+from playwright.async_api import BrowserContext, Dialog, Download
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, Request
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -20,6 +23,12 @@ ANSWER_S = 1.0
 TITLE_TIMEOUT_S = 0.2
 # A window that has not loaded after this long is shown as far as it came, and one that cannot be shown is no longer waited for.
 OPENING_LIMIT_S = 10.0
+# Where the user's own browser puts what it downloads.
+DOWNLOADS = Path.home() / "Downloads"
+DOWNLOAD_STARTED = "DOWNLOAD STARTED: "
+DOWNLOAD_ENDS = "downloaded", "download failed"
+# A page can start any number of downloads without a click. No more than this are kept from one look to the next.
+DOWNLOADS_AT_ONCE = 20
 # As much of a dialog's text as the model is told.
 DIALOG_TEXT_LIMIT = 300
 # Nobody can answer a page's dialog here, so it is closed as before, and the model is told what it said. Untold, a click
@@ -35,7 +44,59 @@ DIALOG_NOTES = {
         "THE PAGE ASKED for text in a box: {}. It cannot be answered here and was closed without text. "
         "Do not repeat the action: write done and tell the user what the page asked"
     ),
+    "download": DOWNLOAD_STARTED
+    + "{}. Do not repeat the action unless the download failed",
+    "downloading": (
+        "STILL DOWNLOADING: {} is not complete yet. Do not start it again. If nothing else is left to do, "
+        "write done and say that it is still downloading"
+    ),
+    "downloaded": "DOWNLOADED: {} is complete and in the Downloads folder",
+    "download failed": "DOWNLOAD FAILED: {} was not saved",
+    "too many downloads": (
+        f"NOT DOWNLOADED: the page started more than {DOWNLOADS_AT_ONCE} files at once, and the others were not kept. "
+        "Tell the user"
+    ),
 }
+
+
+def dialog_notes(dialogs: list[tuple[str, str]]) -> list[str]:
+    notes = []
+    for kind, text in dialogs:
+        text = " ".join(text.split())
+        if len(text) > DIALOG_TEXT_LIMIT:
+            text = text[:DIALOG_TEXT_LIMIT] + "..."
+        else:
+            pass
+        note = DIALOG_NOTES.get(kind, DIALOG_NOTES["alert"]).format(
+            json.dumps(text, ensure_ascii=False)
+        )
+        # A page that asks the same thing at every click is quoted once.
+        if note not in notes:
+            notes.append(note)
+        else:
+            pass
+    return notes
+
+
+def keep_download(source: Path, name: str) -> str:
+    """Moves a finished download to DOWNLOADS, beside any file of that name, and returns the name it has there."""
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    # The site chose the name: only its last part counts, and no file name is longer than 255 bytes.
+    stem = Path(name).stem.encode()[:190].decode(errors="ignore")
+    suffix = Path(name).suffix.encode()[:50].decode(errors="ignore")
+    for number in count():
+        target = DOWNLOADS / f"{stem}{f' ({number})' if number else ''}{suffix}"
+        try:
+            target.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            # A copy would lose the mark that has macOS check a downloaded program before it runs.
+            shutil.move(source, target)
+        except OSError:
+            target.unlink()
+            raise
+        return target.name
 
 
 @dataclass
@@ -61,8 +122,10 @@ class Tabs:
     requests: dict[Request, float] = field(default_factory=dict, init=False)
     # The tabs that have not said their title in time, until they do.
     unanswered: set[Page] = field(default_factory=set, init=False)
-    # The dialogs that pages opened since the model was last told of them, as their kind and text.
+    # The dialogs that pages opened since the model was last told of them, as their kind and text, and the downloads that began or ended, as their kind and name.
     dialogs: list[tuple[str, str]] = field(default_factory=list, init=False)
+    # The names of the downloads that still run.
+    downloading: list[str] = field(default_factory=list, init=False)
     # The tabs that crashed, as when memory runs out, until they are opened again.
     crashed: set[Page] = field(default_factory=set, init=False)
     reopening: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
@@ -85,6 +148,7 @@ class Tabs:
         # Note (TtoastXin): Playwright stores its wrapper on the callback. A built-in set method cannot hold it.
         page.on("crash", lambda crashed: self.crashed.add(crashed))
         page.on("framenavigated", self.navigated)
+        page.on("download", self.save_download)
 
     def watch(self, context: BrowserContext) -> None:
         for page in self.pages:
@@ -108,25 +172,39 @@ class Tabs:
             # Its page closed first.
             pass
 
+    async def save_download(self, download: Download) -> None:
+        """Keeps what the browser downloads, which Playwright deletes when the browser closes."""
+        name = download.suggested_filename
+        if sum(kind == "download" for kind, _ in self.dialogs) == DOWNLOADS_AT_ONCE:
+            self.dialogs.append(("too many downloads", ""))
+            await download.cancel()
+            return
+        else:
+            pass
+        self.dialogs.append(("download", name))
+        self.downloading.append(name)
+        try:
+            source = await download.path()
+            # A thread, because macOS can ask the user before a program may write there.
+            ended = "downloaded", await asyncio.to_thread(keep_download, source, name)
+        except (PlaywrightError, OSError):
+            ended = "download failed", name
+        self.downloading.remove(name)
+        self.dialogs.append(ended)
+
+    def has_new_download(self, *, or_ended: bool) -> bool:
+        """Whether a download began since the model was last told, or with or_ended also whether one ended."""
+        return any(
+            kind == "download" or (or_ended and kind in DOWNLOAD_ENDS)
+            for kind, _ in self.dialogs
+        )
+
     def dialog_note(self) -> str:
-        """What the pages said in dialogs since the last call, for the model."""
+        """What the pages said in dialogs and what was downloaded since the last call, for the model."""
         dialogs, self.dialogs = self.dialogs, []
-        notes = []
-        for kind, text in dialogs:
-            text = " ".join(text.split())
-            if len(text) > DIALOG_TEXT_LIMIT:
-                text = text[:DIALOG_TEXT_LIMIT] + "..."
-            else:
-                pass
-            note = DIALOG_NOTES.get(kind, DIALOG_NOTES["alert"]).format(
-                json.dumps(text, ensure_ascii=False)
-            )
-            # A page that asks the same thing at every click is quoted once.
-            if note not in notes:
-                notes.append(note)
-            else:
-                pass
-        return "   ".join(notes)
+        # repeat_key looks for a download at the start.
+        dialogs.sort(key=lambda dialog: dialog[0] != "download")
+        return "   ".join(dialog_notes(dialogs))
 
     def finish_request(self, request: Request) -> None:
         if request.is_navigation_request() and request in self.navigations.values():
@@ -223,6 +301,10 @@ class Tabs:
             try:
                 await page.wait_for_load_state(timeout=OPENING_LIMIT_S * 1000)
             except PlaywrightTimeoutError:
+                if page.url in ("", ":"):
+                    # The empty window of a download, which a headless browser leaves open.
+                    await page.close()
+                    return
                 # Something in it never comes, such as a picture; once its loading is stopped the window can be captured.
                 session = await page.context.new_cdp_session(page)
                 await session.send("Page.stopLoading")
@@ -367,7 +449,18 @@ class Tabs:
         described = await self.describe()
         # The title in describe() has just read the windows.
         windows = self.page.windows_on_screen(size) if MACOS else ""
-        return described + windows + (there if apps else "")
+        # Also before the first action of a request, which has no line that could take a note.
+        downloads = [dialog for dialog in self.dialogs if dialog[0] in DOWNLOAD_ENDS]
+        downloads += [("downloading", name) for name in self.downloading]
+        return "\n".join(
+            filter(
+                None,
+                [
+                    described + windows + (there if apps else ""),
+                    *dialog_notes(downloads),
+                ],
+            )
+        )
 
     async def words(self) -> str:
         """The text of the page in front, to spell what the user says as the page does; on the desktop only the window's title."""

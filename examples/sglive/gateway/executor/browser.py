@@ -64,7 +64,7 @@ from gateway.executor.screen import (
     ordinary_settle_ready,
     sequence_feedback,
 )
-from gateway.executor.tabs import Tabs
+from gateway.executor.tabs import DOWNLOAD_STARTED, Tabs
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -274,13 +274,15 @@ PAGE_CHANGE_CHARS = 300
 
 
 def repeat_key(line: str) -> str:
-    """Ignore page updates and intermittent caret loss when counting identical clicks."""
+    """Ignore page updates, intermittent caret loss and how a download ended when counting identical clicks."""
     line = re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
-    if EDITOR_NOTE in line:
-        action, feedback = history_parts(line)
-        if feedback.startswith(EDITOR_NOTE):
-            return f"{action}   {NO_EFFECT_NOTE}{feedback[len(EDITOR_NOTE):]}"
-    return line
+    action, feedback = history_parts(line)
+    if feedback.startswith(EDITOR_NOTE):
+        return f"{action}   {NO_EFFECT_NOTE}{feedback[len(EDITOR_NOTE):]}"
+    elif feedback.startswith(DOWNLOAD_STARTED):
+        return f"{action}   {feedback.partition('   ')[0]}"
+    else:
+        return line
 
 
 def changed_line(history: list[str]) -> int:
@@ -1644,8 +1646,11 @@ class BrowserActions:
                 await self.page.goto(
                     action["url"], wait_until="domcontentloaded", timeout=15000
                 )
-            except PlaywrightError:
-                if self.page.url == before:
+            except PlaywrightError as error:
+                if "Download is starting" in str(error):
+                    # The address is a file: the page stays, and the next look tells of the download.
+                    return
+                elif self.page.url == before:
                     await self.stop_loading()
                 else:
                     pass
@@ -2272,7 +2277,10 @@ class BrowserActions:
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
-        if note and not DESKTOP and self.tabs.opening:
+        if note and self.tabs.has_new_download(or_ended=note == WAITED_NOTE):
+            # A download shows nothing on the page, and dialog_note tells of it.
+            return ""
+        elif note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if (observed_wait and note == WAITED_NOTE) or (
             has_changed and note == SAME_SCREEN_NOTE

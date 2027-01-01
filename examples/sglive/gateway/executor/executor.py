@@ -105,7 +105,7 @@ from gateway.executor.screen import (
     reacted_to_send,
     screen_change,
 )
-from gateway.executor.tabs import Tabs
+from gateway.executor.tabs import DOWNLOAD_ENDS, DOWNLOAD_STARTED, Tabs
 from gateway.executor.targets import changed_under, control_key
 from gateway.executor.task_speech import (
     PlannedClick,
@@ -1300,10 +1300,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     has_changed=bool(change)
                     or (last_context is not None and last_context[0] is not self.page),
                 )
-                # Before the first action, a dialog is from before this request and not about it.
-                asked = "" if DESKTOP else self.tabs.dialog_note()
-                if last_screen_history_index is not None:
-                    note = "   ".join(filter(None, (note, asked)))
+                if last_screen_history_index is None:
+                    # Before the first action, a dialog is from before this request and not about it. How a download ended is still news.
+                    self.tabs.dialogs = [
+                        dialog
+                        for dialog in self.tabs.dialogs
+                        if dialog[0] in DOWNLOAD_ENDS
+                    ]
+                elif not DESKTOP:
+                    note = "   ".join(filter(None, (note, self.tabs.dialog_note())))
                 else:
                     pass
                 feedback = "   ".join(filter(None, (note, change)))
@@ -1512,7 +1517,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             or browser.NOT_TYPED in recent_screen_actions[-1]
                             or (
                                 history_parts(recent_screen_actions[-1])[1].startswith(
-                                    "NO EFFECT:"
+                                    ("NO EFFECT:", DOWNLOAD_STARTED)
                                 )
                                 and not (
                                     len(self.expected_clicks) == 1
@@ -1523,6 +1528,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
+                    is_download = history_parts(recent_screen_actions[-1])[
+                        1
+                    ].startswith(DOWNLOAD_STARTED)
                     await self.emit(
                         {
                             "type": "done",
@@ -1531,7 +1539,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "page_silent"
                                 if STOPPED_NOTE
                                 in history_parts(recent_screen_actions[-1])[1]
-                                else "step_failed" if repeated_failure else "no_effect"
+                                else (
+                                    "step_failed"
+                                    if repeated_failure
+                                    else (
+                                        "same_download" if is_download else "no_effect"
+                                    )
+                                )
                             ),
                             "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
@@ -1544,7 +1558,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else (
                                         f"failed three times: {last_failure}"
                                         if repeated_failure
-                                        else "has no effect."
+                                        else (
+                                            "started the same download three times."
+                                            if is_download
+                                            else "has no effect."
+                                        )
                                     )
                                 )
                             ),
