@@ -356,6 +356,15 @@ def test_a_reply_without_a_task_is_in_the_box_only() -> None:
     assert box_content(view).text == "今天晴。"
 
 
+def test_words_that_end_a_confirmation_as_no_request_are_not_its_reply() -> None:
+    bar, _ = follow(TASK, TASK | {"text": "把邮件发出去"})
+    words = {"type": "user_text", "text": "你几点下班？", "partial": False}
+    for event in ({"type": "confirm_request", "action": SEND}, words):
+        bar.apply(event)
+    view = bar.apply({"type": "ignored", "text": words["text"], "terminal": True})
+    assert view.request == TASK["text"] and not view.confirming
+
+
 def test_the_windows_capsule_shows_no_old_reply_after_speech(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

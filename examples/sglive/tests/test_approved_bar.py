@@ -34,11 +34,6 @@ CONFIRMATION_REPLIES = [
         {"type": "action", "step": 0, "action": SEND},
         "确认",
     ),
-    (
-        ["你几点下班？"],
-        {"type": "ignored", "text": "你几点下班？", "terminal": True},
-        None,
-    ),
     # Words for someone else, and a click or a key, are no input of the user.
     (["你几点下班？", None], {"type": "declined", "action": SEND}, None),
     ([], {"type": "action", "step": 0, "action": SEND}, None),
