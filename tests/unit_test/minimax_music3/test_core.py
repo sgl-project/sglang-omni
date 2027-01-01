@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,10 @@ import torch
 from sglang.multimodal_gen.runtime.managers.forward_context import set_forward_context
 from sglang.multimodal_gen.runtime.platforms import AttentionBackendEnum
 from sglang.srt import batch_invariant_ops
+from sglang.srt.layers.amx_utils import PackWeightMethod
+from sglang.srt.layers.quantization.awq.awq import AWQConfig, AWQLinearMethod
+from sglang.srt.layers.quantization.fp8 import Fp8Config, Fp8LinearMethod
+from sglang.srt.layers.quantization.unquant import UnquantizedEmbeddingMethod
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from torch import nn
@@ -330,6 +335,7 @@ def c0_head_model() -> torch.nn.Module:
     torch.manual_seed(5)
     model = torch.nn.Module()
     model.lm_head = torch.nn.Linear(4, MUSIC3_BACKBONE_VOCAB_SIZE, bias=False)
+    model.lm_head.quant_method = UnquantizedEmbeddingMethod()
     model.register_buffer(
         "c0_logit_ids",
         build_c0_logit_ids(SPECIAL_TOKEN_IDS["<|audio_end|>"], torch.device("cpu")),
@@ -379,15 +385,52 @@ def test_narrowed_lm_head_reloads_a_full_vocabulary_checkpoint_in_place() -> Non
     assert not head_weight[c0_rows:].any()
 
 
-def test_amx_packed_lm_head_keeps_the_full_vocabulary() -> None:
+def amx_packed_head() -> torch.nn.Module:
+    head = torch.nn.Linear(4, MUSIC3_BACKBONE_VOCAB_SIZE, bias=False)
+    head.quant_method = PackWeightMethod(weight_names=["weight"])
+    return head
+
+
+def awq_marlin_head() -> torch.nn.Module:
+    config = AWQConfig(
+        weight_bits=4, group_size=32, zero_point=True, modules_to_not_convert=None
+    )
+    head = torch.nn.Module()
+    head.quant_method = AWQLinearMethod(config)
+    packed_columns = MUSIC3_BACKBONE_VOCAB_SIZE // 8
+    layout = {
+        "qweight": torch.zeros(128, packed_columns, dtype=torch.int32),
+        "qzeros": torch.zeros(4, packed_columns, dtype=torch.int32),
+        "scales": torch.ones(4, MUSIC3_BACKBONE_VOCAB_SIZE, dtype=torch.float16),
+    }
+    for name, tensor in layout.items():
+        head.register_parameter(name, torch.nn.Parameter(tensor, requires_grad=False))
+    return head
+
+
+def fp8_head() -> torch.nn.Module:
+    head = torch.nn.Linear(4, MUSIC3_BACKBONE_VOCAB_SIZE, bias=False)
+    head.register_parameter(
+        "weight_scale", torch.nn.Parameter(torch.ones(MUSIC3_BACKBONE_VOCAB_SIZE, 1))
+    )
+    head.quant_method = Fp8LinearMethod(Fp8Config(is_checkpoint_fp8_serialized=True))
+    return head
+
+
+@pytest.mark.parametrize("build_head", [amx_packed_head, awq_marlin_head, fp8_head])
+def test_a_head_without_plain_rows_keeps_the_full_vocabulary(
+    build_head: Callable[[], torch.nn.Module],
+) -> None:
     model = c0_head_model()
-    model.lm_head.use_intel_amx_backend = True
-    packed_weight = model.lm_head.weight
+    model.lm_head = build_head()
+    parameters = dict(model.lm_head.named_parameters())
     logits = torch.randn(2, MUSIC3_BACKBONE_VOCAB_SIZE)
 
     narrow_lm_head_to_c0(model)
 
-    assert model.lm_head.weight is packed_weight
+    kept = dict(model.lm_head.named_parameters())
+    assert kept.keys() == parameters.keys()
+    assert all(kept[name] is parameter for name, parameter in parameters.items())
     assert torch.equal(
         select_c0_logits(model, logits), logits.index_select(1, model.c0_logit_ids)
     )
@@ -883,6 +926,7 @@ class TinyMusic3Model(nn.Module):
         )
         self.backbone = nn.Linear(hidden_size, hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
+        self.lm_head.quant_method = UnquantizedEmbeddingMethod()
         self.to(device).eval()
         narrow_lm_head_to_c0(self)
 
