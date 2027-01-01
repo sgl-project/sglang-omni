@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Real-checkpoint acoustic and HTTP serving checks for one accelerator."""
+"""Real-checkpoint acoustic and HTTP serving checks for one device."""
 
 import concurrent.futures
 import io
@@ -19,18 +19,14 @@ import torch
 
 from sglang_omni.models.yue2.acoustic import synthesize_latents
 from sglang_omni.models.yue2.request import CODEC_OFFSET
-from sglang_omni.models.yue2.runtime import Yue2Runtime
+from sglang_omni.models.yue2.runtime import Yue2Runtime, release_cached_memory
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils.device import resolve_concrete_device
 
-pytestmark = [
-    pytest.mark.accelerator,
-    pytest.mark.skipif(current_platform.is_cpu(), reason="Accelerator required"),
-    pytest.mark.skipif(
-        not os.environ.get("YUE2_MODEL_PATH"),
-        reason="Set YUE2_MODEL_PATH to run real-checkpoint tests",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("YUE2_MODEL_PATH"),
+    reason="Set YUE2_MODEL_PATH to run real-checkpoint tests",
+)
 
 VAE_PATH = os.environ.get("YUE2_VAE_PATH", "m-a-p/YuE2-Vae")
 LYRICS = "[Verse]\nMorning light is shining through"
@@ -40,6 +36,10 @@ TOKEN_BUDGET = 16
 
 @pytest.fixture(params=[False, True, "fused"])
 def runtime(request: pytest.FixtureRequest) -> Yue2Runtime:
+    if current_platform.is_cpu():
+        pytest.skip("Accelerator required")
+    else:
+        pass
     device = resolve_concrete_device(None)
     if request.param == "fused" and device.type != "cuda":
         pytest.skip("YuE2 fused kernels need sgl_kernel on CUDA")
@@ -56,6 +56,7 @@ def runtime(request: pytest.FixtureRequest) -> Yue2Runtime:
     )
 
 
+@pytest.mark.accelerator
 def test_acoustic_solver_recovers_after_abort(runtime: Yue2Runtime) -> None:
     prefix, codecs = [1, 2, 3], list(range(64))
     expected = synthesize_latents(runtime.model, prefix, codecs, 42, 7, lambda: False)
@@ -72,6 +73,7 @@ def test_acoustic_solver_recovers_after_abort(runtime: Yue2Runtime) -> None:
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@pytest.mark.accelerator
 def test_acoustic_render_returns_stereo_audio(runtime: Yue2Runtime) -> None:
     assert next(runtime.model.parameters()).device.type != "cpu"
     assert next(runtime.vae.parameters()).device.type != "cpu"
@@ -87,9 +89,16 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def server() -> Iterator[str]:
-    torch.get_device_module(resolve_concrete_device(None)).empty_cache()
+@pytest.fixture(
+    scope="module",
+    params=["cpu", pytest.param("accelerator", marks=pytest.mark.accelerator)],
+)
+def server(request: pytest.FixtureRequest) -> Iterator[str]:
+    if (request.param == "cpu") != current_platform.is_cpu():
+        pytest.skip(f"The active platform is {current_platform.device_type}")
+    else:
+        pass
+    release_cached_memory(resolve_concrete_device(None))
     port = free_port()
     process = subprocess.Popen(
         [
@@ -166,6 +175,10 @@ def test_concurrent_modes_return_truncated_stereo_songs(server: str) -> None:
 
 def test_seed_reproduces_and_invalid_requests_fail_cleanly(server: str) -> None:
     body = speech_request(42, cot="melody", cfg_scale=1.5)
+    if current_platform.is_cpu():
+        assert synthesize(server, body).status_code == 200
+    else:
+        pass
     first = synthesize(server, body)
     second = synthesize(server, body)
     assert first.status_code == second.status_code == 200

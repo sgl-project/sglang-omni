@@ -32,7 +32,13 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import EMPTY_DRAFT, LEAVE_ASKS, has_page, page_move
+from gateway.executor.browser import (
+    EMPTY_DRAFT,
+    LEAVE_ASKS,
+    PART_SELECTED_JS,
+    has_page,
+    page_move,
+)
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -125,6 +131,10 @@ class NeedlessMark(PlaywrightError):
 
 class SpeechChanged(PlaywrightError):
     """New words reached the task while it was checking an action or reporting its answer."""
+
+
+class TaskPaused(SpeechChanged):
+    """The user paused the task after this action was decided."""
 
 
 class Unanswered(PlaywrightError):
@@ -850,6 +860,7 @@ class PageChecks:
         read_only: bool = False,
         can_remind: bool = False,
         decision_permission: int | None = None,
+        resumed: int | None = None,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
@@ -1134,6 +1145,8 @@ class PageChecks:
                 return False
             else:
                 self.confirmed = True
+                # The yes is newer than a pause that ended while the question was open.
+                resumed = may_act.resumed
         else:
             pass
         # Note (Jiaxin Deng): the reads and the question above take time, and the target is compared again below.
@@ -1141,6 +1154,12 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
+        elif resumed not in (None, may_act.resumed):
+            raise TaskPaused(
+                "The user paused the task before this and now goes on with it. The screen may be another one."
+            )
+        else:
+            pass
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
         permission = decision_permission
         if STYLE == "tick" and (sensitive or permission is None):
@@ -1291,6 +1310,22 @@ class PageChecks:
             return False
         else:
             return found[0]
+
+    async def takes_parts(self, command: str) -> bool:
+        """Whether a long text can go into the field with the focus part by part."""
+        if command.startswith("append"):
+            # A rich editor may drop some lines, and only type can enter the whole text again.
+            return await self.in_text_field()
+        else:
+            # Every part after the first goes to the end of the field, not to where the selection was.
+            try:
+                found = await self.answered(
+                    self.read_pressed(f"e=>[!{PART_SELECTED_JS}(e)]")
+                )
+            except PlaywrightError:
+                return False
+            else:
+                return found[0]
 
     async def holds(self, text: str) -> bool:
         """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""

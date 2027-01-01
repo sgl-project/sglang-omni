@@ -40,6 +40,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Type, speak and interrupt in Rewrite**: the text field stays yours while you speak, and what you say shows below it. What you copied last is there when it opens, with a cross to take it out. Stopping the recording sends nothing: press the shortcut again to say more, and Return or Send when you are ready. While an answer is written, send a new instruction, typed or spoken, and Voxt stops and answers that one. What was already written stays.
 - **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
 - **Transcription cards** have a soft highlight that fades out above the text, preserving the chosen opacity behind the transcript.
+- **Interface size** now preserves intermediate 5% steps between 90% and 125% when settings are saved or imported.
 - **Fewer browser prompts in Tasks**: Allow this site for this task covers opening and reading the pages of one site, also from the first page a task opens and when you write more to the same task. A new task asks again. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox.
 - **One decision per page and site in Tasks**: allowing a page also covers reading it in the same step, several sites can stay allowed in one task, and a site whose HTTPS address you write in your request opens and reads without a question, unless the address contains “?”. If you refuse, the task is told so and goes on without that step or site instead of stopping. After three refused steps the turn ends.
 - **Sign in on any site during a task**: when a page needs your account, the task opens a separate Chrome window where you sign in yourself, and then goes on. This used to work for Gmail and Outlook only. **Remember sign-ins** in the Tasks settings now applies to every site.
@@ -91,16 +92,25 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Live translation stays under its own sentence**: when the language model put blank lines between translations, a meeting’s live translation showed one sentence’s translation under the next and left some sentences without any.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
+- **Meetings are found by their title**: searching Meetings looked only at what was said, so a meeting did not come up for a word in its own title. It now looks at the titles too.
 - **Snippets beside an English word**: a Chinese trigger right after a name, as in “发给Tom我的邮箱”, ran the name into the address (`Tomme@example.com`). There is a space now. A trigger in Chinese and English, such as “我的LinkedIn”, now also works when its Chinese end touches an English word.
 - **End of a long sentence**: speech is cut after 7 seconds without a pause, and when you stopped within about a second of the cut, the last words were dropped without a notice. This affected `Voxt transcribe` and live meeting text from speech models that take whole recordings.
 - **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
 - **Repeated replies in meetings**: a short reply said twice in a row, with a pause between ("Yes." … "Yes."), was in the final transcript only once, and a line could lose its first words when the line before ended with them.
 - **Chosen built-in microphone while macOS default input is Bluetooth** (#5406): selecting a non-default microphone (such as the Mac's built-in mic) while a Bluetooth headset was the macOS default input could stall twice on the audio engine watchdog and fall back to silent Bluetooth audio. Voxt now reads the chosen input directly through a Core Audio IOProc first, falling back to the bound engine only if direct capture is unavailable or delivers no audio.
+- **“Only with recordings” finds older recordings**: with more than 500 entries in History, the filter looked only at the newest 500, so an older recording did not show and the page could say that nothing matches.
 - **System audio at Bluetooth HFP rates** (#6691): system tracks and system-audio dictation now use the aggregate device's actual nominal rate, including changes to or from HFP during a recording. Before, a tap that advertised 48 kHz while delivering 16 kHz could capture one third of the duration and produce no system segments.
 - **Deleting a meeting**: its recording is now deleted too when the meeting was opened from outside the list shown, and is kept when the meeting itself could not be deleted.
 - **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
 - **Meeting questions and summaries no longer undo each other**: a question asked while a summary was being written, or while the meeting was being processed, could disappear with its answer, and a new summary could go back to the old one.
+- **A question about a whole long meeting reads its end**: when a meeting was too long to send at once, a question such as “what was the overall conclusion” got mostly the start of the transcript, and the end was cut off. It now gets the start and the end.
+- **Questions in another language read the end of a long meeting**: when a meeting is too long to send whole and the transcript has none of the words of your question, such as a Chinese question about an English meeting, only the start was sent. Now the start and the end are.
+- **Questions about a long meeting find the part they are about**: when a meeting is too long to send whole, Voxt sends the part that shares the most words with your question. Words such as “the” and “what” counted as much as a name or a topic, so “What did Alice say about the budget?” could read the wrong hour. Words that are in every part now count for little.
+- **A short word after a long silence in a meeting**: the final transcript joined a word such as “yes” to the sentence before it, with all the silence between them in one request. After many minutes the request could be longer than the speech service takes, and the final transcript failed. The word is now sent on its own.
+- **The last character or word printed twice**: with clean-up set to Fastest and a remote language model, a dictation could end in “北京京。”. The live text had stopped at “北”, the clean-up had already written “北京”, and Voxt added “京” again. It now adds only what is missing.
+- **The first character or word printed twice**: in the same setup, a dictation could start with “I I think”. The live text had missed the “I”, the clean-up had already put it back, and Voxt added it again. It now adds only what is missing.
+- **A dictionary term with another term’s alias inside**: with the terms 晓明 (alias 小明) and 王小明, Voxt wrote 王晓明 for 王小明. In English, the alias “Sam” changed the term “Sam Altman” the same way. A term in your dictionary now stays as it is.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
@@ -116,6 +126,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
+- **Activity calendar where summer time starts at midnight** (such as Egypt, Cuba and Chile): that day no longer breaks the longest streak, and in Cuba and Chile the calendar and the numbers beside it no longer show the day before in its place.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
 - **The dictionary switch for speech recognition says what it sends**: which features share it, and that your personal dictionary is not sent. Dictionary settings has it under the same name. Meta Muse now gets the most recently changed terms, about 100 English words or Chinese characters, where it got all of them.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
@@ -201,6 +212,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **改写卡片可以加任意图片和文件**：粘贴、拖入或上传，一次可以多个，也支持 PDF、文本和 Markdown。iPhone 的 HEIC 图片用哪种方式加都行，图片按原尺寸发给模型。PDF 和 HEIC 只在 Mac 上支持。它们显示在输入框里，各有一个叉，点一下就能打开看。Voxt 不限制数量和大小：模型不收时，卡片说明原因，加的内容都留着。很长的文字和说的话各自滚动，“发送”一直看得到。
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
 - **转录卡片**的顶部高光在正文上方淡出，文字区域保留设定的不透明度。
+- 保存或导入设置时，**界面大小**支持保留 90% 到 125% 之间每 5% 一档的数值。
 - **任务里的浏览器少弹确认**：“本任务内允许此网站”包含打开和读取同一网站的网页，任务打开第一页时即可选择，在同一任务中继续追问时不再重复询问。新任务会重新询问。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。
 - **任务里的每个网页和网站只问一次**：允许打开一个网页，也就包含在同一步里读取它；一个任务内可以同时允许多个网站；你在要求里写明的 HTTPS 网址可直接打开和读取，带“?”的除外。你拒绝后，任务会得知原因，跳过这一步或这个网站继续，不再直接停下。拒绝三个步骤后，本轮结束。
 - **任务能看到网页的更多内容**：包括网页组件里的内容、同一网站的内嵌页面，以及只是看起来像按钮的控件。网页只显示了列表的一部分时，任务会知道，不会给出不准确的数量。任务还能填写数字、日期和时间。
@@ -252,16 +264,25 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **实时翻译对应自己的句子**：语言模型在译文之间加空行时，会议的实时翻译会把一句的译文显示到后面的句子下，有的句子没有译文。现在每句译文都对应自己的句子。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
+- **会议可以按标题搜索**：会议页的搜索以前只看会议里说的话，搜标题里的字找不到这场会议。现在标题也会一起搜。
 - **片段触发词紧挨着英文单词**：“发给Tom我的邮箱”以前会把名字和邮箱连成 `Tomme@example.com`，现在中间有空格。中英混合的触发词（如“我的LinkedIn”）中文一侧紧挨英文单词时，现在也会换成片段。
 - **长句的结尾**：连续说话超过 7 秒会自动切开；如果切开后不到一秒就说完了，最后几个字会丢掉，也没有提示。`Voxt transcribe` 和会议的实时文字（使用按整段录音识别的语音模型时）都受影响，现在会保留。
 - **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
 - **会议里重复的回答**：隔一会儿又说了一遍的短句（“好的。”……“好的。”），以前在最终转录稿里只剩一句；如果一句话的开头和上一句的结尾相同，这几个字也会丢。现在都会保留。
 - **系统默认输入为蓝牙耳机时使用指定内建麦克风**（#5406）：在 macOS 系统默认输入为蓝牙耳机时手动指定内建等非默认麦克风，音频引擎可能连续两次无回调并回退到静音的蓝牙音频。现在 Voxt 会优先通过 Core Audio IOProc 直接采集所选输入，仅在无法直接采集或无回调时回退到绑定的音频引擎。
+- **“只看有录音的”能找到更早的录音**：历史超过 500 条时，这个筛选只看最新的 500 条，更早的录音不显示，页面还可能提示没有符合的记录。现在会在全部历史里找。
 - **蓝牙 HFP 下的系统音频采样率**（#6691）：系统音轨和系统音频听写现在按聚合设备的实际标称采样率处理，录音中切入或切出 HFP 时也会跟随。以前，tap 报告 48000 Hz、实际提供 16000 Hz 时，采集时长可能只有实际的三分之一，系统轨道没有识别片段。
 - **删除会议**：会议不在当前列表里时，以前录音会留在磁盘上，现在一起删除；会议没能删除时，录音也会保留。
 - **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
 - **会议的提问和总结不再互相覆盖**：总结还在写、会议还在整理时提的问题，以前可能连同回答一起消失，新写的总结也可能变回旧的。
+- **对整场长会议提问能读到结尾**：会议太长、不能一次发给模型时，问“整个会议的结论是什么”这类问题，发出去的大多是开头，结尾被截掉。现在开头和结尾都会发。
+- **用另一种语言对长会议提问能读到结尾**：会议太长、不能一次发给模型，而问题里的词在转录稿里一个也没有时，例如用中文问一场英文会议，以前只发开头。现在开头和结尾都会发。
+- **就长会议提问时，能找到相关的那一段**：会议太长、无法整篇发送时，Voxt 会发送与问题相同的词最多的那一段。以前“什么”“我们”这类词和人名、话题算得一样重，所以问“小林关于预算说了什么？”可能读错段落。现在，每一段都有的词只占很小的比重。
+- **会议里长时间安静后的一个短词**：生成最终转录稿时，“嗯”这样的短词会和前一句连同中间的安静放进同一个请求。安静很久时，请求可能超过语音服务允许的长度，最终转录稿就会失败。现在这个词单独发送。
+- **最后一个字或词重复出现**：整理时机为“最快”并使用远程语言模型时，听写结果的结尾可能变成“北京京。”。原因是实时文字停在“北”，整理结果已经写出“北京”，Voxt 又补了一个“京”。现在只补缺少的字。
+- **第一个字或词重复出现**：在同样的设置下，听写结果的开头可能变成“明明天”。原因是实时文字漏了“明”，整理结果已经补上，Voxt 又补了一次。现在只补缺少的字。
+- **词典词条里含有另一个词条的别名**：词典里有“晓明”（别名“小明”）和“王小明”时，“王小明”会被写成“王晓明”。英文也一样，别名 “Sam” 会改动词条 “Sam Altman”。现在词典里的词条保持原样。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
@@ -272,6 +293,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **转录预览可以回看前文**：打开时就为第一行留好位置，之后平滑展开，默认最多八行。停止录音后，“转录中”和“翻译中”在预览上方居中。文字超出时，移入正文即可看到并拖动滚动条。向上翻看时，新文字不会把你带回底部。
 - **录音条恢复“用识别原文”**：AI 润色时，录音条立即提供“用识别原文”，点击后直接使用识别文字并取消正在进行的模型请求。回答卡使用同一个操作，延迟出现的 × 保持不变。
 - **重新展开任务卡片时，当前任务的标签会回到视野内**，不用再横向滚动找它。
+- **夏令时从零点开始的地区的活动日历**（如埃及、古巴和智利）：换时那天不再打断最长连续天数；在古巴和智利，日历和旁边的数字也不再把那天当成前一天。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
 - **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。

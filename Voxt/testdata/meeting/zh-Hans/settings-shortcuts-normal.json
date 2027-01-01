@@ -103,6 +103,29 @@
       }
     ],
     "shortcuts": {
+      "scale_keys": [
+        {
+          "key": {
+            "id": "scale-increase/0",
+            "label": "放大界面",
+            "text": "⌘+"
+          }
+        },
+        {
+          "key": {
+            "id": "scale-decrease/0",
+            "label": "缩小界面",
+            "text": "⌘-"
+          }
+        },
+        {
+          "key": {
+            "id": "scale-reset/0",
+            "label": "恢复默认界面大小",
+            "text": "⌘0"
+          }
+        }
+      ],
       "accessibility_installed": true,
       "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
       "strict_shortcuts": false,

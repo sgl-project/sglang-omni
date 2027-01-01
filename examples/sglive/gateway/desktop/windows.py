@@ -7,8 +7,8 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
@@ -16,12 +16,14 @@ from pathlib import PureWindowsPath
 import comtypes
 from gateway.bar.state import BarProcess
 from gateway.config import settings
+from gateway.desktop.beside_user import wait_beside_user
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import presses_focused, risky_control, split_shortcut
+from gateway.executor.browser import UserActed
 from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
@@ -844,6 +846,8 @@ HOLD_S = 0.08
 CLICK_SETTLE_S = 0.05
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
+# How far the pointer may be from where an action put it.
+AIM_PIXELS = 2
 SCROLL_PIXELS_PER_STEP = 100
 
 
@@ -853,11 +857,23 @@ class DesktopMouse:
         self.size = ImageGrab.grab().size
         self.guard = guard
         self.is_held = False
+        self.aim: tuple[int, int] | None = None
         self.bar: BarProcess | None = None
 
     def check_guard(self) -> None:
         if self.guard is not None:
             self.guard()
+        else:
+            pass
+
+    def check_aim(self) -> None:
+        """A button or the wheel acts where the pointer is, and the user may have moved it since."""
+        self.check_guard()
+        if self.aim is not None and any(
+            abs(now - aimed) > AIM_PIXELS
+            for now, aimed in zip(self.controller.position, self.aim)
+        ):
+            raise UserActed()
         else:
             pass
 
@@ -890,7 +906,7 @@ class DesktopMouse:
 
     def move(self, x: float, y: float) -> None:
         self.check_guard()
-        self.controller.position = self.point(x, y)
+        self.controller.position = self.aim = self.point(x, y)
 
     def hold(self) -> None:
         self.is_held = True
@@ -909,7 +925,7 @@ class DesktopMouse:
         # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
-        self.check_guard()
+        self.check_aim()
         self.hold()
         try:
             await asyncio.sleep(HOLD_S)
@@ -920,6 +936,7 @@ class DesktopMouse:
     async def dblclick(self, x: float, y: float) -> None:
         self.move(x, y)
         async with self.bar_out_of_the_way():
+            self.check_aim()
             self.controller.click(mouse.Button.left, 2)
             await asyncio.sleep(SETTLE_S)
 
@@ -934,7 +951,7 @@ class DesktopMouse:
     ) -> None:
         self.move(start_x, start_y)
         await asyncio.sleep(HOVER_S)
-        self.check_guard()
+        self.check_aim()
         self.hold()
         try:
             await asyncio.sleep(HOLD_S)
@@ -950,9 +967,9 @@ class DesktopMouse:
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def wheel(self, dx: float, dy: float) -> None:
-        self.check_guard()
         steps_x, steps_y = scroll_steps(dx), -scroll_steps(dy)
         async with self.bar_out_of_the_way():
+            self.check_aim()
             if steps_x or steps_y:
                 self.controller.scroll(steps_x, steps_y)
             else:
@@ -1208,20 +1225,31 @@ def hit_entry(info: dict | None) -> tuple[WindowsHit, str] | None:
     )
 
 
+class Window(int):
+    """A window in front, and how often the user had clicked, typed or scrolled by then."""
+
+    def __new__(cls, handle: int, generation: int) -> Window:
+        window = super().__new__(cls, handle)
+        window.generation = generation
+        return window
+
+
 class DesktopPage:
     url = "desktop://windows"
+    monitor: InputListeners | None = None
+    # The window that the running action was planned on.
+    target: Window | None = None
 
     def __init__(self) -> None:
         # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        self.mouse = DesktopMouse(guard=self.leave_system_prompts)
+        self.mouse = DesktopMouse(guard=self.check_input)
         width, height = self.mouse.size
         # The model sees the screen at its own aspect ratio, 1280 wide.
         VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
-        self.keyboard = DesktopKeyboard(guard=self.leave_system_prompts)
+        self.keyboard = DesktopKeyboard(guard=self.check_input)
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
-        self.monitor: InputListeners | None = None
 
     @property
     def pointer_bar(self) -> BarProcess | None:
@@ -1251,6 +1279,34 @@ class DesktopPage:
         ):
             raise PlaywrightError(WINDOWS_SYSTEM_PROMPT_MESSAGE)
 
+    def has_user_acted(self, target: Window) -> bool:
+        return self.monitor is not None and target.generation != self.monitor.generation
+
+    def is_same_window(self, target: Window) -> bool:
+        return self.foreground() == target
+
+    async def wait_for_user(self, *, shares_keys: bool) -> None:
+        await wait_beside_user(self.monitor, user_holds_button, shares_keys=shares_keys)
+
+    @contextmanager
+    def acting_on(self, target: Window, *, beside_drag: bool = False) -> Iterator[None]:
+        """Cuts the action inside short once the user clicks, types or scrolls."""
+        if (user_holds_button() and not beside_drag) or self.has_user_acted(target):
+            raise UserActed()
+        else:
+            self.target, self.mouse.aim = target, None
+        try:
+            yield
+        finally:
+            self.target = None
+
+    def check_input(self) -> None:
+        self.leave_system_prompts()
+        if self.target is not None and self.has_user_acted(self.target):
+            raise UserActed()
+        else:
+            pass
+
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
@@ -1278,8 +1334,10 @@ class DesktopPage:
     async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
         pass
 
-    def foreground(self) -> int:
-        return user32.GetForegroundWindow() or 0
+    def foreground(self) -> Window:
+        # Read first: input while the window is read must not pass for input before it.
+        generation = self.monitor.generation if self.monitor is not None else 0
+        return Window(user32.GetForegroundWindow() or 0, generation)
 
     async def title(self) -> str:
         return window_title(self.foreground()) or "Windows desktop"
@@ -1442,7 +1500,7 @@ class DesktopPage:
             return actual
 
     async def click_taskbar_button(
-        self, entry: dict, foreground: int, can_click: Callable[[], bool]
+        self, entry: dict, foreground: Window, can_click: Callable[[], bool]
     ) -> tuple[int, int]:
         from gateway.desktop import uia
 
@@ -1464,7 +1522,9 @@ class DesktopPage:
         except comtypes.COMError:
             raise PlaywrightError("Could not verify the taskbar button") from None
         self.leave_system_prompts()
-        if (
+        if user_holds_button() or self.has_user_acted(foreground):
+            raise UserActed()
+        elif (
             not matches
             or not can_click()
             or self.foreground() != foreground
@@ -1543,7 +1603,10 @@ class DesktopPage:
                 pass
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
-        dump(f"  open app: searching Start for {name}")
+        if user_holds_button():
+            raise UserActed()
+        else:
+            dump(f"  open app: searching Start for {name}")
         await self.keyboard.press("win")
         start = self.foreground()
         if start in (0, before):
@@ -1589,6 +1652,9 @@ class DesktopPage:
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
+VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
+# Enter and Space.
+PRESSING_KEY_CODES = (0x0D, 0x20)
 # Shift, Control, Alt and both Windows keys.
 MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
@@ -1597,13 +1663,13 @@ LLMHF_INJECTED = 0x01
 # injected, like this program's own clicks through pynput, whose extra information is 0.
 MI_WP_SIGNATURE = 0xFF515700
 SIGNATURE_MASK = 0xFFFFFF00
+MOUSE_WHEELS = (mouse.Listener.WM_MOUSEWHEEL, mouse.Listener.WM_MOUSEHWHEEL)
 MOUSE_INTERRUPTS = (
     mouse.Listener.WM_LBUTTONDOWN,
     mouse.Listener.WM_RBUTTONDOWN,
     mouse.Listener.WM_MBUTTONDOWN,
     mouse.Listener.WM_XBUTTONDOWN,
-    mouse.Listener.WM_MOUSEWHEEL,
-    mouse.Listener.WM_MOUSEHWHEEL,
+    *MOUSE_WHEELS,
 )
 
 
@@ -1621,6 +1687,13 @@ def is_user_pointer(event) -> bool:
     return (
         not event.flags & LLMHF_INJECTED
         or ((event.dwExtraInfo or 0) & SIGNATURE_MASK) == MI_WP_SIGNATURE
+    )
+
+
+def user_holds_button() -> bool:
+    """Whether a mouse button is down. Ask only when no action holds one."""
+    return any(
+        user32.GetAsyncKeyState(key) & 0x8000 for key in (VK_LBUTTON, VK_RBUTTON)
     )
 
 
@@ -1644,12 +1717,19 @@ class InputListeners(tuple):
 
     client_process_id: int | None
     bar: BarProcess | None
+    # How often the user clicked, typed or scrolled, and when they last did that or moved the mouse.
+    generation: int
+    acted_at: float
+    # When they last clicked, or pressed Enter or Space.
+    pressed_at: float
     # False while the user has another shortcut for stopping, as in Voxt.
     escape_stops = not settings.supervised
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
         instance.client_process_id = instance.bar = None
+        instance.generation = 0
+        instance.acted_at = instance.pressed_at = 0.0
         return instance
 
     def exempt_process_ids(self) -> set[int]:
@@ -1659,27 +1739,32 @@ class InputListeners(tuple):
 
 
 def on_physical_input(callback) -> InputListeners:
-    """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
+    """Count physical key presses, mouse clicks, taps and scrolling, and call callback(is_escape[, is_client_input])."""
+
+    def count(is_client: bool, is_press: bool) -> None:
+        if not is_client:
+            listeners.generation += 1
+            listeners.acted_at = time.monotonic()
+            if is_press:
+                listeners.pressed_at = listeners.acted_at
+            else:
+                pass
+        else:
+            pass
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
-            is_escape = data.vkCode == 0x1B
-            if is_escape and not listeners.escape_stops:
-                if not any(
-                    user32.GetAsyncKeyState(key) & 0x8000 for key in MODIFIER_KEY_CODES
-                ):
-                    return True
-                else:
-                    is_escape = False
-            else:
-                pass
+            is_escape = data.vkCode == 0x1B and listeners.escape_stops
+            is_press = data.vkCode in PRESSING_KEY_CODES
             if exempt := listeners.exempt_process_ids():
                 is_client = (
                     not is_escape
                     and window_process_id(user32.GetForegroundWindow()) in exempt
                 )
+                count(is_client, is_press)
                 callback(is_escape, is_client)
             else:
+                count(False, is_press)
                 callback(is_escape)
         else:
             pass
@@ -1687,6 +1772,7 @@ def on_physical_input(callback) -> InputListeners:
 
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
+            is_press = message not in MOUSE_WHEELS
             if exempt := listeners.exempt_process_ids():
                 process_id = process_at(data.pt.x, data.pt.y)
                 # A click on a candidate belongs to the text that the user is typing.
@@ -1695,9 +1781,14 @@ def on_physical_input(callback) -> InputListeners:
                     and os.path.basename(process_executable(process_id) or "").lower()
                     in INPUT_METHOD_PROGRAMS
                 )
+                count(is_client, is_press)
                 callback(False, is_client)
             else:
+                count(False, is_press)
                 callback(False)
+        elif message == mouse.Listener.WM_MOUSEMOVE and is_user_pointer(data):
+            # Moving the mouse alone is no input, but an action must not pull the pointer away meanwhile.
+            listeners.acted_at = time.monotonic()
         else:
             pass
         return True

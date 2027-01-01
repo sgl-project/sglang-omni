@@ -9,10 +9,8 @@ from pathlib import Path
 
 import torch
 
-from sglang_omni.models.minicpm_o.components.token2wav.hift import HiFTGenerator
-from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
-    HiftBodyCudaGraphRunner,
-)
+from sglang_omni.modules.hift.cuda_graph import HiftBodyCudaGraphRunner
+from sglang_omni.modules.hift.generator import HiFTGenerator
 
 
 def main() -> None:

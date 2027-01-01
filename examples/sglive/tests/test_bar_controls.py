@@ -468,8 +468,7 @@ def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
             assert gateway.start_text.call_args.args[0] == "confirm"
             gateway.on_input(False)
             await asyncio.sleep(0)
-            gateway.stop.assert_awaited_once()
-            gateway.stop.reset_mock()
+            gateway.stop.assert_not_called()
             gateway.on_input(True, True)
             await asyncio.sleep(0)
             assert gateway.stop.await_args.args[0] == "key"

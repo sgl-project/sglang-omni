@@ -115,7 +115,7 @@ def draw_controls(
     top: float,
     unit: float,
 ) -> None:
-    """Draws the two round buttons with a microphone or a stop square, and a cross."""
+    """Draws the two round buttons, one with a microphone, a stop square or the signs for pause and play, and a cross."""
     middle = top + BAR_HEIGHT / 2
     command = button_command(view)
     listening = view.mic_active and command == "toggle_mic"
@@ -131,7 +131,21 @@ def draw_controls(
             fill=blend(COLORS.text, 0.12),
         )
     center = BUTTON_LEFT + CIRCLE / 2
-    if command == "stop" or listening:
+    if command == "pause":
+        for left in (center - 4, center + 1):
+            pen.rounded_rectangle(
+                box(left, middle - 4.5, left + 3, middle + 4.5), unit, fill=glyph
+            )
+    elif command == "resume":
+        pen.polygon(
+            [
+                box(center - 3, middle - 5, 0, 0)[:2],
+                box(center - 3, middle + 5, 0, 0)[:2],
+                box(center + 5, middle, 0, 0)[:2],
+            ],
+            fill=glyph,
+        )
+    elif command == "stop" or listening:
         pen.rounded_rectangle(
             box(center - 4.5, middle - 4.5, center + 4.5, middle + 4.5),
             1.5 * unit,

@@ -1112,10 +1112,21 @@ def main() -> None:
             Phase.CONFIRMING,
             Phase.HEARING,
             Phase.DICTATING,
+            Phase.PAUSED,
         )
         if panel.editing:
             symbol, description = "arrow.up", "发送指令" if chinese else "Send"
             controls.primary_action = controls.finish_editing
+            enabled = current_view.connected
+        elif current_view.is_paused:
+            symbol = "play.fill"
+            description = "继续当前任务" if chinese else "Go on with the task"
+            controls.primary_action = lambda: send_command("resume")
+            enabled = current_view.connected
+        elif current_view.can_pause:
+            symbol = "pause.fill"
+            description = "暂停当前任务" if chinese else "Pause the current task"
+            controls.primary_action = lambda: send_command("pause")
             enabled = current_view.connected
         elif active:
             symbol = "stop.fill"

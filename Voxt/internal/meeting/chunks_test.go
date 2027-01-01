@@ -107,6 +107,36 @@ func TestPlanChunksMergesShort(t *testing.T) {
 	}
 }
 
+// TestPlanChunksKeepsAShortReplyAfterALongSilence: a word said long after the
+// last sentence is a request of its own: joined to it, the request would hold
+// the silence between them and be longer than the model takes.
+func TestPlanChunksKeepsAShortReplyAfterALongSilence(t *testing.T) {
+	second := asr.SampleRate
+	p := DefaultChunkParams()
+	p.CapMaxDur = 30 * time.Second
+	limit := p.maxSamples() + 2*p.padSamples()
+	for _, tc := range []struct {
+		name   string
+		speech []vad.Segment
+		want   int
+	}{
+		{"at the end", []vad.Segment{{Start: 0, End: 5 * second}, {Start: 600 * second, End: 600*second + second/5}}, 2},
+		{"between sentences", []vad.Segment{{Start: 0, End: 5 * second}, {Start: 600 * second, End: 600*second + second/5}, {Start: 900 * second, End: 905 * second}}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := PlanChunks(tc.speech, tc.speech[len(tc.speech)-1].End, p)
+			if len(ch) != tc.want {
+				t.Errorf("%d requests, want %d", len(ch), tc.want)
+			}
+			for _, c := range ch {
+				if c.End-c.Start > limit {
+					t.Errorf("a request of %d s, more than the model takes", (c.End-c.Start)/second)
+				}
+			}
+		})
+	}
+}
+
 func TestDedupeOverlapText(t *testing.T) {
 	got := DedupeOverlapText("we discussed the plan", "the plan for next week")
 	if got != "for next week" {

@@ -36,6 +36,8 @@ type settingsState struct {
 		state settingsDialogViewState
 		valid bool
 	}
+
+	pendingScaleSaves int // includes saves whose notifications have yet to reach the UI
 }
 
 // settingsDialogCacheKey is every input of the settings dialog's own
@@ -92,6 +94,16 @@ func (a *app) savingSettings(change func(*settings.Settings)) func() {
 
 // settingsChanged applies saved settings to the app.
 func (a *app) settingsChanged(old, new settings.Settings) {
+	if a.pendingScaleSaves > 0 && old.Appearance.Scale != new.Appearance.Scale {
+		// A size-only notification can carry an entire pre-reset snapshot.
+		// The size and picker were already updated by the action.
+		before := old
+		before.Appearance.Scale = new.Appearance.Scale
+		if reflect.DeepEqual(before, new) {
+			a.overlayStyleChanged()
+			return
+		}
+	}
 	hotkey.Settle(&new.Features) // the file may have been written by hand
 	a.settingsRevision++
 	a.featureRevision++
@@ -112,6 +124,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if a.paletteSavePending {
 		// An earlier background save can publish after a newer accent.
 		new.Appearance.Palette = a.prefs.Appearance.Palette
+	}
+	if a.pendingScaleSaves > 0 {
+		new.Appearance.Scale = a.prefs.Appearance.Scale
 	}
 	// The live detail width moves only on the main thread (a drag save or
 	// a reset); a notification published before a reset must not restore it.

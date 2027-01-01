@@ -38,6 +38,9 @@ class FakeExecutor:
     async def allowed(self, *args, **_) -> bool:
         return True
 
+    def beside_user(self, *_: object) -> nullcontext:
+        return nullcontext()
+
     async def stop_loading(self) -> None:
         pass
 

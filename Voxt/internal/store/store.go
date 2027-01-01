@@ -357,7 +357,7 @@ type MatchedTrack struct {
 
 // MeetingQuery lists meetings; zero lists all, newest first.
 type MeetingQuery struct {
-	Search string // full text on segment text and translation
+	Search string // the title, and full text on segment text and translation
 	Limit  int
 	Offset int
 }

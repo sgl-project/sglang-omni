@@ -28,6 +28,11 @@ TraceKind = Literal[
     "output_cancel",
     "output_cancel_repeat",
     "output_end",
+    "output_control",
+    "output_stall",
+    "output_rescheduled",
+    "output_held",
+    "observation_end",
     "error",
     "result",
 ]
