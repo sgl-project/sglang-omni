@@ -1,0 +1,18 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/gpt_sovits.html",
+      "title": "GPT-SoVITS",
+      "added": 5,
+      "removed": 5
+    },
+    {
+      "page": "cookbook/minicpm_o_5_5.html",
+      "title": "MiniCPM-o 5.5",
+      "added": 1,
+      "removed": 0
+    }
+  ],
+  "added": [],
+  "removed": []
+}
