@@ -86,6 +86,7 @@ def test_the_capsule_on_windows_grows_around_the_field_and_back(
     def script() -> None:
         bar.show(VIEW)
         left, top = bar.places[-1]
+        bottom = top + bar.size[1]
         # A question over the capsule must not end up under the field.
         question = replace(VIEW, question_id=1, assistant_text="哪一天？")
         bar.show(question)
@@ -101,7 +102,7 @@ def test_the_capsule_on_windows_grows_around_the_field_and_back(
         assert field_left == left - 50 + STATUS_LEFT
         assert field_size == [least_width + 100, BAR_HEIGHT + 40 - 10]
         # The lower end stays where it was.
-        assert field_top + field_size[1] == 800 - bar.module.MARGIN - 5
+        assert field_top + field_size[1] == bottom - 5
         bar.field.is_open = False
         bar.field.changed()
         assert bar.places[-1] == (left, question_top)

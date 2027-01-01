@@ -1024,10 +1024,11 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
             )
             session.tick()
             if top:
-                # Only the request goes under the capsule, which comes down for the card.
-                assert positions()[1] < original[1]
+                # Only the request goes under the capsule, which comes down for a card that does not fit over it.
+                assert positions()[1] <= original[1]
             else:
                 assert positions() == original
+            shown = positions()
             assert card.frame().origin.y == AppKit.NSMaxY(capsule.frame()) + 8
             assert AppKit.NSContainsRect(
                 AppKit.NSMakeRect(*session.screen_frame), session.frame
@@ -1040,8 +1041,10 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
             session.event({"type": "declined", "action": action})
             session.controls.dismiss_box()
             session.tick()
-            assert positions() == original
+            # It does not go back up after the card.
+            assert positions() == shown
             assert card.isHidden()
+        assert (shown[1] < original[1]) == top
 
     session.run(scenario)
 
@@ -1314,6 +1317,7 @@ class NativeBox:
             setFrameOrigin_=lambda origin: setattr(
                 self, "capsule", (*origin, *self.capsule[2:])
             ),
+            nearest_place=lambda place: place,
         )
         bar = None if is_free else self.bar
         self.box = TaskBox(0, glass, button, self.content, bar)
@@ -1485,9 +1489,9 @@ def test_the_confirmation_card_is_dragged_at_its_text(text: str) -> None:
     try:
         height = content.layout(text, 340, 180, "请说“确认”或“取消”")
         for x, y in ((20, height - 28), (20, height - 60), (170, 6)):
-            assert window.is_card_press(press_at(window, x, y)), (x, y)
+            assert window.is_text_press(press_at(window, x, y)), (x, y)
         glass.setHidden_(True)
-        assert not window.is_card_press(press_at(window, 20, height - 60))
+        assert not window.is_text_press(press_at(window, 20, height - 60))
     finally:
         window.close()
 
@@ -1731,37 +1735,64 @@ def test_listening_and_stopped_share_the_same_compact_frame(
     session.run(scenario)
 
 
-@pytest.mark.parametrize("left", [0, 460, 1300])
-def test_drag_to_top_keeps_the_docked_edge_while_speaking(
+@pytest.mark.parametrize("left", [-60, 460, 1300])
+def test_a_drag_to_the_top_leaves_the_bar_where_it_is_let_go(
     monkeypatch: pytest.MonkeyPatch, left: int
 ) -> None:
+    """It jumped to the nearest corner or to the middle of the edge."""
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-    monkeypatch.setattr(
-        bar_macos.AppKit, "NSEvent", Mock(pressedMouseButtons=lambda: 0)
-    )
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
         session.event({"type": "mic_state", "active": True})
-        session.panel.drag_start = session.origin()
-        session.move((left, 830))
-        session.tick()
+        session.move(session.panel.nearest_place((left, 830), session.screen))
+        place = session.origin()
+        assert place == (left, 900 - 48 - 184)
         for event in (
             {"type": "speech_started"},
             {"type": "user_text", "text": "first", "partial": True},
-            {"type": "user_text", "text": "many lines\n" * 80},
+            {"type": "user_text", "text": "many lines\n" * 80, "partial": True},
             {"type": "stopped", "reason": "bar"},
         ):
             session.event(event)
-            assert AppKit.NSMaxY(session.frame) == 900 - bar_macos.MARGIN
-            if left == 0:
-                assert session.origin()[0] == bar_macos.MARGIN
-            elif left == 460:
-                assert AppKit.NSMidX(session.frame) == 720
-            else:
-                assert AppKit.NSMaxX(session.frame) == 1440 - bar_macos.MARGIN
+            assert session.origin() == place
+            assert AppKit.NSMaxY(session.frame) <= 900 - 64
 
     session.run(scenario)
+
+
+def test_the_bar_is_dragged_by_its_own_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A drag by the system went on past the lowest place, and the bar jumped back at the release."""
+    window = native_window(True)
+    pointer = AppKit.NSMakePoint(100, 20)
+    events = Mock(mouseLocation=lambda: pointer)
+    monkeypatch.setattr(bar_box, "AppKit", NativeAppKit(NSEvent=events))
+    window.grip = bar_box.BarGrip(window)
+    window.nearest_place = lambda place: (place[0], max(184, place[1]))
+    capsule = bar_macos.CapsuleView.alloc().initWithFrame_(((0, 0), (508, 48)))
+    window.contentView().addSubview_(capsule)
+
+    def send(kind: int) -> None:
+        make = (
+            AppKit.NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_
+        )
+        window.sendEvent_(
+            make(kind, (100, 20), 0, 0, window.windowNumber(), None, 0, 1, 1)
+        )
+
+    try:
+        window.setFrameOrigin_((0, 200))
+        capsule.mouseDown_(press_at(window, 100, 20))
+        for x, y, place in ((150, 90, (50, 270)), (150, -500, (50, 184))):
+            pointer = AppKit.NSMakePoint(x, y)
+            send(AppKit.NSEventTypeLeftMouseDragged)
+            assert tuple(window.frame().origin) == place
+        send(AppKit.NSEventTypeLeftMouseUp)
+        pointer = AppKit.NSMakePoint(600, 600)
+        send(AppKit.NSEventTypeLeftMouseDragged)
+        assert tuple(window.frame().origin) == (50, 184)
+    finally:
+        window.close()
 
 
 def test_live_words_scroll_after_six_lines_and_stay_where_the_user_reads(

@@ -559,7 +559,7 @@ def test_the_windows_request_is_in_a_box_under_the_capsule_and_as_wide(
             # The capsule keeps one line.
             assert windows.size == (WIDTH, HEIGHT)
             heights.append(height)
-        assert heights[0] < heights[1] <= heights[2] <= 800 / 2
+        assert heights[0] < heights[1] <= heights[2] <= 184 - GAP
         # What the user says now is in the capsule, and the last request stays.
         picture = box.picture
         windows.show(bar.apply({"type": "speech_started"}))
@@ -630,13 +630,14 @@ def test_a_drag_of_the_windows_request_moves_the_bar_and_clicks_nothing(
         left, top = windows.places[-1]
         x, y = box.frame[0] + 40, box.frame[1] + 20
         box.pull((x, y))
-        # The bar has moved up for the request, so the first step counts in full.
         box.pull((x, y), (x - 30, y - 20), (x - 50, y - 60))
         assert windows.places[-1] == (left - 50, top - 60)
         assert box.frame[:2] == (x - 90, y - 80)
         assert windows.sent() == [] and not windows.field.open.called
         box.pull((x - 50, y - 60), (x - 50, y + 900))
-        assert box.frame[1] + box.frame[3] == 800
+        # The bar goes down only as far as the longest request needs.
+        assert windows.places[-1][1] + windows.size[1] == 800 - 184
+        assert box.frame[1] == 800 - 184 + GAP
         # A click of the agent goes through it.
         through = windows.module.CLICK_THROUGH
         assert not box.style & through

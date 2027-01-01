@@ -1,0 +1,189 @@
+"""The place of the Windows bar and what is in its input box, which are the same as on a Mac.
+
+Chenyang Zhao asked for each of these behaviours. Do not change or remove a test here without their permission.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from gateway.bar.state import BAR_HEIGHT, GAP, WIDTH, Bar
+from test_windows_bar import FakeWindows
+
+CONNECTED = {"type": "session_state", "connected": True}
+FIRST = {"type": "task", "text": "整理前两份报告", "route": "look"}
+LONG = FIRST | {"text": "把猫咪看病的发票都找出来，按日期排好。" * 30}
+# The usable part of the screen is 1280 by 800, and a box of six lines has this room.
+SCREEN_HEIGHT, ROOM = 800, 184
+LOWEST, HIGHEST = SCREEN_HEIGHT - ROOM, ROOM + BAR_HEIGHT
+
+
+class Desktop:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytest.importorskip("tkinter")
+        self.windows = FakeWindows(monkeypatch)
+        self.bar = Bar(chinese=True)
+        self.boxes = []
+        original = self.windows.module.draw_base
+
+        def draw(view, scale, fonts, **options):
+            self.view, box = view, options["box"]
+            self.boxes.append(box)
+            self.capsule_height = options["capsule_size"][1]
+            return original(view, scale, fonts, **options)
+
+        monkeypatch.setattr(self.windows.module, "draw_base", draw)
+
+    def event(self, *events: dict[str, object]) -> None:
+        for event in events:
+            self.windows.show(self.bar.apply(event))
+
+    @property
+    def caption(self) -> str:
+        return "".join(self.boxes[-1].lines) if self.boxes[-1] is not None else ""
+
+    @property
+    def top(self) -> int:
+        """Of the window of the bar, with a caption or a card over the capsule."""
+        return self.windows.places[-1][1]
+
+    @property
+    def place(self) -> tuple[int, int]:
+        """The left and the lower end of the capsule."""
+        return self.windows.places[-1][0], self.top + self.windows.size[1]
+
+    def drag(self, *ends: int) -> None:
+        """Takes the capsule and moves it until its lower end would be there."""
+        handlers = self.windows.handlers
+        (left, bottom), x = self.place, self.place[0] + 200
+        start = bottom - 20
+
+        def mouse(name: str, y: int) -> None:
+            at = SimpleNamespace(x=x - left, y=y - self.top, x_root=x, y_root=y)
+            handlers[name](at)
+
+        mouse("<ButtonPress-1>", start)
+        for end in ends:
+            mouse("<B1-Motion>", end - 20)
+        mouse("<ButtonRelease-1>", ends[-1] - 20)
+
+
+@pytest.fixture
+def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
+    return Desktop(monkeypatch)
+
+
+@pytest.mark.parametrize("bottom", [0, HIGHEST, 400, LOWEST, 5000])
+def test_nothing_but_the_user_moves_the_bar(desktop: Desktop, bottom: int) -> None:
+    def script() -> None:
+        desktop.event(CONNECTED)
+        assert desktop.place == ((1280 - WIDTH) // 2, LOWEST - 12)
+        desktop.drag(bottom)
+        place = desktop.place
+        assert place[1] == max(HIGHEST, min(bottom, LOWEST))
+        reply = "\n".join(f"{number}. 第 {number} 封邮件" for number in range(1, 20))
+        words = {"type": "speech_preview", "text": "还有一件事，" * 60}
+        for event in (
+            LONG,
+            {"type": "assistant_message", "kind": "progress", "text": "先看一下"},
+            {"type": "done", "answer": reply},
+            {"type": "speech_started"},
+            words,
+            {"type": "speech_stopped", "discarded": True},
+            FIRST,
+            {"type": "stopped", "reason": "bar"},
+            {"type": "mic_state", "active": True},
+        ):
+            desktop.event(event)
+            assert desktop.place == place, event
+            box = desktop.windows.request
+            # Both boxes are always on the screen, with the input box right under the bar.
+            assert desktop.top >= 0
+            if box.is_shown:
+                assert box.frame[:2] == (place[0], place[1] + GAP)
+                assert box.frame[1] + box.frame[3] <= SCREEN_HEIGHT
+            else:
+                pass
+            if event is words:
+                assert desktop.capsule_height > 2 * BAR_HEIGHT and desktop.caption
+            else:
+                pass
+
+    desktop.windows.run(script)
+
+
+def test_the_input_box_goes_with_the_bar_and_no_drag_ends_with_a_jump(
+    desktop: Desktop,
+) -> None:
+    def script() -> None:
+        desktop.event(CONNECTED, LONG)
+        desktop.event({"type": "done", "answer": "很长的回复。" * 400})
+        for end in (400, 300, 20, 300, 5000):
+            desktop.drag(end)
+            place = desktop.place
+            assert place[1] == max(HIGHEST, min(end, LOWEST)) and desktop.top >= 0
+            assert desktop.windows.request.frame[:2] == (place[0], place[1] + GAP)
+            desktop.windows.polls.pop()()
+            assert desktop.place == place
+
+    desktop.windows.run(script)
+
+
+@pytest.mark.parametrize("target", ["提交", "核对每一项的日期和编号，" * 60])
+def test_the_bar_stays_where_a_confirmation_has_pushed_it(
+    desktop: Desktop, target: str
+) -> None:
+    """Chenyang: it may go down for the confirmation, but it must not jump back up afterwards."""
+    action = {"action": "click", "target": target}
+
+    def script() -> None:
+        desktop.event(CONNECTED, LONG)
+        desktop.drag(0)
+        before = desktop.place
+        desktop.event({"type": "confirm_request", "action": action})
+        pushed = desktop.place
+        assert pushed[0] == before[0] and (pushed[1] > before[1]) == (target != "提交")
+        assert 0 <= desktop.top and pushed[1] <= LOWEST
+        assert desktop.windows.request.frame[:2] == (pushed[0], pushed[1] + GAP)
+        desktop.event({"type": "declined", "action": action})
+        assert desktop.place == pushed
+        desktop.event({"type": "done", "answer": "好了。"}, FIRST)
+        assert desktop.place == pushed
+
+    desktop.windows.run(script)
+
+
+def test_a_question_is_a_caption_and_its_answer_goes_through_the_bar_to_the_input_box(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chenyang: the input box has only what the user says, and SGLive asks in a caption."""
+    requests: list[str] = []
+    original = desktop.windows.module.request_layout
+
+    def lay_out(request: str, *arguments: object) -> object:
+        requests.append(request)
+        return original(request, *arguments)
+
+    monkeypatch.setattr(desktop.windows.module, "request_layout", lay_out)
+    heard, polished = "嗯，那个，发给设计组的小林", "发给设计组的小林。"
+
+    def script() -> None:
+        desktop.event(CONNECTED, FIRST)
+        question = {"type": "assistant_message", "kind": "question", "id": 1}
+        desktop.event(question | {"text": "发给哪一位小林？"})
+        place = desktop.place
+        assert "发给哪一位小林？" in desktop.caption
+        desktop.event(
+            {"type": "speech_started"}, {"type": "speech_preview", "text": heard}
+        )
+        # The answer is first live words in the bar, as any request is.
+        assert desktop.view.preview == heard
+        desktop.event({"type": "speech_stopped"})
+        for words in (heard, polished):
+            desktop.event({"type": "user_text", "text": words, "partial": False})
+        assert set(requests) == {FIRST["text"]}
+        desktop.event({"type": "question_answered", "id": 1, "text": polished})
+        assert requests[-1] == polished and desktop.place == place
+
+    desktop.windows.run(script)

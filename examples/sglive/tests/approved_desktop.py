@@ -129,6 +129,11 @@ class Desktop(NativePanelSession):
         self.now += seconds
         self.refresh(None)
 
+    def drag(self, place: tuple[float, float]) -> None:
+        """The user drags the bar here and lets it go."""
+        self.move(self.panel.nearest_place(place, self.screen))
+        self.tick()
+
     def settle(self) -> None:
         """Until a reply is typed out."""
         for _ in range(3):
