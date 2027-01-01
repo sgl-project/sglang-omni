@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 _AUDIO_EMBEDDING_KEY = "model.audio_extra_embedding.weight"
 _C0_VOCAB_SIZE = 16384
-C0_HEAD_ROW_MULTIPLE = 8
+TMA_ALIGNED_HEAD_ROW_MULTIPLE = 8
 
 
 def attach_minimax_modules(model: "Qwen3ForCausalLM", checkpoint_root: str) -> None:
@@ -153,13 +153,13 @@ def apply_batch_invariant_policy() -> None:
 
 def c0_head_rows(c0_rows: int) -> int:
     return (
-        (c0_rows + C0_HEAD_ROW_MULTIPLE - 1)
-        // C0_HEAD_ROW_MULTIPLE
-        * C0_HEAD_ROW_MULTIPLE
+        (c0_rows + TMA_ALIGNED_HEAD_ROW_MULTIPLE - 1)
+        // TMA_ALIGNED_HEAD_ROW_MULTIPLE
+        * TMA_ALIGNED_HEAD_ROW_MULTIPLE
     )
 
 
-def narrow_lm_head_to_c0(model: "Qwen3ForCausalLM") -> None:
+def narrow_lm_head_to_c0(model: Qwen3ForCausalLM) -> None:
     if use_intel_amx_backend(model.lm_head):
         return
     else:
@@ -400,8 +400,6 @@ __all__ = [
     "enable_rvq_depth_cuda_graph",
     "depth_decode",
     "embed_audio_frames",
-    "C0_HEAD_ROW_MULTIPLE",
-    "c0_head_rows",
     "narrow_lm_head_to_c0",
     "select_c0_logits",
 ]
