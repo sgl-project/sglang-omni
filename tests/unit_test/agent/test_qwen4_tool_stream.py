@@ -908,3 +908,84 @@ def test_goal_recency_anchor_and_minlength_validation():
     assert validate_json_value("abcdef", s_text, "$", 0) is not None
     s_arr = {"type": "array", "items": {"type": "string"}, "maxItems": 2}
     assert validate_json_value(["a", "b", "c"], s_arr, "$", 0) is not None
+
+
+def test_unique_focused_editable_element_id_and_focus_with_value_repair():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        extract_unique_focused_editable_element_id,
+        repair_tool_call_by_args,
+        validate_parsed_tool_calls,
+    )
+
+    ax_one = (
+        '# AX4 BEGIN {"ax4":2,"meta":{"observation_id":"obs1"}}\n'
+        '  - [6] AXTextArea = "a" [box=0,0,10,10 focused=true editable=true]\n'
+        "# AX4 END"
+    )
+    st_one = SessionState(session_id="s_fe1")
+    st_one.items.append(
+        ItemRecord(
+            item_id="o1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text=json.dumps({"content": [{"type": "text", "text": ax_one}]}),
+        )
+    )
+    assert extract_unique_focused_editable_element_id(st_one) == 6
+
+    ax_two = (
+        '# AX4 BEGIN {"ax4":2,"meta":{"observation_id":"obs2"}}\n'
+        '  - [6] AXTextArea = "a" [focused=true editable=true]\n'
+        '  - [8] AXTextArea = "b" [editable=true focused=true]\n'
+        "# AX4 END"
+    )
+    st_two = SessionState(session_id="s_fe2")
+    st_two.items.append(
+        ItemRecord(
+            item_id="o2",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c2",
+            text=ax_two,
+        )
+    )
+    assert extract_unique_focused_editable_element_id(st_two) is None
+
+    rn, ra = repair_tool_call_by_args(
+        "element_action", {"action": "focus", "value": "Hello\nWorld"}
+    )
+    assert rn == "element_action" and ra == {
+        "action": "set_value",
+        "value": "Hello\nWorld",
+    }
+
+    el_schema = {
+        "type": "object",
+        "properties": {
+            "observation_id": {"type": "string"},
+            "element_id": {"type": "integer"},
+            "action": {"type": "string"},
+            "value": {"type": "string"},
+        },
+        "required": ["observation_id", "element_id", "action"],
+        "additionalProperties": False,
+    }
+    valid, err = validate_parsed_tool_calls(
+        [(rn, ra)],
+        {"element_action": el_schema},
+        default_observation_id="obs1",
+        default_focused_element_id=extract_unique_focused_editable_element_id(st_one),
+    )
+    assert err is None
+    parsed = json.loads(valid[0][1])
+    assert parsed["element_id"] == 6
+    assert parsed["action"] == "set_value"
+    assert parsed["observation_id"] == "obs1"
+
+    # Without unique focused editable node, missing element_id must still fail.
+    _bad, err_none = validate_parsed_tool_calls(
+        [(rn, ra)],
+        {"element_action": el_schema},
+        default_observation_id="obs2",
+        default_focused_element_id=None,
+    )
+    assert err_none is not None and "element_id" in err_none

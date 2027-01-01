@@ -34,6 +34,7 @@ from sglang_omni.agent.adapters.qwen4_tool_stream import (
     build_qwen4_messages,
     build_retry_feedback,
     extract_latest_observation_id,
+    extract_unique_focused_editable_element_id,
     parse_tool_body_lenient,
     repair_tool_call_by_args,
     resolve_tool_name,
@@ -83,7 +84,7 @@ press
 </parameter>
 </function>
 </tool_call>
-Set text (value uses real newlines, one phrase per line; set_value replaces ENTIRE field; editable=true means writable; value only for set_value):
+Set text (element_id ALWAYS required first; value uses real newlines, one phrase per line; set_value replaces ENTIRE field; editable=true means writable; value only for set_value):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -379,6 +380,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
 
         root_ids = self.root_token_ids(snapshot)
         latest_obs_id = extract_latest_observation_id(snapshot)
+        focused_element_id = extract_unique_focused_editable_element_id(snapshot)
         prompt_all = root_ids + list(self.gen_prompt_ids)
 
         prior_branch_blocks = self.view_blocks.get(view_id, [])
@@ -503,11 +505,25 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 validated: list[tuple[str, str]] = []
                 err: str | None = None
                 if clean_calls:
+                    had_missing_eid = (
+                        clean_calls[0][0] == "element_action"
+                        and "element_id" not in clean_calls[0][1]
+                        and "element" not in clean_calls[0][1]
+                        and clean_calls[0][1].get("action") == "set_value"
+                    )
                     validated, err = validate_parsed_tool_calls(
                         clean_calls,
                         self.tool_schemas,
                         default_observation_id=latest_obs_id,
+                        default_focused_element_id=focused_element_id,
                     )
+                    if validated and had_missing_eid and focused_element_id is not None:
+                        logger.info(
+                            f"[Qwen4Bind] auto-bound unique focused editable element_id="
+                            f"{focused_element_id} on {session_id}"
+                        )
+                    else:
+                        pass
                 else:
                     pass
                 if not validated and err is None and parser.invalid_drafts:

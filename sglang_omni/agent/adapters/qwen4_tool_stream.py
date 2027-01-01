@@ -436,6 +436,7 @@ def validate_parsed_tool_calls(
     calls: Sequence[tuple[str, dict[str, object]]],
     schemas: Mapping[str, Mapping[str, object]],
     default_observation_id: str | None = None,
+    default_focused_element_id: int | None = None,
 ) -> tuple[list[tuple[str, str]], str | None]:
     """Validate and serialize tool calls; return compact retry hint on error."""
     if not calls:
@@ -457,6 +458,15 @@ def validate_parsed_tool_calls(
         else:
             pass
         norm_args = normalize_tool_arguments(name, raw_args, schema)
+        if (
+            name == "element_action"
+            and "element_id" not in norm_args
+            and norm_args.get("action") == "set_value"
+            and default_focused_element_id is not None
+        ):
+            norm_args["element_id"] = default_focused_element_id
+        else:
+            pass
         req_raw = schema.get("required")
         if (
             default_observation_id
@@ -492,6 +502,10 @@ def sentence_chunks(text: str) -> list[str]:
 
 
 OBS_ID_RE = re.compile(r'"observation_id"\s*:\s*"([^"]+)"')
+FOCUSED_EDITABLE_LINE_RE = re.compile(
+    r"^\s*-\s*\[(\d+)\]\s+\S+.*(?:\bfocused=true\b.*\beditable=true\b|\beditable=true\b.*\bfocused=true\b)",
+    re.MULTILINE,
+)
 TOOL_NAME_IN_ERR_RE = re.compile(r"Tool ([A-Za-z0-9_]+) arguments")
 TRAILING_JUNK_RE = re.compile(r"[^A-Za-z0-9_]+$")
 
@@ -506,6 +520,24 @@ def extract_latest_observation_id(state: SessionState) -> str | None:
                 pass
             if m:
                 return m.group(1)
+            else:
+                pass
+        else:
+            pass
+    return None
+
+
+def extract_unique_focused_editable_element_id(state: SessionState) -> int | None:
+    """Return element_id iff latest AX4 snapshot has exactly one focused editable node."""
+    for rec in reversed(state.items):
+        if rec.text:
+            text = unwrap_tool_output_text(rec.text)
+            if "# AX4 BEGIN" in text:
+                matches = FOCUSED_EDITABLE_LINE_RE.findall(text)
+                if len(matches) == 1:
+                    return int(matches[0])
+                else:
+                    return None
             else:
                 pass
         else:
@@ -866,7 +898,7 @@ def parse_tool_body_lenient(
 
 PROMPT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "observe": "Capture a fresh accessibility tree snapshot. Call with empty body.",
-    "element_action": "Act on element_id from latest snapshot (press, focus, or set_value with value).",
+    "element_action": "Act on element_id (REQUIRED first) from latest snapshot (press, focus, or set_value with value).",
     "scroll_element": "Scroll element_id container by native pages.",
     "select_many": "Select a set of elements.",
     "select_text_range": "Select a character range in a text element.",
@@ -961,16 +993,22 @@ def repair_tool_call_by_args(
         else:
             repaired["action"] = "press"
         return "element_action", repaired
-    elif name == "element_action" and isinstance(element_val, int) and not has_xy:
+    elif name == "element_action" and not has_xy:
         fixed = dict(args)
-        if "element_id" not in fixed:
+        if (
+            "element_id" not in fixed
+            and isinstance(element_val, int)
+            and not isinstance(element_val, bool)
+        ):
             fixed["element_id"] = element_val
         else:
             pass
-        if "action" not in fixed:
-            fixed["action"] = (
-                "set_value" if isinstance(fixed.get("value"), str) else "press"
-            )
+        if isinstance(fixed.get("value"), str) and (
+            "action" not in fixed or fixed.get("action") == "focus"
+        ):
+            fixed["action"] = "set_value"
+        elif "action" not in fixed and isinstance(element_val, int):
+            fixed["action"] = "press"
         else:
             pass
         return "element_action", fixed
