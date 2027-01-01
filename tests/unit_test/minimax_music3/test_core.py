@@ -837,6 +837,8 @@ def music3_runner_for(
     )
     runner.host_staging_buffers = []
     runner.staging_slot = 0
+    runner.host_copy_stream = None
+    runner.host_copy_done = None
     if model.c0_logit_ids.device.type == "cpu":
         runner.next_host_staging = lambda shape, dtype: torch.empty(shape, dtype=dtype)
     else:
@@ -1138,6 +1140,30 @@ def test_async_decode_skips_a_pair_aborted_before_its_frame_resolves(
     assert cancelled.pending_chunks == []
     assert survivor.generated_frames == AR_CHUNK_FRAMES + 1
     assert [metadata["chunk_idx"] for _, metadata in survivor.pending_chunks] == [0]
+
+
+@torch.inference_mode()
+def test_async_decode_reads_launched_ids_through_the_host_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where launch leaves a device snapshot, reading it directly waits for queued work."""
+    monkeypatch.setattr(music3_runner, "sample_topk_seeded", seeded_gumbel_sample)
+    monkeypatch.setattr(music3_model, "sample_topk_seeded", seeded_gumbel_sample)
+    model = TinyMusic3Model(torch.device("cpu"))
+    runner = music3_runner_for(model)
+    pairs = music3_pairs([4])
+    batch = [request for pair in pairs for request in pair]
+    result = model.step(torch.randn(len(batch), 16), batch, {})
+    frame = runner.post_decode_launch(result, None, batch)
+    copied: list[torch.Tensor] = []
+    monkeypatch.setattr(
+        runner, "host_launch_ids", lambda ids: copied.append(ids) or ids
+    )
+
+    runner.post_decode_resolve(frame, result, None, None, batch)
+
+    assert len(copied) == 1
+    assert copied[0] is frame.host_token_ids
 
 
 def test_reference_replay_keeps_decode_synchronous() -> None:
