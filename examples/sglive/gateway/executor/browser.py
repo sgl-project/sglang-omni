@@ -1288,9 +1288,16 @@ class BrowserActions:
                 pass
         else:
             pass
+        # Rows written with tabs into a grid: inserted at once they would all land in the focused cell.
+        text_rows = text.replace("\r\n", "\n").rstrip("\n").split("\n")
+        cell = None
+        if not DESKTOP and "\t" in text_rows[0]:
+            cell = await self.grid_cell()
         check_dispatch(self.dispatch_permission)
         self.untyped_dictation = None
-        if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
+        if cell:
+            await self.type_cells(text_rows, cell, text.endswith("\n"))
+        elif DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
@@ -1315,6 +1322,48 @@ class BrowserActions:
                 pass
         else:
             pass
+
+    async def grid_cell(self) -> list[int] | None:
+        """[row, column] of the focused cell of a grid, or None. A grid is role=grid, or a table of at least three rows
+        and columns; never one inside a form, where Enter sends."""
+        try:
+            focused = await self.answered(self.innermost())
+            if focused is None:
+                return None
+            return await self.answered(
+                focused.evaluate(
+                    """e => {
+                        const cell = e.matches("input,[role=gridcell]") && !e.closest("form") && e.closest("td,[role=gridcell]");
+                        const grid = cell && cell.closest("table,[role=grid]"), row = cell && cell.closest("tr,[role=row]");
+                        if (!grid || !row) return null;
+                        const rows = [...grid.querySelectorAll("tr,[role=row]")];
+                        if (!grid.matches("[role=grid]") && (rows.length < 3 || row.children.length < 3)) return null;
+                        return [rows.indexOf(row), [...row.children].indexOf(cell)];
+                    }"""
+                )
+            )
+        except PlaywrightError:
+            return None
+
+    async def type_cells(
+        self, text_rows: list[str], start: list[int], commit: bool
+    ) -> None:
+        """Presses Tab and Enter between cells, and stops as soon as the focus is not where the key should have led.
+        The first Tab comes before any Enter, so a page that does not move between cells gets no Enter.
+        """
+        for down, line in enumerate(text_rows):
+            for right, value in enumerate(line.split("\t")):
+                if down or right:
+                    check_dispatch(self.dispatch_permission)
+                    await self.page.keyboard.press("Tab" if right else "Enter")
+                    if await self.grid_cell() != [start[0] + down, start[1] + right]:
+                        raise PlaywrightError(
+                            f"Typed {down} rows and {right} cells, then the focus did not move to the next cell. "
+                            "Check the cells and type the rest one at a time"
+                        )
+                await self.page.keyboard.type(value)
+        if commit:
+            await self.page.keyboard.press("Enter")
 
     async def focused_kind(self) -> str:
         """Read the selection with the focus, before a rich editor can redraw the selected text."""
