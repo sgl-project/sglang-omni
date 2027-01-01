@@ -295,11 +295,13 @@ def test_reference_code_batcher_encodes_on_xpu_without_a_graph(
     pad_convs_by_integers(model)
     encode = model.encode
     encoded_samples: list[int] = []
+    encode_streams: list[torch.Stream] = []
 
     def recording_encode(
         values: torch.Tensor, *, num_quantizers: int, return_dict: bool
     ) -> MimiEncoderOutput:
         encoded_samples.append(int(values.shape[-1]))
+        encode_streams.append(torch.xpu.current_stream(device))
         return encode(values, num_quantizers=num_quantizers, return_dict=return_dict)
 
     monkeypatch.setattr(model, "encode", recording_encode)
@@ -311,12 +313,14 @@ def test_reference_code_batcher_encodes_on_xpu_without_a_graph(
     )
     try:
         assert batcher.encode_stream is not None
+        assert batcher.encode_stream != torch.xpu.current_stream(device)
         assert batcher.graph_runner is None
         codes = batcher.encode(waveform, 24000)
     finally:
         batcher.close()
 
     assert encoded_samples == [7 * HOP]
+    assert encode_streams == [batcher.encode_stream]
     with torch.inference_mode():
         values = torch.from_numpy(waveform).to(device).view(1, 1, -1)
         clip_samples = torch.tensor(waveform.size, device=device)

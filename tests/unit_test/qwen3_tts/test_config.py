@@ -24,28 +24,26 @@ from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 
 
-@pytest.mark.parametrize("use_npu", [True, False])
-def test_vocoder_platform_default_keeps_npu_opt_in(
-    monkeypatch: pytest.MonkeyPatch, use_npu: bool
+@pytest.mark.parametrize(
+    ("platform", "async_decode"),
+    [
+        (CUDAOmniPlatform(), {}),
+        (NPUOmniPlatform(), {"async_decode": False}),
+        (XPUOmniPlatform(), {"async_decode": False}),
+    ],
+)
+def test_vocoder_platform_default_keeps_async_decode_opt_in(
+    monkeypatch: pytest.MonkeyPatch, platform, async_decode: dict[str, bool]
 ) -> None:
-    platform = NPUOmniPlatform() if use_npu else CUDAOmniPlatform()
     monkeypatch.setattr(qwen3_tts_config, "current_platform", platform)
     config = Qwen3TTSPipelineConfig(model_path="model")
 
-    expected = {"async_decode": False} if use_npu else {}
-    expected["max_in_flight"] = 128
-    expected["codec_state_slots"] = 128
-    expected["shares_engine_speech_tokenizer"] = True
-    assert config.stage_factory_kwargs("vocoder") == expected
-
-
-def test_vocoder_platform_default_keeps_xpu_opt_in(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(qwen3_tts_config, "current_platform", XPUOmniPlatform())
-    config = Qwen3TTSPipelineConfig(model_path="model")
-
-    assert config.stage_factory_kwargs("vocoder")["async_decode"] is False
+    assert config.stage_factory_kwargs("vocoder") == {
+        **async_decode,
+        "max_in_flight": 128,
+        "codec_state_slots": 128,
+        "shares_engine_speech_tokenizer": True,
+    }
 
 
 @pytest.mark.parametrize(
