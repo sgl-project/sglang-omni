@@ -293,7 +293,7 @@ if not CLIENT:
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
-    + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
+    + "Typing replaces the content of the focused field, or only the selected part of a multi-line text, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
     "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason "
