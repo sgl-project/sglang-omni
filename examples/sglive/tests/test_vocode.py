@@ -27,6 +27,35 @@ class TestVocode(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(bridge.command(words), str)
         self.assertEqual(events, [])
 
+    def test_spoken_variants(self):
+        events = []
+        bridge = Vocode(events.append)
+        self.assertIsInstance(
+            bridge.command("嗯。交给 VCode 后台执行，生成。", spoken=True), str
+        )
+        for words in (
+            "嗯。交给 VCode 后台执行，生成一份测试报告。",
+            "Voice Code进度一。",
+            "取消 vocal 的任务二。",
+            "Delegate to Vocusode, write a test report.",
+            "VoCode Status One。",
+            "Cancel Voco Task Two.",
+        ):
+            self.assertIsNone(bridge.command(words))
+            bridge.command(words, spoken=True)()
+        self.assertEqual(events[0]["text"], "生成一份测试报告。")
+        self.assertEqual([e["number"] for e in events], [1, 1, 2, 2, 1, 2])
+        self.assertEqual(
+            [e["tool"] for e in events],
+            ["delegate_to_vocode", "get_task_status", "cancel_task"] * 2,
+        )
+        self.assertIsNone(bridge.command("cancel voco task", spoken=True))
+        self.assertIsNone(
+            bridge.command("请记录交给 VCode 后台执行 写报告", spoken=True)
+        )
+        bridge.command("delegate to Vocode write one", spoken=True)()
+        self.assertEqual(events[-1]["text"], "write one")
+
     async def test_commands(self):
         gateway = Gateway()
         self.addAsyncCleanup(gateway.http.aclose)

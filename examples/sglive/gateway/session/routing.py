@@ -867,7 +867,10 @@ class Routing:
                         heard_text and self.locked_task() is not None
                     ):
                         # Note (Jiaxin Deng): a slow recognizer is no verdict, so what it did read of the part is judged.
-                        if self.vocode and self.vocode.command(heard_text) is not None:
+                        if (
+                            self.vocode
+                            and self.vocode.command(heard_text, spoken=True) is not None
+                        ):
                             text = ""
                         else:
                             text = heard_text
@@ -1762,7 +1765,7 @@ class Routing:
             and REQUEST_ID.get() is None
             and not self.user_paused
             and self.is_same_conversation()
-            and (command := self.vocode.command(text)) is not None
+            and (command := self.vocode.command(text, spoken=not from_text)) is not None
         ):
             await final.wait()
             if self.pending is not asyncio.current_task():

@@ -23,6 +23,45 @@ CONTROL = re.compile(
 )
 
 
+# Speech recognition sometimes splits the product name or spells out the
+# number. Only normalize the command prefix, never the task description.
+SPOKEN_NAME = re.compile(
+    r"^(?P<prefix>交给|让|查询|查看|取消|停止|delegate to |cancel |)\s*"
+    r"(?:v\s*code|voice\s+code|vo\s+code|vocusode)(?=\s|[,，]|后台|在后台|进度|状态|任务)",
+    re.I,
+)
+NUMBERS = {
+    word: str(index)
+    for names in (
+        "一二三四五六七八九",
+        "one two three four five six seven eight nine".split(),
+    )
+    for index, word in enumerate(names, 1)
+}
+SPOKEN_NUMBER = re.compile(r"(?P<number>" + "|".join(NUMBERS) + r")[。.!！?？]*$", re.I)
+
+
+def spoken_command(words: str) -> str:
+    words = re.sub(r"^嗯[，。,.\s]+", "", words)
+    words = SPOKEN_NAME.sub(r"\g<prefix>Vocode", words)
+    if SUBMIT.fullmatch(words):
+        return words
+    else:
+        pass
+    number = SPOKEN_NUMBER.search(words)
+    if number:
+        words = words[: number.start()] + NUMBERS[number["number"].lower()]
+    else:
+        pass
+    # Ambiguous short names are accepted only for a numbered cancellation.
+    words = re.sub(
+        r"^取消\s*vocal\s*的任务(?=\s*[1-9])", "取消 Vocode 任务", words, flags=re.I
+    )
+    return re.sub(
+        r"^cancel voco task (?=[1-9])", "cancel vocode task ", words, flags=re.I
+    )
+
+
 class Vocode:
     def __init__(self, send: Callable[[dict[str, str | int | bool]], None]) -> None:
         self.send = send
@@ -45,15 +84,25 @@ class Vocode:
     def cancel_task(self, number: int) -> None:
         self.send({"event": "vocode", "tool": "cancel_task", "number": number})
 
-    def command(self, words: str) -> Callable[[], None] | str | None:
+    def command(
+        self, words: str, *, spoken: bool = False
+    ) -> Callable[[], None] | str | None:
         words = words.strip()
+        if spoken:
+            words = spoken_command(words)
+        else:
+            pass
         submit = SUBMIT.fullmatch(words)
         control = CONTROL.fullmatch(words)
         if submit:
             text = submit["text"].strip()
             # The supervisor reads complete lines up to 2048 bytes. Never run
             # a truncated request or fall through to the screen executor.
-            if not text.strip("，,。.:：!?！？") or len(json.dumps(text)) > 1850:
+            if (
+                text.strip("，,。.:：!?！？ ").lower()
+                in ("", "生成", "生成一份", "写", "写一份", "generate", "write")
+                or len(json.dumps(text)) > 1850
+            ):
                 if re.search(r"[一-鿿]", words):
                     return "请说出简短、完整的 Vocode 任务"
                 else:
