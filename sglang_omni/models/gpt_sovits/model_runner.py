@@ -61,6 +61,7 @@ if HAS_CUTE_DSL:
         DecodeSteps,
         SamplerState,
     )
+    from sglang_omni.models.gpt_sovits.cutedsl.prompt import FEATURES
     from sglang_omni.models.gpt_sovits.cutedsl.prompt_steps import (
         PromptRow,
         PromptSteps,
@@ -361,6 +362,8 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             and bool(self.sampler_graph_batch_sizes)
             and config.vocab_size == SEMANTIC_VOCAB_SIZE
             and supports_cute_dsl(device)
+            # note (XXXXRT666): the prefill kernels have the width of the released BERT features built in.
+            and config.bert_feature_size == FEATURES
         )
         self.prompt_steps: PromptSteps | None = None
         self.prefill_pool: MHATokenToKVPool | None = None

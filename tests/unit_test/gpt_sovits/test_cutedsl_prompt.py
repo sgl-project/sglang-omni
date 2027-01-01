@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from functools import partial
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -15,7 +17,10 @@ from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
     supports_cute_dsl,
 )
 from sglang_omni.models.gpt_sovits.hf_config import GPTSoVITSConfig
-from sglang_omni.models.gpt_sovits.model_runner import prefill_rows
+from sglang_omni.models.gpt_sovits.model_runner import (
+    GPTSoVITSModelRunner,
+    prefill_rows,
+)
 from sglang_omni.models.gpt_sovits.payload_types import TextToSemanticState
 from sglang_omni.models.gpt_sovits.sglang_model import GPTSoVITSTextToSemanticModel
 
@@ -259,3 +264,28 @@ def test_host_blocks_rotate_and_keep_what_the_device_reads(bench: PromptBench) -
         bench.steps.launch((1, 320), [row], slots)
     held = [block.rows[0].state for block in bench.steps.blocks]
     assert sorted(map(id, held)) == sorted(map(id, states[-len(held) :]))
+
+
+@pytest.mark.parametrize("width,expected", [(1024, True), (768, False)])
+@torch.inference_mode()
+def test_other_bert_widths_take_the_triton_path(width: int, expected: bool) -> None:
+    """The prefill kernels have 1024 features built in, and their captures run when the runner is made."""
+    config = GPTSoVITSConfig(
+        num_hidden_layers=1, eos_token_id=EOS_TOKEN_ID, bert_feature_size=width
+    )
+    model = GPTSoVITSTextToSemanticModel(config).to("cuda", torch.float16)
+    model.allocate_request_state(POOL_ROWS)
+    worker = SimpleNamespace(
+        gpu_id=0,
+        model_runner=SimpleNamespace(
+            model=model, token_to_kv_pool=None, attn_backend=None
+        ),
+    )
+    runner = GPTSoVITSModelRunner(
+        worker,
+        Mock(),
+        model=model,
+        compile_sampler=True,
+        sampler_graph_batch_sizes=(1,),
+    )
+    assert runner.uses_cute_steps is expected
