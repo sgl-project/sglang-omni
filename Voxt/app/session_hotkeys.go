@@ -113,10 +113,11 @@ func (a *app) cardAwaitsReturn() bool {
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
-	if e.Binding == proto.HotkeyCancel {
-		a.stopSGLiveTask() // whatever else it does here
-	}
-	if a.sgliveStopPressed(e) { // also while a shortcut is recorded, or under an older configuration
+	late := e.Generation > 0 && e.Generation < a.hotkeyGen
+	if e.Binding == hotkey.SGLive && (late || a.keyRec.ID != "") {
+		if a.bar.process != nil {
+			a.bar.process.StopTask() // no longer sure to be for the microphone, but never lost
+		}
 		return
 	}
 	if a.keyRec.ID != "" {
@@ -126,14 +127,14 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	// (it was on its way when the session changed) belongs to that old
 	// configuration, not to whatever runs now: drop it. Generation 0 is
 	// an old helper or a Carbon shortcut the app fired itself.
-	if e.Generation > 0 && e.Generation < a.hotkeyGen {
+	if late {
 		return
 	}
 	target := a.front
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if _, _, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
+	if e.Binding == hotkey.SGLive {
 		if e.Phase == proto.PhaseTrigger {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
@@ -408,9 +409,6 @@ func (a *app) hotkeyPlan() hotkey.Plan {
 	if a.returnFinishes() {
 		shown = append(shown, hotkey.FinishID)
 	}
-	if a.bar.view.Phase == sgliveOpen { // else its keys are the other apps'
-		shown = append(shown, hotkey.SGLiveStop)
-	}
 	return hotkey.Build(a.prefs.Features, shown)
 }
 
@@ -422,12 +420,10 @@ func (a *app) syncHotkeys() {
 	cardGeneration := a.cardHotkeyGeneration()
 	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
-	a.tellSGLiveStopKeys()
 	if !a.helperReady() {
-		a.hotkeysSent, a.bar.watchedStop = "", ""
+		a.hotkeysSent = ""
 		return
 	}
-	watchedStop := a.sgliveWatchedStop(plan)
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
@@ -481,8 +477,7 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		was := a.hotkeys.Installed
-		a.hotkeys, a.bar.watchedStop = st, watchedStop
-		a.tellSGLiveStopKeys()
+		a.hotkeys = st
 		if st.Installed != was {
 			a.syncCarbon(a.hotkeyPlan())
 		}

@@ -1229,7 +1229,7 @@ def main() -> None:
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
             panel.set_visible(latest.connected)
-            field.escape_stops = not latest.stop_keys
+            field.escape_stops = latest.stop_keys == "Esc"
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)

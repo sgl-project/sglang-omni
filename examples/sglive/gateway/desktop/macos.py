@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from types import EllipsisType
@@ -32,6 +32,7 @@ from gateway.desktop.macos_input import (
     FAST_HOLD_S,
     FAST_HOVER_S,
     NATIVE_DISPATCH,
+    PAGE_HOLD_S,
     InputMonitor,
     click,
     drag,
@@ -42,6 +43,8 @@ from gateway.desktop.macos_input import (
     modifier_flags,
     scroll,
     type_characters,
+    type_keys,
+    user_holds_button,
     window_frames,
 )
 from gateway.desktop.macos_volume import set_muted, set_volume
@@ -71,7 +74,11 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
+from gateway.executor.browser import (
+    NativeObservationInvalidated,
+    UserActed,
+    check_hold_time,
+)
 from gateway.executor.checks import Unanswered, is_bar_field, listed_at
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
@@ -90,8 +97,12 @@ APP_IDS = {
     "preview": "com.apple.Preview",
     "chrome": "com.google.Chrome",
 }
+IPHONE_MIRRORING = "com.apple.ScreenContinuity"
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
+# After an action met the user's own input: how long they must pause, and the longest wait for that.
+USER_PAUSE_S = 0.5
+USER_WAIT_S = 10
 APP_OPEN_TIMEOUT_S = 8
 APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
@@ -620,6 +631,14 @@ def bundle_id(pid: int) -> str | None:
     return app.bundleIdentifier() if app else None
 
 
+def takes_keys_only(pid: int) -> bool:
+    """Whether text must be typed key by key.
+
+    iPhone Mirroring sends the phone the place of each key. A Unicode key event has the place of A, whatever its text, and the Command+V of a paste arrives as a V.
+    """
+    return bundle_id(pid) == IPHONE_MIRRORING
+
+
 def is_chromium(pid: int) -> bool:
     return (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES)
 
@@ -792,6 +811,23 @@ class DesktopPage:
                     }
                 )
             )
+
+    def has_user_acted(self, target: Target) -> bool:
+        return target.generation != self.monitor.generation
+
+    def is_same_window(self, target: Target) -> bool:
+        """Whether nothing but the user's input tells this target from the window in front."""
+        current = self.foreground()
+        return replace(target, generation=current.generation) == current
+
+    async def wait_for_user(self) -> None:
+        """Wait until the user pauses, so that the next look is not out of date at once."""
+        deadline = time.monotonic() + USER_WAIT_S
+        while time.monotonic() < deadline and (
+            user_holds_button()
+            or time.monotonic() - self.monitor.acted_at < USER_PAUSE_S
+        ):
+            await asyncio.sleep(0.05)
 
     def foreground(self) -> Target:
         generation = self.monitor.generation
@@ -1489,6 +1525,11 @@ class DesktopPage:
                     )
                 await asyncio.sleep(0.01)
 
+        def check_keys() -> None:
+            check_input()
+            self.check(target)
+            check_typing_target()
+
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -1505,6 +1546,9 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
+        elif takes_keys_only(target.pid):
+            await type_keys(text, check_keys)
+            return element != approved_focus
         elif not chromium and not ax.is_in_page(element):
             # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
@@ -1609,6 +1653,14 @@ class DesktopPage:
             self.check(target)
             ax.check_input(None, for_typing=True)
 
+        if takes_keys_only(target.pid):
+            if not self.accepts_unseen_paste(target):
+                raise PlaywrightError("Text focus changed before typing")
+            else:
+                await type_keys(text, check_typing)
+            raise Unanswered("The app does not say whether the text was entered")
+        else:
+            pass
         with ax.Paste(text) as paste:
             check_typing()
             if not self.accepts_unseen_paste(target):
@@ -1890,22 +1942,20 @@ class DesktopPage:
             pass
 
         def check_target() -> None:
-            if target.generation != self.monitor.generation:
-                raise PlaywrightError(
-                    "User took control before click"
-                    if kind in ("click", "double_click")
-                    else "Action interrupted by user input"
-                )
+            if kind != "open_app" and target.generation != self.monitor.generation:
+                raise UserActed()
             # An app opens over any window.
             self.check(self.foreground() if kind == "open_app" else target)
 
         def check_input() -> None:
-            if (
-                target.generation != self.monitor.generation
-                or (stopped is not None and stopped.is_set())
-                or (may_act is not None and not may_act.is_set())
+            if (stopped is not None and stopped.is_set()) or (
+                may_act is not None and not may_act.is_set()
             ):
                 raise PlaywrightError("Action interrupted by user input")
+            elif kind != "open_app" and target.generation != self.monitor.generation:
+                raise UserActed()
+            else:
+                pass
 
         listed = control
         if kind == "click" and listed is None and listed_controls:
@@ -1934,6 +1984,10 @@ class DesktopPage:
 
         async def still_ours() -> None:
             check_target()
+            if kind != "open_app" and user_holds_button():
+                raise UserActed()
+            else:
+                pass
             if expected_hits is not None:
                 hits = await self.settled_action_hits(target, action, expected_hits)
                 if (
@@ -2370,7 +2424,7 @@ class DesktopPage:
                     target, action, control, double, bool(held), page_is_ours
                 ):
                     if target.generation != self.monitor.generation:
-                        raise PlaywrightError("User took control before click")
+                        raise UserActed()
                     if (
                         control is not None
                         and control.get("in_page")
@@ -2398,7 +2452,13 @@ class DesktopPage:
                         and expected_hits[0] is not None
                         and control["role"] in ax.SAME_ANYWHERE
                         and bool(control["name"])
-                        and expected_hits[0][0] == control["element"]
+                        and control["element"]
+                        in (
+                            expected_hits[0][0],
+                            # A browser answers with the text in a button.
+                            control.get("in_page")
+                            and ax.control_around(expected_hits[0][0])[1],
+                        )
                     )
                     await click(
                         *target.point(action["x"], action["y"]),
@@ -2406,7 +2466,14 @@ class DesktopPage:
                         page_is_ours,
                         modifier_flags(held),
                         **(
-                            {"hover_s": FAST_HOVER_S, "hold_s": FAST_HOLD_S}
+                            {
+                                "hover_s": FAST_HOVER_S,
+                                "hold_s": (
+                                    PAGE_HOLD_S
+                                    if control.get("in_page")
+                                    else FAST_HOLD_S
+                                ),
+                            }
                             if fast
                             else {}
                         ),

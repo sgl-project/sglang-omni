@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"runtime"
@@ -139,9 +140,34 @@ func imageHasColor(img *image.RGBA, want color.RGBA) bool {
 	return false
 }
 
+// betweenNeighbours says whether each channel of c is within three levels of
+// the range of the pixel at (x, y) and the eight around it. The edge of a
+// letter, smoothed another way, is: its pixels lie between the letter and
+// what is behind it. Another color of a letter or a surface is not.
+func betweenNeighbours(img *image.RGBA, x, y int, c color.RGBA) bool {
+	least, most := [3]uint8{255, 255, 255}, [3]uint8{}
+	around := image.Rect(x-1, y-1, x+2, y+2).Intersect(img.Bounds())
+	for ny := around.Min.Y; ny < around.Max.Y; ny++ {
+		for nx := around.Min.X; nx < around.Max.X; nx++ {
+			n := img.RGBAAt(nx, ny)
+			for i, v := range [3]uint8{n.R, n.G, n.B} {
+				least[i], most[i] = min(least[i], v), max(most[i], v)
+			}
+		}
+	}
+	for i, v := range [3]uint8{c.R, c.G, c.B} {
+		if int(v) < int(least[i])-3 || int(v) > int(most[i])+3 {
+			return false
+		}
+	}
+	return true
+}
+
 // TestInsightsExportMatchesGolden: Home's theme parameter must never reach the
 // picture Copy and Save produce. The golden was rendered on macOS; CI Macs round
 // the gradient one or two levels differently, so a channel may differ by three.
+// Macs also smooth the edges of letters differently, by up to 54 levels
+// (betweenNeighbours).
 func TestInsightsExportMatchesGolden(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS only: the golden uses macOS CoreText and gradient rasterization")
@@ -177,14 +203,16 @@ func TestInsightsExportMatchesGolden(t *testing.T) {
 	if want.Bounds() != got.Bounds() {
 		t.Fatalf("golden bounds %v, export %v", want.Bounds(), got.Bounds())
 	}
+	wantRGBA, gotRGBA := image.NewRGBA(want.Bounds()), image.NewRGBA(got.Bounds())
+	draw.Draw(wantRGBA, want.Bounds(), want, want.Bounds().Min, draw.Src)
+	draw.Draw(gotRGBA, got.Bounds(), got, got.Bounds().Min, draw.Src)
 	differences, largest := 0, float32(0)
 	for y := got.Bounds().Min.Y; y < got.Bounds().Max.Y; y++ {
 		for x := got.Bounds().Min.X; x < got.Bounds().Max.X; x++ {
-			gotColor := color.RGBAModel.Convert(got.At(x, y)).(color.RGBA)
-			wantColor := color.RGBAModel.Convert(want.At(x, y)).(color.RGBA)
+			gotColor, wantColor := gotRGBA.RGBAAt(x, y), wantRGBA.RGBAAt(x, y)
 			distance := colorDistance(gotColor, wantColor)
-			largest = max(largest, distance)
-			if gotColor.A != wantColor.A || distance > 3 {
+			if gotColor.A != wantColor.A || distance > 3 && !(betweenNeighbours(wantRGBA, x, y, gotColor) && betweenNeighbours(gotRGBA, x, y, wantColor)) {
+				largest = max(largest, distance)
 				if differences == 0 {
 					t.Errorf("first export difference at (%d,%d): %v, want %v", x, y, gotColor, wantColor)
 				}

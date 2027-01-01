@@ -1100,12 +1100,7 @@ class ModelCalls:
                             )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
-                            if (
-                                not typed
-                                and command.startswith("append")
-                                and not await self.in_text_field()
-                            ):
-                                # A rich editor may drop some lines, and only type can enter the whole text again.
+                            if not typed and not await self.takes_parts(command):
                                 in_parts = False
                                 continue
                             else:

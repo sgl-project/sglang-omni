@@ -124,7 +124,7 @@ class BarView:
     pointer_press_count: int = 0
     chinese: bool = False
     # The shortcut that stops a task, if it is not Esc.
-    stop_keys: str = ""
+    stop_keys: str = "Esc"
     # What the line beside the pointer says, and whether that is the pointer of the agent and not yet the one of the user.
     step: str = ""
     has_acted: bool = False
@@ -709,7 +709,7 @@ class Bar:
         # How the last request ended, in a few words.
         self.outcome = ""
         self.reply_point: tuple[float, float] | None = None
-        self.stop_keys = ""
+        self.stop_keys = "Esc"
         self.annotations_json = ""
         self.annotate_revision = 0
         self.annotate_deadline: float | None = None

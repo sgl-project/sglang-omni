@@ -13,6 +13,7 @@ import anthropic
 import httpx
 from gateway.bar.state import describe, one_line
 from gateway.child_process import is_credential
+from gateway.executor.browser import UserActed
 from gateway.executor.checks import Unanswered
 from gateway.executor.model import BrokenReply, FilteredReply
 from gateway.executor.requests import LOG_PREFIX
@@ -54,6 +55,12 @@ ENDINGS = {
         "The same action was repeated and the screen hardly changed.",
         "请查看屏幕，手动完成这一步，或换一种说法。",
         "Look at the screen, then do this step yourself or say it in another way.",
+    ),
+    "same_download": (
+        "同一文件已连续下载三次。",
+        "The same download was started three times in a row.",
+        "请查看“下载”文件夹，再说明剩余的要求。",
+        "Look in the Downloads folder, then say what is left to do.",
     ),
     "step_failed": (
         "同一操作连续三次失败。",
@@ -156,6 +163,11 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
         sentences = (
             "应用响应超时，操作可能已完成，请先查看屏幕，再决定是否重试。",
             "The app did not answer, but it may be done. Look before you retry.",
+        )
+    elif isinstance(error, UserActed):
+        sentences = (
+            "您同时操作了鼠标或键盘，这一步没有做完，请再说一遍。",
+            "You used the mouse or keyboard at the same time. Say it again.",
         )
     elif UNKNOWN_KEY.search(str(error)):
         sentences = (

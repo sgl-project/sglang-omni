@@ -93,6 +93,7 @@ _BAD_REQUEST_MARKERS = (
     "YuE2 request:",
     "Magenta RT3 request:",
     "GPT-SoVITS request:",
+    "GLM-TTS request:",
     "Irodori-TTS request:",
     "; packaged voices:",
     "Native generation request ",
