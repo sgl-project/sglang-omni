@@ -1,4 +1,7 @@
-"""The user goes on using the computer beside a task: their clicks, keys and scrolling never stop it. Only a stop that they mean does."""
+"""The user goes on using the computer beside a task: their clicks, keys and scrolling never stop it. Only a stop that they mean does.
+
+Chenyang Zhao approved each of these behaviours. Do not change or remove a test here without their permission.
+"""
 
 import asyncio
 import sys

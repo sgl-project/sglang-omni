@@ -1,4 +1,7 @@
-"""Inside Voxt only its shortcut, the button of the bar and quitting stop a task. No word and no Esc does."""
+"""Inside Voxt only its shortcut, the button of the bar and quitting stop a task. No word and no Esc does.
+
+Chenyang Zhao approved each of these behaviours. Do not change or remove a test here without their permission.
+"""
 
 import asyncio
 import contextlib

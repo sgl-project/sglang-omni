@@ -1,4 +1,7 @@
-"""Selecting and copying the text of a caption on Windows, as on a Mac."""
+"""Selecting and copying the text of a caption on Windows, as on a Mac.
+
+Chenyang Zhao approved each of these behaviours. Do not change or remove a test here without their permission.
+"""
 
 from __future__ import annotations
 
