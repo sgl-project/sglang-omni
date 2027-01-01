@@ -47,6 +47,9 @@ else:
 PARTIAL_EVERY_S = 1.0
 # Heard twice where long speech is cut, so that a word on the cut is whole once.
 OVERLAP_S = 0.5
+# The most words of that which two transcripts can share, and one of Chinese is a character.
+OVERLAP_WORDS = 5
+WORD = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]|[^\W_\u3040-\u30ff\u4e00-\u9fff]+")
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -102,6 +105,23 @@ class Draft:
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
+
+
+def join_parts(before: str, after: str) -> str:
+    """Two transcripts of parts that overlap, with the words of both only once, as the second one has them."""
+    old, new = list(WORD.finditer(before)), list(WORD.finditer(after))
+    for count in range(min(OVERLAP_WORDS, len(old), len(new)), 0, -1):
+        if [word[0].lower() for word in old[-count:]] == [
+            word[0].lower() for word in new[:count]
+        ]:
+            before = before[: old[-count].start()].rstrip()
+            break
+        else:
+            pass
+    if before and after and max(before[-1], after[0]) < "\u2e80":
+        return f"{before} {after}"
+    else:
+        return before + after
 
 
 async def no_events(event: dict) -> None:
@@ -553,13 +573,15 @@ class AsrPartials:
         self.settled_text, self.settled_bytes = "", 0
         # The newest transcript of this speech that had words.
         self.heard_text = ""
+        # The same for the user to read, without the words that were transcribed twice.
+        self.shown_settled = self.shown_text = ""
         self.job: asyncio.Task | None = None
         seam.sources.append(self)
 
     def reset(self) -> None:
         self.pause()
         self.settled_text, self.settled_bytes = "", 0
-        self.heard_text = ""
+        self.heard_text = self.shown_settled = self.shown_text = ""
 
     def pause(self) -> None:
         """The user is silent for a moment and may go on with the same speech."""
@@ -583,10 +605,11 @@ class AsrPartials:
         except httpx.HTTPError:
             return
         if text and self.job is asyncio.current_task():
+            self.shown_text = join_parts(self.shown_settled, text)
             text = f"{self.settled_text} {text}".strip()
             self.heard_text = text
             if len(pcm) >= self.longest_s * 2 * MIC_RATE:
-                self.settled_text = text
+                self.settled_text, self.shown_settled = text, self.shown_text
                 self.settled_bytes += len(pcm) - int(OVERLAP_S * MIC_RATE) * 2
             else:
                 pass

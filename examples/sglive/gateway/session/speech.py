@@ -830,6 +830,7 @@ class Speech:
         if ends_task(text):
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
             self.mark_speech_consumed("Task stopped (voice).")
+            self.show_request(text)
             await self.stop("voice", since)
         else:
             self.held_transcription = None
@@ -1079,6 +1080,14 @@ class Speech:
                 self.first_words.feed(
                     self.speech, len(self.speech) * seconds, starting=starting
                 )
+            elif (
+                self.bar is not None
+                and self.partials is None
+                and not self.hooks.hears_user
+                and not self.dictating
+            ):
+                # Nothing judges these words yet. The bar shows them while the user speaks.
+                self.first_words.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
             utterance = self.speech

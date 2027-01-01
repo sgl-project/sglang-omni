@@ -343,6 +343,11 @@ class BarControl:
         self.set_composing(False)
         if self.bar:
             bar, self.bar = self.bar, None
+            if self.cleaning is not None:
+                self.cleaning.cancel()
+                self.cleaning = None
+            else:
+                pass
             await asyncio.to_thread(bar.close)
             if DESKTOP and self.tabs:
                 self.tabs.page.pointer_bar = None
