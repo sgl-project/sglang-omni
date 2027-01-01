@@ -1486,3 +1486,87 @@ def test_sliding_window_keeps_factual_summary_of_dropped_turns():
     ]
     assert len(notes) == 1
     assert "press_key(n,['cmd', 'shift'])=ok" in notes[0]
+
+
+def test_alert_oscillation_truncated_guards_and_fn_dedup():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        detect_stuck_loop_hint,
+        resolve_tool_name,
+    )
+
+    st_alert = SessionState(session_id="s_alert", instructions="sys")
+    st_alert.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c1",
+            tool_name="element_action",
+            arguments_json='{"element_id": 8, "action": "press"}',
+        )
+    )
+    st_alert.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text=(
+                '{"ok": true}\n# AX4 BEGIN {"ax4":2,"meta":{"ok":true}}\n'
+                '- [3] AXStaticText = "Name Taken"\n'
+                '- [5] AXButton "OK"\n- [6] AXButton "Discard Change"\n# AX4 END'
+            ),
+        )
+    )
+    hint = detect_stuck_loop_hint(st_alert)
+    assert hint is not None and "[Alert guard]" in hint
+
+    st_osc = SessionState(session_id="s_osc", instructions="sys")
+    for idx, eid in enumerate((8, 5, 8, 5)):
+        cid = f"o{idx}"
+        st_osc.items.append(
+            ItemRecord(
+                item_id=f"fc{idx}",
+                item_type=ItemKind.FUNCTION_CALL,
+                call_id=cid,
+                tool_name="element_action",
+                arguments_json=f'{{"element_id": {eid}, "action": "press"}}',
+            )
+        )
+        st_osc.items.append(
+            ItemRecord(
+                item_id=f"fo{idx}",
+                item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+                call_id=cid,
+                text='{"ok": true}',
+            )
+        )
+    osc_hint = detect_stuck_loop_hint(st_osc)
+    assert osc_hint is not None and "oscillating" in osc_hint
+
+    st_trunc = SessionState(session_id="s_trunc", instructions="sys")
+    st_trunc.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="t1",
+            tool_name="element_action",
+            arguments_json='{"element_id": 6, "action": "set_value", "value": "Hi"}',
+        )
+    )
+    st_trunc.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="t1",
+            text=(
+                '{"ok": true}\n# AX4 BEGIN {"ax4":2,"meta":{"ok":true,"truncated":true}}\n'
+                '- [49] AXMenuBarItem "Stickies"\n# AX4 END'
+            ),
+        )
+    )
+    trunc_hint = detect_stuck_loop_hint(st_trunc)
+    assert trunc_hint is not None and "[Truncated AX4]" in trunc_hint
+
+    allowed = ["observe", "element_action", "drag_drop", "select_many"]
+    assert resolve_tool_name("drag_drag_drag_drag", allowed) == "drag_drop"
+    assert resolve_tool_name("select_select_select", allowed) == "select_many"
+    assert resolve_tool_name("element_action_action", allowed) == "element_action"

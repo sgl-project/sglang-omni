@@ -633,9 +633,44 @@ def detect_stuck_loop_hint(state: SessionState) -> str | None:
     else:
         pass
 
+    # Check for duplicate-name alert dialogs (e.g. "Name Taken" / "already exists").
+    latest_ax_out = ""
+    for _, _, cid in reversed(recent_calls[-4:]):
+        ot = output_by_call_id.get(cid, "")
+        if "# AX4 BEGIN" in ot:
+            latest_ax_out = ot
+            break
+        else:
+            pass
+    if latest_ax_out and (
+        "Name Taken" in latest_ax_out or "already exists" in latest_ax_out.lower()
+    ):
+        if "Discard Change" in latest_ax_out or "Cancel" in latest_ax_out:
+            return (
+                "[Alert guard] A duplicate-name dialog ('Name Taken' / 'already exists') is open. "
+                "The item already exists — do NOT keep pressing OK or repeating create. "
+                "Press 'Discard Change' or 'Cancel' to dismiss this dialog, then move to the next step."
+            )
+        else:
+            pass
+    else:
+        pass
+
+    # Check A-B-A-B alternating oscillation across last 4 non-observe calls.
     non_observe = [
         (n, a) for n, a, _ in recent_calls[-6:] if n not in ("observe", "finish_task")
     ]
+    if len(non_observe) >= 4 and len(set(non_observe[-4:])) <= 2:
+        a_sum = summarize_call_for_ledger(non_observe[-2][0], non_observe[-2][1], {})
+        b_sum = summarize_call_for_ledger(non_observe[-1][0], non_observe[-1][1], {})
+        return (
+            f"[Loop guard] You are oscillating between {a_sum} and {b_sum}. "
+            "STOP alternating between these two actions. Dismiss any open dialog "
+            "with Cancel/Discard/Escape or use a different element or keyboard shortcut."
+        )
+    else:
+        pass
+
     if len(non_observe) >= 2:
         counts: dict[tuple[str, str], int] = {}
         for item in non_observe:
@@ -713,6 +748,12 @@ def detect_stuck_loop_hint(state: SessionState) -> str | None:
             f"[Progress note] You already entered and confirmed: {done_list}. "
             "Do NOT re-add an already-confirmed item unless you verified it is missing "
             "in the main window; proceed to the next missing item or call finish_task."
+        )
+    elif latest_ax_out and '"truncated":true' in latest_ax_out.replace(" ", ""):
+        return (
+            "[Truncated AX4] This snapshot is truncated — some menu bar items or rows may be missing. "
+            "If the exact control/menu title you need is NOT shown above, do NOT guess another ID; "
+            "call observe with max_nodes=400 (or cursor=next_cursor) first."
         )
     else:
         return None
@@ -1212,6 +1253,22 @@ def resolve_tool_name(raw_name: str, allowed_names: Sequence[str]) -> str:
     stripped = TRAILING_JUNK_RE.sub("", raw_name.strip())
     if stripped in allowed:
         return stripped
+    else:
+        pass
+    allowed_set = set(allowed)
+    parts = [p for p in stripped.split("_") if p]
+    if len(parts) >= 2 and parts[-1] == parts[-2]:
+        stem = parts[0]
+        if stem == "drag" and "drag_drop" in allowed_set:
+            return "drag_drop"
+        elif stem == "select" and "select_many" in allowed_set:
+            return "select_many"
+        elif "_".join(parts[:2]) in allowed_set:
+            return "_".join(parts[:2])
+        elif stem in allowed_set:
+            return stem
+        else:
+            pass
     else:
         pass
     lower_map = {name.lower(): name for name in allowed}
