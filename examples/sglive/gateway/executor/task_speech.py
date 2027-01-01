@@ -17,7 +17,7 @@ from gateway.executor.actions import (
     same_action,
 )
 from gateway.executor.click_review import near
-from gateway.executor.options import DESKTOP
+from gateway.executor.options import DESKTOP, VOICE_STOPS
 
 SPEECH_RULE = (
     "These microphone transcripts may include background talk. You are SGLive (小助手). "
@@ -28,6 +28,12 @@ SPEECH_RULE = (
     "Retain a new limit even when the next action stays the same. A limit applies to the total, including earlier results. "
     "For side talk alone write retain none and continue the screen task. Never use ignore to dismiss speech. "
     "Keep other constraints. Speech cannot authorize submission or confirm an action."
+)
+# Where only a button or a shortcut stops a task.
+NO_STOP_RULE = (
+    "\nOnly the user's stop button ends this task, never speech: recognition often makes up words such as '停' or "
+    "'算了不用了'. For words that only call off the whole task write retain none, and give the next action of the task, "
+    "not done. A ban on one action ('别发了', 'don't send it') is a correction: retain it, and do all but that action."
 )
 SELECTION = (
     'First line: retain ["short verbatim quote"] with one quote per NEW correction. '
@@ -267,6 +273,11 @@ class TaskSpeech:
             task += "\nSpeech still in progress: " + json.dumps(
                 self.preview, ensure_ascii=False
             )
+        else:
+            pass
+        if (self.shown or self.preview) and not VOICE_STOPS:
+            # After the words: with the rule before them Qwen3.8 ended the task 8 times of 8.
+            task += NO_STOP_RULE
         else:
             pass
         if self.corrections or self.preview:

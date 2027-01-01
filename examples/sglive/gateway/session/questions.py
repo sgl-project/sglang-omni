@@ -7,7 +7,7 @@ import json
 import time
 
 from gateway.executor.executor import Executor
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import DESKTOP, MACOS, VOICE_STOPS
 from gateway.session.failures import paused_task_instruction
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
@@ -240,9 +240,19 @@ class Questions:
         ):
             return False
         text = text.strip()
-        if is_stop(text):
+        # To a paused task a stop is only the answer no.
+        if is_stop(text) and (VOICE_STOPS or self.resume_question):
             await self.stop("voice")
             return True
+        elif (
+            not VOICE_STOPS
+            and not self.resume_question
+            and (is_stop(text) or question_replacement(text) == "")
+        ):
+            await self.broadcast({"type": "ignored", "text": text})
+            return False
+        else:
+            pass
         if self.question_replying is pending:
             return False
         if self.resume_question:

@@ -41,7 +41,9 @@ func TestSGLiveOneShortcut(t *testing.T) {
 	b.sgliveHolds.count(-1)
 
 	b.hotkeyFired(escapeKey)
-	b.said(`{"stop":true}`, 4)
+	b.press()
+	b.said(`{"stop_or_mic":true}`, 1)
+	b.said(`{"stop":true}`, 3)
 }
 
 // TestSGLiveMicWithoutATask: without a task the second press turns the microphone off,

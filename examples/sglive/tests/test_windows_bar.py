@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import ctypes
 import importlib.util
 import io
@@ -14,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from gateway import server
@@ -449,28 +448,6 @@ def test_a_desktop_starts_the_bar_with_its_controls(
     assert "--controls" in arguments and ("--cursor" in arguments) is is_macos
     assert start.call_args.kwargs["stdout"] == subprocess.PIPE
     assert bar_control.BAR_MODULE in arguments
-
-
-@pytest.mark.parametrize("has_native_controls", [False, True])
-def test_with_a_bar_to_answer_in_any_other_input_is_a_takeover(
-    monkeypatch: pytest.MonkeyPatch, has_native_controls: bool
-) -> None:
-    """Without one, input anywhere may be the user answering in a browser that did not name its process."""
-    patch_all(monkeypatch, "session", "DESKTOP", True)
-    patch_all(monkeypatch, "session", "MACOS", False)
-    gateway = Gateway()
-    gateway.native_controls_active = has_native_controls
-    gateway.pending_question = Mock()
-    gateway.owns_question = Mock(return_value=True)
-    gateway.stop = AsyncMock()
-    gateway.task = Mock(done=Mock(return_value=False))
-
-    async def press() -> None:
-        gateway.on_input(False)
-        await asyncio.sleep(0)
-
-    asyncio.run(press())
-    assert gateway.stop.called is has_native_controls
 
 
 def test_a_bar_behind_a_launcher_names_the_process_of_its_windows() -> None:

@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from contextlib import AsyncExitStack, aclosing, nullcontext
+from contextlib import AbstractContextManager, AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, monotonic_ns
@@ -79,6 +79,7 @@ from gateway.executor.options import (
     MACOS,
     STYLE,
     VIEWPORT,
+    WINDOWS,
     dump,
 )
 from gateway.executor.prefill import FramePrefill
@@ -105,7 +106,7 @@ from gateway.executor.screen import (
     reacted_to_send,
     screen_change,
 )
-from gateway.executor.tabs import Tabs
+from gateway.executor.tabs import DOWNLOAD_ENDS, DOWNLOAD_FAILED, DOWNLOAD_STARTED, Tabs
 from gateway.executor.targets import changed_under, control_key
 from gateway.executor.task_speech import (
     PlannedClick,
@@ -503,6 +504,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             )
         return prompt
 
+    def beside_user(self, target: object, action: dict) -> AbstractContextManager:
+        """Cuts a Windows action short once the user clicks, types or scrolls. The page of a Mac does it in act()."""
+        if not WINDOWS or action["action"] == "wait":
+            return nullcontext()
+        elif action["action"] == "open_app":
+            # An app opens over any window, also while the user drags.
+            return self.page.acting_on(self.page.foreground(), beside_drag=True)
+        else:
+            return self.page.acting_on(target)
+
     async def waited_for_user(self) -> bool:
         """Waits until the user pauses. False once they were in the way as often as a task has steps."""
         self.user_waits += 1
@@ -730,6 +741,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 await self.emit(event)
             except SpeechChanged:
                 return False
+            if last_screen_history_index is None:
+                # No action took these as its note, and the answer was given with them in view.
+                del self.tabs.dialogs[:downloads_shown]
+            else:
+                pass
             return True
 
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
@@ -801,6 +817,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_screen_action_id = None
         last_context = None
         last_screen_history_index: int | None = None
+        downloads_shown = 0
         last_screen_tool_id: str | None = None
         if self.http is not None:
             client_context = nullcontext(self.http)
@@ -1315,10 +1332,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     has_changed=bool(change)
                     or (last_context is not None and last_context[0] is not self.page),
                 )
-                # Before the first action, a dialog is from before this request and not about it.
-                asked = "" if DESKTOP else self.tabs.dialog_note()
-                if last_screen_history_index is not None:
-                    note = "   ".join(filter(None, (note, asked)))
+                if last_screen_history_index is None:
+                    # Before the first action, a dialog is from before this request and not about it. How a download ended is still news.
+                    self.tabs.dialogs = [
+                        dialog
+                        for dialog in self.tabs.dialogs
+                        if dialog[0] in DOWNLOAD_ENDS
+                    ]
+                    downloads_shown = len(self.tabs.dialogs)
+                elif not DESKTOP:
+                    note = "   ".join(filter(None, (note, self.tabs.dialog_note())))
                 else:
                     pass
                 feedback = "   ".join(filter(None, (note, change)))
@@ -1527,7 +1550,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             or browser.NOT_TYPED in recent_screen_actions[-1]
                             or (
                                 history_parts(recent_screen_actions[-1])[1].startswith(
-                                    "NO EFFECT:"
+                                    ("NO EFFECT:", DOWNLOAD_STARTED)
                                 )
                                 and not (
                                     len(self.expected_clicks) == 1
@@ -1538,6 +1561,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 ):
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
+                    is_download = history_parts(recent_screen_actions[-1])[
+                        1
+                    ].startswith(DOWNLOAD_STARTED)
+                    is_unsaved = (
+                        is_download
+                        and DOWNLOAD_FAILED
+                        in history[screen_action_history_indices[-1]]
+                    )
                     await self.emit(
                         {
                             "type": "done",
@@ -1546,7 +1577,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "page_silent"
                                 if STOPPED_NOTE
                                 in history_parts(recent_screen_actions[-1])[1]
-                                else "step_failed" if repeated_failure else "no_effect"
+                                else (
+                                    "step_failed"
+                                    if repeated_failure or is_unsaved
+                                    else (
+                                        "same_download" if is_download else "no_effect"
+                                    )
+                                )
                             ),
                             "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
@@ -1559,7 +1596,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else (
                                         f"failed three times: {last_failure}"
                                         if repeated_failure
-                                        else "has no effect."
+                                        else (
+                                            "started a download three times, and the last one was not saved."
+                                            if is_unsaved
+                                            else (
+                                                "started the same download three times."
+                                                if is_download
+                                                else "has no effect."
+                                            )
+                                        )
                                     )
                                 )
                             ),
@@ -2453,10 +2498,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         is_user = False
                         if (
-                            MACOS
-                            and self.page.foreground() != fence
-                            and self.page.has_user_acted(fence)
-                        ):
+                            WINDOWS or MACOS and self.page.foreground() != fence
+                        ) and self.page.has_user_acted(fence):
                             is_user = await self.waited_for_user()
                             await self.may_act.wait()
                             if self.stopped.is_set():
@@ -2467,7 +2510,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 pass
                         else:
                             pass
-                        if DESKTOP and not CLIENT and self.page.foreground() != fence:
+                        if (
+                            DESKTOP
+                            and not CLIENT
+                            and (
+                                self.page.foreground() != fence
+                                or WINDOWS
+                                and self.page.has_user_acted(fence)
+                            )
+                        ):
                             if is_user:
                                 steps_left.append(step)
                             else:
@@ -2667,7 +2718,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if (
-                                MACOS
+                                (MACOS or WINDOWS)
                                 and self.page.has_user_acted(fence)
                                 and await self.waited_for_user()
                             ):
@@ -3021,7 +3072,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             self.may_act.press_guard()
                                         )
                                         try:
-                                            observation = await self.execute(action)
+                                            with self.beside_user(fence, action):
+                                                observation = await self.execute(action)
                                             if isinstance(observation, dict):
                                                 execution_method = observation.get(
                                                     "execution_method"

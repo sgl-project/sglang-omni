@@ -20,7 +20,14 @@ from gateway.session.options import (
     DECISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import OWN_NAME, in_simplified, is_stop, names_sglive
+from gateway.session.phrases import (
+    OWN_NAME,
+    ends_task,
+    in_simplified,
+    is_stop,
+    names_sglive,
+    without_stop,
+)
 from playwright.async_api import Error as PlaywrightError
 
 if TYPE_CHECKING:
@@ -186,8 +193,10 @@ class FirstWords(AsrPartials):
             pass
         if gateway.locked_task() is None or not gateway.may_go_on():
             return
-        elif is_stop(text):
+        elif ends_task(text):
             self.hold(gateway.hearing, text)
+        elif is_stop(text):
+            return
         elif (speech := self.task_speech()) is not None:
             permission = gateway.executor.may_act
             changes = revisions(text)
@@ -233,8 +242,10 @@ class FirstWords(AsrPartials):
             return
         elif self.task_speech() is not None:
             await self.hear(text, is_final=False)
-        elif is_stop(text):
+        elif ends_task(text):
             self.hold(speech, text)
+        elif is_stop(text):
+            return
         else:
             await self.judge(text)
 
@@ -256,6 +267,7 @@ class FirstWords(AsrPartials):
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None
+        verdict = without_stop(verdict)
         if speech is not gateway.hearing or gateway.locked_task() is None:
             return
         else:

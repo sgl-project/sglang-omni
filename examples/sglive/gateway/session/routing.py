@@ -23,7 +23,7 @@ from gateway.executor.browser import (
 )
 from gateway.executor.checks import SpeechChanged, SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, Ignored
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, VOICE_STOPS
 from gateway.executor.requests import (
     executor_headers,
     model_call,
@@ -86,12 +86,14 @@ from gateway.session.phrases import (
     QUESTION_FILLER,
     RESUME_PREVIOUS_TASK,
     YES_WORDS,
+    ends_task,
     in_simplified,
     is_stop,
     match_dictation_start,
     names_sglive,
     resume_answer,
     split_last_sentence,
+    without_stop,
 )
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
@@ -129,8 +131,8 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
-# The reasons of a stop by the user: a word, a Stop button, Escape, or a click or key of their own.
-USER_STOPS = ("voice", "button", "bar", "key", "user input")
+# The reasons of a stop by the user: a word, a Stop button, or Escape.
+USER_STOPS = ("voice", "button", "bar", "key")
 
 
 @dataclass(frozen=True)
@@ -911,7 +913,7 @@ class Routing:
                 if self.pending is not asyncio.current_task():
                     return
                 else:
-                    self.checking_stop = self.checking_stop and is_stop(text)
+                    self.checking_stop = self.checking_stop and ends_task(text)
                 if self.pending_text is not None and not self.checking_stop:
                     text, since = self.pending_text, self.pending_text_received
                     from_text = True
@@ -1193,14 +1195,14 @@ class Routing:
         voice = await self.speakers.voice_in(part.audio)
         if not text or is_over() or self.is_other_voice(voice, text):
             return
-        elif is_stop(text):
+        elif ends_task(text):
             self.first_words.hold(part, text)
         else:
             pass
         if self.first_words.task_speech() is not None:
             verdict = None
         else:
-            verdict = await self.verdict_while_waiting(text)
+            verdict = without_stop(await self.verdict_while_waiting(text))
         if is_over():
             self.first_words.let_go(part)
             return
@@ -1208,7 +1210,7 @@ class Routing:
             self.read_early(part, verdict, text)
         if verdict == "stop":
             self.first_words.hold(part, text)
-        elif verdict is None and is_stop(text):
+        elif verdict is None and ends_task(text):
             pass
         else:
             self.first_words.let_go(part)
@@ -1303,8 +1305,10 @@ class Routing:
                 verdict = await first_decided(judging, agreed)
             if verdict is None:
                 raise ValueError("The router gave no verdict on words during a task")
-            else:
+            elif resume_question:
                 pass
+            else:
+                verdict = without_stop(verdict)
         if part is None or part.job is not asyncio.current_task():
             pass
         elif verdict == "stop":
@@ -1431,6 +1435,21 @@ class Routing:
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
+        is_confirming = (
+            self.pending_confirm is not None and not self.pending_confirm.done()
+        )
+        if not stopping or VOICE_STOPS or recovery is not None:
+            pass
+        elif is_confirming:
+            # It answers the confirmation with no.
+            stopping = False
+        else:
+            await final.wait()
+            if self.pending is asyncio.current_task():
+                await self.broadcast({"type": "ignored", "text": text})
+            else:
+                pass
+            return
         if (
             question_id is not None
             and not from_text
@@ -1534,9 +1553,15 @@ class Routing:
                 if not (approves or from_text):
                     # Note (Jiaxin Deng): talk beside the microphone used to decline. Without a verdict the question
                     # stays open, and a change only declines, as before.
-                    verdict = await self.verdict_while_waiting(text, CONFIRM_ASKED)
+                    verdict = (
+                        "change"
+                        if is_stop(text)
+                        else await self.verdict_while_waiting(text, CONFIRM_ASKED)
+                    )
                     if pending.done() or pending is not self.pending_confirm:
                         return
+                    elif verdict == "stop" and not VOICE_STOPS:
+                        pass
                     elif verdict == "stop":
                         self.mark_speech_consumed("Task stopped (voice).")
                         await self.stop("voice", since)
@@ -1617,6 +1642,12 @@ class Routing:
                 )
                 return
             replacement = question_replacement(text)
+            if replacement == "" and not VOICE_STOPS:
+                # "算了" leaves the question open.
+                await self.broadcast({"type": "ignored", "text": text})
+                return
+            else:
+                pass
             if replacement is None and not from_text:
                 # Note (Jiaxin Deng): talk beside the microphone used to be taken for the answer.
                 asked = next(
@@ -1627,7 +1658,9 @@ class Routing:
                     ),
                     ASKED,
                 )
-                verdict = await self.verdict_while_waiting(text, asked, to_agent=True)
+                verdict = without_stop(
+                    await self.verdict_while_waiting(text, asked, to_agent=True)
+                )
                 if not self.owns_question(question_id, pending):
                     return
                 elif verdict == "stop":
@@ -1953,6 +1986,10 @@ class Routing:
                     raise
                 if STYLE == "tick" and route["action"] not in NO_REQUEST:
                     route = {"action": "look"}
+                else:
+                    pass
+                if route["action"] == "stop" and not VOICE_STOPS and recovery is None:
+                    route = {"action": "ignore"}
                 else:
                     pass
                 if MACOS and route["action"] != "look":
@@ -3103,7 +3140,8 @@ class Routing:
                             else:
                                 await executor.enter_text(action["text"], number=number)
                     else:
-                        await executor.enter_text(action["text"])
+                        with executor.beside_user(target, action):
+                            await executor.enter_text(action["text"])
                 finally:
                     # note (0oSigma): A rejected phrase can outlive its field check. Only paused words may continue.
                     if executor.may_act.is_set():
@@ -3119,9 +3157,11 @@ class Routing:
                 if key_target is not None and key_target != self.tabs.typing_target:
                     raise PlaywrightError("The page changed before the dictation key")
                 async with released_on_cancel(page):
-                    await press_shortcut(page, action["key"])
+                    with self.executor.beside_user(target, action):
+                        await press_shortcut(page, action["key"])
             elif kind == "open_app":
-                await page.open_app(action["name"])
+                with self.executor.beside_user(target, action):
+                    await page.open_app(action["name"])
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
