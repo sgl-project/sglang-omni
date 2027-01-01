@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -75,7 +78,7 @@ func EncodeChatMessages(msgs []ChatMessage) (string, error) {
 
 type followUpScoredWindow struct {
 	idx    int
-	score  int
+	score  float64
 	window string
 }
 
@@ -94,13 +97,28 @@ func RelevantFollowUpContext(transcript, question string) string {
 		return startAndEnd(transcript, FollowUpWindowWords)
 	}
 	ranked := make([]followUpScoredWindow, len(windows))
+	lower := make([]string, len(windows))
 	for i, w := range windows {
-		lower := strings.ToLower(w)
-		score := 0
-		for term := range terms {
-			score += strings.Count(lower, term)
+		ranked[i] = followUpScoredWindow{idx: i, window: w}
+		lower[i] = strings.ToLower(w)
+	}
+	// In order, so that equal windows add up to equal scores.
+	for _, term := range slices.Sorted(maps.Keys(terms)) {
+		counts := make([]float64, len(windows))
+		holders := 0
+		for i := range lower {
+			counts[i] = float64(strings.Count(lower[i], term))
+			if counts[i] > 0 {
+				holders++
+			}
 		}
-		ranked[i] = followUpScoredWindow{idx: i, score: score, window: w}
+		// As BM25 weighs words: one that every window has ("the", "什么") says
+		// little about which to read, and many of one word are not many words.
+		n, h := float64(len(windows)), float64(holders)
+		rarity := math.Log(1 + (n-h+0.5)/(h+0.5))
+		for i, count := range counts {
+			ranked[i].score += rarity * count / (count + 1)
+		}
 	}
 	for i := 0; i < len(ranked); i++ {
 		for j := i + 1; j < len(ranked); j++ {
