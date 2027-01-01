@@ -6,7 +6,7 @@ import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway.bar.state import Bar, button_command
+from gateway.bar.state import Bar, Phase, button_command
 from gateway.executor.executor import ActionPermission
 from gateway.executor.task_speech import TaskSpeech
 from gateway.session import first_words, routing
@@ -143,6 +143,29 @@ def test_a_new_request_goes_on_with_the_same_task(
             bar = shown(*(call.args[0] for call in gateway.broadcast.await_args_list))
             assert bar.view().brief == "正在理解指令…"
             assert (gateway.task, gateway.executor) == (task, executor)
+
+    asyncio.run(run())
+
+
+def test_the_next_typed_change_keeps_the_request_that_resumed_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second edit before the next step lost the instruction to skip the third post."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            gateway.executor.may_act.speech = TaskSpeech()
+            await gateway.pause_task()
+            correction = "继续，但是跳过第三条"
+            followup = "最后再看第四条"
+            for text in (correction, followup):
+                gateway.submit_bar_text(text)
+                await asyncio.wait_for(gateway.pending, 2)
+            routing.judge_for_task.assert_awaited_once()
+            words, earlier = routing.judge_for_task.await_args.args[3:5]
+            assert words == followup
+            assert earlier == ["Like the posts", correction]
+            assert events(gateway).count("resumed") == 1
 
     asyncio.run(run())
 
@@ -341,6 +364,17 @@ def test_a_task_that_ends_leaves_no_pause() -> None:
     view = shown({"type": "paused"}, {"type": "stopped", "reason": "key"}).view()
     assert view.brief == "已停止"
     assert button_command(view) == "toggle_mic"
+
+
+def test_routing_after_disconnect_during_a_pause() -> None:
+    """The Windows bar said PAUSED while interpreting the next session's first request."""
+    bar = shown(
+        {"type": "paused"},
+        {"type": "stopped", "reason": "disconnect"},
+        {"type": "session_state", "connected": False},
+        {"type": "session_state", "connected": True},
+    )
+    assert bar.apply({"type": "phase", "phase": "routing"}).phase is Phase.WORKING
 
 
 def test_the_bar_outside_voxt_still_stops() -> None:

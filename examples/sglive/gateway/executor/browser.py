@@ -804,14 +804,17 @@ EMPTY_DRAFT = (
 # around the paragraphs, which a selection of everything leaves out. A double click beside a line of a textarea selects
 # only its line break. Pictures and the like are no text, so they are counted.
 PART_SELECTED_JS = (
-    "(e=>{let part='',all='',chosen=0,held=0;"
+    "(e=>{let part='',all='',chosen=0,held=0,s;"
     "if(e?.matches('textarea'))[part,all]=[e.value.slice(e.selectionStart,e.selectionEnd),e.value];"
-    "else if(e?.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
+    "else if(e?.isContentEditable){s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
     "if(e.contains(s.anchorNode)&&e.contains(s.focusNode)){"
     "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`];"
     "const things=[...e.querySelectorAll('img,svg,video,audio,canvas,iframe,object,embed,hr,input')];"
     "held=things.length;chosen=things.filter(n=>s.getRangeAt(0).intersectsNode(n)).length}}"
-    "return !!(part.trim()||chosen)&&(part.trim()!==all.trim()||chosen!==held)})"
+    "if(!part.trim()&&!chosen)return false;"
+    "if(part.trim()!==all.trim()||chosen!==held)return true;"
+    # A full selection can omit a trailing line break in innerText, but includes visible indentation.
+    "return !!s&&part!==all&&s.toString().replaceAll('\\n','')!==e.innerText.replaceAll('\\n','')})"
 )
 
 
@@ -1314,12 +1317,17 @@ class BrowserActions:
             pass
 
     async def focused_kind(self) -> str:
-        """What FOCUS_JS reads; "text" while the page cannot say, as it still takes keystrokes then."""
+        """Read the selection with the focus, before a rich editor can redraw the selected text."""
         try:
             focused = await self.answered(self.innermost())
-            return (
-                await self.answered(focused.evaluate(FOCUS_JS)) if focused else "text"
-            )
+            if not focused:
+                return "text"
+            else:
+                return await self.answered(
+                    focused.evaluate(
+                        f"e=>e.isContentEditable&&{PART_SELECTED_JS}(e)?'part':({FOCUS_JS})(e)"
+                    )
+                )
         except PlaywrightError:
             return "text"
 
@@ -1766,9 +1774,9 @@ class BrowserActions:
                 generation = permission.generation
                 draft = press is not None and not permission.is_careful
             focus = "text" if DESKTOP else await self.focused_kind()
-            if focus != "text":
+            if focus not in ("text", "part"):
                 while (
-                    focus != "text"
+                    focus not in ("text", "part")
                     and time.perf_counter() < self.acted_at_s + REACTION_S
                 ):
                     await asyncio.sleep(0.05)
@@ -1776,7 +1784,7 @@ class BrowserActions:
                 self.check_uninterrupted()
             else:
                 pass
-            if draft and focus != "text":
+            if draft and focus not in ("text", "part"):
                 raise PlaywrightError("The empty field lost focus")
             elif focus == "press":
                 raise PlaywrightError(
@@ -1811,7 +1819,9 @@ class BrowserActions:
                     action["text"], mode="dictate" if over_part else kind
                 )
                 self.check_typing(page, generation)
-                if not over_part:
+                if kind == "type" and focus == "part" and not over_part:
+                    raise PlaywrightError("The selection was lost before typing")
+                elif not over_part:
                     await page.keyboard.press("ControlOrMeta+a")
                 else:
                     pass

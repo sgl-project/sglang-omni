@@ -407,8 +407,14 @@ LIST_CONTROLS_JS = (
     "if(!e.matches(listed)&&!made(e)||e.matches('body,iframe'))continue;"
     # A label stands for its box only where the box itself is hidden.
     "let of=e;if(e.matches('label')){of=e.control;if(!of)continue;const b=rect(of);if(b.width>4&&b.height>4&&open(of,b))continue}"
-    "const r=rect(e);if(r.width<4||r.height<4)continue;const x=r.x+r.width/2,y=r.y+r.height/2;"
+    "const r=rect(e);if(r.width<4||r.height<4)continue;let x=r.x+r.width/2;const y=r.y+r.height/2;"
     "if(x<0||y<0||x>=innerWidth||y>=innerHeight||!open(e,r)||found.some(f=>f.of===of))continue;"
+    # A link inside the label takes the click. Try the wider side of the label instead.
+    f"if(of!==e&&of.matches('{BOXES}')&&e.querySelector('a[href]')){{"
+    "const at=x=>up(under(x,y).at(-1),'label,a[href]'),hit=at(x);"
+    "if(hit?.matches('a[href]')){const b=rect(hit);"
+    "x=b.left-r.left>r.right-b.right?(r.left+b.left)/2:(b.right+r.right)/2;"
+    "if(at(x)!==e)continue}}"
     "const called=name(of)||name(e);"
     "found.push({of,x,y,name:called})}"
     "found.sort((a,b)=>Math.abs(a.y-b.y)>8?a.y-b.y:a.x-b.x);const names=new Map();"
