@@ -1183,7 +1183,7 @@ class Bar:
             self.task = self.request = self.command
             self.skipped_until = 0.0
             self.has_acted = self.has_drawn = self.is_acting = False
-            self.is_drawing = self.is_paused = False
+            self.is_drawing = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -1491,6 +1491,7 @@ class Bar:
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
+            self.is_paused = False
             if (
                 kind == "stopped" or (kind == "session_state" and not self.connected)
             ) and self.annotations_json:
