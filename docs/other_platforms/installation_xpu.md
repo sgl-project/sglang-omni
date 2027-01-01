@@ -335,7 +335,7 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
   -F "file=@english.wav" -F "language=en" -F "response_format=json"
 ```
 
-Decode graphs capture on XPU for this model and stay on by default, as on CUDA. The oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins drops the tensor-parallel all-reduce from that capture, which a decode graph then replays as a no-op, so install oneCCL 2022.1.2 as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) below, or pass `--asr.engine.disable_cuda_graph true`. On 2022.1.2 the four-rank all-reduce is recorded, checked by replaying a captured all-reduce against its eager result on every rank.
+Decode graphs capture on XPU for this model and stay on by default, as on CUDA. The oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins drops the tensor-parallel all-reduce from that capture. The server detects this at startup, logs "serving decode eagerly" and decodes without the graph, so install oneCCL 2022.1.2 as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) below to keep it. On 2022.1.2 the four-rank all-reduce is recorded, checked by replaying a captured all-reduce against its eager result on every rank.
 
 **Expected result:** The JSON response contains the translated text in `text`.
 
@@ -402,7 +402,7 @@ export CCL_ROOT="$(python -c 'import sys; print(sys.prefix)')"
 export LD_LIBRARY_PATH="$CCL_ROOT/lib:$LD_LIBRARY_PATH"
 ```
 
-`torch==2.14.0+xpu` pins oneCCL 2022.1.1, which drops the tensor-parallel all-reduce from a decode graph and only logs `[onecclAllReduce] caught std::exception: ext_oneapi_get_graph() can only be called on recording queues`. Every graph decode step then runs without its all-reduce, and the launch below answers with one correct token from the eager prefill followed by `<unk>` tokens. To stay on the pinned 2022.1.1, add `--asr.engine.disable_cuda_graph true`. Transcripts are then correct, but decoding is eager: 0.79-0.81 requests/s at 1 concurrent request, against 3.28-3.32 with graphs on 2022.1.2.
+`torch==2.14.0+xpu` pins oneCCL 2022.1.1, which drops the tensor-parallel all-reduce from a decode graph and only logs `[onecclAllReduce] caught std::exception: ext_oneapi_get_graph() can only be called on recording queues`. The server checks for this at startup by replaying a captured all-reduce and all-gather on every rank. On 2022.1.1 it logs "serving decode eagerly" and decodes without the graph. Transcripts are then correct, but decoding is slower: 0.79-0.81 requests/s at 1 concurrent request, against 3.28-3.32 with graphs on 2022.1.2.
 
 **Launch**
 
@@ -451,7 +451,7 @@ Two of those settings are what a 24 GB card needs beside its rank's weights:
 
 With 16 slots the draft still serves more requests per second than the 64-slot launch above at every load from 1 to 64 concurrent requests, where the requests beyond 16 wait for a slot; see [speculative decoding on XPU](#speculative-decoding-dflash-and-dspark-drafts). A burst of 64 concurrent 25-second clips peaked at 23.01 GiB of the fullest card's 23.91 GiB, against 23.03 GiB for the launch above. The server starts in 77 to 79 seconds with warm kernel caches, against 75 to 76 without the draft; the verify graphs capture batch sizes 1 to 16 in 9 to 12 seconds.
 
-The draft needs oneCCL 2022.1.2 for the same reason as the launch above. On the pinned 2022.1.1 its verify graph loses the all-reduce too: every draft token is rejected, and a 5-second clip was still decoding after 280 seconds. With `--asr.engine.disable_cuda_graph true` on 2022.1.1 the draft is correct and 2.4x eager plain decoding at 1 concurrent request (1.88-1.90 requests/s against 0.79-0.81), 2.2x at 16 and 1.07x at 64.
+The draft needs oneCCL 2022.1.2 for the same reason as the launch above. On the pinned 2022.1.1 its verify graph would lose the all-reduce too, so verification also runs eagerly. Measured with `--asr.engine.disable_cuda_graph true` on 2022.1.1, the draft is correct and 2.4x eager plain decoding at 1 concurrent request (1.88-1.90 requests/s against 0.79-0.81), 2.2x at 16 and 1.07x at 64.
 
 The draft verifies greedily on XPU, so a request that samples more than one token returns HTTP 400.
 
@@ -1544,7 +1544,7 @@ See the [MOSS-TTS cookbook](../cookbook/moss_tts.md) for voice cloning and strea
 The 30B MoE does not fit one 24 GB card; shard the thinker across GPUs with tensor parallelism.
 `--text-only` serves the thinker (chat) without the talker/speech stages. The text-only config normally puts every stage in the `pipeline` process, so give the TP thinker an otherwise-unused process name before enabling TP:
 
-The thinker decodes through an XPU graph only when oneCCL records the collectives issued inside the capture. torch 2.14.0+xpu pins oneCCL 2022.1.1, which drops them, so at TP>1 the thinker logs "serving decode eagerly" and decodes about 7x slower (101 vs 14.5 ms per token at TP=8). To get the graph, install oneCCL 2022.1.2 and its environment exports as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel).
+The thinker decodes through an XPU graph only when oneCCL records the collectives issued inside the capture. torch 2.14.0+xpu pins oneCCL 2022.1.1, which drops them, so at TP>1 the thinker logs "serving decode eagerly" and decodes about 10x slower (87 vs 8.9 ms per token at TP=4). To get the graph, install oneCCL 2022.1.2 and its environment exports as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel).
 
 The automatic memory fraction leaves the TP=8 thinker no KV pool on 24 GB cards, so pin it:
 
@@ -1572,21 +1572,21 @@ curl -s -X POST http://localhost:8000/v1/chat/completions \
 
 **Expected result:** Check `choices[0].message.content` for a text reply.
 
-Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker and Code2Wav cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker. On SGLang 1.0.1 the talker's decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so serve the talker eagerly until that is fixed upstream:
+Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker, Code2Wav and both encoders cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker and the encoders do not fit beside one. On SGLang 1.0.1 the talker's decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so the config serves the talker eagerly until that is fixed upstream:
 
 **Launch**
 
 ```bash
 sgl-omni serve --config examples/configs/qwen3_omni_speech_xpu_b60.yaml \
   --model-path /path/to/Qwen3-Omni-30B-A3B-Instruct \
-  --talker_ar.engine.disable_cuda_graph true --host 0.0.0.0 --port 8000
+  --host 0.0.0.0 --port 8000
 ```
 
 **DFlash draft (opt-in)**
 
 The thinker serves the Apache-2.0 DFlash draft [`wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash) on four cards; see [speculative decoding](../cookbook/qwen3_omni.md#speculative-decoding) for what it is. As on CUDA, it is served only on request.
 
-Decode graphs stay on, as on CUDA. The oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins drops the tensor-parallel all-reduce from that capture, so first install oneCCL 2022.1.2 and its environment exports as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel), or pass `--thinker.engine.disable_cuda_graph true` to stay on 2022.1.1:
+Decode graphs stay on, as on CUDA. The oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins drops the tensor-parallel all-reduce from that capture, and the server then decodes eagerly, so first install oneCCL 2022.1.2 and its environment exports as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel). A launch with a draft keeps SGLang's default Triton attention:
 
 ```bash
 export SGLANG_OMNI_STARTUP_TIMEOUT=1800

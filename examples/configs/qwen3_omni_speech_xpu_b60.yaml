@@ -14,9 +14,9 @@ model_path: Qwen/Qwen3-Omni-30B-A3B-Instruct
 
 stages:
   image_encoder:
-    gpu: 0
+    gpu: 6
   audio_encoder:
-    gpu: 0
+    gpu: 7
 
   thinker:
     gpu: [0, 1, 2, 3]
@@ -28,6 +28,7 @@ stages:
   talker_ar:
     gpu: 4
     engine:
+      disable_cuda_graph: true
       mem_fraction_static: 0.35
 
   code2wav:
