@@ -56,6 +56,24 @@ from sglang_omni.scheduling.shared_cache_scheduler import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 4096
+NARRATION_WITHOUT_TOOL_MARKERS: tuple[str, ...] = (
+    "task complete",
+    "task is complete",
+    "task has been completed",
+    "let me ",
+    "i'll ",
+    "i will ",
+    "i need to ",
+    "now i ",
+    "next, i",
+    "has been created",
+    "have been added",
+    "are now added",
+    "is now added",
+    "to confirm",
+    "let's ",
+    "i should ",
+)
 MONOLOGUE_PREFIXES: tuple[str, ...] = (
     "the user",
     "let me",
@@ -334,6 +352,18 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         pass
                 else:
                     pass
+        else:
+            pass
+        inner_text = self.decode_ids(token_ids)
+        if len(out) == 1 and inner_text.count("<parameter=") > len(out[0].arguments):
+            try:
+                lenient = parse_tool_body_lenient(inner_text, self.decode_ids(wrapped))
+            except ValueError:
+                lenient = []
+            if len(lenient) == 1 and len(lenient[0].arguments) > len(out[0].arguments):
+                return lenient
+            else:
+                pass
         else:
             pass
         return out
@@ -664,8 +694,22 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
 
                 full_text = "".join(parser.text_parts).strip()
-                monologue_too_long = parser.monologue_cut or (
-                    not raw_calls and not parser.invalid_drafts and len(full_text) > 220
+                low_full = full_text.lower()
+                narration_without_tool = (
+                    not raw_calls
+                    and not parser.invalid_drafts
+                    and bool(full_text)
+                    and "finish_task" in self.tool_schemas
+                    and any(m in low_full for m in NARRATION_WITHOUT_TOOL_MARKERS)
+                )
+                monologue_too_long = (
+                    parser.monologue_cut
+                    or narration_without_tool
+                    or (
+                        not raw_calls
+                        and not parser.invalid_drafts
+                        and len(full_text) > 220
+                    )
                 )
                 if validated:
                     turn_elapsed = time.perf_counter() - t_pre0
@@ -743,11 +787,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 else:
                     if monologue_too_long:
                         last_feedback = (
-                            "INTERNAL FEEDBACK: Plain-text narration was cut off and is not allowed. "
-                            "Call exactly ONE tool now using the exact tool name and parameter names "
-                            "from the schemas. For multi-line text in a field use element_action with "
-                            "action=set_value and write each phrase on its own real line inside "
-                            "<parameter=value>."
+                            "INTERNAL FEEDBACK: Do not narrate actions or claim 'Task complete' "
+                            "in plain text without a tool call. Call exactly ONE tool now using "
+                            "the exact schema — or call finish_task with empty body if every "
+                            "requested step has already succeeded."
                         )
                     else:
                         last_feedback = build_retry_feedback(
@@ -787,13 +830,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         break
                     else:
                         pass
-                if (
-                    last_fc_name is not None
-                    and last_fc_name != "observe"
-                    and "observe" in self.tool_schemas
-                ):
+                if last_fc_name != "observe" and "observe" in self.tool_schemas:
                     logger.warning(
-                        f"[Qwen4Guard] empty turn after retries -> safe observe() fallback on {session_id}"
+                        f"[Qwen4Guard] empty turn after retries (last={last_fc_name}) -> safe observe() fallback on {session_id}"
                     )
                     await sink.emit_action(
                         "observe",

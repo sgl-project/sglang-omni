@@ -656,9 +656,11 @@ def _chunkwise_wy_gdn(
     exp_g = torch.exp(g_cum)  # [n_c, H, C]
     u_all = torch.matmul(m_inv, bc.unsqueeze(-1) * vc)  # [n_c, H, C, d_v]
     w_all = torch.matmul(m_inv, (bc * exp_g).unsqueeze(-1) * kc)  # [n_c, H, C, d_k]
+    del m_mat, m_inv
 
     # Precompute chunk-local attention & affine operators across ALL chunks in parallel
     qk_causal = torch.matmul(qc, kc.transpose(-1, -2)) * gamma_causal  # [n_c, H, C, C]
+    del gamma_causal, gamma_strict, kk
     g_end = g_cum[..., -1]  # [n_c, H]
     decay_end = torch.exp(g_end)  # [n_c, H]
     r_vec = torch.exp(g_end.unsqueeze(-1) - g_cum)  # [n_c, H, C]
@@ -669,6 +671,7 @@ def _chunkwise_wy_gdn(
         w_all.transpose(-1, -2), k_scaled
     )
     q_acc = torch.matmul(u_all.transpose(-1, -2), k_scaled)
+    del k_scaled, r_vec, decay_end, g_end
 
     # Hillis-Steele parallel associative prefix scan:
     # (P_2 o P_1)(S) = S (P_1 @ P_2) + (Q_1 @ P_2 + Q_2)
@@ -679,32 +682,38 @@ def _chunkwise_wy_gdn(
         q_new = torch.matmul(q_acc[:-stride], p_right) + q_acc[stride:]
         p_acc = torch.cat([p_acc[:stride], p_new], dim=0)
         q_acc = torch.cat([q_acc[:stride], q_new], dim=0)
+        del p_right, p_new, q_new
         stride *= 2
 
     # Compute ALL chunk boundary states in ONE batched matmul
     s0 = state.to(torch.float32)  # [1, H, d_v, d_k]
     s_all = torch.matmul(s0, p_acc) + q_acc  # [n_c, H, d_v, d_k]
+    a_tot = p_acc[-1:].clone()
+    b_tot = q_acc[-1:].clone()
+    del p_acc, q_acc
     s_new = s_all[-1:]  # [1, H, d_v, d_k]
     if n_chunks == 1:
         s_before = s0
     else:
         s_before = torch.cat([s0, s_all[:-1]], dim=0)  # [n_c, H, d_v, d_k]
+    del s_all
 
     # Compute ALL chunk outputs in 3 batched matmuls (zero Python loop)
     st_all = s_before.transpose(-1, -2)  # [n_c, H, d_k, d_v]
+    del s_before
     d_all = u_all - torch.matmul(w_all, st_all)  # [n_c, H, C, d_v]
+    del u_all, w_all
     o_all = exp_g.unsqueeze(-1) * torch.matmul(qc, st_all) + torch.matmul(
         qk_causal, d_all
     )  # [n_c, H, C, d_v]
+    del st_all, d_all, qk_causal
 
     # Compose total affine summary with existing block affine if present
-    a_tot = p_acc[-1:]
-    b_tot = q_acc[-1:]
     if blk_affine is not None:
         a_prev = blk_affine[0].to(torch.float32)
         b_prev = blk_affine[1].to(torch.float32)
+        b_tot = torch.matmul(b_prev, a_tot) + b_tot
         a_tot = torch.matmul(a_prev, a_tot)
-        b_tot = torch.matmul(b_prev, p_acc[-1:]) + b_tot
 
     out = o_all.transpose(1, 2).reshape(n_chunks * c_sz, n_h, d_v)[:t_len].contiguous()
     return out, s_new, (a_tot, b_tot)
