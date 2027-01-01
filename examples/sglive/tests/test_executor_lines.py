@@ -5200,6 +5200,38 @@ def test_select_drops_the_dropdowns_own_name_before_the_option(
     run_script(monkeypatch, [line, "done"], check, TRACK)
 
 
+@pytest.mark.parametrize(
+    ("option", "chosen"),
+    [
+        ('"Amount, high to low"', "Amount, high to low"),
+        ('"amount, high to low".', "Amount, high to low"),
+        ("“Amount, high to low。”", "Amount, high to low"),
+        ("「 Amount, high to low 」", "Amount, high to low"),
+        ('"Sort by Date"', "Date"),
+        ('"MB"', "MB"),
+        ('"Size"', '"Size"'),
+        ('"size".', '"Size"'),
+        ('"Amount"', "Newest"),
+        ('"Date" or "MB"', "Newest"),
+    ],
+)
+def test_select_takes_an_option_in_quotes(
+    monkeypatch: pytest.MonkeyPatch, option: str, chosen: str
+) -> None:
+    """Two local models wrote the quotes, and one repeated the failed line until the run was cut off."""
+    labels = ["Newest", "Amount, high to low", "Date", "Mb", "MB", "Size", '"Size"']
+    options_html = "".join(f"<option>{label}" for label in labels)
+    content = f'Sort by <select style="position:absolute;left:100px;top:100px;width:200px">{options_html}</select>'
+
+    async def check(page, runner, answer, texts) -> None:
+        value = await page.evaluate("document.querySelector('select').value")
+        assert value == chosen
+        assert ("FAILED" in texts[1]) == (chosen == "Newest")
+
+    line = f"select {round(200 / 1.28)} {round(110 / 0.8)} {option}"
+    run_script(monkeypatch, [line, "done"], check, content)
+
+
 def test_select_drops_the_text_of_a_label_around_the_dropdown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

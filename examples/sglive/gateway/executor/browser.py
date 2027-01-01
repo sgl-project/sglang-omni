@@ -1922,6 +1922,14 @@ class BrowserActions:
             # tree of options, select Laptops failed, and the listed '\xa0\xa0Laptops' could not be copied either.
             plain = [" ".join(label.split()) for label in labels]
             written = " ".join(action["option"].split())
+            # Models put an option with a comma in quotes, and repeated that failed select. An option can also have quotes of its own.
+            quoted = re.fullmatch(r'["“「]([^"“”「」]+)["”」][.。]?', written)
+            if quoted and written.lower().rstrip(".。") not in (
+                shown.lower().rstrip(".。") for shown in plain
+            ):
+                written = quoted[1].strip()
+            else:
+                pass
             # The label as it is written comes first: with the options Mb and MB, select MB chose Mb.
             match = next(
                 (label for label, shown in zip(labels, plain) if shown == written), None
