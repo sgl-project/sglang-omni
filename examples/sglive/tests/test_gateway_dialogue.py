@@ -922,7 +922,7 @@ def test_windows_reply_input_keeps_question_then_restores_physical_interrupt(
 
 
 @pytest.mark.parametrize(
-    "state", ["macos", "escape", "confirmation", "stale_owner", "done", "absent"]
+    "state", ["escape", "confirmation", "stale_owner", "done", "absent"]
 )
 def test_question_input_exemption_does_not_disable_other_interrupts(
     monkeypatch: pytest.MonkeyPatch, state: str
@@ -932,7 +932,7 @@ def test_question_input_exemption_does_not_disable_other_interrupts(
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
             patch_all(monkeypatch, "session", "DESKTOP", True)
-            patch_all(monkeypatch, "session", "MACOS", state == "macos")
+            patch_all(monkeypatch, "session", "MACOS", False)
             gateway.stop = AsyncMock()
             question = asyncio.create_task(
                 gateway.ask_user("Which day?", gateway.executor)

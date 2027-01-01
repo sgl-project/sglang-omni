@@ -189,6 +189,13 @@ class BarControl:
             pass
         if is_bar_input and not is_escape:
             return
+        # Note (Jiaxin Deng): on a Mac the user can click, type and scroll beside a task. Only a stop that they mean ends it;
+        # an action that meets their input is refused and the model looks again.
+        if MACOS and not is_escape:
+            self.typed_target = None
+            return
+        else:
+            pass
         # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
         if (
             DESKTOP

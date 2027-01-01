@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from types import EllipsisType
@@ -43,6 +43,7 @@ from gateway.desktop.macos_input import (
     scroll,
     type_characters,
     type_keys,
+    user_holds_button,
     window_frames,
 )
 from gateway.desktop.macos_volume import set_muted, set_volume
@@ -72,7 +73,11 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
+from gateway.executor.browser import (
+    NativeObservationInvalidated,
+    UserActed,
+    check_hold_time,
+)
 from gateway.executor.checks import Unanswered, is_bar_field, listed_at
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
@@ -94,6 +99,9 @@ APP_IDS = {
 IPHONE_MIRRORING = "com.apple.ScreenContinuity"
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
+# After an action met the user's own input: how long they must pause, and the longest wait for that.
+USER_PAUSE_S = 0.5
+USER_WAIT_S = 10
 APP_OPEN_TIMEOUT_S = 8
 APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
@@ -802,6 +810,23 @@ class DesktopPage:
                     }
                 )
             )
+
+    def has_user_acted(self, target: Target) -> bool:
+        return target.generation != self.monitor.generation
+
+    def is_same_window(self, target: Target) -> bool:
+        """Whether nothing but the user's input tells this target from the window in front."""
+        current = self.foreground()
+        return replace(target, generation=current.generation) == current
+
+    async def wait_for_user(self) -> None:
+        """Wait until the user pauses, so that the next look is not out of date at once."""
+        deadline = time.monotonic() + USER_WAIT_S
+        while time.monotonic() < deadline and (
+            user_holds_button()
+            or time.monotonic() - self.monitor.acted_at < USER_PAUSE_S
+        ):
+            await asyncio.sleep(0.05)
 
     def foreground(self) -> Target:
         generation = self.monitor.generation
@@ -1916,22 +1941,20 @@ class DesktopPage:
             pass
 
         def check_target() -> None:
-            if target.generation != self.monitor.generation:
-                raise PlaywrightError(
-                    "User took control before click"
-                    if kind in ("click", "double_click")
-                    else "Action interrupted by user input"
-                )
+            if kind != "open_app" and target.generation != self.monitor.generation:
+                raise UserActed()
             # An app opens over any window.
             self.check(self.foreground() if kind == "open_app" else target)
 
         def check_input() -> None:
-            if (
-                target.generation != self.monitor.generation
-                or (stopped is not None and stopped.is_set())
-                or (may_act is not None and not may_act.is_set())
+            if (stopped is not None and stopped.is_set()) or (
+                may_act is not None and not may_act.is_set()
             ):
                 raise PlaywrightError("Action interrupted by user input")
+            elif kind != "open_app" and target.generation != self.monitor.generation:
+                raise UserActed()
+            else:
+                pass
 
         listed = control
         if kind == "click" and listed is None and listed_controls:
@@ -1960,6 +1983,10 @@ class DesktopPage:
 
         async def still_ours() -> None:
             check_target()
+            if kind != "open_app" and user_holds_button():
+                raise UserActed()
+            else:
+                pass
             if expected_hits is not None:
                 hits = await self.settled_action_hits(target, action, expected_hits)
                 if (
@@ -2396,7 +2423,7 @@ class DesktopPage:
                     target, action, control, double, bool(held), page_is_ours
                 ):
                     if target.generation != self.monitor.generation:
-                        raise PlaywrightError("User took control before click")
+                        raise UserActed()
                     if (
                         control is not None
                         and control.get("in_page")

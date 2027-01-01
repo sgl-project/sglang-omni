@@ -638,6 +638,15 @@ class NativeObservationInvalidated(PlaywrightError):
     """The observed native target changed before capture completed."""
 
 
+class UserActed(PlaywrightError):
+    """The user clicked, typed or scrolled, so the screen may not be the one that the action was planned on."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The user clicked, typed or scrolled at the same time, so this was cut short; look again"
+        )
+
+
 class OwnedNativeObservation:
     """Record the stream generation before attempting an observation."""
 

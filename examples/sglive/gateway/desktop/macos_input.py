@@ -9,7 +9,7 @@ import os
 import threading
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from time import monotonic_ns
+from time import monotonic, monotonic_ns
 from typing import Protocol
 
 import AppKit
@@ -453,6 +453,14 @@ class OnInput(Protocol):
         pass
 
 
+def user_holds_button() -> bool:
+    """Whether a mouse button is down on the device itself, as while the user drags."""
+    return any(
+        Q.CGEventSourceButtonState(Q.kCGEventSourceStateHIDSystemState, button)
+        for button in (Q.kCGMouseButtonLeft, Q.kCGMouseButtonRight)
+    )
+
+
 class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
 
@@ -462,6 +470,7 @@ class InputMonitor:
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
+        self.acted_at = 0.0
         self.ignored_process_id: int | None = None
         self.client_process_id: int | None = None
         # process_at returns nothing in a process that has not loaded AppKit.
@@ -567,6 +576,7 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+                self.acted_at = monotonic()
             # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
             # but no finger is on the trackpad, so the task goes on.
             if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
