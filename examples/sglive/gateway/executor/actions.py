@@ -433,8 +433,12 @@ def parse_action(line: str) -> dict:
     elif kind == "tab":
         return {"action": "tab", "index": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "key":
-        # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
-        key = re.sub(r"(?<=\w)[.。]$", "", rest)
+        # Note (destire-mio): A period after Control+/ ends the sentence, but in Control+. it is the key.
+        key = (
+            rest[:-1]
+            if rest.endswith((".", "。")) and split_shortcut(rest[:-1])[1]
+            else rest
+        )
         if key.lower() in ("enter", "return", "numpadenter"):
             # The tools format reads key(Enter) as enter too, so the step ends and settles after it as after enter.
             return {"action": "enter"}

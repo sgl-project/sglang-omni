@@ -2512,12 +2512,23 @@ def test_no_effect_click_elsewhere_keeps_the_plain_note(
     run_script(monkeypatch, [click, click, "done"], check)
 
 
-@pytest.mark.parametrize("key", ["ArrowUp.", "ArrowUp。"])
+@pytest.mark.parametrize(
+    "key,expected",
+    [
+        ("ArrowUp.", ["ArrowUp"]),
+        ("ArrowUp。", ["ArrowUp"]),
+        ("Control+/.", ["Control", "/"]),
+        ("Control++。", ["Control", "+"]),
+        ("/。", ["/"]),
+    ],
+)
 def test_key_with_the_full_stop_of_a_sentence(
-    monkeypatch: pytest.MonkeyPatch, key: str
+    monkeypatch: pytest.MonkeyPatch, key: str, expected: list[str]
 ) -> None:
+    """A trailing full stop turned the slash in a shortcut into an unknown key."""
+
     async def check(page, runner, answer, texts) -> None:
-        assert await page.evaluate("window.keys") == ["ArrowUp"]
+        assert await page.evaluate("window.keys") == expected
 
     content = "<script>keys=[];onkeydown=e=>keys.push(e.key)</script>"
     run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
