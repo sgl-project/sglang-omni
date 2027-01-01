@@ -9,7 +9,6 @@ import io
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -38,6 +37,7 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.scheduling import bootstrap, sglang_backend
+from sglang_omni.utils.port_claim import claim_tcp_port, release_tcp_port
 
 
 @pytest.fixture
@@ -223,9 +223,7 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
     checkpoints: tuple[str, str], tmp_path: Path
 ) -> None:
     model_path, vae_path = checkpoints
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = claim_tcp_port()
     log_path = tmp_path / "server.log"
     with log_path.open("w") as log:
         server = subprocess.Popen(
@@ -290,6 +288,7 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
         except subprocess.TimeoutExpired:
             os.killpg(server.pid, signal.SIGKILL)
             server.wait()
+        release_tcp_port(port)
 
     assert response.status_code == 200, log_path.read_text()
     audio, sample_rate = sf.read(io.BytesIO(response.content), always_2d=True)
