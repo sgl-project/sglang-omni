@@ -37,6 +37,9 @@ class MockOptions:
     lead_silence_ms: float = 0.0
     delivery: Delivery = "realtime"
     stop_after_ms: float | None = None
+    cascade_capabilities: bool = False
+    downgrade_tentative: bool = False
+    controlled_scenario: bool = False
 
 
 def sine_tone(
@@ -63,6 +66,39 @@ class MockSession:
         await self.websocket.send(json.dumps(event))
 
     async def speak(self) -> None:
+        if self.options.cascade_capabilities:
+            await self.emit("response.created", response=dict(id="r1"))
+        if self.options.controlled_scenario:
+            pcm = sine_tone(
+                OUTPUT_RATE_HZ // 10, TONE_HZ, OUTPUT_RATE_HZ, TONE_AMPLITUDE
+            )
+            delta = base64.b64encode(pcm.astype("<i2").tobytes()).decode()
+            await self.emit(
+                "response.output_audio.delta",
+                response_id="r1",
+                item_id="i1",
+                delta=delta,
+            )
+            await asyncio.sleep(DELTA_SECONDS)
+            await self.emit("sglang.output.pause", response_id="r1")
+            await self.emit(
+                "response.output_audio.delta",
+                response_id="r1",
+                item_id="i1",
+                delta=delta,
+            )
+            await self.emit("sglang.output.resume", response_id="r1")
+            await asyncio.sleep(DELTA_SECONDS)
+            await self.emit("sglang.output.stop", response_id="r1")
+            await self.emit(
+                "response.done",
+                response=dict(
+                    id="r1",
+                    status="cancelled",
+                    status_details=dict(reason="interrupted"),
+                ),
+            )
+            return
         lead_silence_s = self.options.lead_silence_ms / 1000
         pcm = np.concatenate(
             [
@@ -139,18 +175,41 @@ class MockSession:
         await self.emit("session.closed")
 
     async def run(self) -> None:
-        await self.emit("session.created", session={})
+        support = (
+            dict(
+                supports_priority_output_control=True,
+                supports_tentative_barge_in=True,
+            )
+            if self.options.cascade_capabilities
+            else {}
+        )
+        await self.emit("session.created", session=dict(sglang=support))
         async for message in self.websocket:
             received_s = time.perf_counter()
             event = json.loads(message)
             event_type = event["type"]
             if event_type == "session.update":
                 output_format = dict(rate=OUTPUT_RATE_HZ)
+                requested = event["session"].get("sglang", {})
+                extension = (
+                    support
+                    | requested
+                    | dict(
+                        granted=support
+                        | dict(
+                            output_audio_format=output_format,
+                            tentative_barge_in=requested.get(
+                                "tentative_barge_in", False
+                            )
+                            and not self.options.downgrade_tentative,
+                        )
+                    )
+                    if self.options.cascade_capabilities
+                    else dict(granted=dict(output_audio_format=output_format))
+                )
                 await self.emit(
                     "session.updated",
-                    session=dict(
-                        sglang=dict(granted=dict(output_audio_format=output_format))
-                    ),
+                    session=dict(sglang=extension, model="mock-cascade"),
                 )
             elif event_type == "input_audio_buffer.append":
                 pcm = np.frombuffer(base64.b64decode(event["audio"]), dtype="<i2")
