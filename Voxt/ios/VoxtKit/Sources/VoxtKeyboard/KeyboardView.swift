@@ -1111,13 +1111,12 @@ public struct KeyboardView: View {
     @ViewBuilder
     private func topReclaimUpperZone(isProcessing: Bool, translating: Bool) -> some View {
         if isProcessing {
-            let preview = !model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? model.rawSpeech
-                : model.liveTranscript
-            if model.hadLiveTranscriptInCurrentTake && !preview.isEmpty {
+            let rawTrimmed = model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasPreview = !rawTrimmed.isEmpty || !model.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if model.hadLiveTranscriptInCurrentTake && hasPreview {
                 KeyboardLiveTranscriptView(
                     model: model,
-                    staticText: preview,
+                    staticText: rawTrimmed.isEmpty ? nil : model.rawSpeech,
                     dimmed: true,
                     whisperText: nil,
                     reduceMotion: reduceMotion
@@ -1866,7 +1865,15 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$preferredChoice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$language.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$startedAt.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            model.$liveTranscript.map { !$0.isEmpty }.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            Publishers.CombineLatest(
+                model.$liveTranscript.map { !$0.isEmpty },
+                model.$hadLiveTranscriptInCurrentTake
+            )
+            .map { $0 || $1 }
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher(),
             model.$asrStreamsPartials.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$rawSpeech.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
@@ -2269,22 +2276,30 @@ private struct KeyboardLiveTranscriptView: View {
         }
         .onReceive(model.$liveTranscript) { next in
             guard staticText == nil else { return }
-            let bounded = LiveTranscriptWindow.tailDisplay(next, maxChars: 420)
-            guard bounded != text else { return }
-            let common = String(zip(text, bounded).prefix { $0 == $1 }.map(\.0))
-            let tail = String(bounded.dropFirst(common.count))
-            text = bounded
-            if reduceMotion || tail.isEmpty {
-                settledText = bounded
-                freshText = ""
+            applyTranscript(next)
+        }
+        .onChange(of: staticText) { _, next in
+            guard let next else { return }
+            applyTranscript(next)
+        }
+    }
+
+    private func applyTranscript(_ next: String) {
+        let bounded = LiveTranscriptWindow.tailDisplay(next, maxChars: 420)
+        guard bounded != text else { return }
+        let common = String(zip(text, bounded).prefix { $0 == $1 }.map(\.0))
+        let tail = String(bounded.dropFirst(common.count))
+        text = bounded
+        if reduceMotion || tail.isEmpty {
+            settledText = bounded
+            freshText = ""
+            settleProgress = 1.0
+        } else {
+            settledText = common
+            freshText = tail
+            settleProgress = 0.0
+            withAnimation(.easeOut(duration: 0.18)) {
                 settleProgress = 1.0
-            } else {
-                settledText = common
-                freshText = tail
-                settleProgress = 0.0
-                withAnimation(.easeOut(duration: 0.18)) {
-                    settleProgress = 1.0
-                }
             }
         }
     }

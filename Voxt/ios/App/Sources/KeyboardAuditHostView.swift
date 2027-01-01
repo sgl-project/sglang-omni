@@ -62,6 +62,7 @@ struct KeyboardAuditHostView: View {
         private let longPartials: Bool
         private let finishDelayMs: Int
         private let degradeOnFinish: Bool
+        private let streamDuringProcessing: Bool
         private var finishCallCount = 0
         private var repolishCallCount = 0
         private let inputs: [AudioInputOption] = [
@@ -81,13 +82,15 @@ struct KeyboardAuditHostView: View {
             emitPartials: Bool = true,
             longPartials: Bool = false,
             finishDelayMs: Int = 120,
-            degradeOnFinish: Bool = false
+            degradeOnFinish: Bool = false,
+            streamDuringProcessing: Bool = false
         ) {
             self.state = state
             self.emitPartials = emitPartials
             self.longPartials = longPartials
             self.finishDelayMs = finishDelayMs
             self.degradeOnFinish = degradeOnFinish
+            self.streamDuringProcessing = streamDuringProcessing
         }
 
         func start(
@@ -100,7 +103,9 @@ struct KeyboardAuditHostView: View {
             startedHandler?()
             onLevel(0.42)
             if emitPartials {
-                if longPartials {
+                if streamDuringProcessing {
+                    partialHandler?("好的")
+                } else if longPartials {
                     partialHandler?("这是一段用来测试长句溢出滚动、向上回看历史记录、回到底部按钮以及顶部和底部余弦 S 曲线渐进融化遮罩的完整测试语音。我们需要确认手指上下滑动时不会误触发结束，点击回到底部后提示会恢复，再轻点文字区域可以立刻结束并插入结果。再补两句确保总高度稳定超过一百八十四点，即使在六点九寸大屏手机上也一定会触发真正的滚动容器溢出状态，让上下两端都能看到丝带融化过渡。")
                 } else {
                     partialHandler?("这是一段在真实模拟器里验证点击开始和点击结束的测试语音。")
@@ -117,7 +122,14 @@ struct KeyboardAuditHostView: View {
             finishCallCount += 1
             let delay = (finishCallCount == 1) ? finishDelayMs : 120
             activeFinishTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(delay))
+                if streamDuringProcessing && finishCallCount == 1 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled else { return }
+                    partialHandler?("好的，这是处理中续流更新后的完整实时字幕。")
+                    try? await Task.sleep(for: .milliseconds(max(0, delay - 250)))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                }
                 guard !Task.isCancelled else { return }
                 if degradeOnFinish {
                     polishDegradedHandler?("timeout")
@@ -214,6 +226,7 @@ struct KeyboardAuditHostView: View {
             var longPartials = false
             var finishDelayMs = 120
             var degradeOnFinish = false
+            var streamDuringProcessing = false
             if scene == "interactive-legacy" {
                 ux = .legacy
                 glass = .tactile
@@ -235,6 +248,7 @@ struct KeyboardAuditHostView: View {
                 ux = .fullPad
                 glass = .liquidGlass
                 finishDelayMs = 15000
+                streamDuringProcessing = true
             } else if scene == "interactive-fullPad-polishFail" {
                 ux = .fullPad
                 glass = .tactile
@@ -268,7 +282,8 @@ struct KeyboardAuditHostView: View {
                 emitPartials: emitPartials,
                 longPartials: longPartials,
                 finishDelayMs: finishDelayMs,
-                degradeOnFinish: degradeOnFinish
+                degradeOnFinish: degradeOnFinish,
+                streamDuringProcessing: streamDuringProcessing
             )
             let input = AuditTextInput(
                 onInsert: { text in

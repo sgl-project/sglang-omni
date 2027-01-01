@@ -470,7 +470,7 @@ struct KeyboardFullPadView: View {
             if showLyrics {
                 KeyboardFullPadLyricsView(
                     model: model,
-                    staticText: isProcessing ? processingPreviewText : nil,
+                    staticText: isProcessing ? processingRawText : nil,
                     dimmed: isProcessing,
                     reduceMotion: reduceMotion,
                     isScrolledBack: $isScrolledBack,
@@ -564,9 +564,9 @@ struct KeyboardFullPadView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private var processingPreviewText: String {
+    private var processingRawText: String? {
         let raw = model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? model.liveTranscript : raw
+        return raw.isEmpty ? nil : raw
     }
 
     @ViewBuilder
@@ -1544,6 +1544,13 @@ private struct KeyboardFullPadLyricsView: View {
         }
         .onReceive(model.$liveTranscript) { next in
             guard staticText == nil else { return }
+            let bounded = LiveTranscriptWindow.tailDisplay(next, maxChars: 600)
+            if bounded != text {
+                text = bounded
+            }
+        }
+        .onChange(of: staticText) { _, next in
+            guard let next else { return }
             let bounded = LiveTranscriptWindow.tailDisplay(next, maxChars: 600)
             if bounded != text {
                 text = bounded

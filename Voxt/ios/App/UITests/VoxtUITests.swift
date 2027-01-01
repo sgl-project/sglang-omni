@@ -548,6 +548,8 @@ final class VoxtUITests: XCTestCase {
             startAuditRecording(in: kbApp, at: center, failureMessage: "slowFinish failed to start")
             center.tap()
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "processing", timeout: 2.0), "slowFinish failed to enter processing")
+            let updatedLyrics = kbApp.staticTexts["好的，这是处理中续流更新后的完整实时字幕。"].firstMatch
+            XCTAssertTrue(updatedLyrics.waitForExistence(timeout: 3.0), "slowFinish lyrics must continue updating during processing (not freeze at 2 chars)")
             // Rapid taps during processing must not crash or freeze.
             center.tap()
             center.tap()
