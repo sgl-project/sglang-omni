@@ -3,6 +3,7 @@ package omni
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,5 +93,99 @@ func TestMossContextEcho(t *testing.T) {
 		Audio: tone(time.Second, 0.3), Format: "pcm", SampleRate: sampleRate, Lang: "en", Hints: []string{"Zephyria", "Voxt", "SGLang", "Omni"}})
 	if finals := f.records("final"); err != nil || res.Text != "Okay." || len(finals) != 2 {
 		t.Errorf("%q, %v, %d requests", res.Text, err, len(finals))
+	}
+}
+
+// TestTermRunEcho: a run of dictionary terms at the end, after a comma as well,
+// goes when the same audio recognised again has speech in its place. Names that
+// the user said stay, also when they are misspelled without the context.
+func TestTermRunEcho(t *testing.T) {
+	terms := []string{"SGLang", "SGLang Omni", "SGLive", "vLLM", "vLLM Omni", "Voxt"}
+	const said = "以及我觉得，S G live有一个非常需要提升体验的地方，就是启动速度。"
+	const names = "SGLang、SGLang Omni、SGLive、vLLM、vLLM Omni、Voxt。"
+	speech := tone(2*time.Second, 0.3)
+	click := slices.Concat(silence(300*time.Millisecond), tone(100*time.Millisecond, 0.3), silence(300*time.Millisecond))
+	for _, c := range []struct {
+		name        string
+		text, plain string // recognised with the terms, and without ("-": fails)
+		echo        bool   // the terms follow text, in the order they are sent
+		pcm         []byte
+		want        string
+		finals      int
+	}{
+		// Jiaxin Deng's three.
+		{"after a comma", "以及我觉得，SGLang Omni 、SGLive、vLLM、vLLM Omni，Voxt。", said, false, speech, said, 3},
+		{"after a full stop", "以及我觉得。SGLang Omni、SGLive、vLLM、vLLM Omni、Voxt。", said, false, speech, said, 3},
+		{"a list in the speech", "我们支持SGLang、SGLang Omni、SGLive、vLLM。", "我们支持S G 浪、S G 浪 Omni、S G live、V L L M。", false, speech, "我们支持SGLang、SGLang Omni、SGLive、vLLM。", 3},
+
+		{"the whole list after a comma", "以及我觉得，", said, true, speech, said, 3},
+		{"after no mark", "以及我觉得", said, true, speech, said, 3},
+		{"part of the list", "以及我觉得，SGLive、vLLM、vLLM Omni。", said, false, speech, said, 3},
+		{"in the place of all of the speech", " ", said, true, speech, said, 3},
+		{"after all of the speech", "先开会。", "先开会。", true, speech, "先开会。", 3},
+		{"after all of the speech, which has a name", "先看 SGLive。", "先看 S G live。", true, speech, "先看 SGLive。", 3},
+		{"after a name that was said", "以及我觉得，Voxt，", said, true, speech, said, 3},
+		{"on noise", " ", "Okay.", true, click, "", 3},
+		{"on noise that is heard as words", " ", "在《西游记》中，孙悟空是齐天大圣。", true, click, "", 3},
+		{"the second check fails", "以及我觉得，SGLive、vLLM、vLLM Omni。", "-", false, speech, "以及我觉得，SGLive、vLLM、vLLM Omni。", 3},
+
+		{"only the names, misspelled without the context", names, "S G 浪、S G 浪 Omni、S G live、V L L M、V L L M Omni、Vox T。", false, speech, names, 3},
+		{"only the names, in Chinese without the context", names, "爱思吉浪、爱思吉浪、爱思吉来福、威艾艾姆。", false, speech, names, 3},
+		{"names in another order", "我们支持vLLM、SGLive、SGLang。", said, false, speech, "我们支持vLLM、SGLive、SGLang。", 1},
+		{"two names", "我们支持SGLang、SGLive。", said, false, speech, "我们支持SGLang、SGLive。", 1},
+		{"names before the end", "SGLang、SGLive、vLLM 都要更新。", said, false, speech, "SGLang、SGLive、vLLM 都要更新。", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o := omnitest.Opts{Text: c.text, NoPromptText: c.plain, Echo: c.echo}
+			if c.plain == "-" {
+				o.FailAt = 3
+			}
+			prompt := "我是产品经理。"
+			if c.echo { // the terms alone
+				prompt = ""
+			}
+			f := newFake(t, o, nil)
+			res, err := qwenWithVAD(t, f).Transcribe(context.Background(), asr.FileRequest{
+				Audio: c.pcm, Format: "pcm", SampleRate: sampleRate, Lang: "zh", Prompt: prompt, Hints: terms})
+			finals := f.records("final")
+			if err != nil || res.Text != c.want || len(finals) != c.finals {
+				t.Fatalf("%q (%v) after %d requests, want %q after %d", res.Text, err, len(finals), c.want, c.finals)
+			}
+			if c.finals > 1 {
+				sent := strings.TrimSpace(prompt + "\nVoxt\nvLLM Omni\nvLLM\nSGLive\nSGLang Omni\nSGLang")
+				if got := finals[1].Fields["prompt"]; got != sent {
+					t.Errorf("the second request's context: %q", got)
+				}
+				if finals[2].Fields["prompt"] != "" || finals[1].Samples != finals[0].Samples {
+					t.Errorf("the other requests: %+v", finals[1:])
+				}
+			}
+		})
+	}
+}
+
+// TestLiveTermRunEcho: the pieces of a live recording and its rest are checked
+// the same way, and the checks leave the session's position alone.
+func TestLiveTermRunEcho(t *testing.T) {
+	const said = "这一段说的是启动速度。"
+	var twoPieces func(*testing.T)
+	f := newFake(t, omnitest.Opts{Text: "这一段，", NoPromptText: said, Echo: true}, func(c *Config) { twoPieces = watchLog(c, "piece 2 of the recording") })
+	st, err := piecesASR(t, f).Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, Lang: "zh", Hints: []string{"SGLang", "SGLive", "Voxt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendAll(t, st, speechAndPauses(3))
+	twoPieces(t)
+	if err := st.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	evs := drain(t, st)
+	if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || last.Text != strings.Repeat(said, 3) {
+		t.Fatalf("final %+v", last)
+	}
+	for _, r := range f.records("final") {
+		if r.Fields["prompt"] != "SGLang\nSGLive\nVoxt" && (r.Fields["realtime_session"] != "" || r.Fields["realtime_piece_end"] != "") {
+			t.Errorf("a check goes through the session: %v", r.Fields)
+		}
 	}
 }

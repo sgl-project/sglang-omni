@@ -154,14 +154,14 @@ func TestFinalEcho(t *testing.T) {
 	if text, finals := transcribeWith(
 		omnitest.Opts{Text: "我们本地安装 Google Colab。 豆包、DeepSeek、SGLang、Voxt。", NoPromptText: "在《西游记》中，孙悟空是齐天大圣。"},
 		"我们本地安装 Google Colab", "豆包", "DeepSeek", "SGLang", "Voxt",
-	); text != "" || len(finals) != 2 {
+	); text != "" || len(finals) != 3 {
 		t.Errorf("phrase+list echo with plain hallucination: %q, %d finals", text, len(finals))
 	}
 	// Spoken dictionary term sentence stays while trailing period-separated echoed terms are dropped.
 	if text, finals := transcribeWith(
 		omnitest.Opts{Text: "Omni。SGLang。Voxt。", NoPromptText: "Omni。"},
 		"Omni", "SGLang", "Voxt",
-	); text != "Omni。" || len(finals) != 2 {
+	); text != "Omni。" || len(finals) != 3 {
 		t.Errorf("spoken term before echoed terms: %q, %d finals", text, len(finals))
 	}
 	// Genuinely spoken consecutive term sentences stay.

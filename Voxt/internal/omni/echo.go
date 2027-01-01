@@ -29,6 +29,24 @@ const (
 // none. A text the token budget cut off (cutOff) may end in a part of a
 // term.
 func echoTail(text string, terms []string, cutOff bool) (cut int, found []string, certain bool) {
+	idx, cuts := termsAtEnd(text, terms, cutOff)
+	validCut, validCount := -1, 0
+	for i, c := range cuts {
+		if r, _ := utf8.DecodeLastRuneInString(text[:c]); c == 0 || strings.ContainsRune(sentenceEnds, r) {
+			validCut, validCount = c, i+1
+		}
+	}
+	if validCount == 0 {
+		return -1, nil, false
+	}
+	idx = idx[:validCount]
+	return validCut, termsOf(idx, terms), len(idx) >= 2 && ordered(idx) == len(idx)
+}
+
+// termsAtEnd is the terms text ends with, from the last one back, with only
+// list or sentence marks between them: their indexes in terms, and where each
+// starts in text (spaces before it included).
+func termsAtEnd(text string, terms []string, cutOff bool) (idx, cuts []int) {
 	originalRunes := []rune(text)
 	canonicalText, sourceEnds := lang.CanonicalChineseWithOffsets(text)
 	rs := []rune(canonicalText)
@@ -59,8 +77,6 @@ func echoTail(text string, terms []string, cutOff bool) (cut int, found []string
 			}
 		}
 	}
-	var idx []int // indexes in terms, from the end
-	validCut, validCount := -1, 0
 	for {
 		best, bestStart := -1, 0
 		for i, k := range keys {
@@ -69,39 +85,41 @@ func echoTail(text string, terms []string, cutOff bool) (cut int, found []string
 			}
 		}
 		if best < 0 {
-			break
+			return idx, cuts
 		}
-		idx = append(idx, best)
-		c := skipBack(rs, bestStart, " \t　")
-		if c == 0 || strings.ContainsRune(sentenceEnds, rs[c-1]) {
-			validCut, validCount = c, len(idx)
+		cut := 0
+		if c := skipBack(rs, bestStart, " \t　"); c > 0 {
+			end := len(originalRunes)
+			if c-1 < len(sourceEnds) {
+				end = sourceEnds[c-1]
+			}
+			cut = len(string(originalRunes[:end]))
 		}
+		idx, cuts = append(idx, best), append(cuts, cut)
 		next := skipBack(rs, bestStart, sepMarks)
 		if next == bestStart {
-			break
+			return idx, cuts
 		}
 		pos = next
 	}
-	if validCount == 0 {
-		return -1, nil, false
+}
+
+// ordered is how many of idx, from its start, come in the order of the context
+// when read from the last one: the run at the end of the text.
+func ordered(idx []int) int {
+	n := min(1, len(idx))
+	for n < len(idx) && idx[n] < idx[n-1] {
+		n++
 	}
-	idx = idx[:validCount]
-	certain = len(idx) >= 2
-	found = make([]string, len(idx))
+	return n
+}
+
+func termsOf(idx []int, terms []string) []string {
+	found := make([]string, len(idx))
 	for i, f := range idx {
 		found[len(idx)-1-i] = terms[f]
-		if i > 0 && f >= idx[i-1] { // read in order, the terms come as in the context
-			certain = false
-		}
 	}
-	if validCut == 0 {
-		return 0, found, certain
-	}
-	originalEnd := len(originalRunes)
-	if validCut-1 < len(sourceEnds) {
-		originalEnd = sourceEnds[validCut-1]
-	}
-	return len(string(originalRunes[:originalEnd])), found, certain
+	return found
 }
 
 // spokenTokens counts text's words (spokenWords).
@@ -145,6 +163,16 @@ func foldRune(r rune) rune {
 	return unicode.ToLower(r)
 }
 
+// foldText is text in one Chinese script, folded and without spaces.
+func foldText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return foldRune(r)
+	}, lang.CanonicalChinese(text))
+}
+
 // skipBack is i moved back over the runes in set.
 func skipBack(rs []rune, i int, set string) int {
 	for i > 0 && strings.ContainsRune(set, rs[i-1]) {
@@ -177,6 +205,19 @@ func matchBack(folded []rune, end int, key []rune) (int, bool) {
 }
 
 func latinWord(r rune) bool { return r < 0x2E80 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
+
+const (
+	// echoRun is how many terms in a row, in the context's order, at the end of
+	// a text are taken for a possible echo wherever they start.
+	echoRun = 3
+	// speechHanzi is how many more Chinese characters beside the terms another
+	// recognition needs to show that an echo took the place of speech. Letters
+	// do not count: a name spelled out without the context has more of them.
+	speechHanzi = 4
+	// nameHanzi is what a name that is written in Chinese without the context
+	// can add to that.
+	nameHanzi = 3
+)
 
 // contextWords is the fewest words a sentence needs to be taken for one of
 // the context. A shorter one ("SGLive。") is as likely a command.
@@ -261,6 +302,16 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 		r, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
 		return a.plainText(r.text), err
 	})
+	reordered := func() (string, error) {
+		next := req
+		list := strings.Join(terms, "\n")
+		turned := slices.Clone(terms)
+		slices.Reverse(turned)
+		next.context = strings.TrimSuffix(req.context, list) + strings.Join(turned, "\n")
+		next.known, next.pieceEnd, next.preview = prior{}, 0, false
+		r, err := transcribe(ctx, l, next, a.rt.cfg.StallTimeout)
+		return a.plainText(r.text), err
+	}
 	silent := sync.OnceValue(func() bool {
 		vadContext, cancel := context.WithTimeout(ctx, vad.ModelTimeout)
 		defer cancel()
@@ -274,7 +325,7 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	}
 	suspected := fromContext(sentences, req.context, terms, cutOff, contextWords)
 	if !slices.Contains(suspected, true) {
-		return a.trimTerms(text, cutOff, terms, listen, silent), nil
+		return a.trimTerms(text, cutOff, terms, reordered, listen, silent), nil
 	}
 	plain, err := listen()
 	if ctx.Err() != nil {
@@ -282,12 +333,12 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	}
 	left := dropUnheard(sentences, suspected, plain)
 	if slices.Equal(left, sentences) {
-		return a.trimTerms(text, cutOff, terms, listen, silent), nil
+		return a.trimTerms(text, cutOff, terms, reordered, listen, silent), nil
 	}
 	a.rt.logf("info", "%s: dropped sentences the model echoed from its context", a.spec.ID)
 	// The model echoed: the context's shorter sentences are no commands here.
 	left = dropUnheard(left, fromContext(left, req.context, terms, cutOff, 1), plain)
-	kept := a.trimTerms(strings.TrimSpace(strings.Join(left, "")), cutOff, terms, listen, silent)
+	kept := a.trimTerms(strings.TrimSpace(strings.Join(left, "")), cutOff, terms, reordered, listen, silent)
 	if was, heard := spokenWords(kept), spokenWords(plain); len(was) > 0 {
 		// A name spelled out without the context has more words, not more letters.
 		if min(len(heard)-len(was), letters(heard)-letters(was)) < contextWords || silent() {
@@ -314,7 +365,18 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 //   - one that may be speech goes when plain holds fewer words than the
 //     text before the terms and half of theirs (it heard nothing more),
 //     or when the voice activity model finds no speech in the audio.
-func (a *ASR) trimTerms(text string, cutOff bool, terms []string, listen func() (string, error), silent func() bool) string {
+//
+// Before that, echoRun terms or more in the context's order get a recognition of
+// their own (spokenInstead): after a comma nothing else tells an echo from a
+// list, and the echo can stand in the place of speech.
+func (a *ASR) trimTerms(text string, cutOff bool, terms []string, reordered, listen func() (string, error), silent func() bool) string {
+	said, isList := a.spokenInstead(text, cutOff, terms, reordered, listen, silent)
+	if said != "" {
+		a.rt.logf("info", "%s: dropped dictionary terms the model echoed in the place of speech", a.spec.ID)
+		return said
+	} else if isList {
+		return text
+	}
 	cut, found, certain := echoTail(text, terms, cutOff)
 	if cut < 0 {
 		return text
@@ -352,6 +414,69 @@ func (a *ASR) trimTerms(text string, cutOff bool, terms []string, listen func() 
 		}
 		cut, found, certain = next+relCut, relFound, relCertain
 	}
+}
+
+// spokenInstead is what the speech has where text ends with a run of echoRun
+// terms or more, "" when the run is not shown to be in the place of speech.
+// The model hears the same audio with the terms in the reverse order, as an echo
+// copies what it is sent. When that ends with such a run as well, in any order,
+// it hears the audio without the context. isList: the user said the names.
+func (a *ASR) spokenInstead(text string, cutOff bool, terms []string, reordered, listen func() (string, error), silent func() bool) (said string, isList bool) {
+	idx, cuts := termsAtEnd(text, terms, cutOff)
+	// A name that the user said can stand right before the echo.
+	n := ordered(idx)
+	if n < echoRun {
+		return "", false
+	}
+	idx, cuts = idx[:n], cuts[:n]
+	other, err := reordered()
+	again, _ := termsAtEnd(other, terms, false)
+	sameRun := err == nil && slices.Equal(again[:ordered(again)], idx)
+	if err != nil || len(again) >= echoRun {
+		if other, err = listen(); err != nil {
+			return "", false
+		}
+	}
+	isOnlyTerms := cuts[len(cuts)-1] == 0
+	if silent() || isOnlyTerms && a.vad == nil && !spelledOut(other, termsOf(idx, terms)) {
+		return "", false
+	}
+	isList = sameRun && a.vad != nil || spelledOut(other, termsOf(idx, terms))
+	wanted := speechHanzi
+	if isList {
+		wanted += nameHanzi * len(idx)
+	}
+	if hanziBeside(other, terms)-hanziBeside(text, terms) >= wanted {
+		return other, false
+	}
+	return "", isList
+}
+
+// hanziBeside counts text's Chinese characters that are not in one of terms.
+func hanziBeside(text string, terms []string) int {
+	rest := foldText(text)
+	byLength := slices.Clone(terms)
+	slices.SortStableFunc(byLength, func(a, b string) int { return len(b) - len(a) })
+	for _, t := range byLength {
+		if f := foldText(t); f != "" {
+			rest = strings.ReplaceAll(rest, f, " ")
+		}
+	}
+	n := 0
+	for _, r := range rest {
+		if unicode.Is(unicode.Han, r) {
+			n++
+		}
+	}
+	return n
+}
+
+// spelledOut says whether plain has the letters of names, which the model
+// writes as "S G 浪" or "V L L M" without the context.
+func spelledOut(plain string, names []string) bool {
+	split := func(s string) []string { return strings.Split(strings.Join(spokenWords(s), ""), "") }
+	wanted, heard := split(strings.Join(names, " ")), split(plain)
+	return 2*sharedLetters(wanted, heard) >= max(len(wanted), len(heard))
 }
 
 // nextSentence returns the byte offset after the sentence that starts at
@@ -395,17 +520,9 @@ func nextSentence(text string, from int) int {
 // heardAgain says whether plain writes one of terms more often than kept
 // does (ignoring case and spaces).
 func heardAgain(plain, kept string, terms []string) bool {
-	fold := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) {
-				return -1
-			}
-			return foldRune(r)
-		}, lang.CanonicalChinese(s))
-	}
-	p, k := fold(plain), fold(kept)
+	p, k := foldText(plain), foldText(kept)
 	for _, t := range terms {
-		if f := fold(t); f != "" && strings.Count(p, f) > strings.Count(k, f) {
+		if f := foldText(t); f != "" && strings.Count(p, f) > strings.Count(k, f) {
 			return true
 		}
 	}
