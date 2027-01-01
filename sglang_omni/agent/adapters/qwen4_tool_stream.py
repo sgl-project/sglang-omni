@@ -103,8 +103,10 @@ BOILERPLATE_ACTIONS_RE = re.compile(
     r'"(?:AXScrollToVisible|AXCancel)",?|,?"(?:AXScrollToVisible|AXCancel)"'
 )
 FLOAT_BOX_RE = re.compile(r"box=([\d.,-]+)")
+STRIP_BOX_RE = re.compile(r"\bbox=[\d.,-]+\s*")
 FLOAT_NUM_RE = re.compile(r"\d+\.\d+")
 BRACKET_SPACE_RE = re.compile(r"\[([^\]]*?)\s+\]")
+DEFAULT_MAX_AX4_CHARS = 11000
 NON_VALUE_ELEMENT_ACTIONS = frozenset(
     {"press", "focus", "select", "expand", "show_menu", "scroll_to"}
 )
@@ -115,7 +117,9 @@ def round_box_coords(match: re.Match[str]) -> str:
     return "box=" + ",".join(str(round(float(p))) for p in parts)
 
 
-def compact_ax4_for_prompt(text: str) -> str:
+def compact_ax4_for_prompt(
+    text: str, max_ax4_chars: int = DEFAULT_MAX_AX4_CHARS
+) -> str:
     """Compact verbose AX4 snapshots for the LLM prompt without losing visible nodes.
 
     Rounds high-precision box coordinates, drops null boolean flags and verbose
@@ -213,7 +217,53 @@ def compact_ax4_for_prompt(text: str) -> str:
         out.append(f"  ... ({hidden_count} hidden menu items omitted)")
     else:
         pass
-    return "\n".join(out)
+    joined = "\n".join(out)
+    if max_ax4_chars > 0 and len(joined) > max_ax4_chars:
+        stripped_lines = [
+            (
+                BRACKET_SPACE_RE.sub(r"[\1]", STRIP_BOX_RE.sub("", ln))
+                if not ln.startswith("# AX4 BEGIN ")
+                else ln
+            )
+            for ln in out
+        ]
+        joined = "\n".join(stripped_lines)
+        if len(joined) > max_ax4_chars and len(stripped_lines) > 40:
+            head_budget = int(max_ax4_chars * 0.65)
+            tail_budget = int(max_ax4_chars * 0.25)
+            head_lines: list[str] = []
+            head_used = 0
+            for ln in stripped_lines:
+                if head_used + len(ln) + 1 > head_budget and len(head_lines) >= 2:
+                    break
+                else:
+                    head_lines.append(ln)
+                    head_used += len(ln) + 1
+            tail_lines: list[str] = []
+            tail_used = 0
+            for ln in reversed(stripped_lines[len(head_lines) :]):
+                if tail_used + len(ln) + 1 > tail_budget and len(tail_lines) >= 2:
+                    break
+                else:
+                    tail_lines.append(ln)
+                    tail_used += len(ln) + 1
+            tail_lines.reverse()
+            omitted = len(stripped_lines) - len(head_lines) - len(tail_lines)
+            if omitted > 0:
+                joined = "\n".join(
+                    [
+                        *head_lines,
+                        f"  ... ({omitted} middle AX4 lines omitted for budget; call observe with root_id/cursor if needed)",
+                        *tail_lines,
+                    ]
+                )
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
+    return joined
 
 
 def mask_observation_ids_for_prompt(text: str) -> str:
@@ -638,6 +688,7 @@ def build_qwen4_messages(
     max_recent_turns: int = 10,
     reasoning_by_call_id: Mapping[str, str] | None = None,
     max_preserved_thoughts: int = 0,
+    max_ax4_chars: int = DEFAULT_MAX_AX4_CHARS,
 ) -> list[dict[str, object]]:
     """Build canonical Qwen4 chat messages from live SessionStore items.
 
@@ -664,7 +715,10 @@ def build_qwen4_messages(
         if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
             unwrapped_text = unwrap_tool_output_text(rec.text) if rec.text else ""
             model_text = (
-                compact_ax4_for_prompt(mask_observation_ids_for_prompt(unwrapped_text))
+                compact_ax4_for_prompt(
+                    mask_observation_ids_for_prompt(unwrapped_text),
+                    max_ax4_chars=max_ax4_chars,
+                )
                 if unwrapped_text
                 else "(empty tool output)"
             )
@@ -753,7 +807,8 @@ def build_qwen4_messages(
                     compact_ax4_for_prompt(
                         mask_observation_ids_for_prompt(
                             unwrap_tool_output_text(item.text)
-                        )
+                        ),
+                        max_ax4_chars=max_ax4_chars,
                     )
                     if item.text
                     else ""
@@ -1554,7 +1609,23 @@ def repair_tool_call_by_args(
     """Zero-token tool target repair based on unmistakable argument shapes."""
     element_val = args.get("element_id", args.get("element"))
     has_xy = "x" in args or "y" in args
-    if (
+    if name == "drag" and ("source_id" in args or "target_id" in args):
+        return "drag_drop", dict(args)
+    elif (
+        name == "element_action"
+        and "element_id" not in args
+        and "element" not in args
+        and "screen_id" in args
+        and has_xy
+    ):
+        repaired_click: dict[str, object] = {}
+        for ck in ("screen_id", "x", "y"):
+            if ck in args:
+                repaired_click[ck] = args[ck]
+            else:
+                pass
+        return "click", repaired_click
+    elif (
         name in ("click", "double_click", "execute", "perform", "act", "element_act")
         and isinstance(element_val, int)
         and not isinstance(element_val, bool)

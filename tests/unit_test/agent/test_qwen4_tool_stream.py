@@ -1416,3 +1416,34 @@ def test_compact_ax4_strips_boilerplate_and_tracks_confirmed_entries():
     )
     hint = detect_stuck_loop_hint(st)
     assert hint is not None and "'London' (1x)" in hint
+
+
+def test_ax4_budget_truncation_and_drag_click_repairs():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        compact_ax4_for_prompt,
+        repair_tool_call_by_args,
+    )
+
+    lines = ['# AX4 BEGIN {"ax4":2,"meta":{"ok":true}}']
+    for i in range(1, 200):
+        lines.append(
+            f'- [{i}] AXTextField "R{i}" = "val{i}" [box=10.1,20.2,300.3,24.4 editable=true]'
+        )
+    lines.append(
+        '- [201] AXButton "Bold" [box=10.0,100.0,40.0,30.0 actions=["AXPress"]]'
+    )
+    lines.append("# AX4 END")
+    comp = compact_ax4_for_prompt("\n".join(lines), max_ax4_chars=3000)
+    assert len(comp) <= 3200
+    assert 'AXTextField "R1"' in comp
+    assert 'AXButton "Bold"' in comp
+    assert "middle AX4 lines omitted" in comp
+
+    dn, da = repair_tool_call_by_args(
+        "drag", {"source_id": 81, "target_id": 83, "placement": "inside"}
+    )
+    assert dn == "drag_drop" and da["source_id"] == 81 and da["target_id"] == 83
+    cn, ca = repair_tool_call_by_args(
+        "element_action", {"screen_id": "screen", "x": 450, "y": 230}
+    )
+    assert cn == "click" and ca == {"screen_id": "screen", "x": 450, "y": 230}

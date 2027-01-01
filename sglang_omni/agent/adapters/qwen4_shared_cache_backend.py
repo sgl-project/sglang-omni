@@ -57,6 +57,7 @@ from sglang_omni.scheduling.shared_cache_scheduler import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 4096
+MAX_TAIL_TOKENS_BUDGET = 3900
 NARRATION_WITHOUT_TOOL_MARKERS: tuple[str, ...] = (
     "task complete",
     "task is complete",
@@ -148,7 +149,7 @@ Finish (empty body):
 </function>
 </tool_call>
 4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Hidden closed menu items are summarized to save space; open a menu bar item to see its items. If truncated=true and the control you need is missing, call observe with cursor=next_cursor. Otherwise only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION, UNSTABLE_OBSERVATION, or AX_VERIFY_FAILED; NEVER observe twice in a row.
-5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines with NO blank lines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). Once AXTextArea shows the requested text, do NOT call show_menu or re-edit it — move directly to the next step. If set_value returns ok=true but an AXTextField or AXSearchField in # AX4 still shows empty or unchanged (common in SwiftUI search fields), do NOT repeat set_value — focus/press that field and call type_text. For menu toggle options (such as Float on Top): macOS AX4 does NOT reliably expose checkmarks on AXMenuItem toggles; open the parent menu bar item (e.g., Window) ONCE, press the requested toggle item ONCE, and treat ok=true as done — NEVER reopen the menu to check for a checkmark or press a toggle twice. As soon as all requested steps returned ok=true, call finish_task immediately. After finish_task returns accepted=true, do NOT call any tool — answer briefly in plain English that the task is done."""
+5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines with NO blank lines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). Once AXTextArea shows the requested text, do NOT call show_menu or re-edit it — move directly to the next step. For moving files between elements use drag_drop (source_id/target_id), NOT drag (screen x/y). If set_value returns ok=true but an AXTextField or AXSearchField in # AX4 still shows empty or unchanged (common in SwiftUI search fields), do NOT repeat set_value — focus/press that field and call type_text. For menu toggle options (such as Float on Top): macOS AX4 does NOT reliably expose checkmarks on AXMenuItem toggles; open the parent menu bar item (e.g., Window) ONCE, press the requested toggle item ONCE, and treat ok=true as done — NEVER reopen the menu to check for a checkmark or press a toggle twice. As soon as all requested steps returned ok=true, call finish_task immediately. After finish_task returns accepted=true, do NOT call any tool — answer briefly in plain English that the task is done."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -647,6 +648,50 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     prefix_view = None
                     last_prefix_len = 0
                 last_tail_len = len(tail_tokens)
+                if last_tail_len > MAX_TAIL_TOKENS_BUDGET:
+                    gen_effort = "off" if finish_accepted else attempt_effort
+                    for fb_turns, fb_chars in ((4, 8000), (2, 5500), (1, 3500)):
+                        tight_msgs = build_qwen4_messages(
+                            snapshot,
+                            self.extra_instructions,
+                            self.cua_system_addendum,
+                            goal_recency_anchor=True,
+                            max_recent_turns=fb_turns,
+                            max_ax4_chars=fb_chars,
+                            reasoning_by_call_id=self.session_reasoning.get(session_id),
+                        )
+                        tight_prompt = list(
+                            self.encoder.render_tokens(
+                                tight_msgs,
+                                tools=self.chat_tools,
+                                add_generation_prompt=True,
+                                reasoning_effort=gen_effort,
+                                preserve_thinking=True,
+                            )
+                        )
+                        prefix_blk, tail_tokens = await self.ensure_system_prefix_block(
+                            session_id, snapshot, tight_prompt, effort=attempt_effort
+                        )
+                        last_prompt_len = len(tight_prompt)
+                        last_tail_len = len(tail_tokens)
+                        if prefix_blk is not None:
+                            decode_blocks = [prefix_blk, out_block]
+                            prefix_view = SharedCacheView([prefix_blk])
+                            last_prefix_len = last_prompt_len - last_tail_len
+                        else:
+                            decode_blocks = [out_block]
+                            prefix_view = None
+                            last_prefix_len = 0
+                        if last_tail_len <= MAX_TAIL_TOKENS_BUDGET:
+                            logger.info(
+                                f"[Qwen4Budget] tightened tail_tok={last_tail_len} "
+                                f"(turns={fb_turns}, ax4_chars={fb_chars}) on {session_id}"
+                            )
+                            break
+                        else:
+                            pass
+                else:
+                    pass
                 logits, dt_pre = await self.prefill_prompt_tokens(
                     tail_tokens, out_block, cache_view=prefix_view
                 )
@@ -1104,7 +1149,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             if not parser.in_tool and parser.tool_calls_emitted == 0:
                 spoken_so_far = "".join(parser.text_parts)
                 stripped_low = spoken_so_far.lstrip().lower()
-                mono_min_len = 140 if parser_effort != "off" else 56
+                mono_min_len = 220 if parser_effort != "off" else 56
                 max_spoken_len = 360 if parser_effort != "off" else 220
                 hit_mono_prefix = len(spoken_so_far) >= mono_min_len and (
                     stripped_low.startswith(MONOLOGUE_PREFIXES)
