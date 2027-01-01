@@ -25,8 +25,8 @@ from collections.abc import Coroutine, Mapping
 
 import websockets
 from gateway.config import settings
-from gateway.first_step import FirstStep
 from gateway.front_hooks import FrontHooks
+from gateway.session.first_step import FirstStep
 from gateway.session.memory import EventKind
 
 MODE = os.environ.get("SOPHON_MODE", "").strip().lower()

@@ -1,8 +1,9 @@
-"""The first step of a request, planned while the full-duplex model is still about to call for it."""
+"""The first step of a request, planned while the router or the full-duplex model still decides what the words mean."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from gateway.config import settings
 from gateway.executor.options import CLIENT, DESKTOP, STYLE
@@ -16,7 +17,14 @@ PLANS_AHEAD = settings.speculate and STYLE != "tick" and not CLIENT
 class FirstStep:
     """Looks at the screen and plans, but does nothing until it is adopted: the executor tells of each action before it does it, and that waits."""
 
-    def __init__(self, gateway, words: str, task: str) -> None:
+    def __init__(
+        self,
+        gateway,
+        words: str,
+        task: str,
+        polished: Callable[[], Awaitable[str]] | None = None,
+    ) -> None:
+        """polished gives the task to run in place of this one, once its words are ready."""
         self.gateway, self.task = gateway, task
         # Read first: if the front window cannot be read, no run has been started that nothing would end.
         self.place = self.place_now()
@@ -25,8 +33,11 @@ class FirstStep:
         self.executor.chinese = bool(CJK_CHARACTER.search(words))
         self.executor.speculation = Speculation(gateway.speculation)
         gateway.speculation["started"] += 1
-        self.run = asyncio.create_task(self.executor.run(task))
+        self.run = asyncio.create_task(self.plan(polished))
         self.run.add_done_callback(self.on_end)
+
+    async def plan(self, polished: Callable[[], Awaitable[str]] | None) -> object:
+        return await self.executor.run(await polished() if polished else self.task)
 
     def place_now(self) -> object:
         page = self.gateway.tabs.page
@@ -57,7 +68,14 @@ class FirstStep:
     def drop(self) -> None:
         """Ends it, unless it was adopted: then it is the task, which ends by itself."""
         if not self.adopted.is_set():
-            self.executor.speculation.decide("discarded")
+            self.end()
+        else:
+            pass
+
+    def end(self) -> None:
+        """Ends it, also when it was adopted. It counts as discarded only if it was not."""
+        self.executor.speculation.decide("discarded")
+        if not self.run.done():
             self.executor.stopped.set()
             self.run.cancel()
         else:

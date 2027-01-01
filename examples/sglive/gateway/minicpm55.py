@@ -20,8 +20,8 @@ from collections.abc import Coroutine
 import httpx
 from gateway import sophon
 from gateway.executor.requests import executor_headers, model_call, with_call_id
-from gateway.first_step import PLANS_AHEAD, FirstStep
 from gateway.model_profiles import model_profile
+from gateway.session.first_step import PLANS_AHEAD, FirstStep
 from gateway.session.options import VISION_MODEL, VISION_URL
 from gateway.session.phrases import is_stop
 from gateway.sophon import SophonFront
@@ -540,18 +540,26 @@ class MiniCPMFront(SophonFront):
         ):
             return
         try:
-            self.first_step = FirstStep(self.gateway, words, self.task_prompt(words))
+            step = FirstStep(self.gateway, words, self.task_prompt(words))
         except PlaywrightError:
             return
-        with contextlib.suppress(TimeoutError):
+        self.first_step = step
+        try:
             async with asyncio.timeout(FIRST_STEP_WAIT_S):
                 await asyncio.wait([whom])
                 # A call that is taken ends the question too.
-                if whom.cancelled() or whom.result() != OTHERS:
+                if self.talk_for() != OTHERS:
                     await asyncio.Event().wait()
                 else:
                     pass
-        self.drop_first_step()
+        except TimeoutError:
+            pass
+        finally:
+            # Only its own: when this was cancelled, the next words may have a step already.
+            if self.first_step is step:
+                self.drop_first_step()
+            else:
+                pass
 
     def drop_first_step(self) -> None:
         step, self.first_step = self.first_step, None
@@ -660,7 +668,7 @@ class MiniCPMFront(SophonFront):
             else:
                 answer = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
                 return SGLIVE if "yes" in answer else OTHERS
-        except (httpx.HTTPError, LookupError, ValueError):
+        except (httpx.HTTPError, LookupError, ValueError, PlaywrightError):
             return UNKNOWN
 
     async def ask_chat(self, system: str | None, *parts: dict | str) -> str:
@@ -692,7 +700,7 @@ class MiniCPMFront(SophonFront):
     def talk_for(self) -> str:
         """Whom all that was just heard is for, as far as it is known."""
         whom = self.whom
-        if whom is None or not whom.done() or whom.cancelled():
+        if whom is None or not whom.done() or whom.cancelled() or whom.exception():
             return UNKNOWN
         else:
             return whom.result()

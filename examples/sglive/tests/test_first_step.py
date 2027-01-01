@@ -1,4 +1,4 @@
-"""The first step that is planned before MiniCPM-o 5.5 calls for it (gateway/first_step.py), with the real executor and scripted models."""
+"""The first step that is planned before MiniCPM-o 5.5 calls for it (gateway/session/first_step.py), with the real executor and scripted models."""
 
 import asyncio
 import json
@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import first_step, front_hooks, minicpm55
+from gateway import front_hooks, minicpm55
+from gateway.session import first_step
 from playwright.async_api import Error as PlaywrightError
 from test_session_tasks import offline  # noqa: F401
 from test_session_tasks import script_models, session, until
@@ -134,6 +135,26 @@ def test_words_for_somebody_else_drop_it(monkeypatch):
             await call.call()
             await asyncio.sleep(0.3)
             assert await call.clicks() == 0 and not call.client.of("task")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fails_after_s", [0, 0.1])
+def test_it_is_dropped_when_nobody_can_say_whom_the_words_were_for(
+    monkeypatch, fails_after_s: float
+):
+    async def whom_for(sound: dict, written: asyncio.Task[str]) -> str:
+        await asyncio.sleep(fails_after_s)
+        raise PlaywrightError("no title")
+
+    async def run() -> None:
+        monkeypatch.setattr(minicpm55, "FIRST_STEP_WAIT_S", 0.3)
+        async with calling(monkeypatch) as call:
+            call.hooks.whom_for = whom_for
+            call.say("Open the list")
+            await until(lambda: call.count("discarded"))
+            assert call.count("started") == 1 and call.hooks.first_step is None
+            assert await call.clicks() == 0
 
     asyncio.run(run())
 
