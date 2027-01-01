@@ -14,7 +14,7 @@ import torch.nn.functional as F
 from sglang.srt.layers.radix_linear_attention import RadixLinearAttention
 
 from sglang_omni.models.zonos3 import config as zonos3_config
-from sglang_omni.models.zonos3 import mixers
+from sglang_omni.models.zonos3 import engine_builder, mixers
 from sglang_omni.models.zonos3.backbone_kernels import (
     mix_blocks,
     mix_running_block,
@@ -22,6 +22,7 @@ from sglang_omni.models.zonos3.backbone_kernels import (
     store_and_mix_values,
 )
 from sglang_omni.models.zonos3.config import Zonos3PipelineConfig
+from sglang_omni.models.zonos3.engine_builder import Zonos3EngineBuilder
 from sglang_omni.models.zonos3.mixers import Zonos3GatedDeltaNet
 from sglang_omni.models.zonos3.sampling_kernels import (
     NO_CODE,
@@ -29,12 +30,15 @@ from sglang_omni.models.zonos3.sampling_kernels import (
     sample_code_rows,
 )
 from sglang_omni.models.zonos3.sglang_model import Zonos3SGLangModel
+from sglang_omni.pipeline import stage_workers
 from sglang_omni.pipeline.stage_workers import (
     StageLaunchConfig,
     StageWorkerProcessSpec,
     patched_spawn_env,
 )
+from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.utils import cpu as cpu_utils
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 HIDDEN_SIZE = 64
 CODEBOOK_COUNT = 3
@@ -46,10 +50,15 @@ SLOT_COUNT = 3
 
 
 def sampler_state(
-    *, temperature: float, top_k: int, repetition_penalty: float = 1.0
+    *,
+    temperature: float,
+    top_k: int,
+    top_p: float = 1.0,
+    repetition_penalty: float = 1.0,
+    codebook_size: int = CODEBOOK_SIZE,
 ) -> dict[str, torch.Tensor]:
     return {
-        "knobs": torch.tensor([[temperature], [1.0], [repetition_penalty]]).repeat(
+        "knobs": torch.tensor([[temperature], [top_p], [repetition_penalty]]).repeat(
             1, SLOT_COUNT
         ),
         "top_k": torch.full((SLOT_COUNT,), top_k, dtype=torch.int32),
@@ -59,7 +68,7 @@ def sampler_state(
             (SLOT_COUNT, CODEBOOK_COUNT, WINDOW_ROWS), NO_CODE, dtype=torch.int64
         ),
         "window_counts": torch.zeros(
-            (SLOT_COUNT, CODEBOOK_COUNT, CODEBOOK_SIZE), dtype=torch.int32
+            (SLOT_COUNT, CODEBOOK_COUNT, codebook_size), dtype=torch.int32
         ),
     }
 
@@ -77,8 +86,8 @@ def draw(
         state["windows"],
         state["window_counts"],
         max_top_k=int(state["top_k"].max()),
-        pad_id=PAD_ID,
-        codebook_size=CODEBOOK_SIZE,
+        pad_id=logits.shape[-1] - 1,
+        codebook_size=state["window_counts"].shape[-1],
         softcap=15.0,
     )
 
@@ -143,6 +152,32 @@ def test_cpu_draw_penalizes_the_codes_its_window_holds() -> None:
 
     assert first.eq(5).all()
     assert second.eq(9).all()
+
+
+@pytest.mark.accelerator
+def test_cpu_draw_matches_the_triton_kernel() -> None:
+    device = require_device_streams(frozenset({"cuda", "xpu"}))
+    generator = torch.Generator().manual_seed(4)
+    slots = torch.tensor([2, 0])
+    host_state = sampler_state(
+        temperature=1.0,
+        top_k=80,
+        top_p=0.7,
+        repetition_penalty=1.5,
+        codebook_size=4096,
+    )
+    device_state = {name: value.to(device) for name, value in host_state.items()}
+    for _ in range(32):
+        logits = 2 * torch.randn(2, CODEBOOK_COUNT, 4098, generator=generator)
+        host_codes = draw(logits, slots, host_state)
+        device_codes = draw(logits.to(device), slots.to(device), device_state)
+        torch.get_device_module(device).synchronize()
+        assert torch.equal(host_codes, device_codes.cpu())
+        for state in (host_state, device_state):
+            state["steps"] += 1
+
+    for name in ("windows", "window_counts"):
+        assert torch.equal(host_state[name], device_state[name].cpu())
 
 
 def test_cpu_expert_selection_breaks_ties_by_id_and_renormalizes() -> None:
@@ -225,6 +260,57 @@ def test_cpu_block_mix_joins_the_running_block_by_its_share() -> None:
             F.rms_norm(source, (HIDDEN_SIZE,), norm_weight, 1e-6),
             atol=2e-2,
         )
+
+
+def test_cpu_mixes_weight_sources_by_their_query_logits() -> None:
+    generator = torch.Generator().manual_seed(5)
+    scales = torch.tensor([0.5, 1.0, 3.0, 2.0])[:, None, None]
+    sources = scales * torch.randn(4, 2, HIDDEN_SIZE, generator=generator)
+    queries = 0.2 * torch.randn(4, HIDDEN_SIZE, generator=generator)
+    norm_weight = torch.ones(HIDDEN_SIZE)
+    logits = F.rms_norm(sources, (HIDDEN_SIZE,), None, 1e-6) @ queries.T
+    values = torch.zeros(2, 4, HIDDEN_SIZE)
+    value_logits = torch.zeros(2, 4, 4)
+
+    for index, source in enumerate(sources):
+        stored_mix = store_and_mix_values(
+            source,
+            values,
+            queries,
+            value_logits,
+            norm_weight,
+            value_index=index,
+            store_epsilon=1e-6,
+            mix_epsilon=1e-6,
+            output_dtype=torch.float32,
+        )
+    block_mix, log_weight_sums = mix_blocks(
+        sources[:3].transpose(0, 1), 3, queries, epsilon=1e-6
+    )
+    running_mix = mix_running_block(
+        sources[3],
+        queries[3],
+        block_mix,
+        log_weight_sums,
+        norm_weight,
+        query_index=3,
+        source_epsilon=1e-6,
+        norm_epsilon=1e-6,
+        output_dtype=torch.float32,
+        is_chat_format=True,
+    )
+
+    block_reference = torch.einsum(
+        "stq,sth->tqh", torch.softmax(logits[:3], dim=0), sources[:3]
+    )
+    torch.testing.assert_close(block_mix, block_reference)
+    torch.testing.assert_close(log_weight_sums, logits[:3].exp().sum(dim=0).log())
+    reference = torch.einsum(
+        "st,sth->th", torch.softmax(logits[:, :, 3], dim=0), sources
+    )
+    reference = F.rms_norm(reference, (HIDDEN_SIZE,), norm_weight, 1e-6)
+    torch.testing.assert_close(stored_mix, reference)
+    torch.testing.assert_close(running_mix, reference)
 
 
 def test_gated_delta_net_packs_the_loaded_weight_on_each_load(
@@ -340,6 +426,7 @@ def test_cpu_stages_share_the_node_between_their_openmp_teams(
         assert env_defaults.get("OMP_NUM_THREADS") == expected
 
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     config.stage_named("vocoder").env = {"OMP_NUM_THREADS": "7"}
     spec = StageWorkerProcessSpec(
         process_name="pipeline",
@@ -347,6 +434,7 @@ def test_cpu_stages_share_the_node_between_their_openmp_teams(
             StageLaunchConfig(
                 stage_name=stage.name,
                 env_defaults=config.resolved_stage_env_defaults(stage.name),
+                written_env=frozenset(stage.env),
             )
             for stage in config.stages
         ],
@@ -377,3 +465,13 @@ def test_cpu_engine_keeps_one_process_on_a_cuda_host(
 
     assert config.stage_named("tts_engine").tp_size == 1
     assert {stage.process for stage in config.stages} == {"pipeline"}
+
+
+def test_cpu_engine_requires_amx(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_builder, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: False)
+
+    with pytest.raises(ValueError, match="requires an Intel Xeon with AMX"):
+        Zonos3EngineBuilder.validate_before_infrastructure(
+            SimpleNamespace(), SimpleNamespace(chunked_prefill_size=-1)
+        )
