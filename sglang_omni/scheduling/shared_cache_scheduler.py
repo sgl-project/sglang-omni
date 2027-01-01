@@ -2481,17 +2481,16 @@ class SharedCacheScheduler:
                 bucket.host_slot_offsets.copy_(torch.tensor(h_soff, dtype=torch.int32))
                 bucket.host_slot_lens.copy_(torch.tensor(h_slen, dtype=torch.int32))
 
-                bucket.input_ids.copy_(bucket.host_input_ids, non_blocking=True)
-                bucket.plan.out_cache_loc.copy_(bucket.host_out_cache_loc, non_blocking=True)
-                bucket.plan.key_rope_pos.copy_(bucket.host_key_rope_pos, non_blocking=True)
-                bucket.plan.sub_q_rope_pos.copy_(bucket.host_sub_q_rope_pos, non_blocking=True)
-                bucket.plan.slot_offsets.copy_(bucket.host_slot_offsets, non_blocking=True)
-                bucket.plan.slot_lens.copy_(bucket.host_slot_lens, non_blocking=True)
+                bucket.input_ids.copy_(bucket.host_input_ids, non_blocking=False)
+                bucket.plan.out_cache_loc.copy_(bucket.host_out_cache_loc, non_blocking=False)
+                bucket.plan.key_rope_pos.copy_(bucket.host_key_rope_pos, non_blocking=False)
+                bucket.plan.sub_q_rope_pos.copy_(bucket.host_sub_q_rope_pos, non_blocking=False)
+                bucket.plan.slot_offsets.copy_(bucket.host_slot_offsets, non_blocking=False)
+                bucket.plan.slot_lens.copy_(bucket.host_slot_lens, non_blocking=False)
                 n_slots = len(all_slots)
                 if n_slots > 0:
-                    bucket.plan.slots[:n_slots].copy_(
-                        torch.tensor(all_slots, dtype=torch.int32), non_blocking=True
-                    )
+                    slots_cpu = torch.tensor(all_slots, dtype=torch.int32)
+                    bucket.plan.slots[:n_slots].copy_(slots_cpu, non_blocking=False)
                 bucket.graph.replay()
                 logits = bucket.logits_out
             else:
