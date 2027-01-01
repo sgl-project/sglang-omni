@@ -535,13 +535,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         else:
             return self.page.acting_on(target)
 
-    async def waited_for_user(self) -> bool:
-        """Waits until the user pauses. False once they were in the way as often as a task has steps."""
+    async def waited_for_user(self, action: dict) -> bool:
+        """Lets the user finish what both cannot do at once. False once they were in the way as often as a task has steps."""
         self.user_waits += 1
         if self.user_waits > MAX_STEPS:
             return False
         else:
-            await self.page.wait_for_user()
+            # Note (Jiaxin Deng): a user who clicks beside a task helps with it, and the task goes on without a pause.
+            await self.page.wait_for_user(
+                shares_keys=action["action"] not in (*AIMED, "scroll", "wait")
+            )
             return True
 
     async def unchanged_target(self, fence: object, seen: ScreenSample) -> object:
@@ -2511,7 +2514,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             WINDOWS or MACOS and self.page.foreground() != fence
                         ) and self.page.has_user_acted(fence):
-                            is_user = await self.waited_for_user()
+                            is_user = await self.waited_for_user(action)
                             await self.may_act.wait()
                             if self.stopped.is_set():
                                 return None
@@ -2736,7 +2739,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if (
                                 (MACOS or WINDOWS)
                                 and self.page.has_user_acted(fence)
-                                and await self.waited_for_user()
+                                and await self.waited_for_user(action)
                             ):
                                 steps_left.append(step)
                             elif skipped_step == step - 1:
@@ -3142,10 +3145,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
-                            user_acted = (
-                                isinstance(exc, UserActed)
-                                and await self.waited_for_user()
-                            )
+                            user_acted = isinstance(
+                                exc, UserActed
+                            ) and await self.waited_for_user(action)
                             if user_acted:
                                 steps_left.append(step)
                             else:
