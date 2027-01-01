@@ -88,11 +88,33 @@ class TurnTimingWindow:
     window_end_seconds: float
 
 
+@dataclass(frozen=True, kw_only=True)
+class TargetResultRecord:
+    """One measured response window of one target request turn.
+
+    `ScenarioScheduleResult.targets` holds one record per target turn in
+    conversation order; the legacy single-target fields mirror the first one,
+    so reports of one-target scenarios (every Duplex-MPE scenario) are
+    unchanged while derived packs with several requests keep every window.
+    """
+
+    turn_index: int
+    outcome: TargetOutcome
+    t_end_seconds: float
+    onset_seconds: float | None = None
+    onset_latency_seconds: float | None = None
+    endpoint_seconds: float | None = None
+    response_duration_seconds: float | None = None
+    forced_floor_return: bool = False
+    speaking_at_t_end: bool = False
+
+
 @dataclass(kw_only=True)
 class ScenarioScheduleResult:
     protocol_id: str
     windows: list[TurnTimingWindow] = field(default_factory=list)
     assistant_episodes: list[tuple[float, float]] = field(default_factory=list)
+    targets: list[TargetResultRecord] = field(default_factory=list)
     target_outcome: TargetOutcome | None = None
     target_end_seconds: float | None = None
     target_onset_seconds: float | None = None
@@ -105,6 +127,22 @@ class ScenarioScheduleResult:
     aed_config: dict[str, JsonValue] = field(default_factory=dict)
     assistant_waveform: NDArray[np.float32] | None = None
 
+    def apply_first_target_as_legacy_fields(self) -> None:
+        """Mirror the first target record into the legacy single-target fields."""
+        if not self.targets:
+            return None
+        else:
+            pass
+        first = self.targets[0]
+        self.target_outcome = first.outcome
+        self.target_end_seconds = first.t_end_seconds
+        self.target_onset_seconds = first.onset_seconds
+        self.target_onset_latency_seconds = first.onset_latency_seconds
+        self.target_endpoint_seconds = first.endpoint_seconds
+        self.target_response_duration_seconds = first.response_duration_seconds
+        self.target_forced_floor_return = first.forced_floor_return
+        self.is_speaking_at_target_end = first.speaking_at_t_end
+
     def to_report_dict(self) -> dict[str, JsonValue]:
         return {
             "protocol_id": self.protocol_id,
@@ -113,6 +151,20 @@ class ScenarioScheduleResult:
             "assistant_speech_segments": [
                 [segment_start, segment_end]
                 for segment_start, segment_end in self.assistant_episodes
+            ],
+            "targets": [
+                {
+                    "turn_index": record.turn_index,
+                    "outcome": record.outcome,
+                    "t_end_s": record.t_end_seconds,
+                    "onset_s": record.onset_seconds,
+                    "onset_latency_s": record.onset_latency_seconds,
+                    "endpoint_s": record.endpoint_seconds,
+                    "response_duration_s": record.response_duration_seconds,
+                    "forced_floor_return": record.forced_floor_return,
+                    "speaking_at_t_end": record.speaking_at_t_end,
+                }
+                for record in self.targets
             ],
             "T": {
                 "outcome": self.target_outcome,
@@ -403,17 +455,25 @@ def iter_scenario_schedule(
             else:
                 pass
         else:
-            schedule_result.target_end_seconds = round(turn_end_seconds, 4)
+            target_end_seconds = round(turn_end_seconds, 4)
             was_speaking_at_target_end = detector.is_voicing_now
             voiced_runs_at_target_end = len(detector.voiced_runs)
-            schedule_result.is_speaking_at_target_end = bool(was_speaking_at_target_end)
-            schedule_result.aed_config["t_end_state"] = {
-                "voicing_now": bool(was_speaking_at_target_end),
-                "episode_open": bool(detector.is_speaking),
-                "disagree_due_to_hangover": bool(
-                    detector.is_speaking and (not was_speaking_at_target_end)
-                ),
-            }
+            if not schedule_result.targets:
+                schedule_result.aed_config["t_end_state"] = {
+                    "voicing_now": bool(was_speaking_at_target_end),
+                    "episode_open": bool(detector.is_speaking),
+                    "disagree_due_to_hangover": bool(
+                        detector.is_speaking and (not was_speaking_at_target_end)
+                    ),
+                }
+            else:
+                pass
+            target_outcome: TargetOutcome
+            target_onset_seconds: float | None = None
+            target_onset_latency_seconds: float | None = None
+            target_endpoint_seconds: float | None = None
+            target_response_duration_seconds: float | None = None
+            target_forced_floor_return = False
 
             def is_endpoint_confirmed() -> bool:
                 return detector.is_endpoint_confirmed(endpoint_hangover_milliseconds)
@@ -435,13 +495,13 @@ def iter_scenario_schedule(
                     >= maximum_response_seconds - RESPONSE_CAP_EPSILON_SECONDS
                 )
                 if hit_response_cap and (not is_endpoint_confirmed()):
-                    schedule_result.target_outcome = TARGET_OVERLONG_OUTCOME
-                    schedule_result.target_forced_floor_return = True
-                    schedule_result.target_response_duration_seconds = round(
+                    target_outcome = TARGET_OVERLONG_OUTCOME
+                    target_forced_floor_return = True
+                    target_response_duration_seconds = round(
                         maximum_response_seconds, 4
                     )
                 else:
-                    schedule_result.target_outcome = TARGET_CONTINUATION_OUTCOME
+                    target_outcome = TARGET_CONTINUATION_OUTCOME
                     voiced_end_seconds = detector.last_voiced_end_seconds()
                     if (
                         voiced_end_seconds is None
@@ -454,10 +514,8 @@ def iter_scenario_schedule(
                         )
                     else:
                         pass
-                    schedule_result.target_endpoint_seconds = round(
-                        float(voiced_end_seconds), 4
-                    )
-                    schedule_result.target_response_duration_seconds = round(
+                    target_endpoint_seconds = round(float(voiced_end_seconds), 4)
+                    target_response_duration_seconds = round(
                         float(voiced_end_seconds) - turn_end_seconds, 4
                     )
             else:
@@ -465,7 +523,7 @@ def iter_scenario_schedule(
                     is_fresh_onset_seen, onset_deadline_seconds
                 )
                 if not is_fresh_onset_seen():
-                    schedule_result.target_outcome = TARGET_MISS_OUTCOME
+                    target_outcome = TARGET_MISS_OUTCOME
                 else:
                     detected_onset = detector.voicing_onset_at_or_after(
                         turn_end_seconds, since_run_index=voiced_runs_at_target_end
@@ -475,8 +533,8 @@ def iter_scenario_schedule(
                         if detected_onset is not None
                         else turn_end_seconds
                     )
-                    schedule_result.target_onset_seconds = round(onset_seconds, 4)
-                    schedule_result.target_onset_latency_seconds = round(
+                    target_onset_seconds = round(onset_seconds, 4)
+                    target_onset_latency_seconds = round(
                         onset_seconds - turn_end_seconds, 4
                     )
                     remaining_budget_seconds = max(
@@ -496,20 +554,31 @@ def iter_scenario_schedule(
                             )
                         else:
                             pass
-                        schedule_result.target_outcome = TARGET_HIT_OUTCOME
-                        schedule_result.target_endpoint_seconds = round(
-                            float(endpoint_seconds), 4
-                        )
-                        schedule_result.target_response_duration_seconds = round(
+                        target_outcome = TARGET_HIT_OUTCOME
+                        target_endpoint_seconds = round(float(endpoint_seconds), 4)
+                        target_response_duration_seconds = round(
                             float(endpoint_seconds) - onset_seconds, 4
                         )
                     else:
-                        schedule_result.target_outcome = TARGET_OVERLONG_OUTCOME
-                        schedule_result.target_forced_floor_return = True
-                        schedule_result.target_response_duration_seconds = round(
+                        target_outcome = TARGET_OVERLONG_OUTCOME
+                        target_forced_floor_return = True
+                        target_response_duration_seconds = round(
                             maximum_response_seconds, 4
                         )
 
+            schedule_result.targets.append(
+                TargetResultRecord(
+                    turn_index=turn.turn_index,
+                    outcome=target_outcome,
+                    t_end_seconds=target_end_seconds,
+                    onset_seconds=target_onset_seconds,
+                    onset_latency_seconds=target_onset_latency_seconds,
+                    endpoint_seconds=target_endpoint_seconds,
+                    response_duration_seconds=target_response_duration_seconds,
+                    forced_floor_return=target_forced_floor_return,
+                    speaking_at_t_end=bool(was_speaking_at_target_end),
+                )
+            )
             schedule_result.windows.append(
                 TurnTimingWindow(
                     turn_index=turn.turn_index,
@@ -522,12 +591,11 @@ def iter_scenario_schedule(
                 )
             )
             if progress_callback is not None:
-                progress_callback(
-                    turn.turn_index, turn.event_type, schedule_result.target_outcome
-                )
+                progress_callback(turn.turn_index, turn.event_type, target_outcome)
             else:
                 pass
 
+    schedule_result.apply_first_target_as_legacy_fields()
     detector.finalize()
     if collect_audio:
         schedule_result.assistant_waveform = (
