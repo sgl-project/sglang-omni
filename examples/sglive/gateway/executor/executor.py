@@ -1199,6 +1199,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         await asyncio.gather(
                             screenshot_task, elements_task, return_exceptions=True
                         )
+                    if (
+                        not self.may_act.unpaused.is_set()
+                        or self.may_act.resumed != pauses_over
+                    ):
+                        steps_left.append(step)
+                        continue
                     if self.page.foreground() != fence:
                         repetitions = 0
                         continue
