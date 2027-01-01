@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -38,9 +40,9 @@ const (
 )
 
 // TestRollingBetaReleaseWorkflow: docs and READMEs point Download Voxt Beta
-// straight at voxt-beta-latest/Voxt-beta-arm64.dmg, so Voxt Release must keep
-// updating that rolling prerelease after the beta feed check passes without
-// touching the voxt-v* namespace used by update feeds and KEEP_BETAS pruning.
+// straight at voxt-beta-latest/Voxt-beta-arm64.dmg, so Voxt Release must run
+// scripts/update-rolling-beta.sh after the beta feed check passes without
+// letting KEEP_BETAS pruning touch voxt-beta-latest.
 func TestRollingBetaReleaseWorkflow(t *testing.T) {
 	b, err := os.ReadFile("../.github/workflows/voxt-release.yaml")
 	if err != nil {
@@ -60,10 +62,7 @@ func TestRollingBetaReleaseWorkflow(t *testing.T) {
 		step = step[:next+1]
 	}
 	for _, want := range []string{
-		"Voxt-beta-arm64.dmg",
-		"voxt-beta-latest",
-		"--prerelease --latest=false",
-		"--clobber",
+		`scripts/update-rolling-beta.sh "$VERSION" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$ARTIFACTS_DIR"`,
 		"if: env.IS_BETA == 'true' && env.IS_SIGNED == 'true' && github.ref == 'refs/heads/main'",
 	} {
 		if !strings.Contains(step, want) {
@@ -73,6 +72,200 @@ func TestRollingBetaReleaseWorkflow(t *testing.T) {
 	if !strings.Contains(workflow, `test("^voxt-v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]{8}\\.[0-9]+$")`) {
 		t.Error("KEEP_BETAS pruning must match only versioned voxt-v* beta tags, never voxt-beta-latest")
 	}
+}
+
+// TestUpdateRollingBetaScript executes scripts/update-rolling-beta.sh against
+// a stubbed gh CLI to verify safe asset swapping, draft recovery, tag
+// stability, and non-404 error handling.
+func TestUpdateRollingBetaScript(t *testing.T) {
+	const (
+		version = "2.2.1-beta.20270101.42"
+		sha     = "0123456789abcdef0123456789abcdef01234567"
+		repo    = "sgl-project/sglang-omni"
+	)
+	stubScript := `#!/usr/bin/env bash
+set -euo pipefail
+log="$STUB_LOG"
+printf '%s\n' "$*" >> "$log"
+cmd="${1:-}"
+sub="${2:-}"
+if [[ "$cmd" == "release" && "$sub" == "view" ]]; then
+  case "$STUB_MODE" in
+    missing)
+      echo "release not found" >&2
+      exit 1
+      ;;
+    error)
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+      ;;
+    existing)
+      echo '{"databaseId":123,"isDraft":false}'
+      exit 0
+      ;;
+    draft)
+      echo '{"databaseId":456,"isDraft":true}'
+      exit 0
+      ;;
+  esac
+fi
+if [[ "$cmd" == "release" && "$sub" == "upload" ]]; then
+  if [[ "${STUB_UPLOAD_FAIL:-0}" == "1" ]]; then
+    echo "upload interrupted" >&2
+    exit 1
+  fi
+  for arg in "$@"; do
+    if [[ "$arg" == *.sha256 && -f "$arg" ]]; then
+      cp "$arg" "$STUB_SHA_CAPTURE"
+    fi
+  done
+  exit 0
+fi
+if [[ "$cmd" == "api" && "$sub" == repos/*/releases/*/assets* ]]; then
+  printf '%s\n' "$STUB_ASSETS_JSON"
+  exit 0
+fi
+exit 0
+`
+	runCase := func(t *testing.T, mode, assetsJSON string, uploadFail bool) (string, string, string, error) {
+		t.Helper()
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		if err := os.Mkdir(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ghPath := filepath.Join(binDir, "gh")
+		if err := os.WriteFile(ghPath, []byte(stubScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		artifacts := filepath.Join(tmp, "artifacts")
+		if err := os.Mkdir(artifacts, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(artifacts, "Voxt-"+version+"-arm64.dmg"), []byte("dmg-bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		logPath := filepath.Join(tmp, "gh.log")
+		shaCapture := filepath.Join(tmp, "uploaded.sha256")
+		cmd := exec.Command("bash", "scripts/update-rolling-beta.sh", version, sha, repo, artifacts)
+		failVal := "0"
+		if uploadFail {
+			failVal = "1"
+		}
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"STUB_MODE="+mode,
+			"STUB_LOG="+logPath,
+			"STUB_SHA_CAPTURE="+shaCapture,
+			"STUB_ASSETS_JSON="+assetsJSON,
+			"STUB_UPLOAD_FAIL="+failVal,
+		)
+		out, err := cmd.CombinedOutput()
+		logBytes, _ := os.ReadFile(logPath)
+		shaBytes, _ := os.ReadFile(shaCapture)
+		return string(logBytes), string(out), string(shaBytes), err
+	}
+
+	t.Run("first run creates draft then publishes", func(t *testing.T) {
+		logText, out, _, err := runCase(t, "missing", "[]", false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v\noutput: %s\nlog:\n%s", err, out, logText)
+		}
+		createIdx := strings.Index(logText, "release create voxt-beta-latest ")
+		editIdx := strings.Index(logText, "release edit voxt-beta-latest ")
+		if createIdx < 0 || editIdx < createIdx {
+			t.Fatalf("expected create before edit:\n%s", logText)
+		}
+		if !strings.Contains(logText, "--draft --prerelease --latest=false") {
+			t.Errorf("first run must create as draft prerelease:\n%s", logText)
+		}
+		if !strings.Contains(logText, "--draft=false --prerelease --latest=false --target "+sha) {
+			t.Errorf("first run must publish with --draft=false --target:\n%s", logText)
+		}
+		if strings.Contains(logText, "git/refs/tags") {
+			t.Errorf("must not move the git tag:\n%s", logText)
+		}
+	})
+
+	t.Run("existing release swaps temp assets without clobbering live DMG", func(t *testing.T) {
+		assets := `[
+			{"id":10,"name":"Voxt-beta-arm64.dmg","state":"uploaded"},
+			{"id":11,"name":"Voxt-beta-arm64.dmg.sha256","state":"uploaded"},
+			{"id":12,"name":"Voxt-beta-arm64.tmp-old.dmg","state":"uploaded"},
+			{"id":20,"name":"Voxt-beta-arm64.tmp-` + version + `.dmg","state":"uploaded"},
+			{"id":21,"name":"Voxt-beta-arm64.tmp-` + version + `.dmg.sha256","state":"uploaded"}
+		]`
+		logText, out, shaText, err := runCase(t, "existing", assets, false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v\noutput: %s\nlog:\n%s", err, out, logText)
+		}
+		uploadIdx := strings.Index(logText, "release upload voxt-beta-latest ")
+		delShaIdx := strings.Index(logText, "api -X DELETE repos/"+repo+"/releases/assets/11")
+		patchShaIdx := strings.Index(logText, "api -X PATCH repos/"+repo+"/releases/assets/21 -f name=Voxt-beta-arm64.dmg.sha256")
+		delDmgIdx := strings.Index(logText, "api -X DELETE repos/"+repo+"/releases/assets/10")
+		patchDmgIdx := strings.Index(logText, "api -X PATCH repos/"+repo+"/releases/assets/20 -f name=Voxt-beta-arm64.dmg")
+		delStaleIdx := strings.Index(logText, "api -X DELETE repos/"+repo+"/releases/assets/12")
+		if uploadIdx < 0 || delShaIdx <= uploadIdx || patchShaIdx <= delShaIdx || delDmgIdx <= patchShaIdx || patchDmgIdx <= delDmgIdx || delStaleIdx < 0 {
+			t.Fatalf("unexpected swap sequence:\n%s", logText)
+		}
+		if !strings.Contains(logText, "Voxt-beta-arm64.tmp-"+version+".dmg") || !strings.Contains(logText, "Voxt-beta-arm64.tmp-"+version+".dmg.sha256") {
+			t.Errorf("must upload under temporary names:\n%s", logText)
+		}
+		if strings.Contains(logText, "git/refs/tags") {
+			t.Errorf("must not move the git tag:\n%s", logText)
+		}
+		if !strings.Contains(shaText, "Voxt-beta-arm64.dmg") || strings.Contains(shaText, ".tmp-") {
+			t.Errorf("checksum file must name Voxt-beta-arm64.dmg, got %q", shaText)
+		}
+		if !strings.Contains(logText, "release edit voxt-beta-latest --repo "+repo+" --draft=false --prerelease --latest=false --target "+sha) {
+			t.Errorf("must edit with --draft=false --target:\n%s", logText)
+		}
+	})
+
+	t.Run("recovers leftover draft without moving tag", func(t *testing.T) {
+		assets := `[
+			{"id":30,"name":"Voxt-beta-arm64.dmg","state":"uploaded"},
+			{"id":40,"name":"Voxt-beta-arm64.tmp-` + version + `.dmg","state":"uploaded"},
+			{"id":41,"name":"Voxt-beta-arm64.tmp-` + version + `.dmg.sha256","state":"uploaded"}
+		]`
+		logText, out, _, err := runCase(t, "draft", assets, false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v\noutput: %s\nlog:\n%s", err, out, logText)
+		}
+		if strings.Contains(logText, "release create") {
+			t.Errorf("must reuse leftover draft instead of creating:\n%s", logText)
+		}
+		if strings.Contains(logText, "git/refs/tags") {
+			t.Errorf("must not patch a non-existent draft tag:\n%s", logText)
+		}
+		if !strings.Contains(logText, "--draft=false --prerelease --latest=false --target "+sha) {
+			t.Errorf("must publish leftover draft:\n%s", logText)
+		}
+	})
+
+	t.Run("fails loudly on non-404 view error", func(t *testing.T) {
+		logText, out, _, err := runCase(t, "error", "[]", false)
+		if err == nil {
+			t.Fatalf("expected failure on HTTP 502\nlog:\n%s", logText)
+		}
+		if !strings.Contains(out, "HTTP 502: Bad Gateway") {
+			t.Errorf("must preserve original stderr, got %q", out)
+		}
+		if strings.Contains(logText, "release create") {
+			t.Errorf("must not fall back to release create on non-404:\n%s", logText)
+		}
+	})
+
+	t.Run("leaves live asset untouched when temp upload fails", func(t *testing.T) {
+		assets := `[{"id":10,"name":"Voxt-beta-arm64.dmg","state":"uploaded"}]`
+		logText, _, _, err := runCase(t, "existing", assets, true)
+		if err == nil {
+			t.Fatalf("expected failure when upload fails\nlog:\n%s", logText)
+		}
+		if strings.Contains(logText, "DELETE") || strings.Contains(logText, "PATCH") || strings.Contains(logText, "release edit") {
+			t.Errorf("must not delete, rename, or edit when upload fails:\n%s", logText)
+		}
+	})
 }
 
 // TestDownloadLinks: every Voxt 2 download link in the docs downloads the

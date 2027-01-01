@@ -369,39 +369,13 @@ jobs:
         run: scripts/release-appcast.sh feed-check beta "$VERSION" "$GITHUB_REPOSITORY"
 
       # Keep a stable direct-download URL for the newest signed macOS beta DMG
-      # (used by the docs and READMEs). The tag does not start with voxt-v, so
-      # update feeds, KEEP_BETAS pruning, and tag/release triggers ignore it.
+      # (used by the docs and READMEs). scripts/update-rolling-beta.sh swaps
+      # assets safely without force-moving the tag and ignores non-404 errors.
       - name: Update the rolling voxt-beta-latest release
         if: env.IS_BETA == 'true' && env.IS_SIGNED == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          latest_dir="$RUNNER_TEMP/beta-latest"
-          rm -rf "$latest_dir"
-          mkdir -p "$latest_dir"
-          cp "$ARTIFACTS_DIR/Voxt-$VERSION-arm64.dmg" "$latest_dir/Voxt-beta-arm64.dmg"
-          (cd "$latest_dir" && shasum -a 256 "Voxt-beta-arm64.dmg" > "Voxt-beta-arm64.dmg.sha256")
-          latest_notes="$RUNNER_TEMP/beta-latest-notes.md"
-          cat > "$latest_notes" <<NOTES
-          Always points to the newest signed macOS beta built from main.
-
-          - Current beta: [Voxt v$VERSION](https://github.com/$GITHUB_REPOSITORY/releases/tag/voxt-v$VERSION) (commit $GITHUB_SHA)
-          - Direct DMG: Voxt-beta-arm64.dmg (identical to Voxt-$VERSION-arm64.dmg)
-          NOTES
-          if gh release view voxt-beta-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload voxt-beta-latest --repo "$GITHUB_REPOSITORY" --clobber \
-              "$latest_dir/Voxt-beta-arm64.dmg" "$latest_dir/Voxt-beta-arm64.dmg.sha256"
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/voxt-beta-latest" \
-              -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit voxt-beta-latest --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
-              --title "Voxt Beta (latest: v$VERSION)" --notes-file "$latest_notes"
-          else
-            gh release create voxt-beta-latest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --prerelease --latest=false --title "Voxt Beta (latest: v$VERSION)" \
-              --notes-file "$latest_notes" \
-              "$latest_dir/Voxt-beta-arm64.dmg" "$latest_dir/Voxt-beta-arm64.dmg.sha256"
-          fi
+        run: scripts/update-rolling-beta.sh "$VERSION" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$ARTIFACTS_DIR"
 
       # The app users have, not a test build: the beta before this one, from its own release, checks for
       # updates, downloads this beta, verifies and installs it. A failure here means installed betas cannot
