@@ -11,7 +11,7 @@ import (
 )
 
 // TestReplaceMatchesScan: Replace gives what trying every pattern at
-// every place gives (replaceScan, Replace before it looked patterns up by
+// every place gives (replaceScan, without looking patterns up by
 // their first letter), for random terms and texts of letters with several
 // cases (K and the Kelvin sign, s and the long s, the three sigmas),
 // Chinese, spaces, punctuation and a byte that is not UTF-8.
@@ -40,8 +40,8 @@ func TestReplaceMatchesScan(t *testing.T) {
 	}
 }
 
-// replaceScan is Replace as it was before it looked patterns up by their
-// first letter: every pattern at every place.
+// replaceScan is Replace without looking patterns up by their first
+// letter: every pattern at every place.
 func replaceScan(text string, terms []store.Term) string {
 	type pattern struct {
 		words []string
@@ -55,6 +55,7 @@ func replaceScan(text string, terms []store.Term) string {
 			patterns = append(patterns, pattern{words, term, utf8.RuneCountInString(strings.Join(words, " "))})
 		}
 	}
+	var plain []string
 	for _, t := range terms {
 		term := strings.TrimSpace(t.Term)
 		if !t.Enabled || term == "" {
@@ -69,7 +70,12 @@ func replaceScan(text string, terms []store.Term) string {
 		}
 		if replaced {
 			add(term, "")
+		} else {
+			plain = append(plain, term)
 		}
+	}
+	for _, term := range plain {
+		add(term, "")
 	}
 	sort.SliceStable(patterns, func(i, j int) bool { return patterns[i].size > patterns[j].size })
 	var b strings.Builder
