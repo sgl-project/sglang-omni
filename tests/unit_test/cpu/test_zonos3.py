@@ -353,3 +353,27 @@ def test_cpu_stages_share_the_node_between_their_openmp_teams(
     )
     with patched_spawn_env(spec):
         assert os.environ["OMP_NUM_THREADS"] == "7"
+
+
+def test_cpu_engine_keeps_one_process_on_a_cuda_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        zonos3_config, "current_platform", SimpleNamespace(is_cpu=lambda: True)
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(
+        zonos3_config, "chat_weight_directory", lambda _model_path: "lm/zonos3"
+    )
+    monkeypatch.setattr(zonos3_config, "checkpoint_weight_bytes", lambda _path: 2**37)
+    monkeypatch.setattr(
+        zonos3_config,
+        "get_gpu_device_info",
+        lambda _gpu_id: SimpleNamespace(total_memory_bytes=80 * 2**30),
+    )
+
+    config = Zonos3PipelineConfig(model_path="Zyphra/ZONOS3-Small")
+
+    assert config.stage_named("tts_engine").tp_size == 1
+    assert {stage.process for stage in config.stages} == {"pipeline"}

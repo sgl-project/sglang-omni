@@ -156,6 +156,7 @@ class Zonos3PipelineConfig(PipelineConfig):
         if (
             self.model_path
             and "stages" not in self.model_fields_set
+            and not current_platform.is_cpu()
             and torch.cuda.is_available()
         ):
             weight_directory = chat_weight_directory(self.model_path)
