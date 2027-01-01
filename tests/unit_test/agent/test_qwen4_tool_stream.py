@@ -1177,7 +1177,9 @@ def test_history_sliding_window_and_execute_alias_repair():
     assert '"B11"' in str(ax_msgs[0]["content"])
     assert any("Add London and Tokyo." in str(m.get("content")) for m in msgs)
 
-    rn1, ra1 = repair_tool_call_by_args("execute", {"element_id": 24, "action": "press"})
+    rn1, ra1 = repair_tool_call_by_args(
+        "execute", {"element_id": 24, "action": "press"}
+    )
     assert rn1 == "element_action" and ra1 == {"element_id": 24, "action": "press"}
     rn2, ra2 = repair_tool_call_by_args(
         "element_action", {"element_id": 24, "action": ""}
@@ -1224,3 +1226,131 @@ def test_preserve_thinking_retains_last_n_thoughts():
         "step 3 done",
         "step 4 done",
     ]
+
+
+def test_is_finish_accepted_and_post_finish_prompt():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import is_finish_accepted
+
+    st = SessionState(session_id="s_fin", instructions="sys")
+    st.items.append(
+        ItemRecord(
+            item_id="u0", item_type=ItemKind.MESSAGE, role="user", text="Create note."
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c1",
+            tool_name="finish_task",
+            arguments_json="{}",
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text='{"accepted": true, "pending_inputs": []}',
+        )
+    )
+    assert is_finish_accepted(st) is True
+    msgs = build_qwen4_messages(st, goal_recency_anchor=True)
+    assert "Do NOT call any tool" in str(msgs[-1]["content"])
+
+    # New user speech after accepted finish_task re-opens work.
+    st.items.append(
+        ItemRecord(
+            item_id="u1", item_type=ItemKind.MESSAGE, role="user", text="Actually wait."
+        )
+    )
+    assert is_finish_accepted(st) is False
+
+    # Rejected finish_task returns False.
+    st2 = SessionState(session_id="s_fin2", instructions="sys")
+    st2.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c1",
+            tool_name="finish_task",
+            arguments_json="{}",
+        )
+    )
+    st2.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text='{"accepted": false, "pending_inputs": ["utt1"]}',
+        )
+    )
+    assert is_finish_accepted(st2) is False
+
+
+def test_detect_stuck_loop_hint_and_type_text_repair():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        detect_stuck_loop_hint,
+        repair_tool_call_by_args,
+    )
+
+    st = SessionState(session_id="s_loop", instructions="sys")
+    st.items.append(
+        ItemRecord(
+            item_id="u0", item_type=ItemKind.MESSAGE, role="user", text="Add London."
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c1",
+            tool_name="element_action",
+            arguments_json='{"element_id": 6, "action": "set_value", "value": "London"}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text=(
+                '{"ok": true}\n# AX4 BEGIN {"ax4":2,"meta":{"ok":true}}\n'
+                '- [6] AXTextField "Search" = "" [editable=true]\n# AX4 END'
+            ),
+        )
+    )
+    hint = detect_stuck_loop_hint(st)
+    assert hint is not None and "Do NOT repeat set_value" in hint
+
+    st_rep = SessionState(session_id="s_rep", instructions="sys")
+    for i in range(2):
+        cid = f"r{i}"
+        st_rep.items.append(
+            ItemRecord(
+                item_id=f"fc{i}",
+                item_type=ItemKind.FUNCTION_CALL,
+                call_id=cid,
+                tool_name="element_action",
+                arguments_json=f'{{"element_id": 24, "action": "press", "observation_id": "obs{i}"}}',
+            )
+        )
+        st_rep.items.append(
+            ItemRecord(
+                item_id=f"fo{i}",
+                item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+                call_id=cid,
+                text='{"ok": true}',
+            )
+        )
+    rep_hint = detect_stuck_loop_hint(st_rep)
+    assert rep_hint is not None and "2 times recently" in rep_hint
+
+    rn, ra = repair_tool_call_by_args(
+        "element_action", {"action": "type_text", "value": "London"}
+    )
+    assert rn == "type_text" and ra == {"text": "London"}
+    rn2, ra2 = repair_tool_call_by_args(
+        "element_action", {"action": "type", "text": "Tokyo"}
+    )
+    assert rn2 == "type_text" and ra2 == {"text": "Tokyo"}

@@ -425,13 +425,142 @@ def apply_history_sliding_window(
     return kept
 
 
+def is_finish_accepted(state: SessionState) -> bool:
+    """Return True when the latest finish_task returned accepted=true with no newer user speech."""
+    output_by_call_id: dict[str, str] = {}
+    for rec in state.items:
+        if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
+            output_by_call_id[rec.call_id] = (
+                unwrap_tool_output_text(rec.text) if rec.text else ""
+            )
+        else:
+            pass
+    for rec in reversed(state.items):
+        if rec.item_type == ItemKind.MESSAGE and rec.role == "user" and rec.text:
+            txt = unwrap_tool_output_text(rec.text).strip()
+            if txt and not txt.startswith("# AX4 BEGIN"):
+                return False
+            else:
+                pass
+        elif rec.item_type == ItemKind.FUNCTION_CALL and rec.tool_name:
+            if rec.tool_name != "finish_task":
+                return False
+            else:
+                cid = rec.call_id or rec.item_id
+                out_txt = output_by_call_id.get(cid, "").strip()
+                if not out_txt:
+                    return False
+                else:
+                    try:
+                        parsed = json.loads(out_txt)
+                    except (json.JSONDecodeError, ValueError):
+                        parsed = None
+                    if isinstance(parsed, Mapping):
+                        return parsed.get("accepted") is True
+                    else:
+                        return (
+                            '"accepted": true' in out_txt.lower()
+                            or '"accepted":true' in out_txt.lower()
+                        )
+        else:
+            pass
+    return False
+
+
+AX4_FIELD_VALUE_RE_TEMPLATE = (
+    r"^\s*-\s*\[{eid}\]\s+(?:AXTextField|AXSearchField)\b[^\n]*?=\s*\"([^\"]*)\""
+)
+
+
+def detect_stuck_loop_hint(state: SessionState) -> str | None:
+    """Return a concise ephemeral reflection hint for silent no-ops or repeated calls."""
+    output_by_call_id: dict[str, str] = {}
+    for rec in state.items:
+        if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
+            output_by_call_id[rec.call_id] = (
+                unwrap_tool_output_text(rec.text) if rec.text else ""
+            )
+        else:
+            pass
+
+    recent_calls: list[tuple[str, str, str]] = []
+    for rec in state.items:
+        if rec.item_type == ItemKind.FUNCTION_CALL and rec.tool_name:
+            cid = rec.call_id or rec.item_id
+            norm_args = strip_observation_id_from_args(rec.arguments_json or "{}")
+            recent_calls.append((rec.tool_name, norm_args, cid))
+        else:
+            pass
+    if not recent_calls:
+        return None
+    else:
+        pass
+
+    last_name, last_args, last_cid = recent_calls[-1]
+    last_out = output_by_call_id.get(last_cid, "")
+    if last_name == "element_action" and "# AX4 BEGIN" in last_out:
+        try:
+            parsed_last = json.loads(last_args)
+        except (json.JSONDecodeError, ValueError):
+            parsed_last = {}
+        if (
+            isinstance(parsed_last, Mapping)
+            and parsed_last.get("action") == "set_value"
+            and isinstance(parsed_last.get("element_id"), int)
+            and not isinstance(parsed_last.get("element_id"), bool)
+            and isinstance(parsed_last.get("value"), str)
+            and str(parsed_last.get("value")).strip()
+        ):
+            eid = int(parsed_last["element_id"])
+            wanted = str(parsed_last["value"]).strip()
+            field_re = re.compile(
+                AX4_FIELD_VALUE_RE_TEMPLATE.format(eid=eid), re.MULTILINE
+            )
+            fm = field_re.search(last_out)
+            if fm is not None and fm.group(1).strip() != wanted:
+                return (
+                    f"[UI hint] Your last set_value on element {eid} returned ok=true, "
+                    f"but the latest # AX4 snapshot still shows value={fm.group(1)!r}. "
+                    f"Do NOT repeat set_value; focus or press element {eid} and then call type_text."
+                )
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
+
+    non_observe = [
+        (n, a) for n, a, _ in recent_calls[-6:] if n not in ("observe", "finish_task")
+    ]
+    if len(non_observe) >= 2:
+        counts: dict[tuple[str, str], int] = {}
+        for item in non_observe:
+            counts[item] = counts.get(item, 0) + 1
+        last_item = non_observe[-1]
+        rep = counts.get(last_item, 0)
+        if rep >= 2:
+            summary = summarize_call_for_ledger(last_item[0], last_item[1], {})
+            return (
+                f"[Loop guard] You already ran {summary} {rep} times recently. "
+                "Do NOT repeat it again. Check the latest # AX4 snapshot carefully: "
+                "if a field ignored set_value, focus/press it and use type_text; "
+                "if the step is already done, move to the next missing step or call finish_task."
+            )
+        else:
+            pass
+    else:
+        pass
+    return None
+
+
 def build_qwen4_messages(
     state: SessionState,
     fallback_instructions: str = "",
     system_addendum: str = "",
     goal_recency_anchor: bool = False,
     include_action_ledger: bool = False,
-    max_recent_turns: int = 16,
+    max_recent_turns: int = 10,
     reasoning_by_call_id: Mapping[str, str] | None = None,
     max_preserved_thoughts: int = 0,
 ) -> list[dict[str, object]]:
@@ -575,27 +704,46 @@ def build_qwen4_messages(
     else:
         pass
     if goal_recency_anchor:
-        goal_text = extract_primary_user_goal(state)
-        if goal_text:
-            ledger = (
-                build_completed_action_ledger(state) if include_action_ledger else ""
+        if is_finish_accepted(state):
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "[Completion Status]: finish_task was already accepted "
+                        "(accepted=true). Do NOT call any tool. Report the completed "
+                        "result briefly in one concise English sentence."
+                    ),
+                }
             )
-            reminder = (
-                "[Current Goal Reminder — continue acting with tools, "
-                "do not answer this reminder aloud]: " + goal_text
-            )
-            if ledger:
-                reminder = (
-                    reminder
-                    + "\n["
-                    + ledger
-                    + " — use this history to avoid repeating completed actions; call finish_task only after EVERY requested step returned ok]"
+        else:
+            goal_text = extract_primary_user_goal(state)
+            if goal_text:
+                ledger = (
+                    build_completed_action_ledger(state)
+                    if include_action_ledger
+                    else ""
                 )
+                reminder = (
+                    "[Current Goal Reminder — continue acting with tools, "
+                    "do not answer this reminder aloud]: " + goal_text
+                )
+                if ledger:
+                    reminder = (
+                        reminder
+                        + "\n["
+                        + ledger
+                        + " — use this history to avoid repeating completed actions; call finish_task only after EVERY requested step returned ok]"
+                    )
+                else:
+                    pass
+                messages.append({"role": "user", "content": reminder})
             else:
                 pass
-            messages.append({"role": "user", "content": reminder})
-        else:
-            pass
+            loop_hint = detect_stuck_loop_hint(state)
+            if loop_hint:
+                messages.append({"role": "user", "content": loop_hint})
+            else:
+                pass
     else:
         pass
     return messages
@@ -1360,7 +1508,17 @@ def repair_tool_call_by_args(
         else:
             pass
         cur_act = fixed.get("action")
-        act_empty = not isinstance(cur_act, str) or not cur_act.strip()
+        act_str = cur_act.strip() if isinstance(cur_act, str) else ""
+        if (
+            "element_id" not in fixed
+            and act_str in ("type", "type_text")
+            and isinstance(fixed.get("text", fixed.get("value")), str)
+        ):
+            text_val = fixed.get("text", fixed.get("value"))
+            return "type_text", {"text": str(text_val)}
+        else:
+            pass
+        act_empty = not act_str
         if isinstance(fixed.get("value"), str) and (act_empty or cur_act == "focus"):
             fixed["action"] = "set_value"
         elif act_empty and isinstance(element_val, int):
