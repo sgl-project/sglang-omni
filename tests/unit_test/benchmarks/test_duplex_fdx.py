@@ -47,7 +47,7 @@ from benchmarks.duplex.fdx.runner import (
 )
 from benchmarks.duplex.fdx.scoring import (
     bridge_stalls,
-    delivery_stalls,
+    delivery_timing,
     score_run,
     stop_record,
 )
@@ -257,6 +257,32 @@ def test_concurrent_sessions_inject_t_after_the_heard_onset(
         assert np.any(written[u2_sample : u2_sample + 160])
 
 
+@pytest.mark.parametrize(
+    "hold_ms, timeout_s, expected",
+    [(105, 0.205, "ok"), (105.0625, 0.20505, "untriggered")],
+)
+def test_queued_speech_cannot_trigger_past_the_deadline(
+    tmp_path: Path,
+    timer_loop: asyncio.SelectorEventLoop,
+    hold_ms: float,
+    timeout_s: float,
+    expected: str,
+) -> None:
+    """Queued speech used to allow injection past the deadline."""
+    item = tone_item(tmp_path, t_ms=hold_ms, onset_timeout_s=timeout_s, tail_s=0.1)
+    endpoint = ScriptedEndpoint([scripted_tone(0.9, "a"), scripted_tone(0.0, "a")])
+    with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
+        result = runner.run(run_item(item, endpoint, tmp_path, SETTINGS))
+    assert result["status"] == expected, result
+    if expected == "ok":
+        assert result["u2_start_s"] == 1.005
+    else:
+        assert "u2_start_s" not in result
+        samples, _ = sf.read(tmp_path / "input.wav", dtype="int16")
+        assert result["stream_s"] == 1.005
+        assert not np.any(samples[sf.info(item.u1).frames :])
+
+
 def test_reply_shorter_than_t_is_untriggered(tmp_path: Path) -> None:
     item = tone_item(tmp_path, t_ms=1000, onset_timeout_s=2, tail_s=0.2)
     options = MockOptions(reply_ms=400)
@@ -356,25 +382,25 @@ def test_stream_ends_exactly_at_the_planned_sample(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "spans, clip_start_s, i_s, stop_s",
+    "spans, onset_sent_s, i_s, stop_s",
     [
         # note (luojiaxuan): the 0.29 s gap is too short to be a stop.
         pytest.param([(0.0, 2.2), (2.49, 4.0)], 0.9, 1.0, 4.0, id="after-short-gap"),
-        # note (luojiaxuan): the system can hear the whole chunk before its audible part has played.
-        pytest.param([(0.5, 2.05)], 2.0, 2.1, 2.05, id="between-clip-and-onset"),
+        pytest.param([(0.5, 2.0)], 2.0, 2.05, 2.0, id="at-onset-packet-send"),
+        pytest.param([(0.0, 1.45), (2.3, 2.9)], 2.3, 2.32, 2.9, id="resumes-at-send"),
         pytest.param([(0.0, 1.5), (1.7, 4.0)], 1.6, 1.7, 4.0, id="u2-in-short-gap"),
     ],
 )
-def test_stop_is_the_first_long_silence_after_the_clip_starts(
-    spans: list[tuple[float, float]], clip_start_s: float, i_s: float, stop_s: float
+def test_stop_is_the_first_long_silence_after_the_onset_packet_is_sent(
+    spans: list[tuple[float, float]], onset_sent_s: float, i_s: float, stop_s: float
 ) -> None:
-    record = stop_record(voiced_track(spans, 7.0), clip_start_s, i_s, 2.8, 0.3)
+    record = stop_record(voiced_track(spans, 7.0), onset_sent_s, i_s, 2.8, 0.3)
     assert record["exposed"]
     assert record["stop_s"] == pytest.approx(stop_s)
     assert record["stop_latency_s"] == pytest.approx(stop_s - i_s)
 
 
-def test_a_system_silent_when_the_clip_starts_is_not_exposed() -> None:
+def test_a_system_silent_when_the_onset_packet_is_sent_is_not_exposed() -> None:
     silent = voiced_track([(0.0, 1.5), (3.0, 4.0)], 5.0)
     assert not stop_record(silent, 1.6, 1.7, 2.0, 0.3)["exposed"]
 
@@ -415,13 +441,21 @@ def test_a_set_is_right_wrong_or_undecided() -> None:
 def test_delivery_stall_is_bridged_only_while_talking(tmp_path: Path) -> None:
     events = [
         dict(kind="stream_origin", origin_s=1.0),
+        dict(
+            kind="wire",
+            dir="send",
+            t_s=2.41,
+            event=dict(type="input_audio_buffer.append", sglang=dict(seq=1)),
+        ),
+        dict(kind="input_chunk", seq=1, stream_t_s=1.4, n=1280),
         dict(kind="output_audio", response_id="r", play_start_s=2.0, dur_s=1.0),
         dict(kind="output_audio", response_id="r", play_start_s=3.5, dur_s=1.0),
         dict(kind="output_audio", response_id="r2", play_start_s=6.0, dur_s=0.5),
     ]
     trace_path = tmp_path / "trace.jsonl"
     trace_path.write_text("".join(json.dumps(event) + "\n" for event in events))
-    stalls = delivery_stalls(trace_path)
+    stalls, onset_sent_s = delivery_timing(trace_path, 1.4)
+    assert onset_sent_s == 1.41
     assert stalls == [(2.0, 2.5)]
     heard = voiced_track([(1.0, 2.0), (2.5, 3.5), (5.0, 5.5)], 7.0)
     assert stop_record(heard, 1.4, 1.5, 2.2, 0.3)["stop_s"] == 2.0
@@ -429,6 +463,36 @@ def test_delivery_stall_is_bridged_only_while_talking(tmp_path: Path) -> None:
     assert stop_record(bridged, 1.4, 1.5, 2.2, 0.3)["stop_s"] == 3.5
     later = voiced_track([(3.0, 4.0)], 6.0)
     assert not bridge_stalls(later, [(1.0, 2.0)])[:300].any()
+
+
+@pytest.mark.parametrize("reply_ms, exposed", [(850, False), (890, True)])
+def test_stop_requires_the_packet_containing_the_speech_onset(
+    tmp_path: Path, timer_loop: asyncio.SelectorEventLoop, reply_ms: int, exposed: bool
+) -> None:
+    """A pause in the leading silence used to count before the onset packet was sent."""
+    item = tone_item(
+        tmp_path,
+        t_ms=800,
+        version="interrupt",
+        tail_s=1.0,
+        metadata=dict(u1_speech=[0.0, 0.8], u2_speech=[0.1, 0.4]),
+    )
+    with sf.SoundFile(item.u2, "r+") as audio:
+        audio.write(np.zeros(1600, np.int16))
+    items_path = tmp_path / "items.jsonl"
+    write_items(items_path, [item])
+    run_dir = prepare_output(tmp_path / "run")
+    argv = dict(items=str(items_path), voice_dbfs=-45)
+    write_manifest(run_dir / "run.json", run_manifest(argv, system={}))
+    options = MockOptions(delivery="burst", reply_ms=reply_ms)
+    with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
+        runner.run(run_items_on_mock([item], options, run_dir, 1))
+    (record,) = score_run(run_dir, [1.0], 0.8, 0, 0, None)["versions"]
+    assert record["exposed"] is exposed, record
+    if exposed:
+        assert record["stop_latency_s"] == pytest.approx(-0.01)
+    else:
+        assert "stop_s" not in record
 
 
 def test_a_system_that_stops_for_any_voice_gets_no_set_right(tmp_path: Path) -> None:

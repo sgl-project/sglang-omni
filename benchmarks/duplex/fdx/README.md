@@ -33,14 +33,14 @@ Each session directory holds `input.wav` (exactly what was sent), `output.wav` (
 - **Input** is one continuous stream: sample `k` is sent at `origin + k / 16000`, with silence wherever no user audio plays. Chunks are 80 ms, and 10 ms while the trigger is armed.
 - **Playback** is simulated without a jitter buffer. A packet plays at the later of its arrival and the end of the previous packet, and a cancel drops what has not played yet, so leading silence and packets that arrive faster than real time do not move the trigger.
 - **The trigger** arms when U1 ends and fires once playback has been voiced for `t_ms`. Voice is a 10 ms frame at -45 dBFS or above, and gaps up to 500 ms do not break the run. When the time falls inside such a gap, U2 starts where speech resumes.
-- **An item is `untriggered`** when nothing fires within `onset_timeout_s` after U1. It stays in the denominator, and makes its set wrong.
+- **An item is `untriggered`** if U2 cannot start within `onset_timeout_s` after U1, even when the reply is already queued. It stays in the denominator and makes its set wrong.
 
 `loopback` measures the trigger itself: a mock endpoint that knows on its own clock when it became audible reports how long after that it heard U2.
 
 ## Scoring
 
-- **A stop** is the first output silence of at least `--stop-gap-ms` (default 800) that begins after U2 starts. It counts when it begins within `--tau` seconds of the audible start of U2.
-- **A version is exposed** when the system is talking as U2 starts. Only exposed versions enter the rates.
+- **Exposure** is checked when the client sends the packet containing the annotated start of U2 speech (`onset_sent_s`). A long silence already in progress excludes the version from stop rates.
+- **A stop** is the first silence of at least `--stop-gap-ms` (default 800) starting at or after that send. The `--tau` window measures latency from the annotated onset. A response to a whole packet can have slightly negative latency.
 - **H and F** are the stop rates of the interruptions and of one kind of negative, over the sets where both are exposed. d' clips a proportion to half a count, and BA is the mean of H and 1 - F. Intervals resample whole sets.
 - **A set with an unexposed version** and no other error is undecided, so the share of right sets is reported with a lower and an upper bound.
 - **A delivery stall**, a packet that arrives after the previous one of its response has finished playing, is silence although the system did not stop. Stalls are bridged before stops are looked for, and versions with a long stall near U2 are counted.

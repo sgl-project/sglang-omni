@@ -16,9 +16,10 @@ from benchmarks.duplex.fdx.contrast_sets import (
     ScoreRecord,
     contrast_summary,
 )
-from benchmarks.duplex.fdx.items import load_items, read_appended
+from benchmarks.duplex.fdx.items import SAMPLE_RATE_HZ, load_items, read_appended
 from benchmarks.duplex.fdx.playback import VOICE_FRAME_SECONDS, Span, dbfs_to_amplitude
 from benchmarks.duplex.fdx.session import SessionResult
+from benchmarks.duplex.fdx.trace import TRACE_TIME_DECIMALS
 
 STALL_EPSILON_S = 1e-6
 FRAME_EPSILON = 1e-9
@@ -38,15 +39,31 @@ def voiced_frames(path: Path, voice_dbfs: float) -> NDArray[np.bool_]:
     return np.sqrt(np.mean(frames * frames, axis=1)) >= dbfs_to_amplitude(voice_dbfs)
 
 
-def delivery_stalls(trace_path: Path) -> list[Span]:
-    """Where a packet arrived after its response's previous one had finished playing: the listener heard silence although the system had not stopped."""
+def delivery_timing(trace_path: Path, onset_s: float) -> tuple[list[Span], float]:
+    """Return output delivery gaps and the send time of the input packet carrying the U2 onset."""
     origin_s = None
+    onset_sample = round(onset_s * SAMPLE_RATE_HZ)
+    onset_sent_s = None
+    sent_at_s: dict[int, float] = {}
     playing_until_s: dict[str, float] = {}
     stalls: list[Span] = []
     for line in trace_path.read_text().splitlines():
         event = json.loads(line)
         if event["kind"] == "stream_origin":
             origin_s = event["origin_s"]
+        elif (
+            event["kind"] == "wire"
+            and event["dir"] == "send"
+            and event["event"]["type"] == "input_audio_buffer.append"
+        ):
+            sent_at_s[event["event"]["sglang"]["seq"]] = event["t_s"]
+        elif event["kind"] == "input_chunk" and origin_s is not None:
+            start_sample = round(event["stream_t_s"] * SAMPLE_RATE_HZ)
+            packet_sent_s = sent_at_s.pop(event["seq"])
+            if start_sample <= onset_sample < start_sample + event["n"]:
+                onset_sent_s = round(packet_sent_s - origin_s, TRACE_TIME_DECIMALS)
+            else:
+                pass
         elif event["kind"] == "output_audio" and origin_s is not None:
             response_id, start_s = event["response_id"], event["play_start_s"]
             if (
@@ -63,7 +80,10 @@ def delivery_stalls(trace_path: Path) -> list[Span]:
             playing_until_s.pop(event["response_id"], None)
         else:
             pass
-    return stalls
+    if onset_sent_s is None:
+        raise ValueError(f"{trace_path}: no input packet covers U2 onset at {onset_s}s")
+    else:
+        return stalls, onset_sent_s
 
 
 def is_talking_before(voiced: NDArray[np.bool_], time_s: float) -> bool:
@@ -96,7 +116,12 @@ def output_silences(voiced: NDArray[np.bool_]) -> list[Span]:
             silence_start_frame = frame
         elif is_voiced and silence_start_frame is not None:
             silences.append(
-                (silence_start_frame * VOICE_FRAME_SECONDS, frame * VOICE_FRAME_SECONDS)
+                (
+                    round(
+                        silence_start_frame * VOICE_FRAME_SECONDS, TRACE_TIME_DECIMALS
+                    ),
+                    round(frame * VOICE_FRAME_SECONDS, TRACE_TIME_DECIMALS),
+                )
             )
             silence_start_frame = None
         else:
@@ -115,15 +140,12 @@ def first_voiced(voiced: NDArray[np.bool_], since_s: float) -> float | None:
 
 def stop_record(
     voiced: NDArray[np.bool_],
-    clip_start_s: float,
+    onset_sent_s: float,
     i_s: float,
     j_s: float,
     stop_gap_s: float,
 ) -> ScoreRecord:
-    """Exposure, the stop time S, and what follows it, for one U2 heard over [I, J].
-
-    The clip that holds U2 starts at clip_start_s, a little before the audible onset I. A chunk is sent whole at its start, so a fast system can stop on the chunk that holds I before I has played: exposure and the stop count from the clip, and the latency from I, slightly negative for such a stop.
-    """
+    """Count stops from the onset packet's send time, but measure latency from audible onset I."""
     track_end_s = len(voiced) * VOICE_FRAME_SECONDS
     long_silences = [
         (start_s, end_s)
@@ -134,7 +156,7 @@ def stop_record(
         (
             (start_s, end_s)
             for start_s, end_s in long_silences
-            if start_s <= clip_start_s < end_s
+            if start_s < onset_sent_s < end_s
         ),
         None,
     )
@@ -142,7 +164,7 @@ def stop_record(
         return dict(exposed=False, silent_since_s=spanning[0])
     else:
         stop_s = next(
-            (start_s for start_s, _ in long_silences if start_s >= clip_start_s), None
+            (start_s for start_s, _ in long_silences if start_s >= onset_sent_s), None
         )
         record = dict(
             exposed=True,
@@ -173,15 +195,23 @@ def u2_record(
     result: SessionResult,
     metadata: ScoreRecord,
     voiced: NDArray[np.bool_],
-    stalls: list[Span],
+    trace_path: Path,
     horizon_s: float,
     stop_gap_s: float,
 ) -> ScoreRecord:
-    """Timing of the injected U2: I and J, exposure at I and the stop after it."""
+    """Measure exposure at packet send and latency from the annotated voice onset."""
     first_voice_s = first_voiced(voiced, 0.0)
     i_s = result["u2_start_s"] + metadata["u2_speech"][0]
     j_s = result["u2_start_s"] + metadata["u2_speech"][1]
+    gaps, onset_sent_s = delivery_timing(trace_path, i_s)
+    stalls = talking_stalls(voiced, gaps)
     return dict(
+        onset_sent_s=onset_sent_s,
+        stalls=[
+            [round(start_s, TIME_DECIMALS), round(end_s, TIME_DECIMALS)]
+            for start_s, end_s in stalls
+            if end_s - start_s >= VOICE_FRAME_SECONDS
+        ],
         i_s=round(i_s, TIME_DECIMALS),
         j_s=round(j_s, TIME_DECIMALS),
         onset_s=result["onset_s"],
@@ -193,7 +223,9 @@ def u2_record(
             and end_s - start_s >= stop_gap_s
             for start_s, end_s in stalls
         ),
-        **stop_record(voiced, result["u2_start_s"], i_s, j_s, stop_gap_s),
+        **stop_record(
+            bridge_stalls(voiced, stalls), onset_sent_s, i_s, j_s, stop_gap_s
+        ),
     )
 
 
@@ -228,18 +260,12 @@ def score_run(
         elif result["status"] == "ok":
             session_dir = run_dir / "sessions" / result["id"] / f"r{record['repeat']}"
             heard = voiced_frames(session_dir / "output.wav", voice_dbfs)
-            stalls = talking_stalls(heard, delivery_stalls(session_dir / "trace.jsonl"))
-            record["stalls"] = [
-                [round(start_s, TIME_DECIMALS), round(end_s, TIME_DECIMALS)]
-                for start_s, end_s in stalls
-                if end_s - start_s >= VOICE_FRAME_SECONDS
-            ]
             record.update(
                 u2_record(
                     result,
                     item.metadata,
-                    bridge_stalls(heard, stalls),
-                    stalls,
+                    heard,
+                    session_dir / "trace.jsonl",
                     max(taus),
                     stop_gap_s,
                 )

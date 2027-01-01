@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -144,7 +145,8 @@ async def stream_item(
     origin_s = trace.now_s()
     trace.record("stream_origin", origin_s=origin_s)
     armed_at_s = origin_s + len(u1_samples) / SAMPLE_RATE_HZ
-    deadline_s = armed_at_s + item.onset_timeout_s
+    timeout_samples = int(Decimal(str(item.onset_timeout_s)) * SAMPLE_RATE_HZ)
+    deadline_sample = len(u1_samples) + timeout_samples
     end_sample: int | None = None
     sent_samples = 0
     chunk_index = 0
@@ -169,7 +171,10 @@ async def stream_item(
             inject_sample = max(
                 sent_samples, int(round((due_s - origin_s) * SAMPLE_RATE_HZ))
             )
-            if inject_sample < sent_samples + chunk_samples:
+            if (
+                inject_sample <= deadline_sample
+                and inject_sample < sent_samples + chunk_samples
+            ):
                 planned_input = np.concatenate(
                     [fit_length(planned_input, inject_sample), u2_samples]
                 )
@@ -197,7 +202,9 @@ async def stream_item(
                 )
             else:
                 pass
-        elif is_armed and origin_s + stream_offset_s >= deadline_s:
+        else:
+            pass
+        if end_sample is None and sent_samples >= deadline_sample:
             first_onset_s = playback.first_onset(armed_at_s)
             result.update(
                 status="untriggered",
@@ -205,15 +212,13 @@ async def stream_item(
             )
             trace.record("untriggered", first_voiced_s=first_onset_s)
             break
-        else:
-            pass
-        if end_sample is None and not is_armed:
-            chunk_samples = min(chunk_samples, len(u1_samples) - sent_samples)
         elif end_sample is not None:
             # note (luojiaxuan): a padded last chunk can cross a model unit boundary.
             chunk_samples = min(chunk_samples, end_sample - sent_samples)
+        elif is_armed:
+            chunk_samples = min(chunk_samples, deadline_sample - sent_samples)
         else:
-            pass
+            chunk_samples = min(chunk_samples, len(u1_samples) - sent_samples)
         chunk = fit_length(
             planned_input[sent_samples : sent_samples + chunk_samples], chunk_samples
         )
