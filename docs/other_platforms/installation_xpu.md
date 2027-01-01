@@ -1572,7 +1572,7 @@ curl -s -X POST http://localhost:8000/v1/chat/completions \
 
 **Expected result:** Check `choices[0].message.content` for a text reply.
 
-Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker and Code2Wav cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker. On SGLang 1.0.0 the talker's decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so serve the talker eagerly until that is fixed upstream:
+Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker and Code2Wav cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker. On SGLang 1.0.1 the talker's decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so serve the talker eagerly until that is fixed upstream:
 
 **Launch**
 
