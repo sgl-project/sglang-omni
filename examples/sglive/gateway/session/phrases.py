@@ -45,7 +45,12 @@ STOP_SENTENCE = re.compile(
     r"|住手|(?:别|不要)[点按发]了)",
     re.IGNORECASE,
 )
-# Said alone, these call the task off.
+# Said alone, these stop a task inside Voxt like the words above. Elsewhere they can be a request: "打开视频。暂停。".
+PAUSED = re.compile(
+    rf"(?:{STOP_FILLER}\W*)*(?:(?:先|快)?暂停(?:一下)?[吧啊呀]?\W*|pause(?: it| now)?\W*)+",
+    re.IGNORECASE,
+)
+# These do so too, but to a question of SGLive they can be the answer.
 CALLED_OFF = re.compile(
     rf"(?:{STOP_FILLER}\W*)*(?:(?:算了|不用了)[吧啊呀]?\W*)+", re.IGNORECASE
 )
@@ -196,8 +201,13 @@ def is_only_stop(text: str, *, is_asked: bool = False) -> bool:
     stops = [
         part
         for part in parts
-        if says_stop(part) or (CALLED_OFF.fullmatch(part) and not is_asked)
+        if says_stop(part)
+        or PAUSED.fullmatch(part)
+        or (CALLED_OFF.fullmatch(part) and not is_asked)
     ]
+    # Qwen3-ASR often writes a short "停" as "听" (#5612), which can also answer a question of SGLive.
+    if MISHEARD_STOP.fullmatch(text):
+        return not is_asked
     return any(not NOT_ALONE.fullmatch(part) for part in stops) and all(
         part in stops or re.fullmatch(rf"(?:{STOP_FILLER}\s*)+", part, re.IGNORECASE)
         for part in parts

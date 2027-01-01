@@ -893,7 +893,7 @@ class Routing:
                         if (
                             text
                             and said_before
-                            and not is_stop(text)
+                            and not (is_stop(text) or self.is_spoken_stop(text))
                             and self.first_words.task_speech() is None
                         ):
                             text = f"{said_before} {text}"
@@ -1179,7 +1179,7 @@ class Routing:
             and self.speakers.is_someone_else(voice)
             and not names_sglive(words)
             # The voice of the user is taken for someone else's in 1% of their sentences, and a lost stop can send.
-            and not is_stop(words)
+            and not (is_stop(words) or self.is_spoken_stop(words))
         )
 
     async def read_ahead(self, audio: bytes) -> str:

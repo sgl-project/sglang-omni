@@ -734,7 +734,7 @@ class Speech:
         stopping = False
         try:
             text = await self.transcribe(pcm[carried_bytes:])
-            stopping = is_stop(text)
+            stopping = is_stop(text) or self.is_spoken_stop(text)
             return text if stopping else await joined
         finally:
             joined.cancel()
