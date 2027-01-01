@@ -96,8 +96,8 @@ type Features struct {
 	// (#3644 FB41).
 	CardSizes map[string]int `json:"cardSizes,omitempty"`
 	// CardFrames are the answer card's sizes by feature, as the user
-	// dragged its edges (wall 145): each overrides that feature's
-	// CardSizes until a size is picked on the feature's page.
+	// dragged its edges (wall 145), and the recording bar's. They have one
+	// width together, except where CardSizes has an entry; each keeps its height.
 	CardFrames map[string]CardFrame `json:"cardFrames,omitempty"`
 }
 
@@ -368,7 +368,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut, f.SGLive.StopShortcut}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {

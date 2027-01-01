@@ -20,10 +20,13 @@ from sglang_omni.models.minicpm_o.components.sglang_thinker import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
     get_decode_cuda_graph_bs,
     get_decode_cuda_graph_max_bs,
+    get_prefill_cuda_graph_backend,
 )
 from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
+from sglang_omni.utils import cuda_graph_batch_validator
 
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
@@ -33,6 +36,17 @@ if TYPE_CHECKING:
     from sglang_omni.scheduling.types import SchedulerRequest
 else:
     pass
+
+
+def check_engine_dtype(stage_name: str, dtype: str | None) -> None:
+    """Refuse at startup a dtype every request would fail with on CPU."""
+    if current_platform.is_cpu() and dtype in ("float", "float32"):
+        raise ValueError(
+            f"The MiniCPM-o {stage_name} on CPU has no float32 path, because SGLang's "
+            f"CPU RMSNorm kernel has none; set {stage_name}.engine.dtype to bfloat16"
+        )
+    else:
+        pass
 
 
 def create_talker_scheduler(
@@ -60,15 +74,10 @@ def create_talker_scheduler(
         create_sglang_infrastructure,
         init_sglang_cuda_graphs,
     )
-    from sglang_omni.scheduling.generation_batch_policy import (
-        CudaGraphBackend,
-        get_prefill_cuda_graph_backend,
-    )
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
     from sglang_omni.scheduling.sglang_backend.output_processor import (
         SGLangOutputProcessor,
     )
-    from sglang_omni.utils import cuda_graph_batch_validator
     from sglang_omni.vendor.sglang.server_args import override_server_args
 
     server_config = resolved_view(server_args)
@@ -135,6 +144,7 @@ def create_talker_scheduler(
     # note (MayDomine): graph sampling buffers must use the codec vocabulary size.
     codec_vocab_size = model.num_audio_tokens
     model_config.vocab_size = codec_vocab_size
+    model_config.token_id_vocab_size = codec_vocab_size
     model.sampler = model_worker.model_runner.sampler
     # note (GitWJW): Some Ascend backends keep the host mirror even when the operator disables it.
     model.use_device_lengths = (
@@ -164,8 +174,7 @@ def create_talker_scheduler(
         model=model,
         codec_vocab_size=codec_vocab_size,
         codec_eos_id=model.codec_eos_id,
-        tts_bos_token_id=tokenizer.convert_tokens_to_ids("<|tts_bos|>"),
-        tts_eos_token_id=tokenizer.convert_tokens_to_ids("<|tts_eos|>"),
+        tokenizer=tokenizer,
     )
 
     return OmniScheduler(
@@ -207,6 +216,7 @@ def create_thinker_scheduler(
     enable_async_decode: bool = True,
     async_decode_min_batch_size: int = 1,
     speech_enabled: bool = False,
+    operator_selected_prefill_backend: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a thinker scheduler with optional hidden-state capture for speech."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -231,6 +241,9 @@ def create_thinker_scheduler(
 
     cfg = resolved_view(server_args)
     want_cuda_graph = not bool(cfg.disable_cuda_graph)
+    replays_prefill = (
+        get_prefill_cuda_graph_backend(server_args) == CudaGraphBackend.BREAKABLE
+    )
     speculative_algorithm = SpeculativeAlgorithm.from_string(cfg.speculative_algorithm)
     speculative = not speculative_algorithm.is_none()
     if speculative_algorithm.is_dspark() and read_ragged_verify_mode() not in (
@@ -278,6 +291,7 @@ def create_thinker_scheduler(
             model_arch_override="MiniCPMO",
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             defer_cuda_graph_capture=defer_cuda_graph_capture,
+            enable_prefill_input_embeds=replays_prefill,
             supports_speculative_decoding=True,
             speculative_worker_class=(
                 SeededDSparkWorker if speculative_algorithm.is_dspark() else None
@@ -307,6 +321,13 @@ def create_thinker_scheduler(
             pass
         if defer_cuda_graph_capture:
             init_sglang_cuda_graphs(infrastructure[0])
+        else:
+            pass
+        if want_cuda_graph and replays_prefill:
+            cuda_graph_batch_validator.attest_prefill_cuda_graphs(
+                infrastructure[0].model_runner,
+                operator_selected=operator_selected_prefill_backend,
+            )
         else:
             pass
     finally:
@@ -350,16 +371,13 @@ def create_thinker_scheduler(
     if (
         speculative_algorithm.is_dflash() or speculative_algorithm.is_dspark()
     ) and current_platform.is_cuda():
-        # note (wilsonzheng0327): SGLang's DFlash and DSpark verify never apply repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly.
+        # note (wilsonzheng0327): each request verifies one linear block, whose rows take repetition_penalty and presence_penalty exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass
     if speculative_algorithm.is_dspark():
         model_runner.speculative_ignores_request_seed = (
             not model_worker.speculative_worker.supports_request_seed
-        )
-        model_runner.speculative_verify_applies_min_p = (
-            model_worker.speculative_worker.supports_request_seed
         )
     else:
         pass

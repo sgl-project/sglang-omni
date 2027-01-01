@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -16,7 +18,7 @@ func streamingCard(t *testing.T, top bool) (*sessionApp, *fakeTranscriptions) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{texts: []string{`{"title":"Plan","content":"` + full + `"}`, "unused"}, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, tr := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -37,7 +39,7 @@ func TestTranscribeRefusedKeepsTheAnswerStreaming(t *testing.T) {
 	// The speech model serves Rewrite, not Transcribe: the transcribe
 	// shortcut has no model to start with.
 	svc := withChat(&fakeLocal{ASRP: &fakeTranscriptions{text: "plan the offsite"}, ASRFeatures: []string{"rewrite"}}, chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) { s.Features.Rewrite.ShowCard = true }, svc)
 	a.pump("the answer streaming", func() bool { return a.sess.CanStop() && a.ov.mode == ovAnswer })
 	tap(a, "transcribe/0", textEditApp)
@@ -63,7 +65,7 @@ func TestTranscribeRefusedKeepsTheAnswerStreaming(t *testing.T) {
 func TestTryWaitsForTheStreamingFollowUp(t *testing.T) {
 	chat := &fakeChat{texts: []string{`{"title":"Plan","content":"one"}`, "two, and more to come"}}
 	set, keys, tr := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -81,7 +83,7 @@ func TestTryWaitsForTheStreamingFollowUp(t *testing.T) {
 	a.pump("the follow-up's audio", func() bool {
 		return a.sess.ID != first && a.sess.State == session.Recording && len(a.sess.Levels) >= 5
 	})
-	a.stopSession()
+	a.boxSend()
 	a.pump("the follow-up's answer", func() bool { return a.sess.CanStop() })
 	followUp := a.sess.ID
 
@@ -117,11 +119,11 @@ func TestSinglePanelBackgroundAnswer(t *testing.T) {
 			tr.setText("dictated words")
 			tap(a, "transcribe/0", textEditApp)
 			a.pump("the new recording", func() bool { return a.sess.ID != old && a.sess.State == session.Recording })
-			if !a.detachedAnswers[old] || a.answer.open || a.box.open || a.ov.mode != ovRecording {
-				t.Fatalf("new panel: detached %v, answer %v, Ask %v, mode %s", a.detachedAnswers, a.answer.open, a.box.open, a.ov.mode)
+			if a.bgID != old || !a.box.shown || a.boxViewState().Card == nil || a.ov.mode != ovRecording {
+				t.Fatalf("new panel: detached=%v, background %q (background 空=%v), answer %v, Ask %v, mode %s", a.detachedAnswers[old], a.bgID, a.bgID == "", a.answer.open, a.box.open, a.ov.mode)
 			}
-			a.pump("the earlier answer finishes without cancelling", func() bool { return !a.detachedAnswers[old] })
-			if a.answer.open || a.box.open || a.ov.mode != ovRecording || len(copied) != 0 || a.mgr.Last() != "The earlier answer." {
+			a.pump("the earlier answer finishes without cancelling", func() bool { return a.bgID == "" })
+			if a.answer.text != "The earlier answer." || !a.box.shown || a.boxViewState().Card == nil || a.ov.mode != ovRecording || len(copied) != 0 || a.mgr.Last() != "The earlier answer." {
 				t.Fatalf("background completion took over: card %v, Ask %v, mode %s, clipboard %v, last %q", a.answer.open, a.box.open, a.ov.mode, copied, a.mgr.Last())
 			}
 			if entries := a.history(); history && (len(entries) != 1 || entries[0].Result != "The earlier answer.") || !history && len(entries) != 0 {
@@ -129,8 +131,8 @@ func TestSinglePanelBackgroundAnswer(t *testing.T) {
 			}
 			tap(a, "transcribe/0", textEditApp)
 			a.pump("the new recording ends", func() bool { return a.sess.State.Ended() })
-			if a.answer.open || a.box.open || a.ov.mode == ovAnswer {
-				t.Fatal("the old answer came back")
+			if !a.box.shown || a.ov.mode != ovAnswer || a.answer.text != "The earlier answer." || !a.sess.Inserted {
+				t.Fatal("lost the answer or the dictation")
 			}
 		})
 	}
@@ -142,23 +144,53 @@ func TestSinglePanelSwitchKeepsAnchor(t *testing.T) {
 		frame := a.ov.frame
 		old := a.sess.ID
 		startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
-		if a.ov.mode != ovRecording || a.answer.open || a.box.open || !a.detachedAnswers[old] {
-			t.Fatalf("switched: %s, detached %v", a.ov.mode, a.detachedAnswers)
+		view := a.boxViewState()
+		if a.ov.mode != ovRecording || !a.box.shown || a.bgID != old || view.Card == nil || cardTextForTest(*view.Card) != a.bgSess.Draft || !view.Stoppable {
+			t.Fatalf("recording: %s, background %q (background 空), box %v, card %v, stoppable %v", a.ov.mode, a.bgID, a.box.shown, view.Card != nil, view.Stoppable)
+		}
+		if card, ok := testBesideCardFrame(a); !ok || overlapsFrame(a.ov.frame, card) {
+			t.Fatalf("recording bar covers the card (录音条遮住内容): pill %v card %v ok=%v", a.ov.frame, card, ok)
 		}
 		if a.ov.frame.X+a.ov.frame.Width/2 != frame.X+frame.Width/2 {
 			t.Fatalf("anchor moved: %v to %v", frame, a.ov.frame)
 		}
 		tap(a, "transcribe/0", textEditApp)
 		a.pump("the recording ends", func() bool { return a.sess.State.Ended() })
-		if a.hotkeyPhase() != hotkey.Idle {
-			t.Fatalf("detached answer blocks new shortcuts: %v", a.hotkeyPhase())
+		if a.hotkeyPhase() != hotkey.Composing || !a.box.shown || a.bgID != old {
+			t.Fatalf("lost the streaming answer after dictation: %v", a.hotkeyPhase())
 		}
-		tr.setText("new question")
-		tap(a, "rewrite/0", textEditApp)
-		a.pump("another Ask recording", func() bool { return a.sess.State == session.Recording && a.box.open })
-		if !a.detachedAnswers[old] {
-			t.Fatal("the old answer was cancelled by the next Ask")
+		a.boxStop()
+		a.pump("the stopped answer", func() bool { return a.answer.open && a.bgID == "" })
+		if a.answer.text != "先订会议室 then email Ann。" {
+			t.Fatalf("stopped answer %q", a.answer.text)
 		}
+	}
+}
+
+func TestTranscribeDuringRewriteFollowUp(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "a longer second answer"}}
+	a, tr := rewriteOnce(t, "", chat, "summarize")
+	a.updateSettings(func(s *settings.Settings) {
+		s.Privacy.KeepHistory = false
+		s.Features.Transcribe.Enhance = false
+	})
+	conversation := a.answer.conv
+	chat.mu.Lock()
+	chat.stall = true
+	chat.mu.Unlock()
+	startSaying(a, tr, "rewrite/0", a.answer.target, "longer")
+	a.boxSendNow()
+	a.pump("the streaming follow-up", func() bool { return a.sess.CanStop() })
+	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
+	if view := a.boxViewState(); !a.box.shown || view.Card == nil || len(cardBubblesForTest(*view.Card)) != 4 {
+		t.Fatalf("dictation hid the streaming follow-up (追问隐藏): box shown=%v card=%v", a.box.shown, view.Card != nil)
+	}
+	tap(a, "transcribe/0", textEditApp)
+	a.pump("the dictation", func() bool { return a.sess.State.Ended() })
+	a.boxStop()
+	a.pump("the follow-up", func() bool { return a.bgID == "" })
+	if a.answer.conv != conversation || len(a.answer.turns) != 2 || a.answer.turns[0].Answer.Content != "one" || a.answer.turns[1].Instruction != "longer" || !a.sess.Inserted {
+		t.Fatalf("conversation %q, turns %+v, inserted %v", a.answer.conv, a.answer.turns, a.sess.Inserted)
 	}
 }
 
@@ -174,43 +206,70 @@ func TestSinglePanelDraftRestoredAfterFeatureSwitch(t *testing.T) {
 		a.box.text = "Unsent text"
 		tap(a, "translate/0", textEditApp)
 		a.pump("translation recording", func() bool { return a.sess.State == session.Recording })
-		if a.box.open || a.ov.mode != ovRecording {
-			t.Fatalf("Ask stayed open: %v, mode %s", a.box.open, a.ov.mode)
+		if !a.box.open || a.ov.mode != ovRecording {
+			t.Fatalf("box open %v, mode %s; want the box kept with the recording bar beside it", a.box.open, a.ov.mode)
 		}
 		tap(a, "translate/0", textEditApp)
 		a.pump("translated", func() bool { return a.sess.State.Ended() })
-		a.boxIn(textEditApp)
-		if a.boxTextContent() != "Unsent text" {
-			t.Fatalf("lost draft: %q", a.boxTextContent())
+		if !a.box.open || a.boxTextContent() != "Unsent text" || len(a.answer.turns) != 0 {
+			t.Fatalf("box open %v, draft %q, turns %d", a.box.open, a.boxTextContent(), len(a.answer.turns))
 		}
 	}
+}
+
+func overlapsFrame(a, b mygo.Rectangle) bool {
+	return a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
 }
 
 func TestSinglePanelSeveralDetachedAnswers(t *testing.T) {
 	chat := &fakeChat{texts: []string{"first answer", "second answer"}, delay: 4 * time.Second}
 	set, keys, tr := fileSetup(t, "first question", chat)
-	a := newSessionApp(t, boxScript(t), func(s *settings.Settings) {
+	a := newSessionApp(t, script(t), func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
 		s.Features.Transcribe.Enhance = false
 	}, keys)
+	// Every press goes through the helper hotkey notification entry
+	// (helperNotified -> hotkeyFired -> hotkey.Route); no scripted timer
+	// lines fire keys behind the test's back.
+	tr.setText("first question")
+	fireBoxHotkey(t, a, "rewrite/0", textEditApp)
+	a.pump("first recording audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
+	a.boxSendNow()
 	a.pump("first request", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 	first := a.sess.ID
+	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
+	tap(a, "transcribe/0", textEditApp)
+	a.pump("the dictation ends", func() bool { return a.sess.State.Ended() })
+	dictation := a.sess.ID
+	a.newSession() // in the same tab, the next request takes the unanswered one in (boxJoinNext)
 	tr.setText("second question")
-	tap(a, "rewrite/0", textEditApp)
-	a.pump("second recording", func() bool { return a.sess.ID != first && a.sess.State == session.Recording })
+	fireBoxHotkey(t, a, "rewrite/0", textEditApp)
+	a.pump("second recording", func() bool { return a.sess.ID != dictation && a.sess.State == session.Recording })
 	a.pump("second recording audio", func() bool { return len(a.sess.Levels) >= 5 })
-	tap(a, "rewrite/0", textEditApp)
+	a.boxSend()
 	a.pump("second request", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 	second := a.sess.ID
 	tr.setText("third recording")
-	tap(a, "transcribe/0", textEditApp)
+	fireBoxHotkey(t, a, "transcribe/0", textEditApp)
 	a.pump("third recording", func() bool { return a.sess.ID != second && a.sess.State == session.Recording })
-	if !a.detachedAnswers[first] || !a.detachedAnswers[second] || a.ov.mode != ovRecording || a.box.open {
-		t.Fatalf("two detached answers: %v, mode %s, box %v", a.detachedAnswers, a.ov.mode, a.box.open)
+	third := a.sess.ID
+	if !a.detachedAnswers[first] || a.bgID != second || a.ov.mode != ovRecording || !a.box.open || !a.box.shown || a.answer.open {
+		t.Fatalf("third recording: detached=%v bg=%q (want first %q detached and second %q in bg), mode %s, box open %v shown %v, answer open %v",
+			a.detachedAnswers, a.bgID, first, second, a.ov.mode, a.box.open, a.box.shown, a.answer.open)
 	}
-	a.pump("both answers finished", func() bool { return len(a.detachedAnswers) == 0 })
-	if a.ov.mode != ovRecording || a.answer.open || a.box.open || len(a.history()) != 2 {
-		t.Fatalf("background completion replaced the recording: %s, history %d", a.ov.mode, len(a.history()))
+	a.pump("both answers finished", func() bool {
+		return len(a.detachedAnswers) == 0 && a.bgID == "" && len(a.history()) == 3
+	})
+	if a.ov.mode != ovRecording || a.sess.ID != third || a.sess.State != session.Recording || !a.box.shown || len(a.pasted()) != 1 || a.pasted()[0].Text != "dictated" {
+		t.Fatalf("background completion replaced the recording: %s session %s state %s boxShown %v pasted %d",
+			a.ov.mode, a.sess.ID, a.sess.State, a.box.shown, len(a.pasted()))
+	}
+	seen := map[string]int{}
+	for _, e := range a.history() {
+		seen[e.Result]++
+	}
+	if seen["first answer"] != 1 || seen["second answer"] != 1 || len(a.history()) != 3 {
+		t.Fatalf("history results %v (%d rows), want each answer once", seen, len(a.history()))
 	}
 }

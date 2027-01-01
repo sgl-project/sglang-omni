@@ -1015,6 +1015,38 @@ def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> N
 
 
 @pytest.mark.parametrize(
+    "line,key,value",
+    [
+        # Free text keeps the marks of a code span, also at its end.
+        ("type Run `make test`", "text", "Run `make test`"),
+        ("type 运行 `make test`", "text", "运行 `make test`"),
+        ("type use ``a`b``", "text", "use ``a`b``"),
+        ("append and then `git push`", "text", "and then `git push`"),
+        ("done The command is `ls`", "answer", "The command is `ls`"),
+        ("question Is it `main`", "text", "Is it `main`"),
+        # A wrapped line loses as many marks at its end as opened it.
+        ("`type hello`", "text", "hello"),
+        ("```type hello```", "text", "hello"),
+        ("`type Run `make test``", "text", "Run `make test`"),
+        ("```type Run `make test````", "text", "Run `make test`"),
+        ("`click 3 4 Save`", "element", "Save"),
+        # A closing fence glued to the line is no part of it.
+        ("type hello```", "text", "hello"),
+        ("done All set.```", "answer", "All set."),
+        ("done```", "answer", ""),
+        ("click 3 4 Save```", "element", "Save"),
+        ("scroll 500```", "action", "scroll"),
+        ("key Enter`", "action", "enter"),
+    ],
+)
+def test_marks_around_a_command_are_dropped_and_those_of_its_text_are_kept(
+    line: str, key: str, value: str
+) -> None:
+    assert executor_actions.is_command(line)
+    assert executor_actions.parse_action(line)[key] == value
+
+
+@pytest.mark.parametrize(
     "line,edge",
     [
         ("click 1000 500", "right"),
@@ -4592,8 +4624,18 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
     native_observation_for(page)
-    original = Mock(size=(1280, 800), image_size=(1280, 800))
-    other = Mock(size=(1280, 800), image_size=(1280, 800))
+    original = Mock(
+        size=(1280, 800),
+        image_size=(1280, 800),
+        point=Mock(side_effect=lambda x, y: (round(x * 1.28), round(y * 0.8))),
+        image_point=Mock(side_effect=lambda point: point),
+    )
+    other = Mock(
+        size=(1280, 800),
+        image_size=(1280, 800),
+        point=Mock(side_effect=lambda x, y: (round(x * 1.28), round(y * 0.8))),
+        image_point=Mock(side_effect=lambda point: point),
+    )
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
     page.windows_on_screen.return_value = ""
@@ -4637,7 +4679,12 @@ def two_acts_on_a_mac(
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page, prompts = Mock(), []
     native_observation_for(page)
-    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.foreground.return_value = Mock(
+        size=(1280, 800),
+        image_size=(1280, 800),
+        point=Mock(side_effect=lambda x, y: (round(x * 1.28), round(y * 0.8))),
+        image_point=Mock(side_effect=lambda point: point),
+    )
     page.apps_on_other_screens.return_value = []
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Mail")
@@ -5478,6 +5525,32 @@ def test_scroll_prompts_document_direction() -> None:
     assert "scroll X Y DY" in executor_prompts.BROWSER_LINES
 
 
+@pytest.mark.parametrize("platform,follows", [("darwin", True), ("win32", False)])
+def test_only_a_mac_is_told_to_click_a_list_that_moves_in_one_reply(
+    platform: str, follows: bool
+) -> None:
+    # The platform is read on import, and the standard library needs the real one.
+    probe = f"""
+import sys
+import gateway.tick
+from gateway import config
+config.settings = config.from_command_line(["--desktop"])
+real, sys.platform = sys.platform, {platform!r}
+import gateway.executor.options
+sys.platform = real
+from gateway.executor import prompts
+print(prompts.SYSTEM_PROMPT)
+"""
+    prompt = subprocess.check_output(
+        [sys.executable, "-c", probe],
+        cwd=Path(__file__).resolve().parent.parent,
+        text=True,
+    )
+    line = next(row for row in prompt.splitlines() if row.startswith("click #N "))
+    assert "it never misses" in line
+    assert ("write a line for each at once" in line) == follows
+
+
 def test_scroll_switches_between_two_lists_without_clicking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6233,3 +6306,11 @@ def test_snap_stays_within_the_hit_frame_and_handles_slots_padding_and_labels(
             return hit
 
     assert asyncio.run(run()) == expected_hit
+
+
+def test_native_settle_receives_the_action_region(monkeypatch):
+    settle = AsyncMock(return_value=None)
+    monkeypatch.setattr(Executor, "native_settle", settle)
+    two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
+    region = settle.await_args.args[2]
+    assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))

@@ -54,7 +54,6 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	var prevText string       // the last emitted line, for the straddling one
 	var tail []labeledLine    // the trailing emitted lines, for speaker anchors
 	used := map[string]bool{}
-	needTrim := false
 	for i := 0; i < len(chunks); i++ {
 		ch := chunks[i]
 		if onProgress != nil {
@@ -110,7 +109,8 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			anchors = isolateWindowSpeakers(res.Segments, anchors, used)
 		}
 		separateSpeakerAnchors(res.Segments, anchors, used)
-		tail = tail[:0] // Only adjacent requests share audio.
+		tail = tail[:0]                    // Only adjacent requests share audio.
+		needTrim := window.start < covered // the first line may repeat the last chunk's
 		// Audio overlap alone is not proof that the earlier decode
 		// returned the words. Keep a short reply after its last line.
 		firstNew := len(out)
@@ -178,7 +178,6 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			}
 			covered = min(covered, lastEnd)
 		}
-		needTrim = true
 	}
 	if onProgress != nil {
 		onProgress(1)

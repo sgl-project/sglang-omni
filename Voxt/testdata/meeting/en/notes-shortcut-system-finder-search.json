@@ -68,7 +68,7 @@
           },
           "second": {
             "id": "note/0/second",
-            "label": "Shortcut 1: Save a note",
+            "label": "Shortcut 1: Notes",
             "text": "⌥⌘Space"
           },
           "has_shortcut": true,

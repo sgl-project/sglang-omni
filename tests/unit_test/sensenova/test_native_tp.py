@@ -23,6 +23,7 @@ from sglang.multimodal_gen.runtime.distributed import (
 from sglang.multimodal_gen.runtime.loader import fsdp_load
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
+from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
 
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
@@ -67,27 +68,28 @@ def generate(
     seed: int,
     think_mode: bool = False,
 ) -> tuple[OutputBatch, int]:
-    sampling = SenseNovaU1SamplingParams.from_user_sampling_params_args(
-        args.model_path,
-        args,
-        prompt="edit" if edit else "a red apple",
-        image_path=["red.png", "blue.png"] if edit else None,
-        width=64,
-        height=64,
-        num_inference_steps=4,
-        guidance_scale=4 if edit else 1,
-        seed=seed,
-        think_mode=think_mode,
-        generator_device="cpu",
-        enable_cache_dit=cache,
-        cache_dit_params={
-            "Fn_compute_blocks": 1,
-            "Bn_compute_blocks": 0,
-            "max_warmup_steps": 0,
-            "residual_diff_threshold": 1.0,
-            "max_continuous_cached_steps": -1,
-        },
-    )
+    with patch.object(current_platform, "is_cpu", return_value=False):
+        sampling = SenseNovaU1SamplingParams.from_user_sampling_params_args(
+            args.model_path,
+            args,
+            prompt="edit" if edit else "a red apple",
+            image_path=["red.png", "blue.png"] if edit else None,
+            width=64,
+            height=64,
+            num_inference_steps=4,
+            guidance_scale=4 if edit else 1,
+            seed=seed,
+            think_mode=think_mode,
+            generator_device="cpu",
+            enable_cache_dit=cache,
+            cache_dit_params={
+                "Fn_compute_blocks": 1,
+                "Bn_compute_blocks": 0,
+                "max_warmup_steps": 0,
+                "residual_diff_threshold": 1.0,
+                "max_continuous_cached_steps": -1,
+            },
+        )
     request = Req(sampling_params=sampling)
     sampling.apply_request_extra(request)
     if edit:

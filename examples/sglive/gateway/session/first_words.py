@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import TYPE_CHECKING
 
 import httpx
+from gateway.config import settings
+from gateway.executor.actions import RISKY
 from gateway.executor.requests import request_options_kwargs
+from gateway.executor.task_speech import QUOTE, TaskSpeech, sentences
 from gateway.router import judge_for_task
-from gateway.session.listen_ahead import AsrPartials
+from gateway.session.listen_ahead import REVISION, AsrPartials
 from gateway.session.options import (
     DECISION_MODEL,
     DECISION_REASONING,
@@ -16,7 +20,14 @@ from gateway.session.options import (
     DECISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import is_stop
+from gateway.session.phrases import (
+    OWN_NAME,
+    ends_task,
+    in_simplified,
+    is_stop,
+    names_sglive,
+    without_stop,
+)
 from playwright.async_api import Error as PlaywrightError
 
 if TYPE_CHECKING:
@@ -26,6 +37,68 @@ if TYPE_CHECKING:
 FIRST_WORDS_EVERY_S = 0.6
 # Transcribing all of a long sentence again takes longer than FIRST_WORDS_EVERY_S, and a stop in it would be heard late.
 FIRST_WORDS_LONGEST_S = 3.0
+CORRECTION = re.compile(
+    REVISION.pattern + r"|改到|换成|换到|\b(?:change|switch)\b", REVISION.flags
+)
+ADDRESSEE = rf"(?:{OWN_NAME}[,， ]*)?"
+PAUSE = r"(?:先?(?:等等|等一下|停一下)|wait\b)[,，、 ]*"
+OBJECTION = re.compile(
+    rf"{ADDRESSEE}(?:它写错了|错了[,，、 ]*错了|"
+    rf"{PAUSE}(?:不对|说错了|错了|(?:that(?:['’]s| is) )?(?:wrong|not right)))",
+    re.IGNORECASE,
+)
+REFUSAL = re.compile(
+    rf"{ADDRESSEE}(?:{PAUSE})?(?:请?先?(?:不要|别)再?|(?:please )?(?:do not|don['’]?t) )"
+    r"(.+?)(?: it)?(?: yet|了)?",
+    re.IGNORECASE,
+)
+
+
+def revisions(text: str) -> list[str]:
+    return [
+        part.rstrip(" .!?。！？")
+        for part in sentences(in_simplified(text))
+        if CORRECTION.search(part.rstrip(" ?？"))
+        or OBJECTION.fullmatch(part.strip(" .!?。！？"))
+    ]
+
+
+def record_transcript(speech: TaskSpeech, text: str) -> None:
+    changes = revisions(text)
+    speech.pending.append(text)
+    speech.changed.set()
+    speech.revised |= changes != revisions(speech.observed)
+    speech.observed = ""
+    # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
+    for change in changes:
+        # A standalone objection has no replacement value to retain. It still vetoes a later send.
+        if OBJECTION.fullmatch(change.strip()):
+            speech.refused = True
+            break
+        else:
+            pass
+        # Note (Zihao Wang): a correction may end in a refusal, but a name before a comma can address somebody else.
+        refusal = REFUSAL.fullmatch(change.strip())
+        parts = re.split(r"[,，;；]", change, maxsplit=1)
+        if (
+            not refusal
+            and len(parts) == 2
+            and CORRECTION.search(parts[0])
+            and not QUOTE.search(change)
+        ):
+            refusal = REFUSAL.fullmatch(parts[1].strip())
+        else:
+            pass
+        if not refusal:
+            continue
+        else:
+            action = refusal[1]
+        risk = RISKY.match(action)
+        if action == "发" or (risk and not re.match(r"[a-zA-Z]", action[risk.end() :])):
+            speech.refused = True
+            break
+        else:
+            pass
 
 
 class FirstWords(AsrPartials):
@@ -51,7 +124,13 @@ class FirstWords(AsrPartials):
     def pause(self) -> None:
         self.heard_s = 0.0
 
-    def feed(self, speech: list[bytes], spoken_s: float) -> None:
+    def feed(
+        self, speech: list[bytes], spoken_s: float, *, starting: bool = False
+    ) -> None:
+        if starting and self.task_speech() is not None:
+            self.gateway.executor.may_act.user_speaks()
+        else:
+            pass
         if self.running is None or self.running.done():
             super().feed(speech, spoken_s)
             self.running = self.job
@@ -65,6 +144,22 @@ class FirstWords(AsrPartials):
         else:
             pass
         self.judging = None
+
+    def task_speech(self) -> TaskSpeech | None:
+        gateway = self.gateway
+        if (
+            settings.speech_in_steps
+            and gateway.clients
+            and gateway.locked_task() is not None
+            and gateway.may_go_on()
+            and not gateway.executor.stopped.is_set()
+            and not gateway.dictating
+            and gateway.pending_question is None
+            and gateway.pending_confirm is None
+        ):
+            return gateway.executor.may_act.speech
+        else:
+            return None
 
     def hold(self, part: Heard, words: str) -> None:
         self.gateway.read_early(part, "stop", words)
@@ -82,16 +177,49 @@ class FirstWords(AsrPartials):
         else:
             pass
 
-    async def hear(self, text: str, is_final: bool) -> None:
+    async def hear(
+        self, text: str, is_final: bool, *, voice_checked: bool = False
+    ) -> None:
         gateway = self.gateway
         if gateway.hearing is None:
             return
         else:
             gateway.hearing.partial = text
+            gateway.hearing.readings.add(text)
         if gateway.locked_task() is None or not gateway.may_go_on():
             return
-        elif is_stop(text):
+        elif ends_task(text):
             self.hold(gateway.hearing, text)
+        elif is_stop(text):
+            return
+        elif (speech := self.task_speech()) is not None:
+            permission = gateway.executor.may_act
+            changes = revisions(text)
+            speech.waiting_for_words = bool(changes) and not self.settled_text
+            permission.be_careful(permission.is_careful)
+            # Note (Zihao Wang): a bystander's partial correction could change a click before the voice check.
+            if (
+                not voice_checked
+                and gateway.speakers.task_voices
+                and not names_sglive(text)
+            ):
+                return
+            else:
+                speech.preview = text if self.settled_text or changes else ""
+            if self.settled_text and text.startswith(speech.observed):
+                # Note (Zihao Wang): without punctuation, an old correction grows with every partial.
+                speech.revised |= any(
+                    match.end() > len(speech.observed) and match[0] not in ("?", "？")
+                    for match in CORRECTION.finditer(in_simplified(text))
+                )
+            elif self.settled_text:
+                speech.revised |= changes != revisions(speech.observed)
+            else:
+                pass
+            if speech.revised:
+                speech.changed.set()
+            else:
+                pass
         elif self.judging is None or self.judging.done():
             self.judging = asyncio.create_task(self.judge(text))
         else:
@@ -107,8 +235,12 @@ class FirstWords(AsrPartials):
             return
         if not text or speech is not gateway.hearing or gateway.locked_task() is None:
             return
-        elif is_stop(text):
+        elif self.task_speech() is not None:
+            await self.hear(text, is_final=False)
+        elif ends_task(text):
             self.hold(speech, text)
+        elif is_stop(text):
+            return
         else:
             await self.judge(text)
 
@@ -130,6 +262,7 @@ class FirstWords(AsrPartials):
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None
+        verdict = without_stop(verdict)
         if speech is not gateway.hearing or gateway.locked_task() is None:
             return
         else:

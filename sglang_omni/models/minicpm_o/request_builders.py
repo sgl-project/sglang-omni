@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import numbers
 import uuid
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
 import xxhash
-from sglang.srt.managers.schedule_batch import MultimodalInputs
+from sglang.srt.managers.req_types import MultimodalInputs
 
 from sglang_omni.models.minicpm_o.canvas_positions import (
     CanvasSpecialTokens,
@@ -321,7 +322,7 @@ def build_sglang_thinker_request(
     req = ThinkerRequest(
         rid=request_id or "req-0",
         origin_input_text="",
-        origin_input_ids=input_ids.tolist(),
+        origin_input_ids=array("q", input_ids.tolist()),
         sampling_params=sampling_params,
         vocab_size=vocab_size,
     )

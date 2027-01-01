@@ -97,12 +97,7 @@ def video_to_images(video: object) -> list[Image.Image]:
     else:
         pass
     channels_first = pixel_layout[4]
-    frame_tensor = torch.as_tensor(video)
-    if channels_first:
-        frame_tensor = frame_tensor.permute(0, 2, 3, 1)
-    else:
-        pass
-    frame_tensor = frame_tensor.detach().cpu()
+    frame_tensor = torch.as_tensor(video).detach().cpu()
     if (
         frame_tensor.is_floating_point()
         and frame_tensor.numel()
@@ -112,6 +107,12 @@ def video_to_images(video: object) -> list[Image.Image]:
     else:
         pass
     frame_tensor = frame_tensor.clamp(0, 255).to(torch.uint8)
+    if channels_first:
+        frame_tensor = frame_tensor.permute(0, 2, 3, 1)
+    else:
+        pass
+    # note (ratish): PIL copies a strided frame value by value under the GIL, which stalls every stage of the process.
+    frame_tensor = frame_tensor.contiguous()
     return [Image.fromarray(frame.numpy()).convert("RGB") for frame in frame_tensor]
 
 

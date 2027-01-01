@@ -37,7 +37,7 @@ EVENTS = [
     {"type": "dictation", "on": True},
     {"type": "dictation", "on": False},
     {"type": "task", "text": "", "route": "look"},
-    {"type": "stopped", "reason": "user input"},
+    {"type": "stopped", "reason": "key"},
     {"type": "task", "text": "Open mail", "route": "look"},
     {"type": "done", "answer": "Stuck: 'click' did nothing", "status": "stuck"},
     {"type": "session_state", "connected": True, "native_controls": True},

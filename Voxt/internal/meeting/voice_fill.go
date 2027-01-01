@@ -57,7 +57,7 @@ func (m *Manager) FillSpeakers(ctx context.Context, id string, confirm func([]Sp
 		m.mu.Unlock()
 		return 0, ErrBusy
 	}
-	m.finalizing[id] = finalPass{since: m.cfg.Now()}
+	m.beginPassLocked(id)
 	cfg := m.cfg
 	m.mu.Unlock()
 	defer m.releaseFinalPass(id)

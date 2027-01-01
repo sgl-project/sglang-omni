@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <numeric>
 
 #include "common/generation.h"
 #include "common/kv_cache.h"
@@ -111,57 +112,6 @@ mx::array CausalAttention(const mx::array &queries, const mx::array &keys,
 }
 
 } // namespace
-
-BatchedKVCache::BatchedKVCache(
-    const std::vector<std::pair<mx::array, mx::array>> &rows)
-    : keys_(StackRows([&] {
-        std::vector<mx::array> keys;
-        for (const auto &row : rows) {
-          keys.push_back(row.first);
-        }
-        return keys;
-      }())),
-      values_(StackRows([&] {
-        std::vector<mx::array> values;
-        for (const auto &row : rows) {
-          values.push_back(row.second);
-        }
-        return values;
-      }())) {
-  int longest = 0;
-  for (const auto &row : rows) {
-    longest = std::max(longest, row.first.shape(2));
-  }
-  end_ = longest;
-}
-
-std::pair<mx::array, mx::array>
-BatchedKVCache::Append(const mx::array &keys, const mx::array &values) {
-  // Grown a step at a time, like KVCache, so the reservation follows the
-  // tokens decoded rather than the largest budget in the batch.
-  if (end_ + 1 > capacity()) {
-    const auto grown = [](const mx::array &heads) {
-      return mx::concatenate(
-          {heads, mx::zeros({heads.shape(0), heads.shape(1),
-                             omni_common::kKvCacheStepTokens, heads.shape(3)},
-                            heads.dtype())},
-          2);
-    };
-    keys_ = grown(keys_);
-    values_ = grown(values_);
-  } else {
-  }
-  const mx::Shape start = {0, 0, end_, 0};
-  const mx::Shape stop = {keys.shape(0), keys.shape(1), end_ + 1,
-                          keys.shape(3)};
-  keys_ = mx::slice_update(keys_, keys, start, stop);
-  values_ = mx::slice_update(values_, values, start, stop);
-  end_ += 1;
-  const mx::Shape fetched = {keys_.shape(0), keys_.shape(1), end_,
-                             keys_.shape(3)};
-  return {mx::slice(keys_, {0, 0, 0, 0}, fetched),
-          mx::slice(values_, {0, 0, 0, 0}, fetched)};
-}
 
 Qwen3Decoder::Qwen3Decoder(const omni_common::Checkpoint &checkpoint,
                            std::string prefix, Qwen3DecoderConfig config)
@@ -392,9 +342,8 @@ mx::array Qwen3Decoder::Logits(const mx::array &hidden_states) const {
 }
 
 mx::array Qwen3Decoder::BatchLayer(const mx::array &x, int layer,
-                                   BatchedKVCache &cache,
-                                   const mx::array &offsets,
-                                   const mx::array &mask) const {
+                                   KVCache &cache, const mx::array &offsets,
+                                   const std::optional<mx::array> &mask) const {
   const std::string prefix = Name("layers." + std::to_string(layer));
   const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
   // Each row rotates at its own position.
@@ -403,17 +352,17 @@ mx::array Qwen3Decoder::BatchLayer(const mx::array &x, int layer,
                           config_.rope_theta, 1.0f, offsets);
   };
   const auto [keys, values] = UnrotatedKeysValues(normed, prefix);
-  auto [cached_keys, cached_values] = cache.Append(rotated(keys), values);
+  auto [cached_keys, cached_values] =
+      cache.UpdateAndFetch(rotated(keys), values);
   const mx::array attended = mx::fast::scaled_dot_product_attention(
       rotated(Queries(normed, prefix)), cached_keys, cached_values,
-      AttentionScale(), /*window_size=*/-1, "array", mask);
+      AttentionScale(), /*window_size=*/-1, mask ? "array" : "", mask);
   return AttentionOutputAndMlp(x, attended, prefix);
 }
 
 void Qwen3Decoder::DecodeGreedyBatch(
     std::vector<PrefilledSequence> &sequences,
     const std::function<bool(size_t, int)> &accept) const {
-  const int batch = static_cast<int>(sequences.size());
   int longest_prompt = 0;
   std::vector<mx::array> first_tokens;
   // Each row's true position, which differs from the shared cache index.
@@ -428,26 +377,40 @@ void Qwen3Decoder::DecodeGreedyBatch(
   for (const PrefilledSequence &sequence : sequences) {
     pads.push_back(longest_prompt - sequence.prompt_length);
   }
-  std::vector<BatchedKVCache> caches;
-  caches.reserve(config_.num_hidden_layers);
+  std::vector<KVCache> caches(config_.num_hidden_layers);
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
-    std::vector<std::pair<mx::array, mx::array>> filled;
+    std::vector<mx::array> keys;
+    std::vector<mx::array> values;
     for (const PrefilledSequence &sequence : sequences) {
-      filled.push_back(sequence.caches[layer].Filled());
+      const auto [row_keys, row_values] = sequence.caches[layer].Filled();
+      keys.push_back(row_keys);
+      values.push_back(row_values);
     }
-    caches.emplace_back(filled);
+    caches[layer].UpdateAndFetch(StackRows(keys), StackRows(values));
   }
   // The stacked caches hold the prefill keys and values; drop the
   // per-sequence copies so the decode does not keep both alive.
   for (PrefilledSequence &sequence : sequences) {
     sequence.caches.clear();
   }
-  const mx::array pad_counts(pads.data(), {batch, 1}, mx::int32);
+  const auto make_pad_counts = [&pads]() -> std::optional<mx::array> {
+    if (*std::max_element(pads.begin(), pads.end()) == 0) {
+      return std::nullopt;
+    } else {
+      return mx::array(pads.data(), {static_cast<int>(pads.size()), 1},
+                       mx::int32);
+    }
+  };
+  auto pad_counts = make_pad_counts();
   mx::array next_tokens = mx::concatenate(first_tokens, 0);
   mx::async_eval({next_tokens});
-  std::vector<bool> is_done(batch, false);
-  int active_count = batch;
-  while (active_count > 0) {
+  std::vector<size_t> active_sequence_indices(sequences.size());
+  std::iota(active_sequence_indices.begin(), active_sequence_indices.end(),
+            size_t{0});
+  std::vector<int32_t> kept_rows;
+  kept_rows.reserve(sequences.size());
+  while (true) {
+    const int batch = static_cast<int>(active_sequence_indices.size());
     const mx::array tokens = next_tokens;
     // Queue the next step for the whole batch before reading this one, as the
     // single-sequence loop does.
@@ -459,29 +422,63 @@ void Qwen3Decoder::DecodeGreedyBatch(
     mx::async_eval({next_tokens});
     mx::eval(tokens);
     const uint32_t *token_ids = tokens.data<uint32_t>();
+    kept_rows.clear();
     for (int row = 0; row < batch; ++row) {
       ++positions[row];
-      if (is_done[row]) {
-        continue;
-      } else if (accept(row, static_cast<int>(token_ids[row]))) {
-        is_done[row] = true;
-        --active_count;
+      if (!accept(active_sequence_indices[row],
+                  static_cast<int>(token_ids[row]))) {
+        kept_rows.push_back(row);
       } else {
       }
+    }
+    if (kept_rows.empty()) {
+      break;
+    } else if (kept_rows.size() < active_sequence_indices.size()) {
+      const int kept_count = static_cast<int>(kept_rows.size());
+      const mx::array keep(kept_rows.data(), {kept_count}, mx::int32);
+      next_tokens = mx::take(next_tokens, keep, 0);
+      // Reading the gathered tokens must not wait for the next decode.
+      mx::async_eval({next_tokens});
+
+      for (int row = 0; row < kept_count; ++row) {
+        const int source = kept_rows[row];
+        active_sequence_indices[row] = active_sequence_indices[source];
+        positions[row] = positions[source];
+        pads[row] = pads[source];
+      }
+      active_sequence_indices.resize(kept_count);
+      positions.resize(kept_count);
+      pads.resize(kept_count);
+      const int shared_pad_count = *std::min_element(pads.begin(), pads.end());
+      for (int32_t &pad : pads) {
+        pad -= shared_pad_count;
+      }
+      for (auto &cache : caches) {
+        cache.DropOldest(shared_pad_count);
+        cache.KeepRows(keep);
+      }
+      pad_counts = make_pad_counts();
+      // Note (YJmodZ): the smaller batch's buffers fit none of the larger
+      // one's, which would otherwise stay cached.
+      mx::clear_cache();
+    } else {
     }
   }
 }
 
-mx::array Qwen3Decoder::DecodeBatch(const mx::array &embeddings,
-                                    std::vector<BatchedKVCache> &caches,
-                                    const mx::array &offsets,
-                                    const mx::array &pads) const {
-  // The step appends one slot to every layer; attention covers them all, bar
-  // each row's left padding.
-  const int attended = caches[0].length() + 1;
-  const mx::array mask =
-      mx::reshape(mx::greater_equal(mx::arange(attended, mx::int32), pads),
-                  {pads.shape(0), 1, 1, attended});
+mx::array Qwen3Decoder::DecodeBatch(
+    const mx::array &embeddings, std::vector<KVCache> &caches,
+    const mx::array &offsets, const std::optional<mx::array> &pads) const {
+  std::optional<mx::array> mask;
+  if (pads) {
+    // The step appends one slot to every layer; attention covers them all, bar
+    // each row's left padding.
+    const int attended = caches[0].offset() + 1;
+    mask =
+        mx::reshape(mx::greater_equal(mx::arange(attended, mx::int32), *pads),
+                    {pads->shape(0), 1, 1, attended});
+  } else {
+  }
   mx::array hidden = embeddings;
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     hidden = BatchLayer(hidden, layer, caches[layer], offsets, mask);

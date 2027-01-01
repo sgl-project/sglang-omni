@@ -229,6 +229,33 @@ class FakeCode2WavModel:
         return torch.arange(samples, dtype=torch.float32).view(1, 1, samples) + base
 
 
+class StandInVocoder(nn.Module):
+    CODEBOOK_SIZE = 64
+    EMBEDDING_WIDTH = 16
+    CONVOLUTION_WIDTH = 8
+    total_upsample = 4
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.embedding = nn.Embedding(self.CODEBOOK_SIZE, self.EMBEDDING_WIDTH)
+        self.convolution = nn.Conv1d(
+            self.EMBEDDING_WIDTH, self.CONVOLUTION_WIDTH, kernel_size=3, padding=1
+        )
+        self.upsample = nn.ConvTranspose1d(
+            self.CONVOLUTION_WIDTH,
+            1,
+            kernel_size=self.total_upsample,
+            stride=self.total_upsample,
+        )
+
+    def forward(self, codes: torch.Tensor) -> torch.Tensor:
+        summed_quantizers = self.embedding(codes % self.CODEBOOK_SIZE).sum(dim=1)
+        return self.upsample(
+            nn.functional.silu(self.convolution(summed_quantizers.transpose(1, 2)))
+        )
+
+
 def deliver_code2wav_chunk(
     scheduler: Code2WavScheduler, request_id: str, item: StreamItem
 ) -> None:

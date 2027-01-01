@@ -16,7 +16,7 @@ from sglang_omni.config.schema import (
 )
 from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.platforms import current_platform
-from sglang_omni.utils.cpu import compute_thread_defaults
+from sglang_omni.utils.cpu import compute_process_thread_defaults
 
 PACKAGE = "sglang_omni.models.fishaudio_drama3"
 DEFAULT_CONTEXT_LENGTH = 16384
@@ -351,22 +351,12 @@ class Drama3PipelineConfig(PipelineConfig):
             return {}
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
-        env_defaults = super().resolved_stage_env_defaults(stage_name)
-        process_name = stage_process_name(self.stage_named(stage_name))
-        # A value written on any stage of the process wins.
-        if any(
-            "OMP_NUM_THREADS" in stage.env
-            for stage in self.stages
-            if stage_process_name(stage) == process_name
-        ):
-            return env_defaults
-        else:
-            return {
-                **compute_thread_defaults(
-                    stage_name, (stage_name,), current_platform, CPU_OPENMP_TEAMS
-                ),
-                **env_defaults,
-            }
+        return {
+            **compute_process_thread_defaults(
+                self, stage_name, (stage_name,), current_platform, CPU_OPENMP_TEAMS
+            ),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def supports_uploaded_voice_references(self) -> bool:
         return True

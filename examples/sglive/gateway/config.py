@@ -140,6 +140,11 @@ class Settings(BaseModel):
         description="answer progress questions during native macOS and browser screen tasks",
         json_schema_extra={"group": "voice"},
     )
+    speech_in_steps: bool = Field(
+        default=True,
+        description="include microphone transcripts in the next vision request during local screen tasks with the line executor",
+        json_schema_extra={"group": "voice"},
+    )
     polish_requests: bool = option(
         False,
         "voice",
@@ -169,7 +174,7 @@ class Settings(BaseModel):
         "executor",
         "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
-    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=100)
+    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=300)
     approve_all: bool = option(
         False,
         "executor",
@@ -317,6 +322,7 @@ class Settings(BaseModel):
         "port",
         "cdp_port",
         "max_steps",
+        "executor_screens",
         "vad_rms",
         "reply_seconds",
         "tts_barge_in_min_seconds",

@@ -15,16 +15,13 @@ import (
 func sessionCardConversationBlocks(card answerCard, chat bool) []sessionCardBlock {
 	blocks := make([]sessionCardBlock, 0, 2*len(card.turns)+1)
 	for turn, answer := range card.turns {
-		if user, ok := sessionCardUserBlock(card.ui.quotesOpen, turn, answer.Instruction, answer.Selection, false, chat); ok {
-			if chat {
-				user.Images = sessionCardTurnImages(card.previews, turn)
-			}
+		if user, ok := sessionCardUserBlock(card.ui.quotesOpen, turn, answer.Instruction, answer.Selection, sessionCardTurnInputs(card.previews, turn, chat), false, chat); ok {
 			blocks = append(blocks, user)
 		}
 		blocks = append(blocks, sessionCardAnswerBlock(sessionCardTurnKey(turn, "answer"), answer.Answer.Content, false))
 	}
 	if card.problem != nil {
-		if user, ok := sessionCardUserBlock(card.ui.quotesOpen, len(card.turns), card.input.Raw, card.input.Selection, false, chat); ok {
+		if user, ok := sessionCardUserBlock(card.ui.quotesOpen, len(card.turns), card.input.Raw, card.input.Selection, sessionCardTurnInputs(card.previews, len(card.turns), chat), false, chat); ok {
 			blocks = append(blocks, user)
 		}
 	}
@@ -65,11 +62,8 @@ func buildSessionCardLiveTail(input sessionCardProjectionInput, follow bool) ([2
 	if !input.Answer.open {
 		turn = 0
 	}
-	if user, ok := sessionCardUserBlock(input.Answer.ui.quotesOpen, turn, said, selection, true, input.Chat); ok {
+	if user, ok := sessionCardUserBlock(input.Answer.ui.quotesOpen, turn, said, selection, sessionCardTurnInputs(input.previews(), turn, input.Chat), true, input.Chat); ok {
 		user.Preview = strings.TrimSpace(snapshot.Raw) == "" && strings.TrimSpace(snapshot.Partial) != ""
-		if input.Chat {
-			user.Images = sessionCardTurnImages(input.previews(), turn)
-		}
 		live[0], count = user, 1
 	}
 	if snapshot.State != session.Recording {
@@ -81,19 +75,21 @@ func buildSessionCardLiveTail(input sessionCardProjectionInput, follow bool) ([2
 
 // sessionCardUserBlock is a turn's user side; it has no heading, its side
 // and fill say whose it is. A chat quotes the first turn's selection too;
-// the answer card names it in its input row instead.
-func sessionCardUserBlock(quotesOpen map[int]bool, turn int, said, selection string, live, chat bool) (sessionCardBlock, bool) {
+// the answer card names it in its input row instead. The turn's files
+// (sessionCardTurnInputs) show as cards, never as their text.
+func sessionCardUserBlock(quotesOpen map[int]bool, turn int, said, selection string, inputs sessionCardTurnInput, live, chat bool) (sessionCardBlock, bool) {
+	said, selection = withoutFiles(said, inputs.files), withoutFiles(selection, inputs.files)
 	block := sessionCardBlock{Key: sessionCardTurnKey(turn, "user"), Kind: sessionCardBubble, Turn: turn,
-		Text: strings.TrimSpace(said), Live: live, User: true, Selectable: !live}
+		Text: said, Live: live, User: true, Selectable: !live, Images: inputs.shown}
 	if turn > 0 || chat {
-		block.FullQuote = strings.TrimSpace(selection)
+		block.FullQuote = selection
 		block.Open = quotesOpen[turn]
 		block.Quote, block.Cut = quoteText(selection, block.Open)
 	}
-	if block.Text == "" {
+	if block.Text == "" && (block.Quote != "" || len(inputs.files) == 0) {
 		block.Text = "…"
 	}
-	return block, strings.TrimSpace(said) != "" || block.Quote != ""
+	return block, said != "" || block.Quote != "" || len(inputs.files) > 0
 }
 
 // previews are the card's inputs and then the live follow-up's: the
@@ -105,15 +101,25 @@ func (input sessionCardProjectionInput) previews() []answerInputPreview {
 	return append(slices.Clone(input.Answer.previews), input.LivePreviews...)
 }
 
-// sessionCardTurnImages are the pictures turn sent, as indices into previews.
-func sessionCardTurnImages(previews []answerInputPreview, turn int) []int {
-	var images []int
+// sessionCardTurnInput is what a turn sent beside its words: shown are the
+// pictures and files over its bubble, as indices into the previews.
+type sessionCardTurnInput struct {
+	shown []int
+	files []answerInputPreview
+}
+
+func sessionCardTurnInputs(previews []answerInputPreview, turn int, chat bool) sessionCardTurnInput {
+	var inputs sessionCardTurnInput
 	for index, preview := range previews {
-		if preview.Image != nil && preview.Turn == turn {
-			images = append(images, index)
+		if !chat || preview.Turn != turn || preview.Image == nil && preview.File == nil {
+			continue
+		}
+		inputs.shown = append(inputs.shown, index)
+		if preview.File != nil {
+			inputs.files = append(inputs.files, preview)
 		}
 	}
-	return images
+	return inputs
 }
 
 // boxWriting says whether the Rewrite card's first instruction is sent and
@@ -131,7 +137,7 @@ func (a *app) boxSent() bool {
 		s.State == session.Composing && s.Card && !s.Try && !(s.ImagePreviewKind == "window" && len(s.ImagePreview) > 0 && strings.TrimSpace(s.Draft) == "")
 }
 
-// boxLivePreviews are the pictures the box's live session sends, as the
+// boxLivePreviews are the pictures and files the box's live session sends, as the
 // turn they go with.
 func (a *app) boxLivePreviews(input sessionCardProjectionInput) []answerInputPreview {
 	s := input.Snapshot
@@ -144,7 +150,7 @@ func (a *app) boxLivePreviews(input sessionCardProjectionInput) []answerInputPre
 	}
 	var images []answerInputPreview
 	for _, preview := range answerInputPreviews(s, &a.box) {
-		if preview.Image != nil {
+		if preview.Image != nil || preview.File != nil {
 			preview.Turn = turn
 			images = append(images, preview)
 		}
