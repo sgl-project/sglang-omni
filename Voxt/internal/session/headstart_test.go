@@ -123,6 +123,13 @@ func prepareLateHeadCall(t *testing.T, r *run, model *controlledLiveLLM, text st
 // with a word put right when it nearly does, and given up when it does not.
 func TestHeadStart(t *testing.T) {
 	const live = "we ship the new build on friday"
+	earlyFirst := func(answer string) func(*testing.T, *headSession, *controlledLiveCall) {
+		return func(t *testing.T, h *headSession, early *controlledLiveCall) {
+			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
+			early.complete(t, answer, nil)
+			givenUp(t, fresh, "the Final's request")
+		}
+	}
 	for _, tc := range []struct {
 		name, final string
 		// end lets the requests answer, after Stop.
@@ -137,21 +144,14 @@ func TestHeadStart(t *testing.T) {
 		{"other punctuation", "We ship the new build, on Friday.", func(t *testing.T, h *headSession, early *controlledLiveCall) {
 			early.complete(t, "We ship the new build on Friday.", nil)
 		}, "We ship the new build on Friday.", 1},
-		{"another word, the early answer first", "we ship the blue build on friday", func(t *testing.T, h *headSession, early *controlledLiveCall) {
-			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
-			early.complete(t, "We ship the new build on Friday.", nil)
-			givenUp(t, fresh, "the Final's request")
-		}, "We ship the blue build on Friday.", 2},
+		{"another word, the early answer first", "we ship the blue build on friday", earlyFirst("We ship the new build on Friday."), "We ship the blue build on Friday.", 2},
 		{"another word, the Final's answer first", "we ship the blue build on friday", func(t *testing.T, h *headSession, early *controlledLiveCall) {
 			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
 			fresh.complete(t, "The blue build ships on Friday.", nil)
 			givenUp(t, early, "the early request")
 		}, "The blue build ships on Friday.", 2},
-		{"a last word the answer guessed", live + " evening", func(t *testing.T, h *headSession, early *controlledLiveCall) {
-			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
-			early.complete(t, "We ship the new build on Friday evening.", nil)
-			givenUp(t, fresh, "the Final's request")
-		}, "We ship the new build on Friday evening.", 2},
+		{"a last word the answer guessed", live + " evening", earlyFirst("We ship the new build on Friday evening."), "We ship the new build on Friday evening.", 2},
+		{"a first word the answer guessed", "today " + live, earlyFirst("Today we ship the new build on Friday."), "Today we ship the new build on Friday.", 2},
 		{"the early request fails", live + ".", func(t *testing.T, h *headSession, early *controlledLiveCall) {
 			early.complete(t, "", errors.New("503"))
 			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
