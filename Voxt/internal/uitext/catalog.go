@@ -41,6 +41,8 @@ func FamilyName(family string) string {
 		return "Whisper"
 	case "xasr":
 		return "X-ASR"
+	case "tinyasr":
+		return "TinyASR"
 	}
 	return family
 }
@@ -64,6 +66,8 @@ func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 		return translator.T("Chinese and English")
 	case models.ASRXASR:
 		return translator.T("Chinese and English · CPU only, no custom vocabulary")
+	case models.ASRTinyASR:
+		return translator.T("Single-language recognition (Chinese, English, Russian or Ukrainian) · Ultra-light INT4 CPU with custom vocabulary")
 	case models.LLMBalanced, models.LLMFast:
 		return translator.T("Over 200 languages, best in Chinese and English")
 	case models.LLMQwen3:

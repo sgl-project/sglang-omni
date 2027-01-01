@@ -106,7 +106,7 @@ func TestWhisperFinalSkipsDigitalSilenceTail(t *testing.T) {
 func TestKinds(t *testing.T) {
 	for _, s := range ASRModels() {
 		qwen := s.Kind == kindQwen3ASR
-		takesContext := qwen || s.Kind == kindMoss
+		takesContext := qwen || s.Kind == kindMoss || s.Kind == kindTinyASR
 		if qwen != (s.Binary == "") || takesContext != (s.ASR.ContextTerms > 0) || qwen != (s.ASR.TokensPerSecond > 0) {
 			t.Errorf("%s: kind %s, binary %q, context %d, %v tokens a second", s.ID, s.Kind, s.Binary, s.ASR.ContextTerms, s.ASR.TokensPerSecond)
 		}

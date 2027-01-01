@@ -25,6 +25,7 @@ const (
 	ASRNemotron     = "asr.nemotron"      // Nemotron 3.5 ASR streaming 0.6B 8-bit
 	ASRMoss         = "asr.moss"          // MOSS-Transcribe-Diarize
 	ASRXASR         = "asr.xasr"          // X-ASR Zipformer int8 (pure CPU)
+	ASRTinyASR      = "asr.tinyasr"       // TinyASR INT4 CPU (zh/en/ru/uk)
 )
 
 // Server kinds (--model-kind): qwen3_asr_server serves the first two; the
@@ -33,6 +34,7 @@ const (
 	kindQwen3ASR   = "qwen3_asr"
 	kindSileroVAD  = "silero_vad"
 	kindXASR       = "xasr"
+	kindTinyASR    = "tinyasr"
 	kindWhisper    = "whisper"
 	kindParakeet   = "parakeet"
 	kindSenseVoice = "sensevoice"
@@ -306,6 +308,15 @@ var specs = []Spec{
 	{
 		ID: ASRXASR, Repo: "Qun1023/x-asr-zipformer-int8-onnx", Revision: "fedf94d12b93452d446e15899e335d65aa61bf01",
 		Kind: kindXASR, Binary: "cpu_asr_server", Languages: []string{"zh", "en"}, ASR: batchTuning(60, 0),
+	},
+	{
+		ID: ASRTinyASR, Repo: "TelegramMessenger/TinyASR", Revision: "fd84d0d9d53869464859e521b7e783ddae89f056",
+		Kind: kindTinyASR, Binary: "tinyasr_server", Languages: []string{"zh", "en", "ru", "uk"}, ASR: func() *ASRTuning {
+			t := batchTuning(60, 0)
+			t.ContextTerms, t.ContextChars = 500, 8000
+			t.SkipSpeechFree = true
+			return t
+		}(),
 	},
 	{
 		ID: VADSilero, Repo: "mlx-community/silero-vad-v6", Revision: "2ebf4a5e10726a2e78ddd4d70eedfb6f1c33eb06",

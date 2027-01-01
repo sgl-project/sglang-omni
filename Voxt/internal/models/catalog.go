@@ -75,6 +75,7 @@ const (
 	ASRNemotron     = "asr.nemotron"
 	ASRMoss         = "asr.moss"
 	ASRXASR         = "asr.xasr"
+	ASRTinyASR      = "asr.tinyasr"
 	// The Whisper tokenizers, from OpenAI's repos (the MLX conversions
 	// have none).
 	AuxWhisperLarge = "aux.whisper-large-v3"
@@ -356,6 +357,18 @@ var catalog = []Model{
 			{"encoder_v2_fast.int8.onnx", 159473415, "47aba386d125cf2e6c82c629ea8e7efca5a6e14cad0390b61c19bbf5577d41c8", true},
 			{"joiner-epoch-99-avg-1.int8.onnx", 2581422, "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3", true},
 			{"tokens.txt", 58806, "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c", false},
+		},
+	},
+	{
+		ID: ASRTinyASR, Name: "TinyASR (zh/en, INT4 CPU)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
+		Family: "tinyasr", Quant: "int4",
+		Repo: "TelegramMessenger/TinyASR", Revision: "fd84d0d9d53869464859e521b7e783ddae89f056",
+		Files: []File{
+			{"models/en-ru-uk.tzf.gz", 33400935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", true},
+			{"models/silero_vad.onnx.gz", 1936861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", true},
+			{"models/tinylid.bin.gz", 3877996, "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876", true},
+			{"models/tinypar.tpar.gz", 714826, "cc84c450dd4e4fd84932e09f1e4154cced22ce2026a2e949d26ceeca072a4d50", true},
+			{"models/zh.tzf.gz", 37248428, "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59", true},
 		},
 	},
 	{

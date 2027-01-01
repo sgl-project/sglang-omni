@@ -281,6 +281,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.tinyasr",
+        "rows": [
+          {
+            "id": "asr.tinyasr",
+            "kind": "asr",
+            "name": "TinyASR (zh/en, INT4 CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "77.2 MB download",
+            "status_text": "Not downloaded",
+            "languages": "Single-language recognition (Chinese, English, Russian or Ukrainian) · Ultra-light INT4 CPU with custom vocabulary",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.tinyasr",
+                "label": "Download",
+                "accessibility_label": "Download TinyASR (zh/en, INT4 CPU)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {

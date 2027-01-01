@@ -302,4 +302,13 @@ The pure-CPU speech runtime (cpu-asr/)
   https://github.com/Gilgamesh-J/X-ASR (Apache License 2.0) and fused offline
   with Voxt/cpu-asr/tools/fuse_xasr_encoder.py.
 
+The optional TinyASR subprocess (tinyasr-server/)
+  bin/tinyasr_server is built separately from Voxt/tinyasr-server by
+  scripts/build-tinyasr.sh and communicates with Voxt only over loopback HTTP.
+  It uses dkaraush/tinyasr (https://github.com/dkaraush/tinyasr, commit
+  8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0) and downloads model weights from
+  https://huggingface.co/TelegramMessenger/TinyASR (commit
+  fd84d0d9d53869464859e521b7e783ddae89f056). Both dkaraush/tinyasr and its
+  weights are licensed under GPL-3.0-or-later (with App Store exception).
+
 The weights are downloaded separately, not included in the app bundle.
