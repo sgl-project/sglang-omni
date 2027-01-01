@@ -86,6 +86,12 @@ ALONE = [
         "好了，停下。",
         "SGLive，停下。",
         "小助手，算了",
+        "暂停",
+        "暂停一下。",
+        "先暂停",
+        "Pause.",
+        "听。",
+        "听一下",
         "停下來",
         "等等，停下",
         "停，别发了",
@@ -104,12 +110,16 @@ NOT_A_STOP = [
         "妈，不用弄了，我自己来",
         "不用了，谢谢",
         "停车费填 20",
+        "暂停音乐",
+        "把视频暂停",
+        "听一下这首歌",
+        "好听",
         "Don't stop now.",
     ),
     *("Stop the music.", "算了一下，一共 20", "", "好了。", "SGLive"),
 ]
-# Each can begin a correction, forbid one step or be another word, so said alone they stay without effect.
-IGNORED = ["听。", "等等", "等一下", "别发了", "别点了。"]
+# Each can begin a correction or forbid one step, so said alone they stay without effect.
+IGNORED = ["等等", "等一下", "别发了", "别点了。"]
 
 
 @pytest.mark.parametrize("text", ALONE)
@@ -145,7 +155,7 @@ async def is_stopped(words, patches):
         return gateway.stop.called
 
 with pytest.MonkeyPatch.context() as patches:
-    for words in ("停下", "算了，不用了", "让音乐停下来"):
+    for words in ("停下", "暂停", "算了，不用了", "让音乐停下来"):
         print(asyncio.run(is_stopped(words, patches)))
 """
     run = subprocess.run(
@@ -154,7 +164,7 @@ with pytest.MonkeyPatch.context() as patches:
         stdout=subprocess.PIPE,
         check=True,
     )
-    assert run.stdout.split() == [b"True", b"True", b"False"]
+    assert run.stdout.split() == [b"True", b"True", b"True", b"False"]
 
 
 @pytest.mark.parametrize("text", NOT_A_STOP + IGNORED)
@@ -162,7 +172,7 @@ def test_other_words_are_no_stop(text: str) -> None:
     assert not is_only_stop(text)
 
 
-@pytest.mark.parametrize("text", NOT_A_STOP[:10])
+@pytest.mark.parametrize("text", NOT_A_STOP[:14])
 def test_stop_words_in_a_longer_sentence_do_not_end_the_task(
     monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
 ) -> None:
@@ -191,6 +201,23 @@ def test_a_stop_waits_for_the_end_of_what_the_user_says(
             final.set()
             await asyncio.wait_for(gateway.pending, 5)
             gateway.stop.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["停下", "暂停", "算了", "听。"])
+def test_a_stop_is_not_lost_to_the_words_before_it_or_to_another_voice(
+    monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
+) -> None:
+    async def run() -> None:
+        async with working_gateway("ignore", monkeypatch) as gateway:
+            # The sound of the last sentence and the stop together, and the stop alone.
+            heard = {b"beforestop": f"打开下一关，{text}", b"stop": text}
+            gateway.transcribe = AsyncMock(side_effect=heard.get)
+            assert await gateway.transcribe_carried(b"beforestop", 6) == text
+            gateway.speakers.is_someone_else = Mock(return_value=True)
+            assert gateway.is_other_voice([], "打开邮箱")
+            assert not gateway.is_other_voice([], text)
 
     asyncio.run(run())
 
@@ -289,7 +316,7 @@ def test_a_stop_word_says_no_to_a_confirmation(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text", ["停。", "停下来", "Stop."])
+@pytest.mark.parametrize("text", ["停。", "停下来", "暂停", "Stop."])
 def test_a_stop_said_to_a_question_ends_the_task(
     monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
 ) -> None:
@@ -306,7 +333,7 @@ def test_a_stop_said_to_a_question_ends_the_task(
 @pytest.mark.parametrize(
     ("text", "way"),
     [
-        *((text, "spoken") for text in ("算了", "算了吧", "Never mind.")),
+        *((text, "spoken") for text in ("算了", "算了吧", "听。", "Never mind.")),
         *(
             (text, way)
             for text in ("停。", "算了", "算了吧", "Never mind.")

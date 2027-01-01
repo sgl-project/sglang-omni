@@ -706,6 +706,7 @@ def test_words_against_a_send_said_right_before_it(
     ("words", "first_half", "is_stop_alone"),
     [
         ("停下", "", True),
+        ("暂停", "", True),
         ("算了，不用了", "算了", True),
         ("让音乐停下来", "让音乐", False),
     ],
