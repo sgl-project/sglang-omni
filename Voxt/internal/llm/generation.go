@@ -73,6 +73,9 @@ func thinksOff(p Preset, model string) bool {
 	if extraThinksOff(p.Generation.ExtraBody) {
 		return true
 	}
+	if p.ID == "anthropic" && ClaudeThinking(model).OffType == "" {
+		return false
+	}
 	switch p.Generation.Thinking.Mode {
 	case ThinkOff:
 		return true
@@ -306,10 +309,14 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 			effort()
 		}
 	case "anthropic":
-		switch t.Mode {
-		case ThinkOff:
+		switch {
+		case t.Mode == ThinkOff:
 			b["thinking"] = disabled
-		case ThinkBudget:
+		case (t.Mode == ThinkOn || t.Mode == ThinkBudget) && ClaudeThinking(model).AdaptiveOnly:
+			// A saved budget still requests thinking, but adaptive thinking
+			// has no token budget to reserve in max_tokens.
+			b["thinking"] = map[string]any{"type": "adaptive"}
+		case t.Mode == ThinkBudget:
 			b["thinking"] = enabled(t.Budget)
 			if n, ok := b["max_tokens"].(int); ok && n <= t.Budget { // Voxt 1.x kept it above the budget
 				b["max_tokens"] = t.Budget + 1
@@ -391,19 +398,41 @@ func sentEffort(sent map[string]any) string {
 	return ""
 }
 
-// claudeThinkingOff rewrites thinking off (the preset's or ThinkOff) for
-// the Claude models that refuse type disabled: Claude Sonnet 5.5 turns
-// thinking off with between_tools, and Claude Opus 5.5 and the Fable and
-// Mythos models always think, so they get no thinking field.
+// ClaudeThinkingCaps describes how Claude accepts thinking on and off.
+// An empty OffType means thinking is always on.
+type ClaudeThinkingCaps struct {
+	AdaptiveOnly bool
+	OffType      string
+}
+
+// ClaudeThinking follows the model table at
+// https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+func ClaudeThinking(model string) ClaudeThinkingCaps {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(m, "claude-sonnet-5-5"):
+		return ClaudeThinkingCaps{AdaptiveOnly: true, OffType: "between_tools"}
+	case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-opus-5-6"),
+		strings.HasPrefix(m, "claude-sonnet-5-6"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-5"):
+		return ClaudeThinkingCaps{AdaptiveOnly: true}
+	case strings.HasPrefix(m, "claude-mythos-"): // Mythos Preview still accepts a manual budget.
+		return ClaudeThinkingCaps{}
+	case strings.HasPrefix(m, "claude-opus-4-7"), strings.HasPrefix(m, "claude-opus-4-8"),
+		strings.HasPrefix(m, "claude-opus-5"), strings.HasPrefix(m, "claude-sonnet-5"), strings.HasPrefix(m, "claude-haiku-5"):
+		return ClaudeThinkingCaps{AdaptiveOnly: true, OffType: "disabled"}
+	}
+	return ClaudeThinkingCaps{OffType: "disabled"}
+}
+
+// claudeThinkingOff adapts the preset's default or an explicit ThinkOff.
 func claudeThinkingOff(b map[string]any, model string) {
 	if t, _ := b["thinking"].(map[string]any); t["type"] != "disabled" {
 		return
 	}
-	switch m := strings.ToLower(strings.TrimSpace(model)); {
-	case strings.HasPrefix(m, "claude-sonnet-5-5"):
-		b["thinking"] = map[string]any{"type": "between_tools"}
-	case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-"):
+	if off := ClaudeThinking(model).OffType; off == "" {
 		delete(b, "thinking")
+	} else if off != "disabled" {
+		b["thinking"] = map[string]any{"type": off}
 	}
 }
 

@@ -17,6 +17,7 @@ type GenCaps struct {
 	// no Think row. Efforts are ThinkEffort's levels; none: typed.
 	ThinkModes []string
 	Efforts    []string
+	BudgetAsOn bool // A saved budget means adaptive thinking on this model.
 
 	MaxOutputTokens, Temperature, TopP bool // Generation Settings
 	TopK, MinP, Seed, Logprobs, Stop   bool // Advanced
@@ -41,7 +42,7 @@ var (
 )
 
 // Capabilities are the request settings language model service id takes,
-// for model (Gemini's and StepFun's thinking options depend on it; empty
+// for model (Claude's, Gemini's and StepFun's thinking options depend on it; empty
 // model resolves to the preset's default).
 func Capabilities(id, model string) GenCaps {
 	if id == ChatGPT {
@@ -66,8 +67,16 @@ func Capabilities(id, model string) GenCaps {
 			c.Efforts = effortsCustom
 		}
 	case "anthropic":
-		budget, c.TopK = true, true
+		c.TopK = true
 		c.APIFormats = []string{"", llm.APIMessages}
+		caps := llm.ClaudeThinking(model)
+		c.BudgetAsOn = caps.AdaptiveOnly
+		if !caps.AdaptiveOnly {
+			budget = true
+		} else if caps.OffType != "" {
+			// Voxt's default already turns thinking off.
+			c.ThinkModes = []string{llm.ThinkDefault, llm.ThinkOn}
+		}
 	case "gemini":
 		c.TopK, c.ResponseFormat = true, true
 		caps := llm.GeminiThinking(model)

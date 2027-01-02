@@ -19,6 +19,8 @@ func TestShape(t *testing.T) {
 		"openai's older":     {id: "openai", model: "gpt-4.1", field: "max_completion_tokens", patch: map[string]any{}},
 		"thinking off":       {id: "deepseek", model: "deepseek-v4-pro", field: "max_tokens", patch: map[string]any{"thinking": map[string]any{"type": "disabled"}}},
 		"claude that thinks": {id: "anthropic", model: "claude-opus-5-5", field: "max_tokens", patch: map[string]any{}},
+		"claude 5.6":         {id: "anthropic", model: "claude-sonnet-5-6", field: "max_tokens", patch: map[string]any{}},
+		"claude budget":      {id: "anthropic", model: "claude-haiku-5-5", g: Generation{Thinking: Thinking{Mode: ThinkBudget, Budget: 1024}}, field: "max_tokens", patch: map[string]any{"thinking": map[string]any{"type": "adaptive"}}},
 		"gemini default":     {id: "gemini", model: "gemini-3.5-flash-lite", field: "max_tokens", patch: map[string]any{"reasoning_effort": "minimal"}},
 		"gemini low default": {id: "gemini", model: "gemini-4-neon", field: "max_tokens", patch: map[string]any{"reasoning_effort": "low"}},
 		"gemini 2.5 default": {id: "gemini", model: "gemini-2.5-flash-lite", field: "max_tokens", patch: map[string]any{"reasoning_effort": "none"}},

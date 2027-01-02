@@ -68,6 +68,27 @@ func msPreset(t *testing.T, base string) Preset {
 	return p
 }
 
+// A saved budget must work on the first Messages request, without a retry
+// that drops thinking or a larger output limit to fit the old budget.
+func TestClaudeAdaptiveThinking(t *testing.T) {
+	f := newFakeServer(t, sse(msEvents(msFinished("end_turn"), "ok")...))
+	p := msPreset(t, f.srv.URL)
+	p.Generation = Generation{Thinking: Thinking{Mode: ThinkBudget, Budget: 8192}, MaxOutputTokens: ptr(4096)}
+	_, err := NewOpenAI(p, "sk-ant", f.srv.Client()).Chat(context.Background(), Request{Messages: msgs("hi"), OnDelta: rsNoop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := f.requests()
+	if len(requests) != 1 {
+		t.Fatalf("got %d requests, want one", len(requests))
+	}
+	b := requests[0].Body
+	thinking, _ := b["thinking"].(map[string]any)
+	if len(thinking) != 1 || thinking["type"] != "adaptive" || b["max_tokens"] != 4096.0 {
+		t.Errorf("thinking %v, max_tokens %v", thinking, b["max_tokens"])
+	}
+}
+
 // TestMessagesRequest: the path, the key in x-api-key with the version,
 // the system messages joined into system, max_tokens always there, stop as
 // stop_sequences, the preset's thinking off, and no chat completions field

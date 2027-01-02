@@ -127,6 +127,11 @@ func (a *app) llmThinkLevels(id string) []*llm.Thinking {
 func (a *app) llmService(id string) (settings.Provider, bool) {
 	for _, provider := range a.prefs.Providers.LLM {
 		if provider.ID == id {
+			// Label the default level with what the request sends. Only
+			// change this copy, so the original budget remains available.
+			if provider.Generation.Thinking == llm.ThinkBudget && providers.Capabilities(id, providers.Model(provider)).BudgetAsOn {
+				provider.Generation.Thinking, provider.Generation.ThinkingBudget = llm.ThinkOn, 0
+			}
 			return provider, true
 		}
 	}
