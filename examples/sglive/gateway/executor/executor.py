@@ -2249,6 +2249,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 await self.may_act.wait()
                                 if self.stopped.is_set():
                                     return None
+                                elif (
+                                    self.may_act.resumed != pauses_over
+                                    and speech is not None
+                                    and speech.pending
+                                ):
+                                    refresh = True
+                                    break
                                 else:
                                     await self.emit(
                                         {
