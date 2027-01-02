@@ -15,6 +15,8 @@ from sglang_omni.models.voxcpm_common.kernels import HAS_TRITON, apply_fused_sna
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.utils.json import JsonValue
 
+DEFAULT_ENCODER_CHUNK_SAMPLES = 163840
+
 
 def config_value(
     config: PretrainedConfig | dict[str, JsonValue] | None,
@@ -67,15 +69,42 @@ class CausalConv1d(nn.Conv1d):
         return super().forward(padded)
 
     def forward_step(
-        self, hidden_states: torch.Tensor, history: torch.Tensor
+        self,
+        hidden_states: torch.Tensor,
+        history: torch.Tensor,
+        *,
+        clone_history: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        padding = self.history_frames
-        if padding == 0:
-            return nn.Conv1d.forward(self, hidden_states), history
+        if hasattr(self, "weight_g"):
+            weight = torch._weight_norm(  # noqa: leading-underscore
+                self.weight_v, self.weight_g, 0
+            )
         else:
-            combined = torch.cat((history, hidden_states), dim=-1)
-            output = nn.Conv1d.forward(self, combined)
-            return output, combined[..., -padding:]
+            weight = self.weight
+        history_frames = self.history_frames
+        conv_input = (
+            hidden_states
+            if history_frames == 0
+            else torch.cat((history, hidden_states), dim=-1)
+        )
+        output = F.conv1d(
+            conv_input,
+            weight,
+            self.bias,
+            stride=self.stride,
+            padding=0,
+            dilation=self.dilation,
+            groups=self.groups,
+        )
+        if history_frames == 0:
+            return output, history
+        else:
+            trailing_history = conv_input[..., -history_frames:]
+            if clone_history:
+                trailing_history = trailing_history.clone()
+            else:
+                pass
+            return output, trailing_history
 
 
 class CausalTransposeConv1d(nn.ConvTranspose1d):
@@ -254,13 +283,17 @@ class CausalResidualUnit(nn.Module):
         hidden_states: torch.Tensor,
         history_slices: list[torch.Tensor],
         cursor: int,
+        *,
+        clone_history: bool = False,
     ) -> tuple[torch.Tensor, list[torch.Tensor], int]:
         residual = hidden_states
         next_histories: list[torch.Tensor] = []
         for layer in self.block:
             if isinstance(layer, CausalConv1d) and layer.history_frames > 0:
                 hidden_states, updated = layer.forward_step(
-                    hidden_states, history_slices[cursor]
+                    hidden_states,
+                    history_slices[cursor],
+                    clone_history=clone_history,
                 )
                 next_histories.append(updated)
                 cursor += 1
@@ -291,6 +324,45 @@ class CausalEncoderBlock(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.block(x)
+
+    def state_shapes(self) -> list[tuple[int, int]]:
+        shapes: list[tuple[int, int]] = []
+        for layer in self.block:
+            if isinstance(layer, CausalResidualUnit):
+                shapes.extend(layer.state_shapes())
+            elif isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                shapes.append((layer.in_channels, layer.history_frames))
+            else:
+                pass
+        return shapes
+
+    def forward_step(
+        self,
+        hidden_states: torch.Tensor,
+        history_slices: list[torch.Tensor],
+        cursor: int,
+    ) -> tuple[torch.Tensor, list[torch.Tensor], int]:
+        next_histories: list[torch.Tensor] = []
+        for layer in self.block:
+            if isinstance(layer, CausalResidualUnit):
+                hidden_states, child_histories, cursor = layer.forward_step(
+                    hidden_states,
+                    history_slices,
+                    cursor,
+                    clone_history=True,
+                )
+                next_histories.extend(child_histories)
+            elif isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states,
+                    history_slices[cursor],
+                    clone_history=True,
+                )
+                next_histories.append(updated)
+                cursor += 1
+            else:
+                hidden_states = layer(hidden_states)
+        return hidden_states, next_histories, cursor
 
 
 class CausalEncoder(nn.Module):
@@ -330,6 +402,81 @@ class CausalEncoder(nn.Module):
             "mu": self.fc_mu(hidden),
             "logvar": self.fc_logvar(hidden),
         }
+
+    def state_shapes(self) -> list[tuple[int, int]]:
+        shapes: list[tuple[int, int]] = []
+        for layer in self.block:
+            if isinstance(layer, CausalEncoderBlock):
+                shapes.extend(layer.state_shapes())
+            elif isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                shapes.append((layer.in_channels, layer.history_frames))
+            else:
+                pass
+        shapes.append((self.fc_mu.in_channels, self.fc_mu.history_frames))
+        return shapes
+
+    def encode_mu(self, waveform: torch.Tensor) -> torch.Tensor:
+        return self.fc_mu(self.block(waveform))
+
+    def forward_step_mu(
+        self,
+        hidden_states: torch.Tensor,
+        history_slices: list[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        cursor = 0
+        next_histories: list[torch.Tensor] = []
+        for layer in self.block:
+            if isinstance(layer, CausalEncoderBlock):
+                hidden_states, child_histories, cursor = layer.forward_step(
+                    hidden_states, history_slices, cursor
+                )
+                next_histories.extend(child_histories)
+            elif isinstance(layer, CausalConv1d) and layer.history_frames > 0:
+                hidden_states, updated = layer.forward_step(
+                    hidden_states,
+                    history_slices[cursor],
+                    clone_history=True,
+                )
+                next_histories.append(updated)
+                cursor += 1
+            else:
+                hidden_states = layer(hidden_states)
+        mu, updated = self.fc_mu.forward_step(
+            hidden_states,
+            history_slices[cursor],
+            clone_history=True,
+        )
+        next_histories.append(updated)
+        assert cursor + 1 == len(history_slices)
+        return mu, next_histories
+
+    def encode_mu_chunked(
+        self,
+        waveform: torch.Tensor,
+        *,
+        chunk_samples: int,
+    ) -> torch.Tensor:
+        total_samples = int(waveform.shape[-1])
+        if total_samples <= chunk_samples:
+            return self.encode_mu(waveform)
+        else:
+            pass
+        batch_size = int(waveform.shape[0])
+        history_slices = [
+            torch.zeros(
+                (batch_size, channels, frames),
+                device=waveform.device,
+                dtype=waveform.dtype,
+            )
+            for channels, frames in self.state_shapes()
+        ]
+        chunk_outputs: list[torch.Tensor] = []
+        for offset in range(0, total_samples, chunk_samples):
+            chunk_mu, history_slices = self.forward_step_mu(
+                waveform[..., offset : offset + chunk_samples], history_slices
+            )
+            chunk_outputs.append(chunk_mu)
+        return torch.cat(chunk_outputs, dim=-1)
 
 
 class NoiseBlock(nn.Module):
@@ -870,6 +1017,32 @@ class AudioVAEV2(AudioVAE):
         )
 
     @torch.inference_mode()
+    def encode(
+        self,
+        audio: torch.Tensor,
+        sample_rate: int | None = None,
+        *,
+        chunk_samples: int = DEFAULT_ENCODER_CHUNK_SAMPLES,
+    ) -> torch.Tensor:
+        if chunk_samples <= 0:
+            raise ValueError(f"chunk_samples must be positive, got {chunk_samples}")
+        else:
+            pass
+        if audio.ndim == 2:
+            audio = audio.unsqueeze(1)
+        else:
+            pass
+        preprocessed = self.preprocess(audio, sample_rate)
+        effective_chunk_samples = max(
+            self.encoder_chunk_size,
+            (chunk_samples // self.encoder_chunk_size) * self.encoder_chunk_size,
+        )
+        return self.encoder.encode_mu_chunked(
+            preprocessed,
+            chunk_samples=effective_chunk_samples,
+        )
+
+    @torch.inference_mode()
     def decode(
         self, latents: torch.Tensor, sr_cond: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -912,5 +1085,6 @@ __all__ = [
     "AudioVAEV2",
     "CausalConv1d",
     "CausalTransposeConv1d",
+    "DEFAULT_ENCODER_CHUNK_SAMPLES",
     "create_audio_vae",
 ]
