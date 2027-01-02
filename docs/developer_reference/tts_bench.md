@@ -404,6 +404,8 @@ Each load runs this timeline:
 
 A summary counts the requests whose response completed inside the window, and every throughput divides by the window length. Both classes walk the sample pool that `--max-samples` and `--sample-offset` select, in dataset order, non streaming from the first row and streaming from the middle row, and start over at the end. Request ids get a `#n<k>` or `#s<k>` suffix, so every saved WAV and `generated.json` entry is unique.
 
+Audio is encoded and saved to WAVs in worker threads as responses finish. These writes do not hold benchmark request slots or enter latency and RTF measurements. The run waits for all writes before publishing speed results and generated-audio metadata.
+
 With the TTS server running on port 8000, started as in the smoke test, one load writes to `ns48_s16` under `--output-dir`, and `score` then rates WER on every request in its `generated.json`, as for a normal run:
 
 ```bash
