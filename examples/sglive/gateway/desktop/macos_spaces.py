@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import CoreFoundation
+import Foundation
 import objc
 from playwright.async_api import Error as PlaywrightError
 
@@ -64,7 +64,7 @@ def read_spaces(display_id: int) -> Spaces:
     identifier = functions["CGDisplayCreateUUIDFromDisplayID"](display_id)
     if not identifier:
         raise PlaywrightError("Display disconnected")
-    uuid = CoreFoundation.CFUUIDCreateString(None, identifier)
+    uuid = Foundation.CFUUIDCreateString(None, identifier)
     connection = functions["CGSMainConnectionID"]()
     for display in functions["CGSCopyManagedDisplaySpaces"](connection) or ():
         if display.get("Display Identifier") != uuid:
