@@ -4,10 +4,11 @@ import asyncio
 import json
 import time
 import unittest
+from array import array
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from gateway import front_hooks, minicpm55, server
+from gateway import front_hooks, minicpm55, server, sophon
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from playwright.async_api import Error as PlaywrightError
@@ -149,6 +150,143 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             whom(minicpm55.SGLIVE)
             await self.say_and_call("e", "answer", words="Yes, okay.")
         assert "名字已经填好了" in self.results()[-1][1]
+
+    async def finish_spoken_reply(self) -> None:
+        # The gateway subtracts the trailing silence from the microphone clock.
+        with patch("gateway.session.speech.time", wraps=time) as clock:
+            clock.perf_counter.return_value = time.perf_counter() + 1
+            for _ in range(6):
+                await self.gateway.on_mic(bytes(4096))
+
+    async def test_a_clear_yes_can_span_audio_units(self) -> None:
+        """The last sound of a plain yes falls in the unit after the call."""
+        gateway = self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = gateway.pending_confirm
+        with (
+            patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            patch.object(gateway.hooks, "ask_chat", side_effect=["确认", "task"]),
+        ):
+            voice = array("h", [2000] * 2048).tobytes()
+            await gateway.on_mic(voice)
+            await gateway.on_mic(voice)
+            await self.finish_spoken_reply()
+            await gateway.hooks.on_call(
+                {
+                    "call_id": "b",
+                    "name": "answer",
+                    "arguments": json.dumps({"words": "确认"}),
+                    "sglang": {"media_time": {"t_start_ms": 0, "duration_ms": 128}},
+                }
+            )
+            assert pending.result() is True
+
+    async def test_late_yes_after_correction(self) -> None:
+        """The transcript includes a withdrawal that the model omitted from its call."""
+        gateway = self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = gateway.pending_confirm
+        with (
+            patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            patch.object(
+                gateway.hooks, "ask_chat", side_effect=["确认先别提交", "task"]
+            ),
+        ):
+            await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            await self.finish_spoken_reply()
+            assert await gateway.hooks.whom == minicpm55.SGLIVE
+            await self.say_and_call("b", "answer", spoke=False, words="确认")
+            assert not pending.done()
+            await self.say_and_call("repeat", "answer", spoke=False, words="确认")
+            assert not pending.done()
+            await self.say_and_call("c", "answer", spoke=False, words="先别提交")
+            assert pending.result() is False
+
+    async def test_a_fresh_yes_after_a_hesitation_can_confirm(self) -> None:
+        """The model missed the hesitation. Only a new reply can confirm the same step."""
+        gateway = self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = gateway.pending_confirm
+        with (
+            patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            patch.object(
+                gateway.hooks,
+                "ask_chat",
+                side_effect=["好的，我再看看", "task", "嗯，确认", "task"],
+            ) as chat,
+        ):
+            voice = array("h", [2000] * 2048).tobytes()
+            await gateway.on_mic(voice)
+            await self.finish_spoken_reply()
+            await self.say_and_call("b", "answer", spoke=False, words="好的")
+            assert not pending.done()
+
+            await self.ask_aloud()
+            await gateway.on_mic(voice)
+            await self.finish_spoken_reply()
+            await self.say_and_call("c", "answer", spoke=False, words="确认")
+            assert pending.result() is True
+            # The second transcript must cover just the new reply, including its own leading silence.
+            assert chat.await_args_list[2].args[1] == minicpm55.recording(
+                gateway.hooks.last_words
+            )
+
+    async def test_cancelled_yes_waiting_for_relevance_cannot_confirm(self) -> None:
+        """The voice response was cancelled while the classifier was still working."""
+        hooks, gateway = self.gateway.hooks, self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = gateway.pending_confirm
+        with patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"):
+            hooks.whom = asyncio.get_running_loop().create_future()
+            yes = asyncio.create_task(
+                hooks.answer_confirmation(True, pending, gateway.front, "old")
+            )
+            await asyncio.sleep(0)
+            assert not yes.done()
+            gateway.remember_cancelled_response("old")
+            hooks.whom.set_result(minicpm55.SGLIVE)
+            await yes
+        assert not pending.done()
+        pending.set_result(False)
+
+    async def test_a_yes_cannot_use_the_verdict_for_later_words(self) -> None:
+        """A yes waiting for classification outlived a second, task-related utterance."""
+        hooks, gateway = self.gateway.hooks, self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = gateway.pending_confirm
+        with patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"):
+            hooks.on_speech_start()
+            hooks.on_utterance_end(time.perf_counter())
+            hooks.on_speech_end()
+            first = hooks.whom = asyncio.get_running_loop().create_future()
+            yes = asyncio.create_task(
+                hooks.answer_confirmation(True, pending, gateway.front, None)
+            )
+            await asyncio.sleep(0)
+            assert not yes.done()
+
+            # Even a second clear yes must not authorize the first call.
+            with patch.object(hooks, "ask_chat", side_effect=["Yes.", "task"]):
+                hooks.on_speech_start()
+                gateway.speech = [b"\0" * 2560]
+                gateway.speech_generation += 1
+                hooks.on_utterance_end(time.perf_counter())
+                gateway.speech = []
+                hooks.on_speech_end()
+                assert first.cancelled()
+                assert await hooks.whom == minicpm55.SGLIVE
+                output, _ = await yes
+            assert not pending.done()
+            assert output == sophon.SPOKE_ON["en"]
+            await self.say_and_call(
+                "b", "answer", spoke=False, words="No, don't submit."
+            )
+            assert pending.result() is False
 
     async def test_a_talk_goes_on_longer_while_a_question_is_open(self) -> None:
         hooks, gateway = self.gateway.hooks, self.gateway
@@ -605,7 +743,12 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
 
 @pytest.mark.parametrize(
     "words,yes",
-    [("Yes, delete it.", True), ("好的，确认提交", True), ("Go ahead.", True)]
+    [
+        ("Yes, delete it.", True),
+        ("好的，确认提交", True),
+        ("Go ahead.", True),
+        ("嗯，确认", True),
+    ]
     + [
         (w, False)
         for w in (
@@ -613,6 +756,8 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             "No",
             "yes but not now",
             "可以吗",
+            "嗯",
+            "嗯，确认，暂缓提交",
             "Yes, delete everything",
             "delete it",
         )

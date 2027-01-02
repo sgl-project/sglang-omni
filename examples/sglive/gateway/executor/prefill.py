@@ -148,6 +148,8 @@ class FramePrefill:
         default_factory=lambda: collections.deque(maxlen=4)
     )
     sent: int = 0
+    # The server answered a request with a client error, as a model that reads no images does.
+    refused: bool = False
     replies: dict[bytes, DraftReply] = field(default_factory=dict)
     # Whether the request may write its whole reply, for a step that turns out to send the same one.
     drafts = True
@@ -317,6 +319,8 @@ class FramePrefill:
                 draft.report("completed")
         except httpx.HTTPError as error:
             draft.error = error
+            if isinstance(error, httpx.HTTPStatusError):
+                self.refused = error.response.is_client_error
         finally:
             draft.end()
             if origin == "listen_prefill":

@@ -10,6 +10,7 @@
 #include "common/audio.h"
 #include "common/http.h"
 #include "common/realtime_connection.h"
+#include "common/realtime_duplex.h"
 #include "common/reference_audio.h"
 #include "common/text.h"
 #include "haru/haru_audio.h"
@@ -359,21 +360,8 @@ void HaruRealtimeSession::FinishResponse(const std::string &status,
   transcript_done["transcript"] = transcript_;
   SendEvent("response.output_audio_transcript.done", transcript_done);
   SendEvent("response.output_audio.done", position);
-  nlohmann::json content = nlohmann::json::array();
-  content.push_back({{"type", "output_audio"}, {"transcript", transcript_}});
-  nlohmann::json output = nlohmann::json::array();
-  output.push_back({{"id", item_id},
-                    {"object", "realtime.item"},
-                    {"type", "message"},
-                    {"role", "assistant"},
-                    {"content", content}});
-  SendEvent("response.done", {{"response",
-                               {{"id", response_id},
-                                {"object", "realtime.response"},
-                                {"status", status},
-                                {"status_details", {{"reason", reason}}},
-                                {"output", output},
-                                {"usage", nullptr}}}});
+  Send(omni_server::MakeResponseDoneEvent(response_id, item_id, status, reason,
+                                          transcript_, /*text_only=*/false));
   ++response_index_;
   transcript_.clear();
 }

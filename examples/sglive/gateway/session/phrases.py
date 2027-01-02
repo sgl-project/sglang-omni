@@ -33,6 +33,8 @@ STOP_WORDS = re.compile(
     r"^\W*(?:(?:急?停|停下来?|停住|停止|别动|等等|等一下|stop(?: it| now)?|halt)\W*)+$",
     re.IGNORECASE,
 )
+ACTION_BAN = re.compile(r"(?:别|不要)[点按发]了")
+WAIT_WORDS = re.compile(r"^\W*(?:(?:等等|等一下)\W*)+$")
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
@@ -41,7 +43,7 @@ STOP_SENTENCE = re.compile(
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
-    r"|住手|(?:别|不要)[点按发]了)",
+    rf"|住手|{ACTION_BAN.pattern})",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
@@ -194,6 +196,14 @@ def says_stop(sentence: str) -> bool:
     sentence = sentence.rstrip(".!?。！？ ")
     return any(
         all(STOP_WORDS.search(part) or STOP_SENTENCE.fullmatch(part) for part in parts)
+        and (
+            VOICE_STOPS
+            or not any(ACTION_BAN.search(part) for part in parts)
+            or any(
+                not (ACTION_BAN.search(part) or WAIT_WORDS.search(part))
+                for part in parts
+            )
+        )
         for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
     )
 

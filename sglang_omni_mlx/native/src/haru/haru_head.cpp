@@ -7,20 +7,13 @@ namespace haru {
 
 namespace mx = mlx::core;
 
+using omni_common::SliceLast;
+
 namespace {
 
 constexpr int kFrequencyDim = 256;
 // The ScalarEmbed sinusoidal frequency base.
 constexpr float kFrequencyBase = 10000.0f;
-
-// x sliced to [begin, end) along its last axis.
-mx::array SliceLast(const mx::array &x, int begin, int end) {
-  mx::Shape start(x.ndim(), 0);
-  mx::Shape stop = x.shape();
-  start.back() = begin;
-  stop.back() = end;
-  return mx::slice(x, start, stop);
-}
 
 // rms norm computed in float32 with no gain, back in x's dtype.
 mx::array HeadRmsNorm(const mx::array &x, float eps) {

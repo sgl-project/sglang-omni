@@ -60,6 +60,9 @@ class Desktop:
     def focus(self, target: Target) -> None:
         return None
 
+    def has_open_edit(self, target: Target) -> bool:
+        return False
+
     def apps_on_other_screens(self) -> list[str]:
         return []
 
@@ -381,6 +384,8 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_note_before_route_returns_starts_no_other_request(self) -> None:
         """Each note started another look, up to the step limit, for a request the router could still drop."""
+        # With Listen Ahead the run waits for the draft, not at the permission gate watched here.
+        self.gateway.listen_ahead = self.gateway.partials = None
         self.reply = "note the sum is 42"
         waiting, wait = asyncio.Event(), ActionPermission.wait
 

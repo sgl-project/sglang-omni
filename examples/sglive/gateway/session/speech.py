@@ -78,7 +78,7 @@ DOUBT_S = 20.0
 # What follows a verdict, such as an answer about the progress, may keep later words waiting this long.
 HEARD_JOB_LIMIT_S = 15.0
 # Prefill the screen while the user speaks.
-LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
+LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL", "1") == "1"
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
 LISTEN_PREFILL_SENDS = 12
 LISTEN_PREFILL_PERIOD_S = 0.125
@@ -678,6 +678,8 @@ class Speech:
             and not self.dictating
             and not self.pending_confirm
             and not self.pending_question
+            # Nothing uses a prefill during a task, and it would delay the task's own requests.
+            and self.locked_task() is None
         ):
             # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
             camera = self.make_executor(True, self.on_executor_event)
@@ -714,7 +716,12 @@ class Speech:
     async def prefill_screen(self, screen: ScreenPrefill) -> None:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
         previous_sample = None
-        while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
+        while (
+            self.speech
+            and self.clients
+            and screen.sent < LISTEN_PREFILL_SENDS
+            and not screen.refused
+        ):
             if not screen.inflight:
                 try:
                     if MACOS:
@@ -1075,7 +1082,9 @@ class Speech:
             if self.partials:
                 if starting:
                     self.listen_ahead.start_utterance()
-                self.partials.feed(self.speech, len(self.speech) * seconds)
+                # Nothing is drafted during a task, whose own transcripts the recognizer has to serve.
+                if self.locked_task() is None:
+                    self.partials.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
             if starting:

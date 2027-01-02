@@ -2022,9 +2022,12 @@ class Routing:
                 pass
             recent = self.memory.recent_lines()
             # note (XXXXRT666): The dictation prompt does not ask whether to leave out earlier requests.
-            may_stand_alone = self.may_stand_alone() and not (
+            # The router reads the whole session when the task is over; with Listen Ahead the request still
+            # has the earlier ones, as a draft may be planned before the router answers.
+            reads_session = self.is_over() and not (
                 is_same_window and is_dictating(recent)
             )
+            may_stand_alone = reads_session and self.may_stand_alone()
             executor = run = None
             first_step = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -2094,7 +2097,7 @@ class Routing:
                         EXECUTOR_URL,
                         EXECUTOR_MODEL,
                         text,
-                        self.memory.lines() if may_stand_alone else recent,
+                        self.memory.lines() if reads_session else recent,
                         await self.screen_for_router(),
                         VOCABULARY,
                         EXECUTOR_REASONING,
@@ -2782,14 +2785,12 @@ class Routing:
 
     def may_stand_alone(self) -> bool:
         """Whether the router's word counts on whether the next request needs the earlier ones; otherwise it is given them."""
+        return self.listen_ahead is None and self.is_over()
+
+    def is_over(self) -> bool:
+        """Whether no task or held change goes on, so that the session so far is settled."""
         is_busy = self.task is not None and not self.task.done()
-        # LISTEN_AHEAD can start a request before the router has answered.
-        return (
-            self.memory.is_settled
-            and not is_busy
-            and self.held_change is None
-            and self.listen_ahead is None
-        )
+        return self.memory.is_settled and not is_busy and self.held_change is None
 
     @staticmethod
     def record_cut_off(memory: SessionMemory, old: Executor | None) -> None:
