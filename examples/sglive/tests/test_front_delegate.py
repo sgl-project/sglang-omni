@@ -450,7 +450,23 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         gate_a = asyncio.Event()
         asr_started = asyncio.Event()
         release_asr = asyncio.Event()
+        call_b_output: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         started_tasks: list[str] = []
+
+        def capture_output(raw: str) -> None:
+            event = json.loads(raw)
+            item = event.get("item", {})
+            if (
+                event["type"] == "conversation.item.create"
+                and item.get("type") == "function_call_output"
+                and item.get("call_id") == "call-b"
+                and not call_b_output.done()
+            ):
+                call_b_output.set_result(item["output"])
+            else:
+                pass
+
+        self.gateway.front.send.side_effect = capture_output
 
         async def fake_run(executor_self: object, prompt: str) -> None:
             started_tasks.append(prompt)
@@ -483,19 +499,12 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             # Late delegate for Task B arrives while "停" is still being transcribed.
             self.gateway.start_delegated_task("call-b", "Task B", 0.0)
             release_asr.set()
-            await asyncio.sleep(0.05)
+            output = await asyncio.wait_for(call_b_output, timeout=5)
 
         self.assertEqual(len(started_tasks), 1)
         self.assertIn("Task A", started_tasks[0])
         self.assertIsNone(self.gateway.task)
-        outputs = [
-            json.loads(call.args[0])["item"]
-            for call in self.gateway.front.send.call_args_list
-            if json.loads(call.args[0])["type"] == "conversation.item.create"
-        ]
-        by_id = {item["call_id"]: item["output"] for item in outputs}
-        self.assertIn("call-b", by_id)
-        self.assertIn("stopped", by_id["call-b"].lower())
+        self.assertIn("stopped", output.lower())
 
     async def test_start_delegated_task_clears_pending_audio(self) -> None:
         self.gateway.front = AsyncMock()
