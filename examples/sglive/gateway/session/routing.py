@@ -585,6 +585,22 @@ class Routing:
                     or self.task.done()
                 ):
                     return
+            elif (
+                event["type"] == "speech_verdict"
+                and speech is not None
+                and self.executor is executor
+                and not executor.stopped.is_set()
+            ):
+                # Note (XXXXRT666): a newer typed request may be waiting for the next step when this verdict arrives.
+                end = len(self.task_words) - len(speech.pending_typed_requests)
+                start = end - sum(typed for _, typed in speech.shown_requests)
+                accepted = set(event["accepted"])
+                self.task_words[start:end] = [
+                    words
+                    for words, typed in speech.shown_requests
+                    if typed or words in accepted
+                ]
+                speech.shown_requests.clear()
             elif event["type"] == "done":
                 # Note (Jiaxin Deng): a correction said over the last step came after the end and was taken for a new task.
                 await self.may_end(executor)
@@ -1628,6 +1644,7 @@ class Routing:
             await final.wait()
             if self.pending is asyncio.current_task():
                 await self.commit_transcript(text, partial)
+                self.show_request(text)
                 await self.resume_task(text=text)
             else:
                 pass

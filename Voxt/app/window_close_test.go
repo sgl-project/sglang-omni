@@ -13,12 +13,14 @@ import (
 // the window does; a listener that prevents the close keeps the window open.
 // A close that goes through is recorded, not run: its OnClosed quits the app.
 type fakeWindow struct {
+	focused bool
 	visible bool
 	closed  bool
 	onClose []func(*mygo.CloseEvent)
 }
 
 func (w *fakeWindow) Show()           { w.visible = true }
+func (w *fakeWindow) Focus()          { w.focused = true }
 func (w *fakeWindow) Hide()           { w.visible = false }
 func (w *fakeWindow) IsVisible() bool { return w.visible }
 

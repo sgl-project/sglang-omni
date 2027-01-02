@@ -66,6 +66,7 @@ TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
 @dataclass
 class ModelTiming:
     started: float
+    record_stages: bool
     first_text_ms: float | None = None
     usage: dict | None = None
     # Added to the record only with SGLIVE_STEP_TIMING=1.
@@ -73,7 +74,10 @@ class ModelTiming:
 
     def reached(self, stage: str) -> None:
         """Notes when a stage of the reply was first reached."""
-        self.stages.setdefault(stage, (time.monotonic() - self.started) * 1000)
+        if self.record_stages and stage not in self.stages:
+            self.stages[stage] = (time.monotonic() - self.started) * 1000
+        else:
+            pass
 
     def text_received(self) -> None:
         if self.first_text_ms is None:
@@ -102,7 +106,9 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     sent_ns = time.time_ns()
     # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
     outcome = "returned"
-    timing = ModelTiming(time.monotonic())
+    timing = ModelTiming(
+        time.monotonic(), record_stages=os.environ.get("SGLIVE_STEP_TIMING") == "1"
+    )
     token = MODEL_TIMING.set(timing)
     try:
         yield call_id
@@ -129,11 +135,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,
-                    **(
-                        timing.stages
-                        if os.environ.get("SGLIVE_STEP_TIMING") == "1"
-                        else {}
-                    ),
+                    **timing.stages,
                 }
             )
         else:

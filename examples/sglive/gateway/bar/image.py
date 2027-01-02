@@ -25,6 +25,7 @@ from gateway.bar.state import (
     PILL_WIDTH,
     PREVIEW_LINES,
     REQUEST_LINES,
+    SELECTION_OPACITY,
     STEP_HEIGHT,
     STEP_WIDTH,
     TEXT_SIZE,
@@ -48,7 +49,6 @@ OVERSAMPLING = 4
 # The button that copies the selected text, as on a Mac: its height, and the gaps to the right edge of the box and to the cross over it.
 COPY_TEXT_SIZE, COPY_HEIGHT = 11, 19
 COPY_MARGIN, COPY_GAP = 7, 3
-COPY_COLOR = "#007aff"
 CLEAR = (0, 0, 0, 0)
 BAR_TOP = CARD_HEIGHT + GAP
 PILL_TOP = BAR_TOP + (BAR_HEIGHT - PILL_HEIGHT) / 2
@@ -491,14 +491,14 @@ def draw_copy_button(
     ImageDraw.Draw(large).rounded_rectangle(
         (0, 0, large.width - 1, large.height - 1),
         large.height / 2,
-        fill=blend(COPY_COLOR, 0.15) if selection.is_copied else COPY_COLOR,
+        fill=COLORS.control,
     )
     base.alpha_composite(scaled_down(large), (left, top))
     ImageDraw.Draw(base).text(
         ((left + right) / 2, (top + bottom) / 2),
         selection.label,
         font=fonts.button,
-        fill=COLORS.text if selection.is_copied else "#ffffff",
+        fill=COLORS.secondary,
         anchor="mm",
     )
 
@@ -545,7 +545,7 @@ def draw_lines(
             line_top = top + index * layout.line_height
             pen.rectangle(
                 (left, line_top, right - 1, line_top + layout.line_height - 1),
-                fill=blend(COPY_COLOR, 0.35),
+                fill=blend(COLORS.accent, SELECTION_OPACITY),
             )
         else:
             pass

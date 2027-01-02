@@ -268,6 +268,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 		if feature == hotkey.Transcribe {
 			add(!now.Transcribe.Cleanup, feature, "cleanup", "/settings/transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
+			add(now.Transcribe.CleanAskOnPunctuation, feature, "recheck", "/settings/transcribe", translator.T("Ask again when punctuation changes"), onOff(true))
 			add(now.Transcribe.Structure, feature, "structure", "/settings/transcribe", translator.T("Paragraphs and lists"), onOff(true))
 		}
 		add(now.ShowsCard(feature) != was.Features.ShowsCard(feature), feature, "card", "/settings/"+feature, translator.T("Show the result in a card"), onOff(now.ShowsCard(feature)))
@@ -318,6 +319,8 @@ func revertLabChange(s *settings.Settings, id string) {
 		s.Features.Transcribe.Cleanup = was.Features.Transcribe.Cleanup
 	case "structure":
 		s.Features.Transcribe.Structure = false
+	case "recheck":
+		s.Features.Transcribe.CleanAskOnPunctuation = false
 	case "livespeakers":
 		s.Features.Meeting.LiveSpeakers = false
 	case "speakers":

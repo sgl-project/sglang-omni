@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -266,6 +267,79 @@ exit 0
 			t.Errorf("must not delete, rename, or edit when upload fails:\n%s", logText)
 		}
 	})
+}
+
+// TestCheckRollingBeta: after the rolling release is updated, Voxt Release
+// downloads the link of the docs and fails on a 404 or on another file.
+func TestCheckRollingBeta(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the release runs on macOS")
+	}
+	b, err := os.ReadFile("../.github/workflows/voxt-release.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"        id: rolling_beta\n",
+		"        if: ${{ !cancelled() && steps.rolling_beta.outcome == 'success' }}\n" +
+			`        run: scripts/check-rolling-beta.sh "$GITHUB_REPOSITORY" "$ARTIFACTS_DIR/Voxt-$VERSION-arm64.dmg"`,
+	} {
+		if !strings.Contains(strings.ReplaceAll(string(b), "\r\n", "\n"), want) {
+			t.Errorf("voxt-release.yaml lacks %q", want)
+		}
+	}
+
+	tmp := t.TempDir()
+	dmg := filepath.Join(tmp, "Voxt-2.2.1-arm64.dmg")
+	// A curl that answers with the next line of $ANSWERS, the last one over and
+	// over. "404" is a missing file: with -f it fails, without it the error page
+	// is saved.
+	curl := `#!/usr/bin/env bash
+fails=false
+while (($#)); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    https://*) echo "$1" >> "$ASKED" ;;
+    -*f*) [[ "$1" == --* ]] || fails=true ;;
+  esac
+  shift
+done
+n=$(wc -l < "$ASKED")
+answer="$(sed -n "$((n))p" "$ANSWERS")"
+[[ -n "$answer" ]] || answer="$(tail -n 1 "$ANSWERS")"
+[[ "$answer" == 404 && "$fails" == true ]] && exit 22
+printf %s "$answer" > "$out"
+`
+	for name, data := range map[string]string{dmg: "this beta", filepath.Join(tmp, "curl"): curl, filepath.Join(tmp, "sleep"): "#!/bin/sh\n"} {
+		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, answers, says string
+		asks                int
+	}{
+		{"this beta", "this beta", "downloads Voxt-2.2.1-arm64.dmg", 1},
+		{"a 404 for a moment", "404\n404\nthis beta", "downloads Voxt-2.2.1-arm64.dmg", 3},
+		{"the older beta for a moment", "the beta before\nthe beta before\nthis beta", "downloads Voxt-2.2.1-arm64.dmg", 3},
+		{"the older beta", "the beta before", "gives another file", 5},
+		{"404", "404", "does not download", 5},
+	} {
+		asked, answers := filepath.Join(tmp, c.name+".asked"), filepath.Join(tmp, c.name+".answers")
+		if err := os.WriteFile(answers, []byte(c.answers+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "scripts/check-rolling-beta.sh", "sgl-project/sglang-omni", dmg)
+		cmd.Env = append(os.Environ(), "PATH="+tmp+string(os.PathListSeparator)+os.Getenv("PATH"), "ANSWERS="+answers, "ASKED="+asked)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != strings.HasPrefix(c.says, "downloads") || !strings.Contains(string(out), c.says) {
+			t.Errorf("%s: %v %s", c.name, err, out)
+		}
+		urls, err := os.ReadFile(asked)
+		if want := strings.Repeat(latestBetaDownloadURL+"\n", c.asks); string(urls) != want {
+			t.Errorf("%s: asked for %q (%v), want %d times", c.name, urls, err, c.asks)
+		}
+	}
 }
 
 // TestDownloadLinks: every Voxt 2 download link in the docs downloads the

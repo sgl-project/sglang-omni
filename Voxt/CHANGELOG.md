@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Fewer wrong commas and full stops**: Settings → Transcribe → Ask again when punctuation changes, off by default. With it on and Fastest chosen, a dictation whose final text is punctuated differently from what was heard at a pause is sent to the language model again.
 - **What backup models are for**: in Settings → Models, the ⓘ after Backup models says when Voxt uses them, and for what.
 - **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
@@ -30,12 +31,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive opens faster**: while SGLive is on, Voxt keeps its process ready in the background, so its bar opens in about 0.8 seconds instead of 1.4 (measured on one Mac). This takes about 110 MB of memory.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: one shortcut to start and stop**: press it to open SGLive with the microphone on. Press it again to stop a running task, or else to turn the microphone off. There is no separate stop shortcut to set.
+- **SGLive answers the shortcut at once**: the start sound plays the moment you press it, and another sound says that SGLive has started. “SGLive is starting…” is as wide as the box of a dictation, and the floating bar then says “SGLive is ready”.
 - **Clearer Settings → Shortcuts**: every feature has its own name and the same way to start and stop, and the keys to paste the last result and to cancel a recording have a group of their own.
 - **SGLive: start and stop sounds**: the sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
+- **The folded sidebar fits the window buttons** (macOS): with only icons, the sidebar is a little wider, so its edge no longer runs through the three buttons at the top left.
 - **SGLive: your mouse is yours** (macOS): your own clicks, scrolling and keys no longer stop a running task. If they meet an action of SGLive, it looks at the screen again and goes on. The button of the bar, or saying “stop”, “停下” or “暂停” on its own, pauses the task, and “continue” goes on with it. Only SGLive's shortcut and quitting Voxt end it. Esc does nothing to it.
 - **The Rewrite card opens with room**: the text field is a few lines at the foot with empty space above it, grows with the text and then scrolls. Making the card larger adds space instead of a larger field.
 - **Add any pictures and files to the Rewrite card**: paste, drop or upload several at once, PDF, text and Markdown files included. HEIC pictures from an iPhone work in every way, and pictures go to the model at their full size. PDF and HEIC need a Mac. They show inside the text field, each with a cross, and a click opens one. Voxt sets no limit on their number or size: when the model refuses a request, the card gives its reason and keeps what you added. Long text and speech scroll on their own, and Send stays in view.
@@ -85,6 +88,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Text export of the dictionary**: a term that starts with `#` or `//`, such as a channel name, is no longer lost when the exported file is imported again.
 - **Bare Alt shortcuts on Windows no longer open the app menu bar** (#6048): releasing Right Alt or Left Alt after a bound Voxt shortcut now injects an unassigned menu-mask key (`0xE8`) before forwarding Alt key-up, preventing the foreground app menu bar from stealing focus and dropping the pasted transcript.
 - **Moving the recordings folder**: a recording that you delete during the move no longer leaves a copy in the new folder.
 - **Repeated words from MOSS-Transcribe-Diarize** (#7123): when it got stuck on a word or a number in a short or unclear recording, the whole run was inserted, such as `2.0.0.1.1.1.1.1.1.1.1.1.1`. One copy of a repeated word is now kept, and a run of digits alone is left out.
@@ -181,6 +185,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **更少放错的逗号和句号**：设置 → 转录 →“标点符号二次检测”，默认关闭。开启并选择“最快”时，如果最终文字的标点和停顿时听到的不一样，会重新发给语言模型整理一次。
 - **说明备用模型是干什么的**：设置 → 模型里，“备用模型”后面的 ⓘ 说明什么时候会用到它、用在哪里。
 - **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
@@ -205,12 +210,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive 打开更快**：SGLive 开启期间，Voxt 会在后台备好它的进程，悬浮条从约 1.4 秒打开缩短到约 0.8 秒（在一台 Mac 上测得）。这会多占约 110 MB 内存。
 - **SGLive：开始和停止用同一个快捷键**：按一次打开 SGLive 并开启麦克风；再按一次停止正在执行的任务，没有任务时关闭麦克风。不再单独设置停止快捷键。
+- **SGLive 一按快捷键就有反应**：按下的那一刻响开始音，启动完成后响另一个音。“SGLive 正在启动”和转录框一样宽，启动完成后悬浮条显示“SGLive 启动成功”。
 - **“设置 → 快捷键”更清楚**：各功能直接用自己的名字，都是按一次开始、再按一次结束；“粘贴最近结果”和“取消录音”单独一组。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
+- **收起的侧边栏容得下窗口按钮**（macOS）：只显示图标时，侧边栏稍微加宽，边线不再从左上角三个按钮中间穿过。
 - **SGLive：你的鼠标随便用**（macOS）：任务进行时，你自己点击、滚动或按键不再让它停下。正好撞上 SGLive 的操作时，它重新看一眼屏幕再继续。点悬浮条上的按钮，或单独说一句“停下”“暂停”，任务就暂停，说“继续”接着做。只有 SGLive 的快捷键和退出 Voxt 会结束任务，按 Esc 不影响它。
 - **改写卡片打开时更清爽**：输入框只在底部占几行，上面留白，字多了往上长高，再多就滚动。拖大卡片，多出来的是留白，输入框不会跟着占满。
 - **改写卡片可以加任意图片和文件**：粘贴、拖入或上传，一次可以多个，也支持 PDF、文本和 Markdown。iPhone 的 HEIC 图片用哪种方式加都行，图片按原尺寸发给模型。PDF 和 HEIC 只在 Mac 上支持。它们显示在输入框里，各有一个叉，点一下就能打开看。Voxt 不限制数量和大小：模型不收时，卡片说明原因，加的内容都留着。很长的文字和说的话各自滚动，“发送”一直看得到。
@@ -259,6 +266,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **以纯文本导出词典**：以 `#` 或 `//` 开头的词条（例如频道名），重新导入导出的文件时不再丢失。
 - **Windows 上单按 Alt 快捷键不再唤起应用菜单栏**（#6048）：松开已绑定的右 Alt 或左 Alt 快捷键时，辅助进程会在放行 Alt 抬起前注入未分配的菜单屏蔽键（`0xE8`），避免前台应用菜单栏抢走焦点导致随后的粘贴落空。
 - **移动录音文件夹**：移动过程中删除的录音，不再在新文件夹里留下副本。
 - **MOSS-Transcribe-Diarize 输出成串的重复内容**（#7123）：录音很短或听不清时，它有时会一直重复同一个词或数字，整串都会被插入，例如 `2.0.0.1.1.1.1.1.1.1.1.1.1`。现在重复的词只留一份，只有数字的重复内容不再插入。

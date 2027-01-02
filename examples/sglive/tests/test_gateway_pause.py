@@ -170,6 +170,71 @@ def test_the_next_typed_change_keeps_the_request_that_resumed_the_task(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("paused, typed", [(False, False), (True, False), (True, True)])
+def test_next_edit_keeps_only_retained_corrections_once(
+    monkeypatch: pytest.MonkeyPatch, paused: bool, typed: bool
+) -> None:
+    async def run() -> None:
+        async with working_gateway(monkeypatch, "change") as gateway:
+            executor = gateway.executor = gateway.make_executor(
+                True, gateway.on_executor_event
+            )
+            speech = executor.may_act.speech
+            assert speech is not None
+            if paused:
+                await gateway.pause_task()
+            else:
+                pass
+            correction = "Skip the third post."
+            words = correction if typed else correction + " Sam, get lunch."
+            await hear(gateway, words, from_text=typed)
+            speech.observe()
+            speech.remember('retain ["Skip the third"]')
+            await executor.tell_verdict(speech)
+
+            routing.judge_for_task.return_value = "ignore"
+            gateway.submit_bar_text("Finish with the blue post.")
+            await asyncio.wait_for(gateway.pending, 2)
+            assert routing.judge_for_task.await_args.args[4] == [
+                "Like the posts",
+                correction,
+            ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reply", ["retain none", 'retain ["blue post"]', 'retain ["blue post", "draft"]']
+)
+def test_a_verdict_leaves_a_newer_typed_request_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+    reply: str,
+) -> None:
+    async def run() -> None:
+        async with working_gateway(monkeypatch, "change") as gateway:
+            executor = gateway.executor = gateway.make_executor(
+                True, gateway.on_executor_event
+            )
+            speech = executor.may_act.speech
+            assert speech is not None
+            await hear(gateway, "Skip the third post.")
+            speech.observe()
+            await gateway.pause_task()
+            typed = "Finish with the blue post. Leave the draft open."
+            await hear(gateway, typed, from_text=True)
+            speech.remember('retain ["Skip the third"]')
+            await executor.tell_verdict(speech)
+            expected = ["Like the posts", "Skip the third post.", typed]
+            assert gateway.task_words == expected
+            await hear(gateway, "Sam, get lunch.")
+            speech.observe()
+            speech.remember(reply)
+            await executor.tell_verdict(speech)
+            assert gateway.task_words == expected
+
+    asyncio.run(run())
+
+
 def test_talk_does_not_end_a_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with working_gateway(monkeypatch) as gateway:

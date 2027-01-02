@@ -4,10 +4,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -194,12 +196,12 @@ func TestSGLiveLanguageChange(t *testing.T) {
 			t.Fatal("no starting notice")
 		}
 		seq := b.noticeSeq
-		if n := buildSessionNoticeViewState(i18n.NewTranslator("zh-Hans"), *b.notice); n.Text != "SGLive 正在启动…" {
+		if n := buildSessionNoticeViewState(i18n.NewTranslator("zh-Hans"), *b.notice); n.Text != "SGLive 正在启动" {
 			t.Errorf("starting notice with an explicit translator: %+v", n)
 		}
 		b.setAppLanguage("zh-Hans")
 		b.pump("Chinese", func() bool { return i18n.Locale() == "zh-Hans" })
-		if n := b.cachedNotice(); n == nil || n.Text != "SGLive 正在启动…" || b.noticeSeq != seq {
+		if n := b.cachedNotice(); n == nil || n.Text != "SGLive 正在启动" || b.noticeSeq != seq {
 			t.Fatalf("starting notice after changing language: %+v", n)
 		}
 		b.showNotice(sessionNotice{text: "Draft saved", info: true})
@@ -248,7 +250,7 @@ func TestSGLiveStartFeedbackBilingual(t *testing.T) {
 	t.Cleanup(func() { i18n.SetLocale(previous) })
 	for locale, want := range map[string]string{
 		"en":      "SGLive is starting…",
-		"zh-Hans": "SGLive 正在启动…",
+		"zh-Hans": "SGLive 正在启动",
 	} {
 		t.Run(locale, func(t *testing.T) {
 			b := newBarApp(t, "")
@@ -274,7 +276,7 @@ func TestSGLiveStartOverlayScreenshots(t *testing.T) {
 		want   string
 	}{
 		{locale: "en", want: "SGLive is starting…"},
-		{locale: "zh-Hans", want: "SGLive 正在启动…"},
+		{locale: "zh-Hans", want: "SGLive 正在启动"},
 	} {
 		t.Run(test.locale, func(t *testing.T) {
 			b := newBarApp(t, "")
@@ -314,4 +316,112 @@ func TestSGLiveStartOverlayScreenshots(t *testing.T) {
 			b.quit()
 		})
 	}
+}
+
+// TestSGLiveStartSounds locks what Chenyang decided: one sound at the very press of
+// the shortcut, before the gateway runs, and another one once SGLive has started.
+// Please do not change it without Chenyang's permission.
+func TestSGLiveStartSounds(t *testing.T) {
+	type played struct {
+		name  string
+		phase sglivePhase
+		runs  int
+	}
+	start := func(t *testing.T, mode string, mic bool, set func(*settings.Settings)) (*barApp, *[]played) {
+		b := newBarApp(t, mode)
+		useTestSounds(t, b.app)
+		b.updateSettings(set)
+		heard := new([]played)
+		b.playSound = func(s sounds.Target) {
+			*heard = append(*heard, played{s.Name, b.bar.view.Phase, len(b.gateway.Runs(t))})
+		}
+		if mic {
+			b.press()
+		} else {
+			b.openSGLive(false)
+		}
+		return b, heard
+	}
+	keep := func(*settings.Settings) {}
+	press, ready := played{"pebble", sgliveClosed, 0}, played{"soft-vibes-start", sgliveOpen, 1}
+
+	t.Run("press and ready", func(t *testing.T) {
+		b, heard := start(t, "", true, keep)
+		// No event of the app has run since the press.
+		if !slices.Equal(*heard, []played{press}) {
+			t.Fatalf("at the press: %+v", *heard)
+		}
+		b.press() // an impatient second press
+		b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
+		// The bar says so when the sound plays, once the microphone is open.
+		b.said(`{"started":true}`, 1)
+		if said := b.gateway.Said(t); slices.Index(said, `{"mic":true}`) > slices.Index(said, `{"started":true}`) {
+			t.Fatalf("%q", said)
+		}
+		if want := []played{press, ready}; !slices.Equal(*heard, want) {
+			t.Fatalf("started: %+v, want %+v", *heard, want)
+		}
+		b.quit()
+	})
+	t.Run("without the microphone", func(t *testing.T) {
+		b, heard := start(t, "", false, keep)
+		b.phase(sgliveOpen)
+		b.said(`{"started":true}`, 1)
+		if want := []played{press, ready}; !slices.Equal(*heard, want) {
+			t.Fatalf("%+v, want %+v", *heard, want)
+		}
+		b.quit()
+	})
+	t.Run("failed start", func(t *testing.T) {
+		b, heard := start(t, sglivetest.ModeExits, true, keep)
+		b.phase(sgliveFailed)
+		if !slices.Equal(*heard, []played{press}) {
+			t.Fatalf("%+v", *heard)
+		}
+	})
+	t.Run("microphone does not open", func(t *testing.T) {
+		b, heard := start(t, sglivetest.ModeDeaf, true, keep)
+		b.said(`{"mic":true}`, 1)
+		b.pump("the answer", func() bool { return !b.bar.wantMic })
+		b.said(`{"started":true}`, 0)
+		if !slices.Equal(*heard, []played{press}) {
+			t.Fatalf("%+v", *heard)
+		}
+		b.quit()
+	})
+	t.Run("never the same sound twice", func(t *testing.T) {
+		b, heard := start(t, "", true, func(s *settings.Settings) {
+			s.Audio.StartSound, s.Audio.StopSound = "soft-vibes-start", "soft-wood-start"
+		})
+		b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
+		if got := *heard; len(got) != 2 || got[0].name != "soft-vibes-start" || got[1].name != "soft-kalimba-start" {
+			t.Fatalf("%+v", got)
+		}
+		b.quit()
+	})
+	for name, off := range map[string]func(*settings.Settings){
+		"sounds off":     func(s *settings.Settings) { s.Audio.Sounds = false },
+		"no start sound": func(s *settings.Settings) { s.Audio.StartSound = sounds.None },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, heard := start(t, "", true, off)
+			b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
+			if len(*heard) != 0 {
+				t.Fatalf("%+v", *heard)
+			}
+			b.quit()
+		})
+	}
+}
+
+// TestSGLiveStartNoticeIsWide locks the width that Chenyang chose: the default one
+// of the box of a recording.
+func TestSGLiveStartNoticeIsWide(t *testing.T) {
+	b := newBarApp(t, "")
+	b.press()
+	if width, _, _ := b.overlaySize(ovNotice); width != 508 {
+		t.Errorf("the starting notice is %d wide", width)
+	}
+	b.closeSGLive()
+	b.quit()
 }
