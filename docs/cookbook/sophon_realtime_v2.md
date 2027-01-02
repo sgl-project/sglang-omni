@@ -35,7 +35,7 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 
 **Install.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md), add the `qwen-tts` package from its [Qwen3-TTS section](../other_platforms/installation_xpu.md#qwen3-tts-text-to-speech-single-xpu), and download the model (about 60 GB) with `hf download adventists-ai/Sophon-Realtime-v2-29B`.
 
-**oneCCL.** Decode graphs need a oneCCL that records the all-reduce in a graph. The 2022.1.1 that `torch==2.14.0+xpu` pins drops it, and the replies are then wrong. Install 2022.1.2 as in the [Nemotron Transcribe section](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel), or decode without graphs with `--thinker.engine.disable_cuda_graph true`.
+**oneCCL.** Decode graphs need a oneCCL that records the all-reduce in a graph. The 2022.1.1 that `torch==2.14.0+xpu` pins drops it. The server detects this at startup, logs "serving decode eagerly" and decodes without graphs, which is slower. To keep the graphs, install 2022.1.2 as in the [Nemotron Transcribe section](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel).
 
 **Launch**
 
@@ -107,7 +107,7 @@ Raising `lead` to 2.0 on its own changed nothing measurable (10 replies, median 
 
 | Symptom | Cause |
 |---|---|
-| One correct token, then nonsense; `ext_oneapi_get_graph() can only be called on recording queues` in the log | The oneCCL in use drops the all-reduce from the graph. See oneCCL above. |
+| Slow decoding; "serving decode eagerly" in the log | The oneCCL in use drops the all-reduce from the graph. See oneCCL above. |
 | `cannot be shared with` at launch | `--thinker.process` is missing. |
 | `EADDRINUSE` from a thinker rank at launch | Another server took the rendezvous port at the same moment. Start again. |
 | First audio after 2.5 to 3.5 s in most turns | `--duplex.thought_yield` is at its default. |

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.distributed.parallel_state import GroupCoordinator
 from sglang.srt.platforms.device_mixin import DeviceMixin
 
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
@@ -352,6 +353,10 @@ class OmniPlatform(DeviceMixin):
         """Default backend for all attention in encoder-decoder models, if needed."""
         return None
 
+    def get_thinker_attention_backend(self, tp_size: int) -> str | None:
+        """Default attention backend for the Qwen3-Omni thinker; None lets SGLang pick."""
+        return None
+
     def supports_fp8_moe(self) -> bool:
         return True
 
@@ -384,6 +389,14 @@ class OmniPlatform(DeviceMixin):
 
     def supports_graph_replay_after_memory_remap(self) -> bool:
         """Whether a graph still replays once stage offload swapped the pages it reads."""
+        return True
+
+    def graph_capture_records_collectives(self, group: GroupCoordinator) -> bool:
+        """Whether collectives issued on group during a graph capture run on replay."""
+        return True
+
+    def supports_async_device_to_host_copy(self) -> bool:
+        """Whether a non_blocking copy into pinned host memory returns before queued work."""
         return True
 
     def get_torch_profiler(self) -> TorchProfiler:

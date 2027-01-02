@@ -42,6 +42,7 @@ from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
+    GenerationStageDefaults,
     build_default_prefill_cuda_graph_bs,
     build_generation_batch_overrides,
     operator_selected_prefill_backend,
@@ -1270,6 +1271,17 @@ def create_sglang_thinker_executor_from_config(
     else:
         prefill_graph_backend = CudaGraphBackend.DISABLED
     server_args_overrides = disable_torch_compile_on_npu(server_args_overrides)
+    is_speculative = bool((server_args_overrides or {}).get("speculative_algorithm"))
+    thinker_attention_backend = (
+        current_platform.get_thinker_attention_backend(tp_size)
+        if concrete_device.type == current_platform.device_type and not is_speculative
+        else None
+    )
+    platform_defaults: GenerationStageDefaults = (
+        {}
+        if thinker_attention_backend is None
+        else {"attention_backend": thinker_attention_backend}
+    )
     overrides = build_generation_batch_overrides(
         max_running_requests=64,
         server_args_overrides=server_args_overrides,
@@ -1282,6 +1294,7 @@ def create_sglang_thinker_executor_from_config(
         cuda_graph_backend_prefill=prefill_graph_backend,
         # note (ratish): bf16 logits lie an eighth apart, so the two best tokens tie on 1 in 50 greedy steps and the lower id wins; other platforms would cast the head's weight in every step.
         enable_fp32_lm_head=current_platform.is_cuda(),
+        **platform_defaults,
     )
     overrides["tp_size"] = tp_size
     if execution_mode == "session":

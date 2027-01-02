@@ -95,6 +95,7 @@ jobs:
               - 'tests/unit_test/xpu/**'
               - 'tests/unit_test/sophon_realtime/test_thinker_order.py'
               - 'tests/unit_test/qwen3_omni/test_thinker_weight_loading.py'
+              - 'tests/unit_test/model_runner/test_base_hooks.py'
               - 'tests/unit_test/qwen3_omni/test_code2wav_cuda_graph.py'
               - 'tests/unit_test/miburi/**'
               - 'tests/unit_test/personaplex/**'
@@ -388,6 +389,7 @@ jobs:
               tests/unit_test/xpu/test_qwen3_omni_speech.py \
               tests/unit_test/qwen3_omni/test_code2wav_cuda_graph.py::test_real_device_shared_pool_replays_batch_sizes_with_eager_parity \
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
+              tests/unit_test/model_runner/test_base_hooks.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
               tests/unit_test/dots_tts/test_vocoder.py \

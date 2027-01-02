@@ -480,7 +480,7 @@ class MiniMaxMusic3ModelRunner(ModelRunner["MiniMaxMusic3SGLangRequestData"]):
         else:
             pass
         assert launch_buf.host_token_ids is not None
-        token_ids = launch_buf.host_token_ids[: len(requests)]
+        token_ids = self.host_launch_ids(launch_buf.host_token_ids)[: len(requests)]
         result.next_token_ids = token_ids
         stopped = (token_ids[0::2] == self.model.stop_mel_token).tolist()
         live = [
