@@ -152,16 +152,17 @@ func TestFinalEcho(t *testing.T) {
 		t.Errorf("period-separated echo: %q, %d finals", text, len(finals))
 	}
 	if text, finals := transcribeWith(
-		omnitest.Opts{Text: "我们本地安装 Google Colab。 豆包、DeepSeek、SGLang、Voxt。", NoPromptText: "在《西游记》中，孙悟空是齐天大圣。"},
+		omnitest.Opts{Text: "我们本地安装 Google Colab。 豆包、DeepSeek、SGLang、Voxt。", NoPromptText: "在《西游记》中，孙悟空是齐天大圣。",
+			Answers: []string{"我们本地安装 Google Colab。 豆包、DeepSeek、SGLang、Voxt。", "Voxt、SGLang、DeepSeek、豆包。"}},
 		"我们本地安装 Google Colab", "豆包", "DeepSeek", "SGLang", "Voxt",
-	); text != "" || len(finals) != 2 {
+	); text != "" || len(finals) != 3 {
 		t.Errorf("phrase+list echo with plain hallucination: %q, %d finals", text, len(finals))
 	}
 	// Spoken dictionary term sentence stays while trailing period-separated echoed terms are dropped.
 	if text, finals := transcribeWith(
-		omnitest.Opts{Text: "Omni。SGLang。Voxt。", NoPromptText: "Omni。"},
+		omnitest.Opts{Text: "Omni。SGLang。Voxt。", NoPromptText: "Omni。", Answers: []string{"Omni。SGLang。Voxt。", "Voxt。SGLang。Omni。"}},
 		"Omni", "SGLang", "Voxt",
-	); text != "Omni。" || len(finals) != 2 {
+	); text != "Omni。" || len(finals) != 3 {
 		t.Errorf("spoken term before echoed terms: %q, %d finals", text, len(finals))
 	}
 	// Genuinely spoken consecutive term sentences stay.
@@ -216,5 +217,10 @@ func TestLivePiecesEcho(t *testing.T) {
 	evs := drain(t, st)
 	if last := evs[len(evs)-1]; last.Kind != asr.EventFinal || strings.Contains(last.Text, "VoxtNew") || !strings.Contains(last.Text, "p") {
 		t.Fatalf("final %+v", last)
+	}
+	for _, r := range f.records("final") {
+		if r.Fields["prompt"] == "" && (r.Fields["realtime_session"] != "" || r.Fields["realtime_piece_end"] != "") {
+			t.Errorf("the check goes through the session whose text it checks: %v", r.Fields)
+		}
 	}
 }
