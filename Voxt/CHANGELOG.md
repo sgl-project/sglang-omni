@@ -5,7 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
-- **Global font size** is now just below Theme in Settings → Appearance. In the main window, use ⌘+ and ⌘− to zoom in 5% steps from 90% to 125%, or ⌘0 to reset to 100% (Ctrl on Windows). Change or clear each key in Settings → Shortcuts. Existing feature shortcuts take priority.
+- **Global font size** is the new name for Interface size. It is now just below Theme in Settings → Appearance, with a menu of sizes. In the main window, use ⌘+ and ⌘− to zoom in 5% steps from 90% to 125%, or ⌘0 to reset to 100% (Ctrl on Windows). Change or clear each key in Settings → Shortcuts. Existing feature shortcuts take priority.
 - **Fewer wrong commas and full stops**: Settings → Transcribe → Ask again when punctuation changes, off by default. With it on and Fastest chosen, a dictation whose final text is punctuated differently from what was heard at a pause is sent to the language model again.
 - **What backup models are for**: in Settings → Models, the ⓘ after Backup models says when Voxt uses them, and for what.
 - **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
@@ -187,7 +187,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
-- **全局字号**移到了“设置 → 外观”的“主题”下方。在主窗口按 ⌘+ 或 ⌘− 可在 90% 到 125% 之间每次缩放 5%，按 ⌘0 恢复到 100%（Windows 使用 Ctrl）。在“设置 → 快捷键”里可以改键或清空。冲突时优先使用已有功能快捷键。
+- **全局字号**就是原来的“界面大小”，移到了“设置 → 外观”的“主题”下方，改用下拉框选择。在主窗口按 ⌘+ 或 ⌘− 可在 90% 到 125% 之间每次缩放 5%，按 ⌘0 恢复到 100%（Windows 使用 Ctrl）。在“设置 → 快捷键”里可以改键或清空。冲突时优先使用已有功能快捷键。
 - **更少放错的逗号和句号**：设置 → 转录 →“标点符号二次检测”，默认关闭。开启并选择“最快”时，如果最终文字的标点和停顿时听到的不一样，会重新发给语言模型整理一次。
 - **说明备用模型是干什么的**：设置 → 模型里，“备用模型”后面的 ⓘ 说明什么时候会用到它、用在哪里。
 - **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
