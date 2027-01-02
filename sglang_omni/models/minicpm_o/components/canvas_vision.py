@@ -63,7 +63,7 @@ class WindowMergeBlock(nn.Module):
         self,
         hidden_states: torch.Tensor,
         tgt_sizes: torch.Tensor,
-        image_offsets: torch.Tensor,
+        image_offsets: torch.Tensor | None,
         device: torch.device,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return the merged tokens, their new patch grids and their offsets."""
@@ -92,7 +92,11 @@ class WindowMergeBlock(nn.Module):
         hidden_states = residual + attended[:, torch.argsort(window_index), :]
 
         merged_rows, new_tgt_sizes = merge_window_patches(
-            hidden_states, tgt_sizes, image_offsets, self.merge_kernel
+            hidden_states,
+            tgt_sizes,
+            image_offsets,
+            self.merge_kernel,
+            window_index=window_index,
         )
         flat_rows = (
             merged_rows[0][0]
@@ -121,13 +125,16 @@ def run_tower_with_insert(
     layers: nn.ModuleList,
     packed: torch.Tensor,
     tgt_sizes: torch.Tensor,
-    image_offsets: torch.Tensor,
+    image_offsets: torch.Tensor | None,
     block: WindowMergeBlock | None,
     insert_layer_id: int = INSERT_LAYER_ID,
 ) -> torch.Tensor:
     """Run the tower layers, merging patches after the configured layer."""
     hidden_states = packed
-    cu_seqlens = image_offsets
+    # Explicit offsets may include padding, so only implicit offsets allow index reuse.
+    cu_seqlens = (
+        image_patch_offsets(tgt_sizes) if image_offsets is None else image_offsets
+    )
     device = packed.device
     metadata = prepare_vision_attention_metadata(
         cu_seqlens, device=device, max_seqlen=int(torch.diff(cu_seqlens).max())

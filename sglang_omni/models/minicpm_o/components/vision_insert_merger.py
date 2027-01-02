@@ -120,11 +120,14 @@ def image_patch_offsets(tgt_sizes: torch.Tensor) -> torch.Tensor:
 def merge_window_patches(
     hidden_states: torch.Tensor,
     tgt_sizes: torch.Tensor,
-    image_offsets: torch.Tensor,
+    image_offsets: torch.Tensor | None,
     merge_kernel: tuple[int, int] = WINDOW_KERNEL,
+    *,
+    window_index: torch.Tensor | None = None,
 ) -> tuple[list[tuple[torch.Tensor, torch.Tensor]], torch.Tensor]:
     """Flatten each merge window into one row and return the new patch grids.
 
+    With implicit packed offsets, window_index can supply the attention order.
     The merged row keeps the window mean as a residual, so the block adds
     detail rather than replacing what the tower already encoded.
     """
@@ -134,15 +137,11 @@ def merge_window_patches(
         return [], torch.zeros_like(tgt_sizes)
     else:
         pass
-    offsets = image_offsets.tolist()
     device = tgt_sizes.device
     hidden_dim = hidden_states.shape[-1]
-    kernel_rows = torch.arange(merge_h, device=device)
-    kernel_cols = torch.arange(merge_w, device=device)
-    index_parts: list[torch.Tensor] = []
     row_counts: list[int] = []
     new_grids: list[list[int]] = []
-    for index, (height, width) in enumerate(sizes):
+    for height, width in sizes:
         if height % merge_h != 0 or width % merge_w != 0:
             raise ValueError(
                 f"patch grid {height}x{width} is not divisible by the merge "
@@ -152,17 +151,32 @@ def merge_window_patches(
             pass
         rows = height // merge_h
         columns = width // merge_w
-        patch_rows = (torch.arange(rows, device=device) * merge_h)[
-            :, None, None, None
-        ] + kernel_rows[None, None, :, None]
-        patch_cols = (torch.arange(columns, device=device) * merge_w)[
-            None, :, None, None
-        ] + kernel_cols[None, None, None, :]
-        patch_indices = offsets[index] + patch_rows * width + patch_cols
-        index_parts.append(patch_indices.reshape(rows * columns, merge_h * merge_w))
         row_counts.append(rows * columns)
         new_grids.append([rows, columns])
-    all_indices = torch.cat(index_parts, dim=0)
+    if (
+        image_offsets is None
+        and window_index is not None
+        and all(height > 0 and width > 0 for height, width in sizes)
+    ):
+        all_indices = window_index.view(-1, merge_h * merge_w)
+    else:
+        offsets = (
+            image_patch_offsets(tgt_sizes) if image_offsets is None else image_offsets
+        ).tolist()
+        kernel_rows = torch.arange(merge_h, device=device)
+        kernel_cols = torch.arange(merge_w, device=device)
+        index_parts: list[torch.Tensor] = []
+        for index, (rows, columns) in enumerate(new_grids):
+            width = columns * merge_w
+            patch_rows = (torch.arange(rows, device=device) * merge_h)[
+                :, None, None, None
+            ] + kernel_rows[None, None, :, None]
+            patch_cols = (torch.arange(columns, device=device) * merge_w)[
+                None, :, None, None
+            ] + kernel_cols[None, None, None, :]
+            patch_indices = offsets[index] + patch_rows * width + patch_cols
+            index_parts.append(patch_indices.reshape(rows * columns, merge_h * merge_w))
+        all_indices = torch.cat(index_parts, dim=0)
     gathered = hidden_states[0][all_indices]
     flat_rows = gathered.reshape(-1, merge_h * merge_w * hidden_dim)
     residual_rows = gathered.mean(dim=1)

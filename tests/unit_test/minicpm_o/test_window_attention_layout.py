@@ -5,6 +5,8 @@ import pytest
 import torch
 
 from sglang_omni.models.minicpm_o.components.vision_insert_merger import (
+    image_patch_offsets,
+    merge_window_patches,
     window_attention_layout,
 )
 
@@ -59,3 +61,38 @@ def test_empty_grids_still_raise(device: str, sizes: list[tuple[int, int]]) -> N
     grids = torch.tensor(sizes, dtype=torch.int32, device=device).reshape(-1, 2)
     with pytest.raises((RuntimeError, ValueError), match="non-empty|reduction dim"):
         window_attention_layout(grids)
+
+
+def test_packed_merge_reuses_rectangular_windows(device: str) -> None:
+    grids = torch.tensor([[6, 8], [9, 4]], dtype=torch.int32, device=device)
+    kernel = (3, 2)
+    states = torch.arange(84 * 5, device=device, dtype=torch.float32).view(1, 84, 5)
+    indices, _, _ = window_attention_layout(grids, kernel)
+    expected = merge_window_patches(states, grids, image_patch_offsets(grids), kernel)
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU]
+    ) as trace:
+        actual = merge_window_patches(states, grids, None, kernel, window_index=indices)
+    assert {"aten::arange", "aten::item", "aten::nonzero"}.isdisjoint(
+        event.key for event in trace.key_averages()
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_explicit_offsets_override_packed_window_order(device: str) -> None:
+    grids = torch.tensor([[2, 2], [2, 2]], device=device)
+    offsets = torch.tensor([0, 6, 10], device=device)
+    states = torch.arange(10, device=device, dtype=torch.float32).view(1, 10, 1)
+    indices, _, _ = window_attention_layout(grids)
+    rows, _ = merge_window_patches(states, grids, offsets, window_index=indices)
+    flat, mean = rows[1]
+    assert flat.tolist() == [[6, 7, 8, 9]]
+    assert mean.tolist() == [[7.5]]
+
+
+def test_partial_windows_cannot_merge_even_with_full_total_area(device: str) -> None:
+    grids = torch.tensor([[3, 4]], device=device)
+    indices, _, _ = window_attention_layout(grids)
+    states = torch.zeros(1, 12, 1, device=device)
+    with pytest.raises(ValueError, match="not divisible"):
+        merge_window_patches(states, grids, None, window_index=indices)

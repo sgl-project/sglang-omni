@@ -401,12 +401,11 @@ class MiniCPMOImageEncoder(nn.Module):
         valid = patch_attn_mask[:, 0, :].to(embeds.device)
         packed = embeds[valid].unsqueeze(0)
         device_sizes = tgt_sizes.to(embeds.device)
-        offsets = image_patch_offsets(device_sizes)
         packed = run_tower_with_insert(
             self.vpm.encoder.layers,
             packed,
             device_sizes,
-            offsets,
+            None,
             self.canvas_block,
             self.insert_layer_id,
         )
