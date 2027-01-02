@@ -89,7 +89,7 @@ func (a *app) modelsChanged() {
 		// meeting or session going on.
 		a.warmSpeech()
 	}
-	a.meetingSpeakersInstalled()
+	a.meetingSpeakersInstalled(before)
 	for id, s := range a.modelStatus {
 		if before[id].Installed != s.Installed {
 			a.storageInvalidated() // Settings → Storage measures again

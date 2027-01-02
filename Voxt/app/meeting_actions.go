@@ -53,6 +53,8 @@ type meetingOverlayActions interface {
 	meetingCardPointer(over bool)
 	answerMeetingCard(question string, yes bool)
 	allowMeetingSystemAudio()
+	downloadMeetingSpeakerModel()
+	openMeetingSpeechModels()
 	openSavedMeeting()
 	continueUnfinishedMeeting()
 	keepMeetingRecording()
@@ -91,6 +93,10 @@ func (o meetingOverlayAfterFrame) answerMeetingCard(question string, yes bool) {
 	o.a.post(func() { o.a.answerMeetingCard(question, yes) })
 }
 func (o meetingOverlayAfterFrame) allowMeetingSystemAudio() { o.a.post(o.a.allowMeetingSystemAudio) }
+func (o meetingOverlayAfterFrame) downloadMeetingSpeakerModel() {
+	o.a.post(o.a.downloadMeetingSpeakerModel)
+}
+func (o meetingOverlayAfterFrame) openMeetingSpeechModels() { o.a.post(o.a.openMeetingSpeechModels) }
 func (o meetingOverlayAfterFrame) openSavedMeeting()        { o.a.post(o.a.openSavedMeeting) }
 func (o meetingOverlayAfterFrame) continueUnfinishedMeeting() {
 	o.a.post(o.a.continueUnfinishedMeeting)

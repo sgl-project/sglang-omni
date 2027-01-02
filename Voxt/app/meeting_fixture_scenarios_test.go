@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -109,6 +110,10 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	addCard := func(name string, snapshot meeting.Snapshot, input meetingCardInput) {
 		scenarios = append(scenarios, meetingFixtureScenario{name: name, kind: "overlay", snapshot: snapshot, card: input})
 	}
+	speakerFailed := meetingFixtureSnapshot()
+	speakerFailed.SpeakerFailed = true
+	speakerFailed.Problem = &meeting.Problem{Key: meeting.ProblemKeySpeakerStopped}
+	addCard("speaker-model-start-failed", speakerFailed, meetingCardInput{SpeakerModel: models.Status{Installed: true}})
 	captions := meetingFixtureSnapshot()
 	captions.Mode, captions.Presenting, captions.Translate = meeting.ModeCaptions, true, "zh-Hans"
 	addCard("captions-top", captions, meetingCardInput{CaptionsTop: true})

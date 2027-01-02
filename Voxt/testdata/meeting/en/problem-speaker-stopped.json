@@ -187,8 +187,10 @@
     ],
     "problem": {
       "key": "meeting.speaker.stopped",
-      "text": "Live speaker labels are unavailable. Recording continues. Check the speaker model in Meeting settings before your next meeting.",
-      "short": "Recording problem"
+      "text": "Live speaker labels are unavailable because Nemotron 3 Diarization (fp16) is not installed. Recording and transcription continue.",
+      "short": "Speaker labels unavailable",
+      "action": "Download speaker model",
+      "action_kind": "download"
     },
     "rows": [
       {

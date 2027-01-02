@@ -121,6 +121,9 @@ func (a *app) setMeetingSpeakers(when string) {
 func (a *app) downloadMeetingSpeakerModel() {
 	id := meetingSpeakerModelID(a.prefs.Features.Meeting)
 	a.speakersWanted = id
+	if a.modelStatus[id].Downloading {
+		return
+	}
 	if a.modelStatus[id].OnDisk {
 		a.useModel(id)
 		return
@@ -130,18 +133,25 @@ func (a *app) downloadMeetingSpeakerModel() {
 
 // meetingSpeakersInstalled runs when the models change: once the model asked
 // for is there, speakers are told apart.
-func (a *app) meetingSpeakersInstalled() {
+func (a *app) meetingSpeakersInstalled(before map[string]models.Status) {
 	id := a.speakersWanted
-	if id == "" || a.modelStatus[id].Downloading {
-		return
+	completed := false
+	if id != "" && !a.modelStatus[id].Downloading {
+		if a.modelStatus[id].Installed {
+			a.toast(i18n.T("Downloaded. Speakers are told apart."))
+			a.speakersWanted = ""
+			completed = true
+		} else if a.modelStatus[id].Err != nil {
+			a.speakersWanted = ""
+			completed = true
+		}
 	}
-	if a.modelStatus[id].Installed {
-		a.toast(i18n.T("Downloaded. Speakers are told apart from your next meeting"))
-	} else if a.modelStatus[id].Err == nil {
-		return // not begun
-	}
-	a.speakersWanted = ""
-	if a.meetMgr != nil {
+	// The model can also be installed from Models, without speakersWanted.
+	// Refresh this meeting on every relevant status change so its warning
+	// disappears and later segments get live labels without a restart.
+	was, now := before[models.SpeakerDiarization], a.modelStatus[models.SpeakerDiarization]
+	changed := was.Installed != now.Installed || was.Downloading != now.Downloading || (was.Err == nil) != (now.Err == nil)
+	if (changed || completed) && a.meetMgr != nil {
 		a.meetMgr.RefreshLiveSpeakers()
 	}
 }
