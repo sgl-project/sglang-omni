@@ -242,3 +242,87 @@ func TestTaskInputReplacedDuringSetup(t *testing.T) {
 		t.Fatal("retry lost the grant or included a removed file")
 	}
 }
+
+func TestTaskDropFocusAfterAppSwitch(t *testing.T) {
+	old := frontmostPID
+	t.Cleanup(func() { frontmostPID = old })
+	for _, moved := range []bool{false, true} {
+		r := newPanelRig(t)
+		a := r.a
+		a.newPanelTask()
+		front := os.Getpid() + 1
+		frontmostPID = func() int { return front }
+		finish := holdTaskPosts(a)
+		a.dropTaskPaths([]string{t.TempDir()})
+		a.panelFocused(false)
+		a.tasksUI.focusDraft = false
+		if moved {
+			front++
+		}
+		finish()
+		if a.tasks.inputs.pending.path == "" || a.panel.keyed != !moved || a.tasksUI.focusDraft != !moved {
+			t.Fatalf("switched=%v, keyed=%v, focus=%v", moved, a.panel.keyed, a.tasksUI.focusDraft)
+		}
+	}
+}
+
+func TestTaskEmptyInputsAllowFollowUp(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	first := r.begin("first task")
+	a.newPanelTask()
+	a.dropTaskPaths([]string{t.TempDir()})
+	a.resolveDraftFolder(false)
+	a.taskHeard(taskSpeech{text: "follow up"}, first.id)
+	a.sendTask()
+	if said := first.run.(*fakeTask).said; len(said) != 2 || said[1].words != "follow up" {
+		t.Fatal("a rejected folder blocked the follow-up")
+	}
+}
+
+func TestTaskSpeechDuringSendInputs(t *testing.T) {
+	for _, newTask := range []bool{false, true} {
+		r := newPanelRig(t)
+		a := r.a
+		r.speak("first request")
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, "report.csv")
+		if err := os.WriteFile(file, []byte("chosen"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a.dropTaskPaths([]string{dir, file})
+		a.resolveDraftFolder(true)
+		finish := holdTaskPosts(a)
+		a.sendTask()
+		r.speak("second request")
+		if newTask {
+			a.talkToTask("")
+		}
+		finish()
+		if len(a.tasks.items) != 1 || a.tasksUI.draft != "second request" {
+			t.Fatal("lost follow-up speech")
+		}
+		first := a.tasks.items[0].run.(*fakeTask)
+		if newTask {
+			if a.draftDir() != dir || len(a.taskInputsView().Files) != 1 {
+				t.Fatal("the new draft lost its folder or file")
+			}
+			a.sendTask()
+			if len(a.tasks.items) != 2 {
+				t.Fatal("new draft did not send")
+			}
+			second := a.tasks.items[0].run.(*fakeTask)
+			if second.cfg.Dir != dir || !strings.Contains(second.said[0].context, file) {
+				t.Fatal("new task lost the reviewed inputs")
+			}
+		} else {
+			a.sendTask()
+			if len(first.said) != 2 || first.cfg.Dir != dir || strings.Contains(first.said[1].context, file) {
+				t.Fatal("the follow-up changed conversations or repeated the attachment")
+			}
+		}
+	}
+}

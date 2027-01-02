@@ -82,12 +82,16 @@ func (a *app) pickDraftFolder() {
 	d := a.tasks.inputs
 	chooseFolder(a, i18n.T("Choose the task folder"), i18n.T("Choose"), func(path string) {
 		if a.tasks.inputs == d && a.panel.open && a.panel.draft && a.panel.current == "" {
-			a.dropTaskPaths([]string{path})
+			a.loadTaskPaths([]string{path}, os.Getpid())
 		}
 	})
 }
 
 func (a *app) dropTaskPaths(paths []string) {
+	a.loadTaskPaths(paths, frontmostPID())
+}
+
+func (a *app) loadTaskPaths(paths []string, sourcePID int) {
 	if len(paths) == 0 || a.tasks.sglive || a.tasks.to != "" || a.tasks.sending || a.tasks.inputs.blocked() || a.sess.State.Live() {
 		return
 	}
@@ -156,9 +160,10 @@ func (a *app) dropTaskPaths(paths []string) {
 			if a.tasks.inputs != d {
 				return
 			}
-			// Finder may have taken focus during the drop. Return it to the preview
-			// so the next Return reaches the draft, not the selected Finder item.
-			if a.panel.open && a.panel.draft && a.panel.current == "" && a.taskInFront() && !a.sess.State.Live() {
+			// Return focus from the drag source only if the user stayed there
+			// or in Voxt while we were reading the files.
+			if a.panel.draft && a.panel.current == "" && a.taskInFront() && !a.sess.State.Live() &&
+				sourcePID > 0 && a.cardMayTake(sourcePID) == cardTake {
 				a.panel.keyed, a.tasksUI.focusDraft = true, true
 			}
 			if skipped {

@@ -113,7 +113,7 @@ func (a *app) sendTask() {
 		return
 	}
 	inputs := a.tasks.inputs
-	if inputs != nil && (a.tasks.to != "" || a.tasks.sglive || inputs.blocked()) {
+	if inputs.hasItems() && (a.tasks.to != "" || a.tasks.sglive || inputs.blocked()) {
 		return
 	}
 	item := a.task(a.tasks.to)
@@ -296,10 +296,12 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 			a.tasks.items = slices.Insert(a.tasks.items, 0, item)
 			if draft != "" {
-				if a.tasks.inputs == inputs {
+				a.draftSent(draft)
+				// Speech can start a new draft during setup. Keep its explicit
+				// choices, but never forward them to an existing conversation.
+				if a.tasks.inputs == inputs && (a.tasksUI.draft == "" || a.tasks.to != "") {
 					a.tasks.inputs = nil
 				}
-				a.draftSent(draft)
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
 			if a.shownPath() == tasksPath && a.tasksUI.query != "" {
