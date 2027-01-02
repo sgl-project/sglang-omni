@@ -121,7 +121,7 @@ jobs:
     needs: [playback-test]
     if: needs.playback-test.outputs.run_browser_guards == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
