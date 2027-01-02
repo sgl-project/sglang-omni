@@ -502,6 +502,25 @@ def test_select_text_finds_the_text_in_another_line_editor(
     assert (found, message) == (selected, None)
 
 
+def test_select_text_never_finds_text_in_a_private_editor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answers of select would tell what a private field holds, one guess at a time."""
+    monkeypatch.setattr(actions, "SELECT_TEXT", True)
+    content = STYLE + (
+        "<div class=note><p contenteditable aria-label=Password>hunter2</p>"
+        "<p contenteditable>Thanks</p></div>"
+    )
+
+    async def focus(page: Page) -> None:
+        await page.focus("[aria-label=Password]")
+
+    action = actions.parse_action('select "hunter"')
+    (found, _), message = execute_on(content, focus, action, SELECTED)
+    assert found == ""
+    assert "not in the editor" in message
+
+
 def test_select_text_is_offered_only_with_its_option() -> None:
     probe = """
 import sys

@@ -346,11 +346,32 @@ OWN_NAMES_JS = (
     ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
 )
 EDITABLE = "[contenteditable]:not([contenteditable=false i])"
+# Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
+# which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.
+PRIVATE_FIELD_JS = (
+    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
+    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
+    "const isPrivateItself=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
+    "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
+    "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),labelled(e),"
+    "...[...(e.labels||[])].map(l=>l.textContent)].join(' '));"
+    f"const isPrivate=e=>{{for(;e;e=e.parentElement?.closest('{EDITABLE}'))if(isPrivateItself(e))return true;return false}};"
+    f"const inPrivate=e=>isPrivate(e?.closest('{EDITABLE}'));"
+    f"const privateTexts=[...document.querySelectorAll('{EDITABLE}')].filter(isPrivate).flatMap(e=>e.innerText.split('\\n'))"
+    ".map(t=>t.replace(/\\s+/g,' ').trim()).filter(Boolean).sort((a,b)=>b.length-a.length);"
+    # A short one, such as a digit of a code, would also be found inside other words.
+    "const hide=t=>{for(const s of privateTexts)t=t===s?'(filled)':s.length>3?t.split(s).join('(filled)'):t;return t};"
+    "const shownText=part=>{const walk=document.createTreeWalker(part,4);let text='';for(let n=walk.nextNode();n;n=walk.nextNode())"
+    "if(!n.parentElement.closest('textarea,script,style')&&!inPrivate(n.parentElement))text+=n.data;return text};"
+)
 # Selects text in the rich-text editor that holds element, or, when it is not there, in any visible one, and returns how
 # often it is there; -1 without an editor. Anything but one match changes nothing. A match never crosses a line. A page
 # that makes each line an editor of its own is why the focused one is not enough.
+# A private field never matches, so that its text cannot be guessed one select at a time.
 # shortcut: an editor in a frame is found only while it has the focus; search frames if a task needs that.
-SELECT_TEXT_JS = r"""(element,text)=>{
+SELECT_TEXT_JS = (
+    f"(element,text)=>{{{PRIVATE_FIELD_JS}"
+    + r"""
 const isHost=e=>e.isContentEditable&&!e.parentElement?.isContentEditable;
 const plain=t=>t.replaceAll('\u00a0',' '),wanted=plain(text);
 const search=editor=>{
@@ -359,7 +380,7 @@ let all='',line;
 for(let node=walker.nextNode();node;node=walker.nextNode()){
 if(node.nodeType===1){if(node.localName==='br')all+='\n';continue}
 let block=node.parentElement;
-if(!block.isContentEditable||!block.checkVisibility({visibilityProperty:true})){all+='\n';continue}
+if(!block.isContentEditable||inPrivate(block)||!block.checkVisibility({visibilityProperty:true})){all+='\n';continue}
 while(block!==editor&&/^(inline|contents)/.test(getComputedStyle(block).display))block=block.parentElement;
 if(block!==line){all+='\n';line=block}
 runs.push([node,all.length]);all+=plain(node.data)}
@@ -378,23 +399,6 @@ if(found.length===1){const [editor,...span]=found[0];
 editor.focus();
 editor.ownerDocument.getSelection().setBaseAndExtent(...span)}
 return found.length}"""
-# Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
-# which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.
-PRIVATE_FIELD_JS = (
-    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
-    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
-    "const isPrivateItself=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
-    "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
-    "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),labelled(e),"
-    "...[...(e.labels||[])].map(l=>l.textContent)].join(' '));"
-    f"const isPrivate=e=>{{for(;e;e=e.parentElement?.closest('{EDITABLE}'))if(isPrivateItself(e))return true;return false}};"
-    f"const inPrivate=e=>isPrivate(e?.closest('{EDITABLE}'));"
-    f"const privateTexts=[...document.querySelectorAll('{EDITABLE}')].filter(isPrivate).flatMap(e=>e.innerText.split('\\n'))"
-    ".map(t=>t.replace(/\\s+/g,' ').trim()).filter(Boolean).sort((a,b)=>b.length-a.length);"
-    # A short one, such as a digit of a code, would also be found inside other words.
-    "const hide=t=>{for(const s of privateTexts)t=t===s?'(filled)':s.length>3?t.split(s).join('(filled)'):t;return t};"
-    "const shownText=part=>{const walk=document.createTreeWalker(part,4);let text='';for(let n=walk.nextNode();n;n=walk.nextNode())"
-    "if(!n.parentElement.closest('textarea,script,style')&&!inPrivate(n.parentElement))text+=n.data;return text};"
 )
 # The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
 PAGE_LINES_JS = (
