@@ -1098,6 +1098,22 @@ def test_fallback_reason_preserves_boolean_classification(choice, expected) -> N
     assert route_run.is_fallback_look(reply) is (expected is not None)
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<think><function=look></function>", "missing_tool_call"),
+        (
+            "<|open|>think<|sep|><function=ignore></function>"
+            "<|close|>think<|sep|><function=look></function>",
+            None,
+        ),
+    ],
+)
+def test_fallback_reason_ignores_thinking(content: str, expected: str | None) -> None:
+    reply = {"choices": [{"message": {"content": content}}]}
+    assert route_run.fallback_reason(reply) == expected
+
+
 def test_fallback_reasons_appear_in_rows_and_summary() -> None:
     case = route_run.RouteCase(
         (), "Tabs: [1] Mail (active)", "Scroll down to the table.", "look", {}
