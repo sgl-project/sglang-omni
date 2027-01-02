@@ -52,31 +52,290 @@ REFUSAL = re.compile(
     r"(.+?)(?: it)?(?: yet|了)?",
     re.IGNORECASE,
 )
+OBJECTION_SIMPLIFIED = str.maketrans(
+    "沒錯說這還萬會該應擊刪買購機佈單載許準傳裝張貼亂隨結週轉賬帳過並暫時實郵訊覆復評論條類級識區離處別點發對換為",
+    "没错说这还万会该应击删买购机布单载许准传装张贴乱随结周转账账过并暂时实邮讯复复评论条类级识区离处别点发对换为",
+)
+TRAILING_OBJECTION = re.compile(
+    rf"{ADDRESSEE}(?:{PAUSE})?(?:它写错了|错了(?:[,，、 ]*错了)?|不对|说错了|不是(?:这个|那个)?|不|"
+    r"(?:that(?:['’]s| is) )?(?:wrong|not right)|not that(?: one)?|no)",
+    re.IGNORECASE,
+)
+TRAILING_IMPERATIVE_REFUSAL = re.compile(
+    rf"^(?:{OWN_NAME}[,， ]*)?(?:{PAUSE})?"
+    r"(?:(?:请?先?(?:不要|别)再?|不)[改换]了?"
+    r"|请?先?(?:不要|别)"
+    r"|(?:please\s+)?(?:do not|don['’]?t|never)(?:\s+(?:change|switch)(?:\s+(?:it|that))?)?)$",
+    re.IGNORECASE,
+)
+TRAILING_NEGATION_ONLY = re.compile(
+    rf"^(?:{OWN_NAME}[,， ]*)?(?:{PAUSE})?"
+    r"(?:(?:no[,， ]+)?not\s+\S+(?:\s+\S+)*|(?:不[,， ]+)?不是\S*)$",
+    re.IGNORECASE,
+)
+TRAILING_VETO_MARKER = re.compile(
+    r"不对|说错了|错了|不是这个|不是那个|停|等等|等一下"
+    r"|\b(?:wrong|not right|not that(?: one)?|stop|halt|wait)\b",
+    re.IGNORECASE,
+)
+REPLACEMENT = re.compile(
+    r"而是\s*\S+|改(?:成(?!功)|为|到)\s*\S+|换[成到]\s*\S+"
+    r"|^[^\w$€£¥,.;:!?]*[\w$€£¥][^,;!?\n]*?\binstead\b"
+    r"|\bi mean(?:t)?\s+(?!(?:it|that|this|really|seriously|honestly)\b[\s.!?]*$)\S+",
+    re.IGNORECASE,
+)
+CHANGE_SWITCH_VERB = re.compile(r"\b(?:change|switch)\b", re.IGNORECASE)
+CHANGE_TARGET_PREPOSITION = re.compile(r"\b(?:to|into|for|with)\s+\S+", re.IGNORECASE)
+CONTRAST_REPLACEMENT = re.compile(r"^不是[^,，;；.!?。！？]+?而是(\s*\S+.*)$")
+REPLACEMENT_LEAD = re.compile(
+    rf"^(?:{OWN_NAME}|(?:please|请|ok(?:ay)?|well|oh|嗯|好[了的]?|不好意思|抱歉))$",
+    re.IGNORECASE,
+)
+TRAILING_LEAD_PREFIX = re.compile(
+    rf"^(?:(?:{OWN_NAME}|please|请|ok(?:ay)?|well|oh|嗯|好[了的]?|不好意思|抱歉)[\s,，、]+)+",
+    re.IGNORECASE,
+)
+REPLACEMENT_BLOCKER = re.compile(
+    r"(?<![特类级性分识区差告离辨甄])别(?![的人家处])"
+    r"|不(?:要|用|必|能|可|想|应|该|改|换|是|行|对|会|准|许)|没(?:有)?"
+    r"|说错了|错了|不是这个|不是那个|停|等等|等一下"
+    r"|\b(?:[a-z]+n['’]t|do not|did not|will not|can not|cannot"
+    r"|should not|could not|would not|does not|is not|are not"
+    r"|was not|were not|has not|have not|never|not|no|nothing"
+    r"|stop|halt|wait|wrong|not right)\b",
+    re.IGNORECASE,
+)
+REPLACEMENT_CANCEL = re.compile(
+    r"取消|算了|不用了|不做了|不发了|不要了|\b(?:cancel|never ?mind|forget it)\b",
+    re.IGNORECASE,
+)
+UNBOUNDED_SINGLE_QUOTE = re.compile(r"(?<![a-zA-Z])'|'(?![a-zA-Z])")
+REFUSAL_LEAD = re.compile(
+    r"^(?:(?:but|and|just|still|also|or|so|please|then|you|actually)\b[\s,，、]*"
+    r"|(?:no\b|不)[\s,，、]+"
+    r"|(?:但(?:是)?|不过|而且|并(?:且)?|可是|只是|还是|千万|暂时|其实|先|就|也|你)[\s,，、]*)+",
+    re.IGNORECASE,
+)
+REFUSAL_PREFIX = re.compile(
+    rf"^(?:{OWN_NAME}[,， ]*)?(?:{PAUSE})?"
+    r"(?:请?先?(?:不要|别)再?|(?:please\s+)?(?:do not|don['’]?t|never)\s+)(.+)$",
+    re.IGNORECASE,
+)
+ACTION_REFUSAL_VERB = re.compile(
+    r"^(?:(?:直接|马上|立刻|急着|随便|乱|先|再)*"
+    r"(?:(?:点|点击|按)?(?:发送|传送|送出|提交|支付|付款|购买|下单|转账|删除|卸载|解除安装|关机|发布|发帖|发表|张贴|退出应用|结束应用)"
+    r"|发(?:出去|送|过去|给|了|邮件|消息|信息|讯息|回复|评论|短信|这条|这个|那个|$)"
+    r"|(?:点|按)(?:了|$)"
+    r"|点(?:击|选)?(?:那个|这个)?(?:发送|提交|支付|付款|确认|删除))"
+    r"|(?:(?:actually|just|really|ever)\s+)*"
+    r"(?:(?:click|press|tap|hit)\s+(?:the\s+|that\s+)?(?:send|submit|pay|purchase|buy|checkout|delete|remove|confirm|post|publish|it|that|button)\b"
+    r"|(?:send|submit|pay|purchase|buy|checkout|delete|remove|uninstall|shut ?down|post|publish|do (?:it|that))\b))",
+    re.IGNORECASE,
+)
 
 
-def revisions(text: str) -> list[str]:
+def normalize_objection_text(text: str) -> str:
+    return in_simplified(text).translate(OBJECTION_SIMPLIFIED)
+
+
+def strip_trailing_leads(text: str) -> str:
+    trimmed = text.strip()
+    while True:
+        updated = REFUSAL_LEAD.sub("", TRAILING_LEAD_PREFIX.sub("", trimmed)).strip()
+        if updated == trimmed:
+            return trimmed
+        else:
+            trimmed = updated
+
+
+def has_replacement_pattern(clause: str) -> bool:
+    if REPLACEMENT.search(clause):
+        return True
+    else:
+        verb = CHANGE_SWITCH_VERB.search(clause)
+    return bool(verb and CHANGE_TARGET_PREPOSITION.search(clause, verb.end()))
+
+
+def is_positive_replacement_clause(clause: str) -> bool:
+    contrast = CONTRAST_REPLACEMENT.fullmatch(clause)
+    if contrast:
+        return not REPLACEMENT_BLOCKER.search(contrast[1])
+    else:
+        return bool(
+            has_replacement_pattern(clause) and not REPLACEMENT_BLOCKER.search(clause)
+        )
+
+
+def has_action_refusal(sentence: str) -> bool:
+    body = normalize_objection_text(sentence).strip(" .!?。！？")
+    for clause in re.split(r"[,，;；]", body):
+        trimmed = strip_trailing_leads(clause)
+        refusal = REFUSAL_PREFIX.fullmatch(trimmed)
+        if refusal:
+            action = refusal[1].strip()
+            risk = RISKY.match(action)
+            if (
+                risk and not re.match(r"[a-zA-Z]", action[risk.end() :])
+            ) or ACTION_REFUSAL_VERB.match(action):
+                return True
+            else:
+                pass
+        else:
+            pass
+    return False
+
+
+def is_trailing_objection(clause: str) -> bool:
+    trimmed = strip_trailing_leads(clause)
+    return bool(TRAILING_OBJECTION.fullmatch(trimmed))
+
+
+def is_trailing_imperative_refusal(clause: str) -> bool:
+    trimmed = strip_trailing_leads(clause)
+    return bool(TRAILING_IMPERATIVE_REFUSAL.fullmatch(trimmed))
+
+
+def is_trailing_negation(clause: str) -> bool:
+    trimmed = strip_trailing_leads(clause)
+    return bool(TRAILING_NEGATION_ONLY.fullmatch(trimmed))
+
+
+def is_trailing_veto_clause(clause: str) -> bool:
+    return (
+        is_trailing_objection(clause)
+        or is_trailing_imperative_refusal(clause)
+        or is_trailing_negation(clause)
+    )
+
+
+def is_trailing_lead_clause(clause: str) -> bool:
+    stripped = clause.strip()
+    return bool(
+        REPLACEMENT_LEAD.fullmatch(stripped) or REFUSAL_LEAD.fullmatch(stripped)
+    )
+
+
+def is_trailing_veto(sentence: str) -> bool:
+    normalized = normalize_objection_text(sentence).strip()
+    body = normalized.strip(" .!?。！？")
+    if not body:
+        return True
+    elif is_replacement(normalized):
+        return False
+    else:
+        clauses = [
+            clause.strip() for clause in re.split(r"[,，;；]", body) if clause.strip()
+        ]
+    return (
+        is_stop(normalized)
+        or bool(REPLACEMENT_CANCEL.search(body))
+        or has_action_refusal(body)
+        or bool(TRAILING_VETO_MARKER.search(body))
+        or is_trailing_veto_clause(body)
+        or (
+            bool(clauses)
+            and any(map(is_trailing_veto_clause, clauses))
+            and all(
+                is_trailing_veto_clause(clause) or is_trailing_lead_clause(clause)
+                for clause in clauses
+            )
+        )
+        or (has_replacement_pattern(body) and bool(REPLACEMENT_BLOCKER.search(body)))
+    )
+
+
+def is_replacement(sentence: str) -> bool:
+    """Whether a sentence states a positive replacement rather than an objection, refusal, question or side talk."""
+    text = normalize_objection_text(sentence).strip()
+    if (
+        not text
+        or text.endswith(("?", "？"))
+        or QUOTE.search(text)
+        or UNBOUNDED_SINGLE_QUOTE.search(text)
+    ):
+        return False
+    else:
+        body = text.rstrip(" .!?。！？")
+    if REPLACEMENT_CANCEL.search(body) or has_action_refusal(body):
+        return False
+    else:
+        clauses = [
+            clause.strip() for clause in re.split(r"[,，;；]", body) if clause.strip()
+        ]
+    positive_indices = [
+        index
+        for index, clause in enumerate(clauses)
+        if is_positive_replacement_clause(clause)
+    ]
+    if not positive_indices:
+        return False
+    else:
+        first_positive = positive_indices[0]
+    if any(
+        not (REPLACEMENT_LEAD.fullmatch(lead) or CORRECTION.search(lead))
+        for lead in clauses[:first_positive]
+    ):
+        return False
+    elif any(
+        is_stop(after)
+        or is_trailing_objection(after)
+        or is_trailing_imperative_refusal(after)
+        or TRAILING_VETO_MARKER.search(after)
+        or (has_replacement_pattern(after) and bool(REPLACEMENT_BLOCKER.search(after)))
+        for after in clauses[first_positive + 1 :]
+    ):
+        return False
+    else:
+        return True
+
+
+def extract_revisions(utterance_sentences: list[str]) -> list[str]:
     return [
         part.rstrip(" .!?。！？")
-        for part in sentences(in_simplified(text))
+        for part in utterance_sentences
         if CORRECTION.search(part.rstrip(" ?？"))
         or OBJECTION.fullmatch(part.strip(" .!?。！？"))
     ]
 
 
+def revisions(text: str) -> list[str]:
+    return extract_revisions(sentences(in_simplified(text)))
+
+
 def record_transcript(speech: TaskSpeech, text: str) -> None:
-    changes = revisions(text)
+    utterance_sentences = sentences(in_simplified(text))
+    changes = extract_revisions(utterance_sentences)
     speech.pending.append(text)
     speech.changed.set()
     speech.revised |= changes != revisions(speech.observed)
     speech.observed = ""
-    # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
-    for change in changes:
-        # A standalone objection has no replacement value to retain. It still vetoes a later send.
-        if OBJECTION.fullmatch(change.strip()):
+    objections = [
+        index
+        for index, part in enumerate(utterance_sentences)
+        if OBJECTION.fullmatch(part.strip(" .!?。！？"))
+    ]
+    # A standalone objection has no replacement value to retain. It still vetoes a later send.
+    if objections:
+        if UNBOUNDED_SINGLE_QUOTE.search(text) or any(
+            REPLACEMENT_CANCEL.search(normalize_objection_text(part))
+            or has_action_refusal(part)
+            for part in utterance_sentences
+        ):
             speech.refused = True
-            break
+            return
+        else:
+            tail = utterance_sentences[objections[-1] + 1 :]
+        vetoes = [index for index, part in enumerate(tail) if is_trailing_veto(part)]
+        replacement_window = tail[vetoes[-1] + 1 :] if vetoes else tail
+        if not any(map(is_replacement, replacement_window)):
+            speech.refused = True
+            return
         else:
             pass
+    else:
+        pass
+    # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
+    for change in changes:
         # Note (Zihao Wang): a correction may end in a refusal, but a name before a comma can address somebody else.
         refusal = REFUSAL.fullmatch(change.strip())
         parts = re.split(r"[,，;；]", change, maxsplit=1)
