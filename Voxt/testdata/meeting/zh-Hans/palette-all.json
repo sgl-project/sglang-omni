@@ -25,6 +25,21 @@
         "keys": "⌘3"
       },
       {
+        "id": "go/transcribe",
+        "group": "前往",
+        "title": "转录"
+      },
+      {
+        "id": "go/translate",
+        "group": "前往",
+        "title": "翻译"
+      },
+      {
+        "id": "go/rewrite",
+        "group": "前往",
+        "title": "改写"
+      },
+      {
         "id": "go/meetings",
         "group": "前往",
         "title": "会议",
@@ -111,21 +126,6 @@
         "id": "go/language-models",
         "group": "设置",
         "title": "LLM"
-      },
-      {
-        "id": "go/settings/transcribe",
-        "group": "设置",
-        "title": "转录"
-      },
-      {
-        "id": "go/settings/translate",
-        "group": "设置",
-        "title": "翻译"
-      },
-      {
-        "id": "go/settings/rewrite",
-        "group": "设置",
-        "title": "改写"
       },
       {
         "id": "go/settings/meetings",

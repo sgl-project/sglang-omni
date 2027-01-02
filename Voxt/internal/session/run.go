@@ -96,7 +96,8 @@ type run struct {
 	ended    bool // guarded by m.mu
 	// historyRetry owns a private snapshot instead of a Manager session.
 	// onDraft optionally receives its streaming answer.
-	historyRetry bool
+	historyRetry    bool
+	requireAllParts bool // SGLive cannot use a request with missing or truncated words.
 	// hideErrors keeps the text, and what a model said of its failure, out of the log: that can quote the text.
 	hideErrors bool
 	onDraft    func(string)
@@ -140,7 +141,8 @@ type run struct {
 	shot func() []byte
 	// clip is the picture on the clipboard for Rewrite's language model
 	// (window.go), read before the selection; nil: none.
-	clip []byte
+	clip     []byte
+	polished bool // the spoken instruction went through polishInstruction
 	// typed is Rewrite's typed text: StartRequest.Text's, or the input
 	// box's (Config.BoxInput) when the answer is asked for.
 	typed string
@@ -411,7 +413,7 @@ func (r *run) main() {
 			r.write(text, "")
 		}
 	case store.KindRewrite:
-		r.write(text, r.latestSelection(sel))
+		r.rewriteSaid(text, r.latestSelection(sel))
 	}
 }
 

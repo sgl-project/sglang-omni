@@ -11,10 +11,10 @@ import json
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import httpx
@@ -69,6 +69,12 @@ class ModelTiming:
     started: float
     first_text_ms: float | None = None
     usage: dict | None = None
+    # Added to the record only with SGLIVE_STEP_TIMING=1.
+    stages: dict[str, float] = field(default_factory=dict)
+
+    def reached(self, stage: str) -> None:
+        """Notes when a stage of the reply was first reached."""
+        self.stages.setdefault(stage, (time.monotonic() - self.started) * 1000)
 
     def text_received(self) -> None:
         if self.first_text_ms is None:
@@ -124,17 +130,40 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,
+                    **(
+                        timing.stages
+                        if os.environ.get("SGLIVE_STEP_TIMING") == "1"
+                        else {}
+                    ),
                 }
             )
         else:
             pass
 
 
-def with_call_id(body: dict, call_id: str, base_url: str) -> dict:
+@dataclass(frozen=True)
+class RequestOptions:
+    """Credentials and request shape for a separately configured service."""
+
+    key_variable: str
+    request_shape: config.RequestShape | None
+
+
+def request_options_kwargs(options: RequestOptions | None) -> dict[str, RequestOptions]:
+    return {"request_options": options} if options is not None else {}
+
+
+def request_shape(options: RequestOptions | None) -> config.RequestShape | None:
+    return config.request_shape if options is None else options.request_shape
+
+
+def with_call_id(
+    body: dict, call_id: str, base_url: str, options: RequestOptions | None = None
+) -> dict:
     """SGLang names its own records of a request after its rid; hosted APIs reject the field."""
     # Note (Jiaxin Deng): Voxt gives a custom service no request shape, also when it is a hosted one.
     if (
-        config.request_shape is None
+        request_shape(options) is None
         and model_profile(body["model"]).sglang_extensions
         and is_own_server(base_url)
     ):
@@ -163,9 +192,14 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
+def with_reasoning(
+    body: dict,
+    reasoning: str | None,
+    base_url: str,
+    options: RequestOptions | None = None,
+) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
-    shape = config.request_shape
+    shape = request_shape(options)
     profile = model_profile(body["model"])
     extra_body = dict(shape.extra_body) if shape else {}
     if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
@@ -179,6 +213,12 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
+            if profile.thinking_budget:
+                del body["reasoning_effort"]
+                body["chat_template_kwargs"] = {
+                    "enable_thinking": True,
+                    "thinking_budget": profile.thinking_budget,
+                }
     elif not profile.thinking_switch:
         body["max_tokens"] += REASONING_TOKENS
     # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
@@ -198,9 +238,10 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     return body
 
 
-def least_reasoning(model: str) -> str | None:
+def least_reasoning(model: str, options: RequestOptions | None = None) -> str | None:
     """The effort for a one-word answer of a model that cannot stop thinking, unless the user set how it thinks."""
-    chosen = config.request_shape.extra_body if config.request_shape else {}
+    shape = request_shape(options)
+    chosen = shape.extra_body if shape else {}
     is_set = {"thinking", "reasoning", "reasoning_effort"} & chosen.keys()
     return None if model_profile(model).thinking_switch or is_set else "low"
 
@@ -225,14 +266,26 @@ def with_more_room(body: dict) -> dict:
 LineImages = str | tuple[str, str, str]
 
 
+def look_message(images: Sequence[str], text: str) -> dict:
+    """What one step shows the model: the screen, then the words about it."""
+    return {
+        "role": "user",
+        "content": [
+            *[{"type": "image_url", "image_url": {"url": url}} for url in images],
+            {"type": "text", "text": text},
+        ],
+    }
+
+
 def line_body(
     model: str,
     image: LineImages,
     text: str,
     system: str = SYSTEM_PROMPT,
     max_tokens: int = LINE_MAX_TOKENS,
+    earlier: Sequence[dict] = (),
 ) -> dict:
-    """The request of one line-style step."""
+    """The request of one line-style step. earlier: the messages of the steps before it."""
     images = [image] if isinstance(image, str) else image
     return {
         "model": model,
@@ -241,16 +294,8 @@ def line_body(
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": [
-                    *[
-                        {"type": "image_url", "image_url": {"url": url}}
-                        for url in images
-                    ],
-                    {"type": "text", "text": text},
-                ],
-            },
+            *earlier,
+            look_message(images, text),
         ],
         "stream": True,
         "stream_options": {"include_usage": True, "continuous_usage_stats": True},
@@ -284,6 +329,11 @@ async def chunks_in_time(
     reply: httpx.Response, heard: list[float]
 ) -> AsyncIterator[bytes]:
     """The bytes of a reply; heard[0] is when its last data was read."""
+    timing = MODEL_TIMING.get()
+    if timing is not None:
+        timing.reached("response_ms")
+    else:
+        pass
     chunks = reply.aiter_bytes()
     while True:
         try:
@@ -295,8 +345,12 @@ async def chunks_in_time(
             ) from exc
         if chunk is None:
             return
+        elif timing is not None:
+            timing.reached("first_chunk_ms")
+            timing = None
         else:
-            yield chunk
+            pass
+        yield chunk
 
 
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:

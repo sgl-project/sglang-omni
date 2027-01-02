@@ -60,6 +60,65 @@ class ConfirmationContent:
         self.view.addSubview_(self.scroll_view)
         self.content: tuple[str, float, float, str, str, float] | None = None
         self.height_points = 0.0
+        # The start and the length of the selected text, in UTF-16 units.
+        self.selection = 0, 0
+
+    def unit_at(self, view: AppKit.NSView, point: tuple[float, float]) -> int:
+        """Where a selection to this point of the view starts or ends."""
+        place = self.action_view.convertPoint_fromView_(point, view)
+        manager = self.action_view.layoutManager()
+        unit, share = (
+            manager.characterIndexForPoint_inTextContainer_fractionOfDistanceBetweenInsertionPoints_(
+                place, self.action_view.textContainer(), None
+            )
+        )
+        return unit + round(share)
+
+    def is_at_text(self, view: AppKit.NSView, point: tuple[float, float]) -> bool:
+        """Whether this point of the view is at a letter, and not at the empty end of a line."""
+        if view.hitTest_(point) != self.action_view:
+            return False
+        else:
+            pass
+        place = self.action_view.convertPoint_fromView_(point, view)
+        manager = self.action_view.layoutManager()
+        glyph = manager.glyphIndexForPoint_inTextContainer_(
+            place, self.action_view.textContainer()
+        )
+        line, _ = manager.lineFragmentUsedRectForGlyphAtIndex_effectiveRange_(
+            glyph, None
+        )
+        return AppKit.NSPointInRect(place, line)
+
+    def select(self, start: int, end: int) -> None:
+        text = self.action_view.string()
+        selection = min(start, end), abs(end - start)
+        if selection[1]:
+            # Both halves of an emoji.
+            selection = tuple(
+                text.rangeOfComposedCharacterSequencesForRange_(selection)
+            )
+        else:
+            pass
+        self.selection = selection
+        manager = self.action_view.layoutManager()
+        manager.removeTemporaryAttribute_forCharacterRange_(
+            AppKit.NSBackgroundColorAttributeName, (0, text.length())
+        )
+        # A window that never takes the keyboard has no selection of its own.
+        manager.addTemporaryAttribute_value_forCharacterRange_(
+            AppKit.NSBackgroundColorAttributeName,
+            AppKit.NSColor.selectedTextBackgroundColor(),
+            selection,
+        )
+
+    def selected_text(self) -> str:
+        return str(self.action_view.string().substringWithRange_(self.selection))
+
+    def is_at_end(self) -> bool:
+        shown = self.scroll_view.contentView().bounds()
+        end = self.action_view.frame().size.height
+        return shown.origin.y + shown.size.height >= end - 1
 
     def first_shown_character(self) -> int:
         manager = self.action_view.layoutManager()
@@ -111,10 +170,7 @@ class ConfirmationContent:
             return self.height_points
         self.content = content
         shown = self.scroll_view.contentView().bounds()
-        was_at_end = (
-            shown.origin.y + shown.size.height
-            >= self.action_view.frame().size.height - 1
-        )
+        was_at_end = self.is_at_end()
         # Restoring the previous request above the same reply changes its line breaks.
         if (
             first_character is None
@@ -129,6 +185,12 @@ class ConfirmationContent:
         self.footer.setHidden_(not footer)
         self.guidance.setStringValue_(guidance)
         self.guidance.setHidden_(not guidance)
+        # More of the same text leaves the selection.
+        start, length = (
+            self.selection
+            if action.startswith(str(self.action_view.string()))
+            else (0, 0)
+        )
         text_width_points = max(1, width_points - PADDING - max(PADDING, corner_points))
         self.action_view.setString_(action)
         text = self.action_view.textStorage()
@@ -142,6 +204,7 @@ class ConfirmationContent:
             },
             (0, text.length()),
         )
+        self.select(start, start + length)
         self.action_view.setAccessibilityLabel_(action)
         text_height_points = self.wrap(text_width_points)
         footer_height_points = CAPTION_LINE_HEIGHT + HINT_GAP if footer else 0
@@ -222,7 +285,10 @@ class ConfirmationContent:
                     + room_points
                     - viewport_height_points,
                 ),
-                (text_width_points + SCROLLER_ROOM_POINTS, viewport_height_points),
+                (
+                    width_points - 2 * PADDING + SCROLLER_ROOM_POINTS,
+                    viewport_height_points,
+                ),
             )
         )
         self.action_view.setFrameSize_(

@@ -116,7 +116,7 @@ func planChunks(speech []vad.Segment, totalSamples int, p ChunkParams, pause pau
 		out = append(out, splitSpan(segs[i:j], spanStart, spanEnd, totalSamples, p, pause)...)
 		i = j
 	}
-	out = mergeShortChunks(out, p.minSamples())
+	out = mergeShortChunks(out, p.minSamples(), max+2*p.padSamples())
 	return out
 }
 
@@ -182,32 +182,16 @@ func clampChunk(start, end, total int, p ChunkParams) Chunk {
 	return Chunk{Start: s, End: e}
 }
 
-func mergeShortChunks(in []Chunk, minSamples int) []Chunk {
-	if len(in) <= 1 || minSamples <= 0 {
-		return in
-	}
+// mergeShortChunks joins a chunk shorter than minSamples to the one before it,
+// unless both, with the silence between them, are longer than maxSamples.
+func mergeShortChunks(in []Chunk, minSamples, maxSamples int) []Chunk {
 	out := make([]Chunk, 0, len(in))
 	for _, c := range in {
-		if len(out) == 0 {
-			out = append(out, c)
+		if n := len(out); n > 0 && c.End-c.Start < minSamples && c.End-out[n-1].Start <= maxSamples {
+			out[n-1].End = max(out[n-1].End, c.End)
 			continue
 		}
-		if c.End-c.Start >= minSamples {
-			out = append(out, c)
-			continue
-		}
-		prev := &out[len(out)-1]
-		prev.End = max(prev.End, c.End)
-	}
-	if len(out) <= 1 {
-		return out
-	}
-	// merge trailing short chunk into previous
-	last := out[len(out)-1]
-	if last.End-last.Start < minSamples {
-		prev := &out[len(out)-2]
-		prev.End = max(prev.End, last.End)
-		return out[:len(out)-1]
+		out = append(out, c)
 	}
 	return out
 }

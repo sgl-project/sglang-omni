@@ -796,6 +796,13 @@ def stage_process_main(
         for stage_spec in spec.stage_specs:
             prepare_accelerator_environment(stage_spec, log)
         apply_gpu_compat_env_defaults()
+        if current_platform.is_cuda():
+            # note (ratish): the compiled replacement rounds a few outputs differently and builds one kernel per hidden size at the first call.
+            torch.backends.python_native.disable_operations(
+                "_fused_rms_norm", "_fused_rms_norm_backward"
+            )
+        else:
+            pass
         prepare_weight_share_process_compat()
         run_process(spec, ready_event, log, startup_error_channel)
     except (KeyboardInterrupt, SystemExit) as exc:

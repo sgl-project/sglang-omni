@@ -56,7 +56,7 @@ func historyStorageSettings(c *ui.Context, state settingsPrivacyViewState, actio
 // clearHistoryRow asks before it deletes the history.
 func clearHistoryRow(c *ui.Context, actions settingsPrivacyActions, local *settingsPrivacyLocalUI) {
 	settingRow(c, "priv-clear", i18n.T("Clear history"), i18n.T("Every entry and its recording"), func() {
-		if ui.Button(c.Key("priv-clear"), i18n.T("Clear history…")).TextColor(c.Theme().Danger).Clicked() {
+		if ui.Button(c.Key("priv-clear"), i18n.T("Clear history")).TextColor(c.Theme().Danger).Clicked() {
 			local.clearHistoryAsk = true
 		}
 	})

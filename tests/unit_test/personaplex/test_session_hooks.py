@@ -3,13 +3,17 @@
 
 import threading
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 
+from sglang_omni.models.personaplex import mimi_encode_graph
 from sglang_omni.models.personaplex.architecture import SAMPLES_PER_FRAME
+from sglang_omni.models.personaplex.components.mimi import MimiCodec
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import capture_mimi_encoders
 from sglang_omni.models.personaplex.payload_types import (
     INPUT_END_FORMAT,
     UNIT_FORMAT,
@@ -17,7 +21,9 @@ from sglang_omni.models.personaplex.payload_types import (
 )
 from sglang_omni.models.personaplex.session_hooks import (
     AGENT_FRAMES,
+    CALLER_FRAMES,
     PERSONAPLEX_REPLY,
+    SILENCES_AGENT,
     Code2WavHooks,
     MimiEncodeHooks,
     PreprocessingHooks,
@@ -27,6 +33,7 @@ from sglang_omni.models.personaplex.session_hooks import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend, SessionContext
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 CALL = SessionIdentity("call")
 PROMPT_IDS = [11, 12, 13]
@@ -38,7 +45,9 @@ def context(emitted: list[TimedChunk]) -> SessionContext:
     )
 
 
-def unit(index: int, pcm: bytes = b"", *, eos: bool = False) -> TimedChunk:
+def unit(
+    index: int, pcm: bytes | dict[str, bytes | bool] = b"", *, eos: bool = False
+) -> TimedChunk:
     return TimedChunk("audio", 80.0 * index, 80.0, index, pcm, "pcm16", eos)
 
 
@@ -53,6 +62,19 @@ def payload(state: PersonaPlexState | None = None) -> StagePayload:
 def open_hooks(hooks):
     hooks.open(CALL, OmniRequest(inputs=None))
     return hooks
+
+
+def test_a_silencing_unit_keeps_the_callers_audio_and_flags_that_unit_only() -> None:
+    hooks = open_hooks(PreprocessingHooks(lambda request: PersonaPlexState()))
+    pcm = waveform_to_pcm16(torch.linspace(-0.5, 0.5, SAMPLES_PER_FRAME))
+    states = []
+    for index, unit_audio in enumerate((pcm, {"pcm": pcm, SILENCES_AGENT: True}, pcm)):
+        unit_payload = payload()
+        hooks.append(unit(index, unit_audio), unit_payload, context([]))
+        states.append(PersonaPlexState.from_dict(unit_payload.data))
+
+    assert [state.silences_agent for state in states] == [False, True, False]
+    assert torch.equal(states[1].waveform, states[0].waveform)
 
 
 def test_only_the_first_unit_carries_the_prompt():
@@ -111,6 +133,26 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
     hooks.close(CALL)
 
     assert torch.equal(torch.cat(streamed), whole)
+
+
+def test_an_encoder_with_its_own_session_node_emits_what_it_would_hand_on(
+    random_codec: MimiCodec,
+) -> None:
+    waveform = torch.randn(SAMPLES_PER_FRAME) * 0.3
+    handed_on, emitted = payload(PersonaPlexState(waveform=waveform)), []
+    last = payload(PersonaPlexState(waveform=waveform))
+    open_hooks(MimiEncodeHooks(random_codec, torch.device("cpu"))).append(
+        unit(0), handed_on, context([])
+    )
+    open_hooks(
+        MimiEncodeHooks(random_codec, torch.device("cpu"), emits_caller_frames=True)
+    ).append(unit(0), last, context(emitted))
+
+    assert last.data == {}
+    assert [(chunk.format, chunk.seq) for chunk in emitted] == [(CALLER_FRAMES, 0)]
+    codes = PersonaPlexState.from_dict(emitted[0].payload).user_codes
+    assert codes.shape == (1, 8)
+    assert torch.equal(codes, PersonaPlexState.from_dict(handed_on.data).user_codes)
 
 
 def test_a_moshi_call_encodes_from_its_second_frame(random_codec) -> None:
@@ -198,6 +240,106 @@ def test_overlapped_decode_ends_once_after_the_last_unit(
     pcm = b"".join(chunk.payload["pcm"] for chunk in emitted)
     spoken = pcm16_to_waveform(unit(0, pcm))
     torch.testing.assert_close(spoken, whole.clamp(-1, 1), atol=1e-3, rtol=0)
+
+
+def encode_units(
+    hooks: MimiEncodeHooks, session: SessionIdentity, units: list[torch.Tensor]
+) -> torch.Tensor:
+    codes = []
+    for index, waveform in enumerate(units):
+        unit_payload = payload(PersonaPlexState(waveform=waveform))
+        session_context = SessionContext(
+            session_identity=session, cancelled=threading.Event(), emit=lambda _: None
+        )
+        hooks.append(unit(index), unit_payload, session_context)
+        codes.append(PersonaPlexState.from_dict(unit_payload.data).user_codes)
+    return torch.cat(codes)
+
+
+class EagerEncoder:
+    def __init__(self, codec: MimiCodec) -> None:
+        self.codec = codec
+        self.state = codec.init_encode_state(batch_size=1)
+        self.encoded_frames = 0
+
+    def encode_frame(self, waveform: torch.Tensor) -> torch.Tensor:
+        self.encoded_frames += 1
+        return self.codec.encode_step(waveform, self.state)
+
+
+def test_calls_take_turns_on_a_captured_encoder_from_a_fresh_state(
+    random_codec: MimiCodec,
+) -> None:
+    encoder = EagerEncoder(random_codec)
+    hooks = MimiEncodeHooks(random_codec, torch.device("cpu"), [encoder])
+    hooks.warm_up_serving_thread()
+    assert encoder.encoded_frames == 1
+    for call_index in range(2):
+        waveform = torch.randn(4 * SAMPLES_PER_FRAME) * 0.3
+        session = SessionIdentity(f"call-{call_index}")
+        hooks.open(session, OmniRequest(inputs=None))
+        assert hooks.free_encoders == []
+        streamed = encode_units(
+            hooks,
+            session,
+            list(
+                waveform.split(
+                    [SAMPLES_PER_FRAME, 2 * SAMPLES_PER_FRAME, SAMPLES_PER_FRAME]
+                )
+            ),
+        )
+        hooks.close(session)
+        assert hooks.free_encoders == [encoder]
+        assert torch.equal(streamed, random_codec.encode(waveform.view(1, 1, -1))[0].T)
+    assert encoder.encoded_frames == 1 + 2 * 2
+
+
+def test_platforms_without_encode_graphs_capture_no_encoder(
+    random_codec: MimiCodec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        mimi_encode_graph,
+        "current_platform",
+        SimpleNamespace(enable_mimi_encode_graph=lambda: False),
+    )
+    assert capture_mimi_encoders(random_codec, num_sessions=2) == []
+
+
+@pytest.mark.accelerator
+def test_replayed_encode_matches_eager_for_interleaved_and_later_calls(
+    random_codec: MimiCodec,
+) -> None:
+    device = require_device_streams(frozenset({"xpu"}))
+    codec = random_codec.to(device)
+    replayed = MimiEncodeHooks(
+        codec, device, capture_mimi_encoders(codec, num_sessions=2)
+    )
+    eager = MimiEncodeHooks(codec, device)
+    assert len(replayed.free_encoders) == 2 and eager.free_encoders == []
+    generator = torch.Generator().manual_seed(7)
+    # The first round runs past the transformer's 250-step ring.
+    for round_index, num_frames in enumerate((140, 6)):
+        sessions = [SessionIdentity(f"{name}-{round_index}") for name in "ab"]
+        waveforms = [
+            (
+                torch.randn(num_frames * SAMPLES_PER_FRAME, generator=generator) * 0.3
+            ).split(SAMPLES_PER_FRAME)
+            for _ in sessions
+        ]
+        codes = {}
+        for name, hooks in (("replayed", replayed), ("eager", eager)):
+            for session in sessions:
+                hooks.open(session, OmniRequest(inputs=None))
+            codes[name] = torch.stack(
+                [
+                    encode_units(hooks, session, [waveform[frame]])
+                    for frame in range(num_frames)
+                    for session, waveform in zip(sessions, waveforms, strict=True)
+                ]
+            )
+            for session in sessions:
+                hooks.close(session)
+        assert torch.equal(codes["replayed"], codes["eager"])
 
 
 def decode_slots(codec, num_slots: int) -> MimiDecodeSlots:

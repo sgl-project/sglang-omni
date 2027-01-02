@@ -40,6 +40,8 @@ type commandsState struct {
 	paletteViewKey paletteCacheKey
 	sheetView      sheetViewState
 	sheetViewKey   sheetCacheKey
+	scaleKeys      []scaleShortcut
+	scaleKeysKey   sheetCacheKey
 }
 
 // commandsCacheKey is every input of the command registry: the settings
@@ -88,6 +90,9 @@ func (a *app) commands() []command {
 	}
 	add("go/settings", nav, i18n.T("Settings"), "Settings", "⌘,", true, func() { a.navigate("/settings") })
 	for _, s := range settingsSections(a.prefs.Features) {
+		if _, moved := movedPaths[settingsPath+"/"+s.id]; moved {
+			continue // the top-level feature page already has its command
+		}
 		id := "go/settings/" + s.id
 		switch s.id {
 		case "models":
@@ -206,7 +211,7 @@ func (a *app) paletteLocal() *paletteLocalUI {
 func (a *app) sheetModel() *sheetViewState {
 	key := sheetCacheKey{settings: a.settingsRevision, locale: i18n.Locale()}
 	if key != a.sheetViewKey {
-		a.sheetView = buildSheetViewState(i18n.CurrentTranslator(), a.prefs.Features)
+		a.sheetView = buildSheetViewState(i18n.CurrentTranslator(), a.prefs.Features, a.scaleShortcuts())
 		a.sheetViewKey = key
 	}
 	return &a.sheetView
@@ -331,10 +336,7 @@ func (a *app) openURL(raw string) {
 		a.switchDictionaryProfileByName(u.Query().Get("name"))
 	case slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every page
 		a.navigate(sec)
-	case sec == "/settings":
-		if path == "/settings" {
-			path = "/settings/" + a.lastSettings
-		}
+	case sec == settingsPath:
 		a.navigate(path)
 	default:
 		a.toast(i18n.T("Unknown link: %s", raw))

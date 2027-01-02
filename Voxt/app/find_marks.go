@@ -1,7 +1,7 @@
 package main
 
 // One Find for the search boxes (#3869), as Find in a word processor:
-// every match of the query is marked in red, the current one white on
+// every match of the query is marked in red, the current one in contrasting ink on
 // red; Return goes to the next match, Shift+Return to the previous, and
 // "N of M" counts them. Matches ignore case (findFolded).
 
@@ -124,7 +124,7 @@ func rowOf(hits []int, cur int) (row, at int) {
 
 // markSpans splits text into spans over base: the matches of query in
 // red (the theme's Danger) and bold on a red tint, match number cur
-// (from 0; -1 for none) white on red.
+// (from 0; -1 for none) in contrasting ink on red.
 func markSpans(red ui.Color, base ui.Span, text, query string, cur int) []ui.Span {
 	r := []rune(text)
 	var out []ui.Span
@@ -141,7 +141,7 @@ func markSpans(red ui.Color, base ui.Span, text, query string, cur int) []ui.Spa
 		s := base
 		s.Text, s.Weight, s.Color, s.Background = string(r[m[0]:m[1]]), 700, red, red.Alpha(0.16)
 		if i == cur {
-			s.Color, s.Background = ui.Hex("#ffffff"), red
+			s.Color, s.Background = textOnFill(red), red
 		}
 		out = append(out, s)
 		at = m[1]

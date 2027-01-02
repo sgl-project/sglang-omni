@@ -7,6 +7,7 @@ from pydantic import Field
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
 from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
+from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -16,6 +17,7 @@ from sglang_omni.proto.streams import (
 )
 
 FLASHHEAD_STAGE = "flashhead"
+AVATAR_SETTINGS: tuple[AvatarSetting, ...] = ("image", "seed")
 FPS = 25
 VIDEO_SIZE = 512
 # Note (Junnan Li): The Lite release generates 33 frames at a time, the first 9 of them the previous chunk's last frames.
@@ -65,6 +67,7 @@ class FlashHeadStageConfig(ChunkRendererStageConfig):
             unit_ms=SESSION_UNIT_MS,
             plugin_output=(
                 jpeg_frame_port(
+                    avatar_settings=AVATAR_SETTINGS,
                     fps=FPS,
                     width=VIDEO_SIZE,
                     height=VIDEO_SIZE,
@@ -87,6 +90,7 @@ def flashhead_stage() -> FlashHeadStageConfig:
 
 
 __all__ = [
+    "AVATAR_SETTINGS",
     "FLASHHEAD_STAGE",
     "FlashHeadFactoryArgs",
     "FlashHeadStageConfig",

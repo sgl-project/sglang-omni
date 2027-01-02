@@ -45,7 +45,7 @@
           },
           "second": {
             "id": "note/0/second",
-            "label": "Shortcut 1: Save a note",
+            "label": "Shortcut 1: Notes",
             "text": "Not set"
           },
           "has_shortcut": false,

@@ -497,10 +497,9 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("call-b", by_id)
         self.assertIn("stopped", by_id["call-b"].lower())
 
-    async def test_start_delegated_task_clears_carried_and_pending_audio(self) -> None:
+    async def test_start_delegated_task_clears_pending_audio(self) -> None:
         self.gateway.front = AsyncMock()
         self.gateway.front_delegate_ready = True
-        self.gateway.carried = b"\x01\x02" * 100
         self.gateway.pending_audio = b"\x03\x04" * 100
 
         async def noop_run(executor_self: object, prompt: str) -> None:
@@ -508,7 +507,6 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(Executor, "run", noop_run):
             self.gateway.start_delegated_task("call-clear", "Submit form", 0.0)
-            self.assertEqual(self.gateway.carried, b"")
             self.assertEqual(self.gateway.pending_audio, b"")
             await self.gateway.pending
 

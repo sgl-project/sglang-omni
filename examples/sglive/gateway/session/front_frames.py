@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import io
 from collections import deque
 from statistics import median
 
 from gateway.executor.screen import CHANGED_LEVELS, ScreenSample
-from PIL import ImageChops
+from PIL import Image, ImageChops
 
 CELL_PIXELS = 40
 # The mean of a cell in which about 12 of its 1600 pixels changed.
@@ -28,6 +29,9 @@ MIN_GAP_S = 1.0
 RESTLESS_GAP_S = 4.0
 # A frame can leave the context of the voice, so a still screen is sent again after a while.
 REFRESH_S = 30.0
+CLOSE_UP_MARGIN_PIXELS = 20
+# MiniCPM-o scales every image to about this many pixels, so a larger region would lose detail again.
+CLOSE_UP_MAX_PIXELS = 448 * 448
 
 
 def changed_cells(before: ScreenSample, after: ScreenSample) -> dict[int, int] | None:
@@ -49,6 +53,27 @@ def changed_cells(before: ScreenSample, after: ScreenSample) -> dict[int, int] |
         }
 
 
+def close_up(screenshot: bytes, cells: set[int]) -> bytes | None:
+    """The region around these cells, or None if there is none or it is too large to show more than the whole frame."""
+    if not cells:
+        return None
+    else:
+        image = Image.open(io.BytesIO(screenshot))
+    cells_across = -(-image.width // CELL_PIXELS)
+    columns = [cell % cells_across for cell in cells]
+    rows = [cell // cells_across for cell in cells]
+    left = max(0, min(columns) * CELL_PIXELS - CLOSE_UP_MARGIN_PIXELS)
+    top = max(0, min(rows) * CELL_PIXELS - CLOSE_UP_MARGIN_PIXELS)
+    right = min(image.width, (max(columns) + 1) * CELL_PIXELS + CLOSE_UP_MARGIN_PIXELS)
+    bottom = min(image.height, (max(rows) + 1) * CELL_PIXELS + CLOSE_UP_MARGIN_PIXELS)
+    if (right - left) * (bottom - top) > CLOSE_UP_MAX_PIXELS:
+        return None
+    else:
+        encoded = io.BytesIO()
+        image.crop((left, top, right, bottom)).save(encoded, "JPEG", quality=85)
+        return encoded.getvalue()
+
+
 class ChangeGate:
     """Lets a frame through once the screen differs from the last one sent and has come to rest."""
 
@@ -59,6 +84,7 @@ class ChangeGate:
         self.movements: deque[tuple[float, dict[int, int]]] = deque()
         self.changed_at: float | None = None
         self.moved_at = 0.0
+        self.pending: set[int] = set()
 
     def busy_cells(self, now: float) -> dict[int, float]:
         """The usual strength of the changes in each cell that keeps changing."""
@@ -76,8 +102,8 @@ class ChangeGate:
             and now - moves[-1][0] <= BUSY_REST_S
         }
 
-    def should_send(self, screenshot: bytes, now: float) -> bool:
-        """Whether the voice should get this frame, which then counts as sent. The time is that of the audio, so a paused microphone stops it."""
+    def frames_to_send(self, screenshot: bytes, now: float) -> list[bytes]:
+        """The images the voice should get now: none, or this frame and a close-up of a small change. The time is that of the audio, so a paused microphone stops it."""
         sample = ScreenSample(screenshot)
         if self.sent is None or self.previous is None:
             moved = changed = None
@@ -87,13 +113,15 @@ class ChangeGate:
         self.previous = sample
         if moved is None or changed is None or now - self.sent_at >= REFRESH_S:
             is_due = True
+            self.pending = set()
         else:
             is_due = self.has_settled(moved, changed, now)
         if is_due:
             self.sent, self.sent_at, self.changed_at = sample, now, None
+            detail = close_up(screenshot, self.pending)
+            return [screenshot] if detail is None else [screenshot, detail]
         else:
-            pass
-        return is_due
+            return []
 
     def has_settled(
         self, moved: dict[int, int], changed: dict[int, int], now: float
@@ -107,19 +135,19 @@ class ChangeGate:
             self.moved_at = now
         else:
             pass
-        pending = {
+        self.pending = {
             cell
             for cell, strength in changed.items()
             if strength > BUSY_STRENGTH_RATIO * busy.get(cell, 0)
         }
-        if not pending:
+        if not self.pending:
             self.changed_at = None
             return False
         elif self.changed_at is None:
             self.changed_at = now
         else:
             pass
-        if pending - busy.keys() and now - self.moved_at >= QUIET_S:
+        if self.pending - busy.keys() and now - self.moved_at >= QUIET_S:
             return now - self.sent_at >= MIN_GAP_S
         else:
             return (

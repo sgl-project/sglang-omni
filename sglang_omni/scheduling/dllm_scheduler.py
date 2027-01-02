@@ -19,8 +19,13 @@ from typing import TYPE_CHECKING
 
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.dllm.config import DllmConfig
-from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.common import checkpoint_kv_cache, release_kv_cache
@@ -71,6 +76,8 @@ class DllmScheduler:
     Public contract (used by Stage):
         inbox, outbox, start(), stop(), abort(request_id)
     """
+
+    stop_requested: bool = False
 
     def __init__(
         self,
@@ -123,14 +130,18 @@ class DllmScheduler:
         pass
 
     def start(self) -> None:
-        self.running = True
+        with self.abort_lock:
+            self.running = not self.stop_requested
+        # note (Shichang Liao): Even an early stop needs the first broadcast to keep all ranks in sync.
         self._event_loop()
 
     def event_loop(self) -> None:
         self.start()
 
     def stop(self) -> None:
-        self.running = False
+        with self.abort_lock:
+            self.stop_requested = True
+            self.running = False
 
     def abort(self, request_id: str) -> None:
         with self.abort_lock:
@@ -171,9 +182,13 @@ class DllmScheduler:
                 forward_batch,
                 batch=batch,
             )
+            del forward_batch
 
             self.apply_results(batch, batch_result)
+            # note (shichangs): Serial offload clears the device cache and releases residency in post_step.
+            del batch_result
             self.post_step(batch)
+            del batch
 
     def drain_and_purge(self) -> bool:
         with self.abort_lock:
@@ -617,6 +632,24 @@ class DllmScheduler:
                 from_staging=from_staging,
                 request_snapshots=request_snapshots,
             )
+            # note (shichangs): A lone prefill refused by an empty fixed KV pool cannot make progress by waiting.
+            allocator = self.token_to_kv_pool_allocator
+            if (
+                not from_staging
+                and len(request_group) == 1
+                and result == AddReqResult.NO_TOKEN
+                and not adder.memory_budget.prices_by_demand
+                and not allocator.has_window_pool
+                and allocator.available_size()
+                == allocator.size_full // allocator.page_size * allocator.page_size
+            ):
+                self.reject_waiting_request_group(
+                    request_group[0].rid,
+                    "Request requires more tokens than the full KV cache can hold. "
+                    "Reduce the prompt length or max_new_tokens.",
+                )
+            else:
+                pass
             return None
         else:
             pass
@@ -638,7 +671,6 @@ class DllmScheduler:
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             model_config=self.model_config,
-            enable_overlap=False,
             spec_algorithm=SpeculativeAlgorithm.NONE,
             dllm_config=self.dllm_config,
         )

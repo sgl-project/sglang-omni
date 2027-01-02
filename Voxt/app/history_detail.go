@@ -97,7 +97,7 @@ func historyFactList(c *ui.Context, facts []historyFactViewState, local *history
 		toggle := ghostBase(c.Key("toggle")).Height(px(t, 20)).Padding(0, px(t, 2)).Gap(px(t, 2)).AlignSelf(ui.Start).
 			Label(i18n.T("Times and settings")).Expanded(local.facts)
 		toggle.Children(func() {
-			ui.Text(c, i18n.T("Times and settings")).FontSize(px(t, 12)).TextColor(k.Ink(.55))
+			ui.Text(c, i18n.T("Times and settings")).FontSize(px(t, 12)).TextColor(k.Text2)
 			chevron := ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.55))
 			if local.facts {
 				chevron.Rotate(90)
