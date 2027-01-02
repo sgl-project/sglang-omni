@@ -598,6 +598,9 @@ def main() -> int:
     parser.add_argument(
         "--clarify", action="store_true", help="the runs of clarify, and no others"
     )
+    parser.add_argument(
+        "--realtime", action="store_true", help="the runs of realtime, and no others"
+    )
     parser.add_argument("--base", help="variant to compare with; default the first")
     parser.add_argument(
         "--sglang-log",
@@ -606,8 +609,8 @@ def main() -> int:
         help="count step tokens from SGLang request time stats (repeat for more logs)",
     )
     args = parser.parse_args()
-    if args.recall and args.clarify:
-        parser.error("choose at most one of --recall and --clarify")
+    if args.recall + args.clarify + args.realtime > 1:
+        parser.error("choose at most one of --recall, --clarify and --realtime")
     else:
         pass
     runs: Runs = defaultdict(lambda: defaultdict(list))
@@ -620,19 +623,23 @@ def main() -> int:
                     included = row["task"].startswith("recall.")
                 elif args.clarify:
                     included = row["task"].startswith("clarify.")
+                elif args.realtime:
+                    included = row["task"].startswith("realtime.")
                 else:
-                    included = not row["task"].startswith(("recall.", "clarify."))
+                    included = not row["task"].startswith(
+                        ("recall.", "clarify.", "realtime.")
+                    )
                 if included:
                     runs[row["variant"]][row["task"]].append(row)
                 else:
                     other_count += 1
     if other_count and args.recall:
         print(f"Without the {other_count} runs of other families.\n")
-    elif other_count and args.clarify:
+    elif other_count and (args.clarify or args.realtime):
         print(f"Without the {other_count} runs of other families.\n")
     elif other_count:
         print(
-            f"Without the {other_count} runs of recall or clarify, which --recall and --clarify show.\n"
+            f"Without the {other_count} runs of recall, clarify or realtime, which --recall, --clarify and --realtime show.\n"
         )
     else:
         pass

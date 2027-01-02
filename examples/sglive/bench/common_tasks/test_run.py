@@ -51,7 +51,7 @@ from common_tasks.run import (  # noqa: E402
     note_usage,
     parse_arguments,
 )
-from common_tasks.session import CLARIFY, RECALL, plan, remember  # noqa: E402
+from common_tasks.session import CLARIFY, REALTIME, RECALL, plan, remember  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     HISTORY_LINES,
     ROUTE_S,
@@ -425,11 +425,16 @@ def test_recall_and_clarify_run_only_when_named(
         raise SystemExit
 
     monkeypatch.setattr("common_tasks.run.plan", note_plan)
-    for options in ([], ["--family", RECALL], ["--family", CLARIFY]):
+    for options in (
+        [],
+        ["--family", RECALL],
+        ["--family", CLARIFY],
+        ["--family", REALTIME],
+    ):
         monkeypatch.setattr(sys, "argv", ["run.py", *options])
         with pytest.raises(SystemExit):
             asyncio.run(main(*parse_arguments()))
-    default, recall_tasks, clarify_tasks = planned
+    default, recall_tasks, clarify_tasks, realtime_tasks = planned
     assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
     assert {task.family for task in recall_tasks} == {RECALL} and len(
         recall_tasks
@@ -437,6 +442,9 @@ def test_recall_and_clarify_run_only_when_named(
     assert {task.family for task in clarify_tasks} == {CLARIFY} and len(
         clarify_tasks
     ) == 8
+    assert {task.family for task in realtime_tasks} == {REALTIME} and len(
+        realtime_tasks
+    ) == 7
 
 
 def test_quick_covers_every_family_length_and_tag() -> None:
@@ -445,6 +453,7 @@ def test_quick_covers_every_family_length_and_tag() -> None:
         "sample",
         RECALL,
         CLARIFY,
+        REALTIME,
     }
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
@@ -460,7 +469,7 @@ def test_quick_covers_every_family_length_and_tag() -> None:
 def test_every_request_is_said_in_one_task_only() -> None:
     all_tasks = load_tasks()
     groups = (
-        [task for task in all_tasks if task.family not in (RECALL, CLARIFY)],
+        [task for task in all_tasks if task.family not in (RECALL, CLARIFY, REALTIME)],
         [task for task in all_tasks if task.family == RECALL],
         [task for task in all_tasks if task.family == CLARIFY],
     )

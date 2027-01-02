@@ -34,6 +34,8 @@ Every row carries the tags of its task, and the report splits success by them:
 
 `clarify` is another opt-in group: 8 of these tasks (4 in Chinese and 4 in English, across all six families) asked without one required detail. When the agent asks its first clarification question (`question`), `run.py` answers it with the missing detail without matching the wording and logs the question text so reviewers can read it; any later question gets the same `NO_MORE` reply as on the standard tasks. It runs only when named (`--family clarify`), and `report.py` excludes it from the 72 counted tasks unless `--clarify` is passed.
 
+`realtime` is an opt-in group of 7 tasks, all asked in Chinese, on one page that changes while the model thinks: a button that stays still, moves every 3, 1.5 or 0.7 s, or shows for 1.5 or 0.7 s, and a code that is gone after 2 s. Four of them share their words on purpose, so only the speed differs. It runs only when named (`--family realtime`), and `report.py` shows it with `--realtime`. One recorded comparison is in [realtime.md](realtime.md).
+
 ## Run it
 
 From `examples/sglive`, with the gateway's Python environment and Chromium for Playwright. A setting of the gateway is given by its name in upper case, in the shell or with `--env`: `EXECUTOR_BASE_URL` for `--executor-base-url`, `VISION_MODEL` for `--vision-model` and so on ([all settings](../../docs/settings.md)). `run.py` does not read a `--config` file.
