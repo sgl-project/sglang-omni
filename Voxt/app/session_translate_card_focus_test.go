@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -12,7 +13,7 @@ import (
 )
 
 // A completed Rewrite answer and its draft stay restorable when the user
-// clicks the translated result and closes it with the real Escape event.
+// clicks the translated result and leaves it with two Escapes: the first ends the editing, the second closes.
 func TestTranslateCardFocusedEscapeRestoresRewrite(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -73,18 +74,35 @@ func testTranslateCardFocusedEscapeRestoresRewrite(t *testing.T, viaHotkey bool)
 		t.Fatalf("%v; visible text: %q", err, firstTexts(tt))
 	}
 	frames(tt)
-	if viaHotkey {
+	tt.Advance(pressSettles + 20*time.Millisecond)
+	frames(tt)
+	if !a.answer.ui.editing {
+		t.Fatalf("a click opened no field: %q", firstTexts(tt))
+	}
+	cancel := func() {
 		fireBoxHotkey(t, a, proto.HotkeyCancel, textEditApp)
+		frames(tt)
+	}
+	if viaHotkey {
+		cancel()
 	} else {
 		tt.Key(0, ui.KeyEscape)
 		frames(tt)
 	}
+	if a.answer.ui.editing || !a.answer.open || a.answer.kind != store.KindTranslate {
+		t.Fatalf("first Escape: editing %v, open %v, kind %s", a.answer.ui.editing, a.answer.open, a.answer.kind)
+	}
+	sent := len(chat.requests())
+	cancel() // the card view has no Escape of its own: this is the global shortcut
 
 	if !a.box.open || a.slot != slotBefore || len(a.slots) != slotsBefore {
 		t.Fatalf("Escape changed the Rewrite box or tabs: box %v slot %d/%d slots %d/%d", a.box.open, a.slot, slotBefore, len(a.slots), slotsBefore)
 	}
 	if !a.answer.open || a.answer.kind != store.KindRewrite || a.answer.temporary || a.answer.text != firstAnswer || len(a.answer.turns) != 1 {
 		t.Fatalf("Escape did not restore the original Rewrite answer: %+v", a.answer)
+	}
+	if len(chat.requests()) != sent {
+		t.Fatal("Escape sent something")
 	}
 	if a.boxTextContent() != draft {
 		t.Fatalf("Escape did not restore the draft: %q, want %q", a.boxTextContent(), draft)
