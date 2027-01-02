@@ -1338,6 +1338,22 @@ class BrowserActions:
                         if (!grid || !row) return null;
                         const rows = [...grid.querySelectorAll("tr,[role=row]")];
                         if (!grid.matches("[role=grid]") && (rows.length < 3 || row.children.length < 3)) return null;
+                        const section = row.parentElement;
+                        if (cell instanceof HTMLTableCellElement && section?.rows && section.querySelector("[rowspan],[colspan]")) {
+                            const coveredUntil = [];
+                            for (const [index, line] of [...section.rows].entries()) {
+                                let column = 0;
+                                for (const entry of line.cells) {
+                                    while (coveredUntil[column] > index) column++;
+                                    if (entry === cell) return [rows.indexOf(row), column];
+                                    if (entry.rowSpan !== 1) {
+                                        const end = index + (entry.rowSpan || Infinity);
+                                        for (let i = 0; i < entry.colSpan; i++) coveredUntil[column + i] = end;
+                                    }
+                                    column += entry.colSpan;
+                                }
+                            }
+                        }
                         return [rows.indexOf(row), [...row.children].indexOf(cell)];
                     }"""
                 )
