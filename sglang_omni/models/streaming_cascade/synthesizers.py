@@ -125,6 +125,8 @@ SPEECH_REQUEST_FIELDS = frozenset(
         "stream",
         "language",
         "references",
+        "ref_audio",
+        "ref_text",
     }
 )
 SpeechExtraBody = Annotated[

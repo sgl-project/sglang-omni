@@ -360,16 +360,7 @@ async def discard(work: PauseWork | None) -> None:
 
 
 def encode_multipart_form_scalar(field_value: object) -> str:
-    if isinstance(field_value, bool):
-        return "true" if field_value else "false"
-    elif isinstance(field_value, str):
-        return field_value
-    elif isinstance(field_value, (int, float)):
-        return str(field_value)
-    elif isinstance(field_value, (list, dict)):
-        return json.dumps(field_value)
-    else:
-        return str(field_value)
+    return field_value if isinstance(field_value, str) else json.dumps(field_value)
 
 
 async def request_transcription(
@@ -849,7 +840,6 @@ class RealtimeTranscriptionRecognizer(RealtimeWebSocketRecognizer):
 
 
 class StreamingTranscriptionRecognizer(RealtimeWebSocketRecognizer):
-
     intent_query = {"intent": "transcription"}
     audio_end_event = "transcription.done"
 

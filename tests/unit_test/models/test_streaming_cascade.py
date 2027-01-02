@@ -20,6 +20,7 @@ import numpy as np
 import onnxruntime
 import pytest
 import yaml
+from fastapi import Depends, FastAPI, Request
 
 import sglang_omni.audio.speaker_embedding as speaker_embedding
 from sglang_omni.admission import QueueFullError
@@ -145,6 +146,10 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+from sglang_omni.serve.speech_to_text import (
+    SpeechToTextForm,
+    parse_speech_to_text_form,
+)
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.cascade_backends import CHAT_MODEL
 from tests.unit_test.fixtures.cascade_fakes import QUIET, Emitted, build, drain
@@ -5324,21 +5329,6 @@ def test_node_stages_admit_max_sessions_and_refuse_the_next(flags, admitted):
             dialog.close_session(session, dialog.open_sessions[session])
 
 
-def parse_multipart_form_entries(request: httpx.Request) -> list[tuple[str, str]]:
-    content_type = request.headers["content-type"]
-    boundary = content_type.split("boundary=")[1].strip()
-    entries: list[tuple[str, str]] = []
-    for part in request.content.split(f"--{boundary}".encode("utf-8")):
-        if b'name="' not in part or b"filename=" in part:
-            pass
-        else:
-            header_bytes, _, body_bytes = part.partition(b"\r\n\r\n")
-            name = header_bytes.decode("utf-8").split('name="', 1)[1].split('"', 1)[0]
-            value = body_bytes.removesuffix(b"\r\n").decode("utf-8")
-            entries.append((name, value))
-    return entries
-
-
 @pytest.mark.parametrize(
     ("kind", "reserved_field", "field_value"),
     [
@@ -5348,6 +5338,8 @@ def parse_multipart_form_entries(request: httpx.Request) -> list[tuple[str, str]
         ("openai_speech", "stream_format", "sse"),
         ("openai_speech", "sample_rate", 16000),
         ("openai_speech", "references", []),
+        ("openai_speech", "ref_audio", "data:audio/wav;base64,AAAA"),
+        ("openai_speech", "ref_text", "hello"),
         ("openai_transcription", "model", "other"),
         ("openai_transcription", "file", "audio.wav"),
         ("openai_transcription", "language", "en"),
@@ -5442,27 +5434,39 @@ async def test_openai_speech_merges_extra_body_into_request_and_isolates_session
 async def test_transcription_recognizers_encode_extra_body_into_multipart_form() -> (
     None
 ):
-    captured_entries: list[list[tuple[str, str]]] = []
+    captured: list[tuple[SpeechToTextForm, list[str]]] = []
     pcm_bytes = speaker_audio(1000, 100)
+    app = FastAPI()
 
-    async def handle_transcription(request: httpx.Request) -> httpx.Response:
-        captured_entries.append(parse_multipart_form_entries(request))
-        return httpx.Response(200, json={"text": "hello world", "language": "English"})
+    @app.post("/v1/audio/transcriptions")
+    async def handle_transcription(
+        request: Request,
+        form: SpeechToTextForm = Depends(parse_speech_to_text_form),
+    ) -> dict[str, str]:
+        raw_form = await request.form()
+        captured.append((form, list(raw_form.keys())))
+        return {"text": "hello world", "language": "English"}
 
-    asr = OpenAITranscriptionRecognizer(
+    asr_json_keyterms = OpenAITranscriptionRecognizer(
         OpenAITranscriptionRecognizerConfig(
             base_url="http://asr.test/v1",
             model="qwen3-asr",
             extra_body={
                 "prompt": "Keywords: SGLang",
                 "keyterms": ["SGLang", "Voxt"],
-                "keyterms[]": ["SGLang", "Voxt", None],
                 "return_no_speech_prob": True,
                 "return_word_timestamps": False,
                 "temperature": 0.0,
                 "beam_width": 4,
                 "omitted": None,
             },
+        )
+    )
+    asr_repeated_keyterms = OpenAITranscriptionRecognizer(
+        OpenAITranscriptionRecognizerConfig(
+            base_url="http://asr.test/v1",
+            model="qwen3-asr",
+            extra_body={"keyterms[]": ["SGLang", "Voxt", None]},
         )
     )
     speaker_asr = SpeakerTranscriptionRecognizer(
@@ -5472,51 +5476,48 @@ async def test_transcription_recognizers_encode_extra_body_into_multipart_form()
             extra_body={"keyterms": ["SGLang"], "temperature": 0.2},
         )
     )
-    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(handle_transcription))
-    speaker_asr.client = httpx.AsyncClient(
-        transport=httpx.MockTransport(handle_transcription)
-    )
+    for recognizer in (asr_json_keyterms, asr_repeated_keyterms, speaker_asr):
+        recognizer.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
 
     async def one_pcm_chunk() -> AsyncIterator[TimedChunk]:
         yield TimedChunk(AUDIO, 0, 100, 0, pcm_bytes, format=PCM16)
 
     try:
-        _ = await asr.transcribe(pcm_bytes)
+        _ = await asr_json_keyterms.transcribe(pcm_bytes)
+        _ = await asr_repeated_keyterms.transcribe(pcm_bytes)
         _ = [chunk async for chunk in speaker_asr.utterance(one_pcm_chunk())]
     finally:
-        await asr.close()
+        await asr_json_keyterms.close()
+        await asr_repeated_keyterms.close()
         await speaker_asr.close()
 
-    asr_fields = dict(captured_entries[0])
-    speaker_fields = dict(captured_entries[1])
-    repeated_keyterms = [
-        value for name, value in captured_entries[0] if name == "keyterms[]"
-    ]
+    json_form, json_raw_keys = captured[0]
+    repeated_form, _ = captured[1]
+    speaker_form, _ = captured[2]
 
     assert (
-        asr_fields["prompt"] == "Keywords: SGLang"
-    ), "string extra_body values must be sent as multipart form fields"
-    assert json.loads(asr_fields["keyterms"]) == [
+        json_form.prompt == "Keywords: SGLang"
+    ), "string extra_body values must be parsed by parse_speech_to_text_form"
+    assert json_form.keyterms == [
         "SGLang",
         "Voxt",
-    ], "plain list extra_body values must be JSON-encoded for /audio/transcriptions"
-    assert repeated_keyterms == [
-        "SGLang",
-        "Voxt",
-    ], "[]-suffixed list extra_body values must be sent as repeated multipart fields"
+    ], "JSON-encoded keyterms list must round-trip through parse_speech_to_text_form"
     assert (
-        asr_fields["return_no_speech_prob"] == "true"
-        and asr_fields["return_word_timestamps"] == "false"
-    ), "boolean extra_body values must serialize as lowercase true/false"
+        json_form.return_no_speech_prob is True
+        and json_form.return_word_timestamps is False
+    ), "boolean extra_body values must parse as true/false flags"
     assert (
-        asr_fields["temperature"] == "0.0" and asr_fields["beam_width"] == "4"
-    ), "numeric extra_body values must serialize as strings"
+        json_form.temperature == 0.0 and json_form.beam_width == 4
+    ), "numeric extra_body values must parse cleanly"
     assert (
-        "omitted" not in asr_fields
+        "omitted" not in json_raw_keys
     ), "None extra_body entries must be omitted from multipart form data"
+    assert repeated_form.keyterms == [
+        "SGLang",
+        "Voxt",
+    ], "[]-suffixed list extra_body values must round-trip as repeated keyterms[] fields"
     assert (
-        json.loads(speaker_fields["keyterms"]) == ["SGLang"]
-        and speaker_fields["temperature"] == "0.2"
+        speaker_form.keyterms == ["SGLang"] and speaker_form.temperature == 0.2
     ), "speaker_transcription must forward its extra_body fields to /audio/transcriptions"
 
 
