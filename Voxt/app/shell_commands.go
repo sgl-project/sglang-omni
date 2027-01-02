@@ -175,6 +175,9 @@ func shellShortcuts(c *ui.Context, state *navViewState, actions shellKeyActions,
 			actions.navigate(p.Path)
 		}
 	}
+	if c.Shortcut(ui.Cmd, ui.KeyB) {
+		actions.toggleSidebar()
+	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyL) {
 		actions.toggleLogsPanel()
 	}

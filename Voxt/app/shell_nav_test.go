@@ -85,6 +85,18 @@ func TestAutoRail(t *testing.T) {
 	if !a.railMode() {
 		t.Fatal("chose the rail")
 	}
+	// ⌘B opens the sidebar from the automatic rail at the first press.
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.Rail, s.Appearance.RailChosen = false, false })
+	tt.SetSize(windowMinWidth, windowMinHeight)
+	frames(tt)
+	if !a.railMode() {
+		t.Fatal("no automatic rail before ⌘B")
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
+	frames(tt)
+	if a.railMode() || !has(tt, "Show icons only") {
+		t.Error("⌘B did not open the sidebar from the automatic rail")
+	}
 	// An older document's rail stays a rail.
 	if !(&app{shellState: shellState{prefs: settings.Settings{Appearance: settings.Appearance{Rail: true}}}}).railMode() {
 		t.Error("older rail")

@@ -136,6 +136,14 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if a.prefs.Appearance.Rail {
 		t.Error("rail still on")
 	}
+	// ⌘B switches between the two.
+	for _, rail := range []bool{true, false} {
+		tt.Key(ui.Cmd, ui.KeyB)
+		frames(tt)
+		if a.prefs.Appearance.Rail != rail {
+			t.Errorf("⌘B: rail %v, want %v", a.prefs.Appearance.Rail, rail)
+		}
+	}
 }
 
 // TestPaletteFitsTheWindow: in the smallest window at the largest
