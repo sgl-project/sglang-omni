@@ -1235,8 +1235,10 @@ class BrowserActions:
         *,
         number: ElementHandle | None = None,
         mode: Literal["type", "append", "dictate"] = "dictate",
-    ) -> None:
-        """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
+    ) -> bool:
+        """Return whether the text was entered across grid cells.
+        inserted: the text may be one line of several, which key presses would let an editor turn into a list.
+        """
         if number is not None:
             page, pending = self.page, self.untyped_dictation
             reread = True
@@ -1292,11 +1294,14 @@ class BrowserActions:
         text_rows = text.replace("\r\n", "\n").rstrip("\n").split("\n")
         cell = None
         if not DESKTOP and "\t" in text_rows[0]:
+            grid_page, grid_generation = self.page, self.may_act.generation
             cell = await self.grid_cell()
         check_dispatch(self.dispatch_permission)
         self.untyped_dictation = None
         if cell:
-            await self.type_cells(text_rows, cell, text.endswith("\n"))
+            await self.type_cells(
+                text_rows, cell, text.endswith("\n"), grid_page, grid_generation
+            )
         elif DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
@@ -1322,48 +1327,105 @@ class BrowserActions:
                 pass
         else:
             pass
+        return cell is not None
 
-    async def grid_cell(self) -> list[int] | None:
-        """[row, column] of the focused cell of a grid, or None. A grid is role=grid, or a table of at least three rows
-        and columns; never one inside a form, where Enter sends."""
+    async def grid_cell(
+        self, grid: ElementHandle | None = None
+    ) -> tuple[ElementHandle, int, int] | None:
+        """The grid, row and column of the focused cell, or None if focus left the original grid."""
         try:
-            focused = await self.answered(self.innermost())
-            if focused is None:
+            target = grid or await self.answered(self.innermost())
+            if target is None:
                 return None
-            return await self.answered(
-                focused.evaluate(
-                    """e => {
+            position = await self.answered(
+                target.evaluate(
+                    f"(target, knownGrid) => {{const e = knownGrid ? ({INNERMOST_JS})([]) : target;"
+                    """
+                        if (!e?.matches(":focus")) return null;
                         const cell = e.matches("input,[role=gridcell]") && !e.closest("form") && e.closest("td,[role=gridcell]");
                         const grid = cell && cell.closest("table,[role=grid]"), row = cell && cell.closest("tr,[role=row]");
-                        if (!grid || !row) return null;
+                        if (!grid || !row || (knownGrid && grid !== target)) return null;
                         const rows = [...grid.querySelectorAll("tr,[role=row]")];
                         if (!grid.matches("[role=grid]") && (rows.length < 3 || row.children.length < 3)) return null;
+                        const section = row.parentElement;
+                        if (cell instanceof HTMLTableCellElement && section?.rows && section.querySelector("[rowspan],[colspan]")) {
+                            const coveredUntil = [];
+                            for (const [index, line] of [...section.rows].entries()) {
+                                let column = 0;
+                                for (const entry of line.cells) {
+                                    while (coveredUntil[column] > index) column++;
+                                    if (entry === cell) return [rows.indexOf(row), column];
+                                    if (entry.rowSpan !== 1) {
+                                        const end = index + (entry.rowSpan || Infinity);
+                                        for (let i = 0; i < entry.colSpan; i++) coveredUntil[column + i] = end;
+                                    }
+                                    column += entry.colSpan;
+                                }
+                            }
+                        }
                         return [rows.indexOf(row), [...row.children].indexOf(cell)];
-                    }"""
+                    }""",
+                    grid is not None,
                 )
             )
+            if not position:
+                return None
+            elif grid is None:
+                handle = await self.answered(
+                    target.evaluate_handle(
+                        'e => e.closest("td,[role=gridcell]")?.closest("table,[role=grid]")'
+                    )
+                )
+                self.handles.append(handle)
+                if not isinstance(handle, ElementHandle):
+                    return None
+                else:
+                    grid = handle
+            else:
+                pass
+            return grid, position[0], position[1]
         except PlaywrightError:
             return None
 
     async def type_cells(
-        self, text_rows: list[str], start: list[int], commit: bool
+        self,
+        text_rows: list[str],
+        start: tuple[ElementHandle, int, int],
+        commit: bool,
+        page: Page,
+        generation: int,
     ) -> None:
         """Presses Tab and Enter between cells, and stops as soon as the focus is not where the key should have led.
         The first Tab comes before any Enter, so a page that does not move between cells gets no Enter.
         """
+        grid, row, column = start
         for down, line in enumerate(text_rows):
-            for right, value in enumerate(line.split("\t")):
+            values = line.split("\t")
+            for right, value in enumerate(values):
+                expected = (grid, row + down, column + right)
                 if down or right:
-                    check_dispatch(self.dispatch_permission)
-                    await self.page.keyboard.press("Tab" if right else "Enter")
-                    if await self.grid_cell() != [start[0] + down, start[1] + right]:
+                    self.check_typing(page, generation)
+                    await page.keyboard.press("Tab" if right else "Enter")
+                    if await self.grid_cell(grid) != expected:
                         raise PlaywrightError(
                             f"Typed {down} rows and {right} cells, then the focus did not move to the next cell. "
                             "Check the cells and type the rest one at a time"
                         )
-                await self.page.keyboard.type(value)
+                self.check_typing(page, generation)
+                await page.keyboard.type(value)
+                if (
+                    value
+                    and (commit or right + 1 < len(values) or down + 1 < len(text_rows))
+                    and await self.grid_cell(grid) != expected
+                ):
+                    raise PlaywrightError(
+                        "Focus moved while typing. Check the cells before continuing."
+                    )
+                else:
+                    pass
         if commit:
-            await self.page.keyboard.press("Enter")
+            self.check_typing(page, generation)
+            await page.keyboard.press("Enter")
 
     async def focused_kind(self) -> str:
         """Read the selection with the focus, before a rich editor can redraw the selected text."""
@@ -1519,10 +1581,10 @@ class BrowserActions:
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
             number = await self.check_text_length(action["text"], mode="append")
-            await self.enter_text(
+            filled_grid = await self.enter_text(
                 action["text"], action["inserted"], number=number, mode="append"
             )
-            kept = not action["final"] or await self.holds(text)
+            kept = filled_grid or not action["final"] or await self.holds(text)
         else:
             pass
         if action["final"] and not kept:
