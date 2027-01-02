@@ -193,6 +193,9 @@ Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
 Preserve interface size in 5% steps, including rapid changes	L	TestInterfaceSizeSteps	none
+Interface size in the main window and Appearance, from 90% to 125%	L	TestInterfaceSizeShortcuts	Physical key events on different keyboard layouts require a desktop
+Rebind, clear or restore main window size shortcuts	L	TestInterfaceSizeKeyRecorder	none
+Main window size shortcuts yield to existing and newly assigned global hotkeys	L	TestInterfaceSizeYieldsToHotkeys	none
 Main window reading font	L	TestMainWindowReceivesReadingFont	none
 Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none

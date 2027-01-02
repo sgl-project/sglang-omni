@@ -141,7 +141,7 @@ func shortcutSheetView(c *ui.Context, state *sheetViewState, open *bool) {
 		_, h := c.Size()
 		ui.Scroll(c.Key("sheet-scroll")).MaxHeight(max(px(t, 160), h-px(t, 180))).Children(func() {
 			ui.Column(c).Gap(px(t, sp3)).Width(px(t, 440)).MaxWidth(px(t, 440)).Children(func() {
-				for _, g := range state.Groups {
+				group := func(g sheetGroupViewState) {
 					sectionTitle(c, g.Title)
 					ui.Grid(c).ColumnTracks(ui.Fixed(px(t, 100)), ui.Fr(1)).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
 						for _, r := range g.Rows {
@@ -149,6 +149,12 @@ func shortcutSheetView(c *ui.Context, state *sheetViewState, open *bool) {
 							ui.Text(c, r.Title)
 						}
 					})
+				}
+				for _, g := range state.Groups {
+					group(g)
+				}
+				if state.Window != nil {
+					group(*state.Window)
 				}
 			})
 		})
@@ -160,10 +166,15 @@ func shortcutSheetView(c *ui.Context, state *sheetViewState, open *bool) {
 	})
 }
 
-// shellShortcuts handles the window's keys (the nav model's shortcut
-// pages). Each opens rather than toggles what the native menu's items
-// also open, so a key that reaches both does the same thing once.
+// shellShortcuts handles the main window's keys. Register size changes
+// only here so the native menu cannot apply the same step twice.
 func shellShortcuts(c *ui.Context, state *navViewState, actions shellKeyActions, sheetOpen *bool) {
+	for _, binding := range state.ScaleKeys {
+		mods, key := windowShortcut(binding.Keys)
+		if key != ui.KeyUnknown && c.Shortcut(mods, key) {
+			actions.adjustInterfaceScale(binding.Step)
+		}
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		actions.openPalette()
 	}

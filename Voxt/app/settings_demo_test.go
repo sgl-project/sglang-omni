@@ -128,7 +128,7 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "open at login", fixture: "en/settings-normal", steps: historySteps("Open Voxt at login"), want: []string{"setOpenAtLogin true"}},
 		{name: "setup guide", fixture: "en/settings-normal", scroll: "Setup guide", steps: historySteps("Setup guide"), want: []string{"openOnboarding"}},
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},
-		{name: "interface scale", fixture: "en/settings-appearance-normal", scroll: "125%", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
+		{name: "interface scale", fixture: "en/settings-appearance-normal", scroll: "Global font size", steps: settingsDemoSelect("Global font size", ui.KeyEnd), want: []string{"setInterfaceScale 1.25"}},
 		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: []historyDemoStep{{label: "Sans"}, {label: "Serif"}}, want: []string{"setFont ", "setFont serif"}},
 		{name: "notes off", fixture: "en/settings-appearance-normal", scroll: "Features in the sidebar", steps: historySteps("Show all features", "Show Notes in sidebar"), want: []string{"setSidebarVisible /notes false"}},
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},

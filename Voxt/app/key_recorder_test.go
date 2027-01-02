@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -45,6 +46,148 @@ func TestKeyRecorder(t *testing.T) {
 	frames(tt)
 	if noteKeys(a) != "Control+Shift+Command+K" || a.keyRec.ID != "" || !hasExact(tt, "⌃⇧⌘K") {
 		t.Fatalf("saved %q, %+v", noteKeys(a), a.keyRec)
+	}
+}
+
+func TestInterfaceSizeDuringRecording(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	clickControl(t, tt, platformText("Transcribe Right ⌥"))
+	tt.Key(ui.Cmd, ui.KeyMinus)
+	frames(tt)
+	want, _ := pressedKeys(ui.InputEvent{Mods: ui.Cmd, Key: ui.KeyMinus})
+	if got := a.settings.Get().Features.Transcribe.Hotkeys[0].Keys; got != want || a.keyRec.ID != "" || a.prefs.Appearance.Scale != 1 {
+		t.Fatalf("recording the size shortcut saved %q, want %q, recorder %+v, scale %g", got, want, a.keyRec, a.prefs.Appearance.Scale)
+	}
+}
+
+func TestInterfaceSizeKeyRecorder(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	clearKey := i18n.Platform("Delete", "Backspace")
+	if !hasExact(tt, "Click to change. Press "+clearKey+" to clear.") {
+		t.Fatalf("shortcut hint should name %s", clearKey)
+	}
+	press := func(mods ui.Modifiers, key ui.Key) {
+		tt.Key(mods, key)
+		frames(tt)
+	}
+	clickControl(t, tt, "Increase interface size "+i18n.Keys("⌘+"))
+	for _, k := range []ui.Key{ui.KeyK, ui.KeyMinus} {
+		press(ui.Cmd, k)
+		if a.keyRec.Refused == "" || a.prefs.Appearance.Scale != 1 {
+			t.Fatalf("reserved or duplicate key %v: %+v", k, a.keyRec)
+		}
+	}
+	press(0, ui.KeyU)
+	if a.keyRec.Refused == "" {
+		t.Fatal("a letter alone must remain available for typing")
+	}
+	press(ui.Cmd|ui.Alt, ui.KeyU)
+	want, _ := pressedKeys(ui.InputEvent{Mods: ui.Cmd | ui.Alt, Key: ui.KeyU})
+	if got := a.settings.Get().General.ScaleKeys.Increase; got != want || a.keyRec.ID != "" {
+		t.Fatalf("saved %q, want %q, recorder %+v", got, want, a.keyRec)
+	}
+	press(ui.Cmd, ui.KeyEqual)
+	press(ui.Cmd|ui.Shift, ui.KeyEqual)
+	press(ui.Cmd|ui.Alt, ui.KeyU)
+	if a.prefs.Appearance.Scale != 1.05 {
+		t.Fatalf("only the chosen key should work, got %g", a.prefs.Appearance.Scale)
+	}
+	key := a.shortcutsSettingsModel().ScaleKeys[0].Key
+	if !slices.Contains(a.sheetModel().Window.Rows, sheetRowViewState{key.Text, key.Label}) {
+		t.Fatal("the shortcut sheet did not follow the edit")
+	}
+	clickControl(t, tt, key.Label+" "+key.Text)
+	press(0, ui.KeyBackspace)
+	press(ui.Cmd|ui.Alt, ui.KeyU)
+	press(ui.Cmd, ui.KeyEqual)
+	press(ui.Cmd|ui.Shift, ui.KeyEqual)
+	data, err := json.Marshal(a.settings.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := settings.Migrate(data)
+	if err != nil || reloaded.General.ScaleKeys.Increase != "off" || a.prefs.Appearance.Scale != 1.05 {
+		t.Fatalf("cleared key: %+v, scale %g, err %v", reloaded.General.ScaleKeys, a.prefs.Appearance.Scale, err)
+	}
+	clickControl(t, tt, "Restore default size shortcuts")
+	press(ui.Cmd, ui.KeyEqual)
+	if a.settings.Get().General.ScaleKeys != (settings.ScaleKeys{}) || a.prefs.Appearance.Scale != 1.1 {
+		t.Fatalf("restore: %+v, scale %g", a.prefs.General.ScaleKeys, a.prefs.Appearance.Scale)
+	}
+}
+
+// The Mac helper records the sides of modifiers. A window shortcut has
+// no sides and must yield even to a binding on the opposite side.
+func TestInterfaceSizeHelperKeys(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "RightControl+U", Trigger: settings.TriggerTap}}
+	})
+	answers := []string{"LeftControl+U", "RightOption+LeftControl+U"}
+	fs.handlers[proto.MethodHotkeyRecord] = func(json.RawMessage) (any, error) {
+		if len(answers) == 0 {
+			return nil, proto.Errorf(proto.CodeTimeout, "Recording timed out")
+		}
+		key := answers[0]
+		answers = answers[1:]
+		return proto.HotkeyRecordResult{Keys: key}, nil
+	}
+	tt.SetSize(windowWidth, 2800)
+	a.navigate("/settings/shortcuts")
+	frames(tt)
+	clickControl(t, tt, "Increase interface size "+i18n.Keys("⌘+"))
+	frames(tt)
+	tt.Key(ui.Alt|ui.Ctrl, ui.KeyU)
+	frames(tt)
+	if got := a.settings.Get().General.ScaleKeys.Increase; got != "Control+Option+U" || a.prefs.Appearance.Scale != 1.05 {
+		t.Fatalf("helper recorded %q, scale %g", got, a.prefs.Appearance.Scale)
+	}
+}
+
+func TestInterfaceSizeYieldsToHotkeys(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	keys := func(mods ui.Modifiers, key ui.Key) settings.Hotkey {
+		name, _ := pressedKeys(ui.InputEvent{Mods: mods, Key: key})
+		return settings.Hotkey{Keys: name, Trigger: settings.TriggerTap}
+	}
+	minus := keys(ui.Cmd, ui.KeyMinus)
+	plus := keys(ui.Cmd|ui.Shift, ui.KeyEqual)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Transcribe.Hotkeys = []settings.Hotkey{minus, plus}
+	})
+	frames(tt)
+	tt.Key(ui.Cmd, ui.KeyMinus)
+	frames(tt)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyEqual)
+	frames(tt)
+	if a.prefs.Appearance.Scale != 1 || a.shortcutsSettingsModel().ScaleKeys[1].Problem != "Used by Transcribe" {
+		t.Fatalf("existing bindings: %g, %+v", a.prefs.Appearance.Scale, a.scaleShortcuts())
+	}
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	frames(tt)
+	if a.prefs.Appearance.Scale != 1.05 {
+		t.Fatal("the free unshifted key should still work")
+	}
+	custom := keys(ui.Cmd|ui.Alt, ui.KeyU)
+	a.saveScaleKey(scaleReset, custom.Keys)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.SGLive.On = true
+		s.Features.SGLive.Shortcut = custom
+	})
+	frames(tt)
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyU)
+	frames(tt)
+	if a.prefs.Appearance.Scale != 1.05 || a.prefs.Features.SGLive.Shortcut != custom ||
+		a.shortcutsSettingsModel().ScaleKeys[2].Problem == "" || len(a.sheetModel().Window.Rows) != 1 {
+		t.Fatalf("SGLive should win: %g, %+v", a.prefs.Appearance.Scale, a.scaleShortcuts())
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Shortcut = settings.Hotkey{} })
+	frames(tt)
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyU)
+	frames(tt)
+	if a.prefs.Appearance.Scale != 1 {
+		t.Fatal("the custom key should resume when SGLive releases it")
 	}
 }
 

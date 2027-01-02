@@ -4,6 +4,8 @@ package main
 // (settings_overlay.go), and the text and the sidebar.
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -32,6 +34,17 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 				actions.setTheme(state.ThemeValues[local.theme])
 			}
 		})
+		title := i18n.T("Global font size")
+		settingRowTip(c, "scale", title, i18n.T("Changes the interface size for the main window, Transcribe, Translate and Rewrite, and scales meeting text"), func() {
+			options := make([]string, len(state.ScaleSteps))
+			for i, step := range state.ScaleSteps {
+				options[i] = fmt.Sprintf("%.0f%%", step*100)
+			}
+			selected := state.ScaleOptions[state.Scale]
+			if ui.Select(c.Key("scale-select"), &selected, options).Label(title).Width(px(c.Theme(), 110)).Changed() {
+				actions.setInterfaceScale(state.ScaleSteps[slices.Index(options, selected)])
+			}
+		})
 		alpha := layout.FaceAlpha(opacity)
 		paletteSettings(c, state, alpha, &local.colorEditorOpen, &local.cardEditorOpen, i18n.T("Accent colour"),
 			i18n.T("Buttons, switches and links"), state.Palette, state.DefaultPalette, actions.setPaletteColor)
@@ -54,11 +67,6 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	}
 	settingGroup(c, "", func() {
 		fontRow(c, state, actions, local)
-		settingRow(c, "scale", i18n.T("Interface size"), i18n.T("Font size for the main window and cards"), func() {
-			if segmented(c.Key("scale-seg"), &local.scale, state.ScaleOptions...).Label(i18n.T("Interface size")).Changed() {
-				actions.setInterfaceScale(state.ScaleValues[local.scale])
-			}
-		})
 	})
 }
 

@@ -44,6 +44,18 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 	if !has(tt, "Space used") {
 		t.Errorf(`storage "storage": %q`, tt.Texts())
 	}
+	a.navigate("/settings/appearance")
+	a.settingsForm.search = "Interface size"
+	if !has(tt, "Global font size") {
+		t.Error("the previous setting name should still find Global font size")
+	}
+	i18n.SetLocale("zh-Hans")
+	for _, query := range []string{"界面大小", "字体大小", "字号"} {
+		a.settingsForm.search = query
+		if !has(tt, "全局字号") {
+			t.Errorf("%q did not find 全局字号", query)
+		}
+	}
 }
 
 // TestSettingsSearchFindsGroups: Find in settings finds a group by its title,
