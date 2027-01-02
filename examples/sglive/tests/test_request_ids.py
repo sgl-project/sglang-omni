@@ -16,15 +16,18 @@ import websockets
 from gateway import config, server
 from gateway.bar.state import Bar, button_command
 from gateway.config import Settings
+from gateway.desktop.permissions import capture_error, control_error
 from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
 from gateway.router import route_request
 from gateway.session import first_words, routing
+from gateway.session.failures import failure_sentence
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from gateway.session.routing import WaitingRequest
+from gateway.supervised import SupervisedServer
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 
@@ -32,6 +35,7 @@ TYPE = {"action": "type", "text": "hello"}
 STOP = {"type": "stop"}
 OPEN_REQUEST = WaitingRequest("open", from_text=True)
 CHECK_REQUEST = WaitingRequest("check", from_text=True)
+ALLOWED = {"accessibility": True, "screen_recording": True, "input_monitoring": True}
 
 
 def text(words: str, request: object = None) -> dict:
@@ -308,6 +312,119 @@ def test_second_browser_reply_keeps_its_text_during_the_first_broadcast(
                 await first
             await until(lambda: socket.of("done"))
             assert [e["text"] for e in socket.of("question_answered")] == ["Friday"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "error, sentence, chinese, is_told",
+    [
+        (
+            control_error(ALLOWED | {"input_monitoring": False}),
+            "needs Acc",
+            "输入监控权限",
+            True,
+        ),
+        (control_error(ALLOWED), "open it again", "请关掉再打开", False),
+        (
+            capture_error(Mock(code=lambda: -3801)),
+            "Screen Recording",
+            "屏幕录制",
+            True,
+        ),
+        (capture_error(Mock(code=lambda: -3805)), "", "", False),
+        (capture_error(None), "", "", False),
+    ],
+    ids=["permission", "monitor", "screen declined", "screen busy", "no picture"],
+)
+def test_the_supervisor_hears_of_a_lost_permission(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    error: PlaywrightError,
+    sentence: str,
+    chinese: str,
+    is_told: bool,
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            heard = []
+            server = Mock(supervisor=Mock(send=heard.append))
+            session.gateway.observer = lambda event: SupervisedServer.observe(
+                server, event
+            )
+            monkeypatch.setattr(Executor, "run", AsyncMock(side_effect=error))
+            socket.send(text("open the form", "a"))
+            await until(lambda: "a" in socket.ended())
+            assert len(socket.of("error")) == 1
+            assert sentence in failure_sentence(error, False, chinese=False)
+            assert chinese in failure_sentence(error, False, chinese=True)
+            assert ({"event": "lost_permission"} in heard) is is_told
+
+    asyncio.run(run())
+
+
+def test_a_delegated_task_tells_of_a_lost_permission(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            shown = Settings(speech_in_steps=False)
+            # Settings refuses the native client where there is no Mac.
+            vars(shown).update(supervised=True, native_client=True)
+            patch_all(monkeypatch, "session", "settings", shown)
+            heard = []
+            session.gateway.observer = heard.append
+            lost = control_error(ALLOWED | {"accessibility": False})
+            monkeypatch.setattr(Executor, "run", AsyncMock(side_effect=lost))
+            session.gateway.start_delegated_task("call-1", "open the form", 0.0)
+            await until(lambda: socket.of("error"))
+            await until(lambda: {"type": "lost_permission"} in heard)
+            assert "needs Accessibility" in socket.of("error")[0]["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_delegated", [False, True])
+def test_a_stopped_input_monitor_is_told_without_another_try(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, is_delegated: bool
+) -> None:
+    """Only a restart helps, so the retries kept the user waiting for that advice."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            again = AsyncMock()
+            monkeypatch.setattr(
+                Executor, "run", AsyncMock(side_effect=control_error(ALLOWED))
+            )
+            monkeypatch.setattr(Executor, "can_resume", lambda _: True)
+            monkeypatch.setattr(Executor, "resume", again)
+            if is_delegated:
+                session.gateway.start_delegated_task("call-1", "open the form", 0.0)
+            else:
+                socket.send(text("open the form", "a"))
+            await until(lambda: socket.of("error"))
+            again.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_a_lost_permission_does_not_end_a_paused_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            heard = []
+            server = Mock(supervisor=Mock(send=heard.append))
+            session.gateway.observer = lambda event: SupervisedServer.observe(
+                server, event
+            )
+            session.failure = control_error(ALLOWED | {"accessibility": False})
+            socket.send(text("work", "a"))
+            await until(lambda: session.gateway.executor is not None)
+            socket.send(text("judge failure", "b"))
+            await until(lambda: socket.of("error"))
+            assert session.gateway.paused_change
+            assert {"event": "lost_permission"} not in heard
 
     asyncio.run(run())
 

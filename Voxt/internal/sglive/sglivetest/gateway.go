@@ -125,6 +125,9 @@ func (g *Gateway) ClickMic(t *testing.T, run Run) { g.click(t, run, "mic") }
 // ClickField is a click on the bar's text field, and the next one ends the typing.
 func (g *Gateway) ClickField(t *testing.T, run Run) { g.click(t, run, "field") }
 
+// LosePermission is a task of the run that ends because macOS took a permission away.
+func (g *Gateway) LosePermission(t *testing.T, run Run) { g.click(t, run, "lost") }
+
 // Crash ends the run without a chance to clean up.
 func (g *Gateway) Crash(t *testing.T, run Run) {
 	t.Helper()
@@ -271,6 +274,9 @@ func gateway(dir string) int {
 		case click := <-clicks:
 			if click == "x" {
 				return 0
+			} else if click == "lost" {
+				fmt.Println(`{"event": "lost_permission"}`)
+				continue
 			} else if click == "field" {
 				typing = !typing
 				fmt.Printf("{\"event\": \"typing\", \"active\": %t}\n", typing)

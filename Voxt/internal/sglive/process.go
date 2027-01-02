@@ -186,6 +186,8 @@ func (r *Run) said(line []byte, g Gateway) {
 		g.Mic(event.Active)
 	case event.Event == "typing" && g.Typing != nil:
 		g.Typing(event.Active)
+	case event.Event == "lost_permission" && g.LostPermission != nil:
+		g.LostPermission()
 	}
 }
 

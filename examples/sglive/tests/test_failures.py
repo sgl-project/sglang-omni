@@ -58,7 +58,11 @@ def refusals(status_code: int) -> list[Exception]:
         ),
         (
             [PlaywrightError("Lost desktop control permission or input monitoring")],
-            "输入监控权限",
+            "屏幕录制或输入监控权限",
+        ),
+        (
+            [PlaywrightError("Input monitoring stopped, though it is allowed")],
+            "关掉再打开",
         ),
         (
             [

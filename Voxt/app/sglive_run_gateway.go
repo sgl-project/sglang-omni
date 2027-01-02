@@ -158,6 +158,7 @@ func (a *app) runSGLive(ctx context.Context, start int, with sgliveOpening, spar
 	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
 	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
 	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
+	gateway.LostPermission = func() { a.post(func() { a.sgliveLostPermission(start) }) }
 	err := a.runGateway(ctx, start, gateway, with.setup.model)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, sglive.ErrClosed) {
 		a.logSGLive("warning", err.Error())

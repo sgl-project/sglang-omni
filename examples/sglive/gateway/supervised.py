@@ -326,6 +326,9 @@ class SupervisedServer(uvicorn.Server):
         elif event["type"] == "composing":
             # The supervisor has shortcuts of one letter, which must not take what the user types in the bar.
             self.supervisor.send({"event": "typing", "active": event["on"]})
+        elif event["type"] == "lost_permission":
+            # The supervisor asks the user for it, and starts a gateway that has it.
+            self.supervisor.send({"event": "lost_permission"})
         else:
             pass
 

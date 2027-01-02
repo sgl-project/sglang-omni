@@ -54,6 +54,8 @@ type Gateway struct {
 	// may be nil.
 	Started, Ended func(pid int)
 	Mic, Typing    func(active bool)
+	// LostPermission runs when a task ended because macOS took a permission away.
+	LostPermission func()
 	Log            func(level, message string)
 }
 
