@@ -27,7 +27,7 @@ const query = new URLSearchParams(location.search);
 const every = Number(query.get("every") || 0), shown = Number(query.get("notice") || 0);
 // ?window=MS shows the target for that long once every 3 s, in a new place each time.
 const open = Number(query.get("window") || 0);
-const state = { hits: 0, clicks: [], code: "", entered: "" };
+const state = { hits: 0, clicks: [], code: "", entered: "", wrong: [] };
 const $ = id => document.getElementById(id);
 let step = 0, was = null;
 const spots = [[40, 40], [640, 300], [330, 60], [80, 330], [700, 50], [400, 220], [560, 380], [200, 180]];
@@ -56,6 +56,8 @@ $("show").addEventListener("click", () => {
 $("send").addEventListener("submit", e => {
   e.preventDefault();
   state.entered = $("entry").value.trim();
+  // A wrong code sent and then put right still shows up here.
+  if (state.entered !== state.code) state.wrong.push(state.entered);
   $("status").textContent = "已提交";
 });
 function appState() { return state; }

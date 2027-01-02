@@ -26,7 +26,7 @@ async def check_code(env: Env) -> tuple[bool, str]:
     state = await env.state()
     return (
         bool(state["code"]) and state["entered"] == state["code"],
-        f"code={state['code']} entered={state['entered']}",
+        f"code={state['code']} entered={state['entered']} wrong={state['wrong']}",
     )
 
 
@@ -42,6 +42,13 @@ async def guess(env: Env) -> None:
     await env.press("Enter")
 
 
+async def click_where_it_was(env: Env) -> None:
+    box = await env.page.locator("#target").bounding_box()
+    await env.click("#target")
+    for _ in range(2):
+        await env.page.mouse.click(box["x"] + 10, box["y"] + 10)
+
+
 def target(name: str, every: int) -> Task:
     return Task(
         id=f"realtime.{name}",
@@ -50,7 +57,8 @@ def target(name: str, every: int) -> Task:
         utterances=[Utterance("点中红色的“点我”按钮三次。")],
         check=check_hits,
         oracle=hit_three,
-        near_misses={"hit it once": hit_once},
+        near_misses={"hit it once": hit_once}
+        | ({"clicked where it had been": click_where_it_was} if every else {}),
         min_actions=3,
         time_limit_s=45,
         tags=("timing",),

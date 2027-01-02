@@ -25,8 +25,22 @@ Times are sums over the 8 runs, a failed run counted as 45 s. Over the 49 runs t
 
 The pass rate of `low` minus the default is +12.5 points, with a 95% interval of +8.9 to +14.3 when whole rounds are resampled and 0.0 to +30.4 when tasks are resampled.
 
+## Run it
+
+From `examples/sglive`, with the gateway's model settings in the environment:
+
+```bash
+python bench/common_tasks/run.py --family realtime --runs 8 --parallel 1
+```
+
+```bash
+VISION_REASONING=low python bench/common_tasks/run.py --family realtime --runs 8 --parallel 1
+```
+
+The numbers above came from a harness that ran the two arms next to each other, run by run. Two separate commands do not do that.
+
 ## Limits
 
 * Seven tasks on one page. The whole pass difference comes from the two tasks with a 0.7 s period, and other tasks of this kind could differ.
-* One model, one endpoint, one evening, headless: no real browser window or desktop.
+* One model, one endpoint, one evening, headless: no real browser window or desktop. These are pages written for this benchmark, not real applications.
 * On the 72 counted tasks the same setting passed less often than the default (606/648 against 623/648), so this table is no reason to change the default.
