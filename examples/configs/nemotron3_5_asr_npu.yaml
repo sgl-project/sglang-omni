@@ -7,4 +7,4 @@ stages:
     factory:
       dtype: bfloat16
       num_lookahead_tokens: 3
-      enable_encoder_cuda_graph: false
+      enable_encoder_cuda_graph: true

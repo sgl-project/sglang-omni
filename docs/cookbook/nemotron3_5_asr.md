@@ -53,17 +53,19 @@ sgl-omni serve \
   --port 8000
 ```
 
-The example keeps `enable_encoder_cuda_graph: false` because NPU is not yet in
-the streaming encoder's graph-capture device set, so the encoder runs eager.
-The first request compiles CANN kernels and can take tens of seconds; later
-windows reuse them for the lifetime of the process. On hosts with a small
-system-memory cgroup, serialize TBE compilation with `TBE_PARALLEL_COMPILER=0`
+The example enables `enable_encoder_cuda_graph: true`, so startup captures the
+streaming encoder graphs. On NPU the encoder attention is pinned to `sdpa`
+because the eager attention mask performs a synchronous host-to-device copy
+inside capture. Set `enable_encoder_cuda_graph: false` to run entirely eager.
+The first eager request compiles CANN kernels and can take tens of seconds;
+later windows reuse them for the lifetime of the process. On hosts with a
+small system-memory cgroup, serialize TBE compilation with `TBE_PARALLEL_COMPILER=0`
 and `MAX_COMPILE_CORE_NUMBER=1` to avoid compile-process OOM.
 
-Offline transcription and native `/v1/realtime` use the same eager model path;
-add `--enable-realtime` to mount the WebSocket endpoint. Results recorded for
-this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
-claim should name the tested SKU.
+Offline transcription and native `/v1/realtime` use the same model path; add
+`--enable-realtime` to mount the WebSocket endpoint. Results recorded for this
+model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance claim
+should name the tested SKU.
 
 ### Intel CPU
 
@@ -319,11 +321,12 @@ streaming encoder state representation. Offline transcription is unchanged.
 At startup, the accelerator captures every exact subsequent-window batch size from
 `min(encoder_graph_max_batch_size, max_batch_size, pool_capacity)` down to 1,
 largest first, in one shared graph memory pool. The defaults capture B8 through
-B1. First windows and uncovered shapes use the pooled eager encoder. Capture
-failures fail startup; set `enable_encoder_cuda_graph=false` to run entirely eager.
-CUDA and Intel XPU both capture. Every other device logs once and runs entirely
-eager, including the accelerators whose platforms do record graphs, until their
-capture is measured.
+B1. First windows and uncovered shapes use the pooled eager encoder. A bucket
+that fails to capture is logged and stays eager while the remaining buckets keep
+their graphs; set `enable_encoder_cuda_graph=false` to run entirely eager.
+CUDA, Intel XPU and Ascend NPU all capture. Every other device logs once and
+runs entirely eager, including the accelerators whose platforms do record
+graphs, until their capture is measured.
 
 Graphs update persistent attention, convolution and frame-count state by slot ID.
 History length therefore needs no additional buckets or Python cache packing.
