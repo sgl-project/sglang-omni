@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from contextlib import AbstractContextManager, AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
@@ -123,7 +124,9 @@ from playwright.async_api import JSHandle, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
-MAX_STEPS = settings.max_steps
+MAX_STEPS = settings.max_steps or sys.maxsize  # 0: no limit
+# What stays bounded with no step limit: the times the user may be in the way, and a click total asked for.
+MOST_REPEATS = min(MAX_STEPS, 300)
 WAIT_ACTION_RADIUS_PX = 48
 KEY_SETTLE_S = 0.12
 SLOW_DESKTOP_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
@@ -536,9 +539,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             return self.page.acting_on(target)
 
     async def waited_for_user(self, action: dict) -> bool:
-        """Lets the user finish what both cannot do at once. False once they were in the way as often as a task has steps."""
+        """Lets the user finish what both cannot do at once. False once they were in the way MOST_REPEATS times."""
         self.user_waits += 1
-        if self.user_waits > MAX_STEPS:
+        if self.user_waits > MOST_REPEATS:
             return False
         else:
             # Note (Jiaxin Deng): a user who clicks beside a task helps with it, and the task goes on without a pause.
@@ -864,12 +867,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             lost_replies = 0
             terminal_eligible = False
             retried_speech_step = -1
-            steps_left = list(range(MAX_STEPS, self.step - 1, -1))
+            # The next step is added as each one is taken; a step to do again goes on top of it.
+            steps_left = [self.step] if self.step <= MAX_STEPS else []
             while steps_left:
                 await self.drop_drawing()
                 await self.may_act.unpaused.wait()
                 pauses_over = self.may_act.resumed
                 step = self.step = steps_left.pop()
+                if not steps_left and step < MAX_STEPS:
+                    steps_left.append(step + 1)
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:

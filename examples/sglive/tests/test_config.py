@@ -216,7 +216,6 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--cdp-port", "0"], "cdp_port"),
         (["--cdp-port", "-5"], "cdp_port"),
         (["--cdp-port", "65536"], "cdp_port"),
-        (["--max-steps", "0"], "max_steps"),
         (["--max-steps", "-2"], "max_steps"),
         (["--max-steps", "301"], "max_steps"),
         (["--vad-rms", "0"], "vad_rms"),
@@ -248,7 +247,7 @@ def test_invalid_numeric_arguments_are_rejected(
         ("cdp_port: 65536", "cdp_port"),
         ("cdp_port: true", "cdp_port"),
         ("cdp_port: on", "cdp_port"),
-        ("max_steps: 0", "max_steps"),
+        ("max_steps: -1", "max_steps"),
         ("max_steps: 301", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
@@ -536,3 +535,7 @@ print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
         "--decision-reasoning",
         "low",
     ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY"]
+
+
+def test_max_steps_zero_is_no_limit() -> None:
+    assert config.from_command_line(["--max-steps", "0"]).max_steps == 0
