@@ -19,6 +19,8 @@ func TestImport(t *testing.T) {
 			[]Snippet{{Trigger: "my email", Text: "a@b.c"}}, 0, false},
 		{"Voxt", `{"snippets":[{"id":"x","trigger":"我的邮箱","text":"a@b.c"}]}`,
 			[]Snippet{{Trigger: "我的邮箱", Text: "a@b.c"}}, 0, false},
+		{"saved with a byte order mark", "\ufeff" + `[{"trigger":"my email","text":"a@b.c"}]`,
+			[]Snippet{{Trigger: "my email", Text: "a@b.c"}}, 0, false},
 		{"incomplete items", `[{"name":"only a trigger"},{"text":"only text"},{"name":"...","text":"x"},{"name":"ok","text":"fine"}]`,
 			[]Snippet{{Trigger: "ok", Text: "fine"}}, 3, false},
 		{"a Chinese trigger too short", `[{"name":"地址","text":"x"},{"name":"我的地址","text":"y"}]`,

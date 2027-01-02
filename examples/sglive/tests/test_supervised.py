@@ -326,6 +326,22 @@ sys.exit(supervised.run())
     assert KEY not in errors and TOKEN not in errors
 
 
+def test_the_libraries_load_before_the_start_line() -> None:
+    """Voxt keeps a process waiting for that line, so that the bar opens at once."""
+    script = "import sys; from gateway import supervised; print(*sys.modules)"
+    loaded = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    libraries = {"anthropic", "playwright.async_api"}
+    if sys.platform == "darwin":
+        libraries |= {"ApplicationServices", "ScreenCaptureKit"}
+    assert libraries <= set(loaded)
+
+
 def test_permissions_only_reads_them(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -11,6 +11,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
+from patching import patch_all
 
 
 @pytest.mark.parametrize("speculate", [False, True])
@@ -95,7 +96,11 @@ def prompt_gateway() -> Iterator[Gateway]:
 
 @pytest.mark.parametrize(
     ("reason", "request_text"),
-    [("client", "Type Copper Lane"), ("voice", "Resume and save the number.")],
+    [
+        ("button", "Type Copper Lane"),
+        ("voice", "Resume and save the number."),
+        ("bar", "Type Copper Lane"),
+    ],
 )
 def test_stopped_task_keeps_context_without_carrying_over_actions(
     prompt_gateway: Gateway, reason: str, request_text: str
@@ -132,6 +137,26 @@ def test_stopped_task_keeps_context_without_carrying_over_actions(
         in prompt
     )
     assert "(Speech transcript;" not in prompt
+    assert "keep every part" not in prompt
+
+
+def test_a_task_the_user_ended_by_hand_is_not_carried_on(
+    prompt_gateway: Gateway,
+) -> None:
+    """After Escape, the next request was told to keep every part of the ended one."""
+    gateway = prompt_gateway
+
+    async def run() -> None:
+        gateway.broadcast = AsyncMock()
+        gateway.memory.record(EventKind.INSTRUCTION, "Read the question in WeChat.")
+        gateway.memory.record(EventKind.ACTION, "open_app WeChat")
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.on_input(True)
+        await gateway.input_stop
+
+    asyncio.run(run())
+    prompt = gateway.look_task("What is 17 times 23?")
+    assert "Do not carry out unfinished steps" in prompt
     assert "keep every part" not in prompt
 
 
@@ -248,8 +273,12 @@ async def prompts_of(
     return started
 
 
-def test_a_request_of_its_own_gets_the_prompt_of_a_first_one() -> None:
+def test_a_request_of_its_own_gets_the_prompt_of_a_first_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """With 2,000 characters of finished requests in the prompt, Qwen3.8-27B clicked one row off and called unfinished tasks done."""
+    # With Listen Ahead every request is given the earlier ones.
+    patch_all(monkeypatch, "session", "LISTEN_AHEAD", False)
     started = asyncio.run(
         prompts_of(
             "Turn the volume down.",
@@ -268,8 +297,12 @@ async def prompt_of_a_first_request(words: str) -> str:
     return prompt
 
 
-def test_words_that_point_back_get_the_session() -> None:
+def test_words_that_point_back_get_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The step that began without the earlier requests is dropped, and the one that acts has them."""
+    # With Listen Ahead every request is given the earlier ones.
+    patch_all(monkeypatch, "session", "LISTEN_AHEAD", False)
     started = asyncio.run(
         prompts_of("Two more of those.", {"action": "look"}, EventKind.RESULT)
     )

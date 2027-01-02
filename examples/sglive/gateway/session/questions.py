@@ -7,7 +7,7 @@ import json
 import time
 
 from gateway.executor.executor import Executor
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import DESKTOP, MACOS, VOICE_STOPS
 from gateway.session.failures import paused_task_instruction
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
@@ -74,7 +74,7 @@ class Questions:
             )
             result = await pending
             if result:
-                self.resume_paused()
+                await self.resume_paused()
             else:
                 self.confirm_declined = True
             return result
@@ -240,9 +240,20 @@ class Questions:
         ):
             return False
         text = text.strip()
-        if is_stop(text):
+        # To a paused task a stop is only the answer no.
+        if is_stop(text) and (VOICE_STOPS or self.resume_question):
+            self.show_request(text)
             await self.stop("voice")
             return True
+        elif (
+            not VOICE_STOPS
+            and not self.resume_question
+            and (is_stop(text) or question_replacement(text) == "")
+        ):
+            await self.pass_over_stop(text, from_text=True)
+            return False
+        else:
+            pass
         if self.question_replying is pending:
             return False
         if self.resume_question:
@@ -285,7 +296,7 @@ class Questions:
                 self.cancel_held_change()
                 self.cancel_question()
                 if answer:
-                    self.resume_paused()
+                    await self.resume_paused()
                 else:
                     await self.stop("voice")
             finally:
@@ -315,6 +326,10 @@ class Questions:
                 replacement = None
             if replacement is not None:
                 owner, pending_task = self.executor, self.pending
+                if replacement:
+                    pass
+                else:
+                    self.show_request(text)
                 await self.stop("superseded" if replacement else "voice")
                 if (
                     replacement
@@ -338,7 +353,7 @@ class Questions:
             if self.owns_question(question_id, pending):
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
-                self.resume_paused()
+                await self.resume_paused()
                 if from_text and self.tts is not None:
                     await self.tts.stop_answered_question(pending)
                 else:

@@ -101,6 +101,7 @@ type sessionNoticeViewState struct {
 	Action      string `json:"action,omitempty"`
 	ActionLabel string `json:"action_label,omitempty"`
 	Tone        string `json:"tone"`
+	Wide        bool   `json:"wide,omitempty"`
 }
 
 // sessionOverlayProjectionInput contains the controller values the projection
@@ -222,6 +223,7 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 		Action:      notice.action,
 		ActionLabel: noticeActionLabelFor(translator, notice.action),
 		Tone:        tone,
+		Wide:        notice.wide,
 	}
 }
 
@@ -527,7 +529,7 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		projection.pillReady = false
 	}
 	next.Card = nil
-	if input.Mode == ovAnswer {
+	if input.Mode == ovAnswer || a.boxConversing() {
 		a.refreshSessionCardProjection(projection, next)
 		if a.notice != nil {
 			// The notice expires independently of the saved answer's message.

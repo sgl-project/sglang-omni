@@ -306,17 +306,26 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	}
 	field.Label(i18n.T("Task")).Placeholder(placeholder).Disabled(draft.Sending)
 	field.OnChange(func() { actions.editTaskDraft(draft.To) })
-	field.OnTextKey(func(key ui.TextKey) bool {
-		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
-			return false
-		}
-		if draft.ReturnFinishes && key.Mods == 0 {
-			actions.taskMicrophone()
+	recording := draft.Voice != nil && draft.Voice.Recording
+	enterSends, busy := !recording || draft.ReturnFinishes, draft.Recognizing || recording
+	send := func() {
+		if busy { // the recording ends and what was said is sent
+			actions.sendTaskWhenHeard()
 		} else if ready {
 			actions.sendTask()
 		}
+	}
+	field.OnTextKey(func(key ui.TextKey) bool {
+		if !returnKeySends(key, enterSends) {
+			return false
+		}
+		send()
 		return true
 	})
+	// As on the Rewrite card, with the keyboard on the card but out of a field.
+	if (ready || busy) && !field.Focused() && returnPressed(c, enterSends) {
+		send()
+	}
 	revealSend := local.focusDraft && draft.Voice == nil && draft.To != ""
 	if local.focusDraft {
 		local.focusDraft = false

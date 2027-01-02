@@ -211,7 +211,8 @@
               }
             ],
             "disabled": false
-          }
+          },
+          "recheck": false
         },
         "asr_status": {
           "key": "tl-asr-model",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -81,5 +82,37 @@ func giveAIService(t *testing.T, a *app) {
 	a.local = withChat(&fakeLocal{}, &fakeChat{})
 	if len(a.installed(local.LLM)) == 0 {
 		t.Fatal("no language model")
+	}
+}
+
+// What the ended meeting's card draws: the progress alone while the final pass
+// runs, and after a pass that failed the sentence with both buttons, until the
+// user presses one of them.
+func TestMeetingCardDrawsTheEnd(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	timers := detectClock(t, a)
+	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording})
+	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Stage: meeting.StageTranscribing, Progress: 0.4})
+	tt, _ := meetingCardTester(t, a, false)
+	if !hasExact(tt, "Finishing the meeting… 40%") || has(tt, "Saved to Meetings") || has(tt, "Open") {
+		t.Fatalf("while it finishes: %q", tt.Texts())
+	}
+
+	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateInterrupted})
+	timers.advance(time.Hour)
+	tt, _ = meetingCardTester(t, a, false)
+	for _, text := range []string{"This meeting didn’t finish", "Open", "Continue processing"} {
+		if !hasExact(tt, text) {
+			t.Errorf("after a pass that failed there is no %q: %q", text, tt.Texts())
+		}
+	}
+	if has(tt, "Saved to Meetings") || has(tt, "Finishing the meeting") {
+		t.Errorf("after a pass that failed: %q", tt.Texts())
+	}
+	if err := tt.ClickControl("Continue processing"); err != nil {
+		t.Fatal(err)
+	}
+	if a.meetOvView.Visible {
+		t.Errorf("Continue processing left the card: %+v", a.meetOvView)
 	}
 }

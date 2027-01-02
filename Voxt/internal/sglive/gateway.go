@@ -45,6 +45,7 @@ type Gateway struct {
 	Style     BarStyle
 	Polish    bool          // it asks Ears for a request to be polished
 	ReadyWait time.Duration // 0: gatewayReadyWait
+	Spare     *Run          // from Warm with the same settings and model; nil: Start starts a new process
 	// ApproveAll: ordinary actions ask for no confirmation.
 	ApproveAll bool
 	// Started and Ended run before the gateway can act and after its process
@@ -133,9 +134,8 @@ func (g Gateway) Permissions(ctx context.Context) (Permissions, error) {
 	return Permissions{*got.Accessibility, *got.ScreenRecording, *got.InputMonitoring}, nil
 }
 
-// Start starts SGLive and returns once its bar can be used. asr is the address
-// for what the microphone hears. After an error no process is left.
-func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, error) {
+// arguments are the same for a process from Warm and for the start that uses it.
+func (g Gateway) arguments(model Model) []string {
 	args := append(slices.Clone(gatewayMode), "--executor-base-url", model.BaseURL, "--executor-model", model.Name)
 	if g.LogDir != "" {
 		args = append(args, "--session-log-dir", g.LogDir)
@@ -161,17 +161,32 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if g.Style.Accent != "" {
 		args = append(args, "--bar-color", g.Style.Accent)
 	}
+	return args
+}
+
+// Warm starts a process that only loads what SGLive needs, for a later Start to
+// use as Spare. It gets no key, shows nothing and tells the callbacks nothing.
+func (g Gateway) Warm(model Model) (*Run, error) { return g.spawn(model) }
+
+// Start starts SGLive and returns once its bar can be used. asr is the address
+// for what the microphone hears. After an error no process is left.
+func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, error) {
 	started := time.Now()
-	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
-	if err != nil {
-		return nil, fmt.Errorf("sglive: start SGLive: %w", err)
+	line := startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr}
+	r := g.Spare
+	if r == nil || !r.begin(g, line) {
+		var err error
+		if r, err = g.spawn(model); err != nil {
+			return nil, fmt.Errorf("sglive: start SGLive: %w", err)
+		}
+		r.begin(g, line)
 	}
 	if err := r.waitReady(ctx, cmp.Or(g.ReadyWait, gatewayReadyWait)); err != nil {
-		r.kill()
+		r.Discard()
 		return nil, err
 	}
 	if g.Log != nil {
-		g.Log("debug", fmt.Sprintf("SGLive spawn to ready: %s", time.Since(started)))
+		g.Log("debug", fmt.Sprintf("SGLive start to ready: %s", time.Since(started)))
 	}
 	return r, nil
 }

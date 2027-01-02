@@ -11,8 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Modifications: retain MiniCPM-o inference only; local imports and typing.
-"""Hift for MiniCPM-o."""
+# Modifications: retain inference only; local imports and typing.
+"""Shared HiFT generator."""
 
 from __future__ import annotations
 
@@ -27,10 +27,8 @@ from scipy.signal import get_window
 from torch.nn import Conv1d, ConvTranspose1d
 from torch.nn.utils.parametrizations import weight_norm
 
-from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
-    HiftBodyCudaGraphRunner,
-)
-from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
+from sglang_omni.modules.hift.cuda_graph import HiftBodyCudaGraphRunner
+from sglang_omni.modules.hift.layers import (
     ResBlock,
     SourceModuleHnNSF2,
     init_weights,
@@ -132,7 +130,7 @@ class HiFTGenerator(nn.Module):
     ) -> None:
         super(HiFTGenerator, self).__init__()
         if sampling_rate != 24000:
-            raise ValueError("MiniCPM-o HiFT requires a 24000 Hz sample rate")
+            raise ValueError("HiFT requires a 24000 Hz sample rate")
         else:
             pass
         if istft_params is None:

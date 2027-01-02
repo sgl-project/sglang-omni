@@ -194,7 +194,7 @@ type sessionOverlayLayoutInput struct {
 	Measured       map[ovSized]ovMeasured
 	PreviewHeights map[string]int
 	Reveal         bool
-	Resizing       bool // the recording bar's edge is held
+	Resizing       bool // the height of the recording bar is being dragged
 	// StablePreview keeps the preview's first width while its working title
 	// replaces the mode name.
 	StablePreview bool
@@ -270,6 +270,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 				textWidth, exact, arrow = textWidth+layout.Gap+label, exact && known, false
 			}
 			model.Width, model.Exact = layout.NoticeWidth(textWidth, arrow), exact
+			if notice.Wide {
+				model.Width = max(model.Width, layout.LinesW)
+			}
 		}
 	case ovRecording, ovWorking:
 		pill := &state.Pill

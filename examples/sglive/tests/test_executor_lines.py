@@ -47,6 +47,7 @@ def run_script(
     reply_s: float = 0,
     events: list[dict] | None = None,
     *,
+    settle_s: float = 0,
     requested_clicks: int | None = None,
     group_width: int = 1,
     on_request=None,
@@ -63,7 +64,7 @@ def run_script(
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", settle_s)
     # Some tests change the page at every look, and a draft looks once more.
     monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
@@ -1021,11 +1022,13 @@ def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> N
         ("type Run `make test`", "text", "Run `make test`"),
         ("type 运行 `make test`", "text", "运行 `make test`"),
         ("type use ``a`b``", "text", "use ``a`b``"),
+        ("type `` ` ``", "text", "`` ` ``"),
         ("append and then `git push`", "text", "and then `git push`"),
         ("done The command is `ls`", "answer", "The command is `ls`"),
         ("question Is it `main`", "text", "Is it `main`"),
         # A wrapped line loses as many marks at its end as opened it.
         ("`type hello`", "text", "hello"),
+        ("`append ``", "text", "`"),
         ("```type hello```", "text", "hello"),
         ("`type Run `make test``", "text", "Run `make test`"),
         ("```type Run `make test````", "text", "Run `make test`"),
@@ -1975,6 +1978,7 @@ def test_maxlength_leaves_one_character_boxes_to_the_page(
         ("<input type=number maxlength=2 value=1>", "append 23", "123"),
         ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
         ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
+        ("<textarea>标签：`春天</textarea>", "append `", "标签：`春天`"),
         ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
         ("<input type=number value=12>", "append 3", "123"),
     ],
@@ -2627,6 +2631,37 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "replacement,second,pressed",
+    [
+        ("Review", "Next", ["Next"]),
+        ("Next", "Next", ["Next", "Next"]),
+        ("Next 1", "Next", ["Next", "Next 1"]),
+        ("Next · Syncing", "Next", ["Next", "Next · Syncing"]),
+        ("→", "Next", ["Next", "→"]),
+        ("Review", "", ["Next", "Review"]),
+        ("Review", "Review", ["Next", "Review"]),
+    ],
+)
+def test_a_repeated_next_does_not_press_its_replacement(
+    monkeypatch: pytest.MonkeyPatch, replacement: str, second: str, pressed: list[str]
+) -> None:
+    """The second Next in one reply used to press Review at the end of the lesson."""
+    content = f"""<style>button{{position:fixed;inset:0}}</style><button>Next</button>
+    <script>window.pressed = []; document.onclick = e => {{
+      pressed.push(e.target.innerText);
+      e.target.outerHTML = '<button><span>{replacement}</span></button>';
+    }}</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (len(pressed) == 1)
+
+    first = "Next" if second else ""
+    reply = f"click 500 500 {first}\nclick 500 500 {second}\n"
+    run_script(monkeypatch, [reply, "done"], check, content)
+
+
 def test_next_click_in_the_same_reply_can_change_the_page(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2882,6 +2917,33 @@ def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
 
     monkeypatch.setattr(Executor, "step_text", step_text)
     run_script(monkeypatch, [reply + "\n", "done"], check, content)
+
+
+@pytest.mark.parametrize("field,initial", [("input", "Room B"), ("textarea", "")])
+def test_a_replacement_does_not_overwrite_an_edit_made_during_the_reply(
+    monkeypatch: pytest.MonkeyPatch, field: str, initial: str
+) -> None:
+    """An old reply replaced a newer draft while the same field still had focus."""
+    content = f"""<{field} id="draft"></{field}>
+    <script>draft.value="{initial}";draft.focus();draft.select()</script>"""
+    original = Executor.step_text
+
+    async def step_text(self: Executor, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            await self.page.keyboard.insert_text("Room C")
+        else:
+            pass
+        return text
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.locator("#draft").input_value() == "Room C"
+        assert "SKIPPED:" in texts[1] and 'now "Room C"' in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["type Wednesday in Room B", "done"], check, content)
 
 
 def test_a_field_focused_late_by_the_same_reply_is_typed_into(
@@ -3930,7 +3992,14 @@ def test_a_dead_click_followed_by_a_wait_is_stuck(
 
     events: list[dict] = []
     monkeypatch.setattr(Executor, "wait_still", still)
-    run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
+    run_script(
+        monkeypatch,
+        [turn] * 6 + ["done"],
+        check,
+        html,
+        events=events,
+        settle_s=executor_browser.SETTLE_S,
+    )
 
 
 def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
@@ -4638,6 +4707,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     )
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
@@ -4686,6 +4756,7 @@ def two_acts_on_a_mac(
         image_point=Mock(side_effect=lambda point: point),
     )
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Mail")
     page.act = AsyncMock(return_value=None)
@@ -4831,6 +4902,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()

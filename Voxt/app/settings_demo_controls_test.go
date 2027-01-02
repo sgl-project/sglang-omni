@@ -26,8 +26,8 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "translate shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Translate Right ⌥ ⇧", steps: historySteps("Translate Right ⌥ ⇧"), want: []string{"recordKeys translate/0"}},
 		{name: "rewrite shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Rewrite ⌃ Right ⌥", steps: historySteps("Rewrite ⌃ Right ⌥"), want: []string{"recordKeys rewrite/0"}},
 		{name: "paste shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Paste the last result ⌃⌥V", steps: historySteps("Paste the last result ⌃⌥V"), want: []string{"recordKeys paste-last/0"}},
-		{name: "cancel shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Cancel Esc", steps: historySteps("Cancel Esc"), want: []string{"recordKeys cancel/0"}},
-		{name: "notes shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Save a note Right ⌘", steps: historySteps("Save a note Right ⌘"), want: []string{"recordKeys note/0"}},
+		{name: "cancel shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Cancel recording Esc", steps: historySteps("Cancel recording Esc"), want: []string{"recordKeys cancel/0"}},
+		{name: "notes shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Notes Right ⌘", steps: historySteps("Notes Right ⌘"), want: []string{"recordKeys note/0"}},
 		{name: "sglive bar switch", fixture: "en/settings-sglive-off", steps: historySteps("Use SGLive"), want: []string{"setSGLiveOn true"}},
 		{name: "sglive bar add a service", fixture: "en/settings-sglive-no-service", steps: historySteps("Add an LLM…"), want: []string{"navigate " + remotePath}},
 		{name: "sglive bar model", fixture: "en/settings-sglive-no-model", steps: []historyDemoStep{{label: "Model"}, {label: "Anthropic · claude-opus-5-5", click: true}}, want: []string{`setSGLiveModel "anthropic claude-opus-5-5"`}},
@@ -48,12 +48,12 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "keep history", fixture: "en/settings-storage-normal", scroll: "Keep a history", steps: historySteps("Keep a history"), want: []string{"setKeepHistory false"}},
 		{name: "keep audio", fixture: "en/settings-storage-normal", scroll: "Keep recordings", steps: historySteps("Keep recordings"), want: []string{"setKeepAudio false"}},
 		{name: "privacy history settings", fixture: "en/settings-storage-normal", scroll: "Keep for", steps: settingsDemoSelect("Keep for", ui.KeyEnd), want: []string{"setHistoryKeep 7"}},
-		{name: "clear history", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history…", "Delete history"), want: []string{"clearHistory"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "clear history", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history", "Delete history"), want: []string{"clearHistory"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsForm.clearHistoryAsk {
 				t.Fatal("clear confirmation stayed open")
 			}
 		}},
-		{name: "clear history cancel", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history…", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "clear history cancel", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsForm.clearHistoryAsk {
 				t.Fatal("clear confirmation stayed open")
 			}

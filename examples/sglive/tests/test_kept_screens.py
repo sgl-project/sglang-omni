@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -449,6 +449,76 @@ def test_a_failed_request_leaves_no_screenshot_behind(monkeypatch) -> None:
         play.start()
     assert failed.value.request.content.count(b"image_url") == 2 * 3
     assert play.runner.lost_reply is None and not play.runner.turns
+
+
+@pytest.mark.parametrize("model", ["kimi-k3", "deepseek-test"])
+@pytest.mark.parametrize("failed_look", [2, 3])
+def test_a_resumed_request_goes_on_with_its_screens_and_history(
+    monkeypatch, model: str, failed_look: int
+) -> None:
+    """The model saw only the request again, not what was done or that it must not be repeated."""
+    play = Play(
+        monkeypatch,
+        ["click 1 1 A", "click 2 2 B"][: failed_look - 1],
+        lambda inputs, looks: picture(inputs * 60),
+        model,
+    )
+    screenshot, failures = play.page.screenshot, [RuntimeError("no screen")]
+
+    async def look(**options: object) -> bytes:
+        if len(play.page.inputs) == failed_look - 1 and failures:
+            raise failures.pop()
+        else:
+            return await screenshot(**options)
+
+    play.page.screenshot = look
+    first_run = Executor.run
+
+    async def run(runner: Executor, task: str, **options: object) -> object:
+        try:
+            return await first_run(runner, task, **options)
+        except RuntimeError:
+            return await runner.resume()
+
+    monkeypatch.setattr(Executor, "run", run)
+    assert play.start().answer == "ok"
+    assert len(play.page.inputs) == failed_look - 1
+    before, after = play.bodies[-2:]
+    assert after["messages"][: len(before["messages"]) - 1] == before["messages"][:-1]
+    assert len(play.pictures()[-1]) == failed_look
+    newest = play.newest_texts()[-1]
+    assert play.page.inputs[-1]["element"] in newest and "do not repeat it" in newest
+
+
+def test_a_request_resumed_in_its_first_step_tells_what_was_done(monkeypatch) -> None:
+    play = Play(
+        monkeypatch,
+        ["click 1 1 A\n"],
+        lambda inputs, looks: picture(inputs * 60),
+        "kimi-k3",
+    )
+    run, deltas = Executor.run, Executor.deltas
+
+    async def broken(runner: Executor, *arguments: object) -> AsyncIterator[str]:
+        async for text in deltas(runner, *arguments):
+            yield text
+        if len(play.bodies) == 1:
+            raise RuntimeError("malformed stream")
+        else:
+            pass
+
+    async def run_twice(runner: Executor, task: str, **options: object) -> object:
+        try:
+            return await run(runner, task, **options)
+        except RuntimeError:
+            return await runner.resume()
+
+    monkeypatch.setattr(Executor, "deltas", broken)
+    monkeypatch.setattr(Executor, "run", run_twice)
+    assert play.start().answer == "ok" and len(play.page.inputs) == 1
+    newest = play.newest_texts()[-1]
+    assert newest.startswith("Request: Compare both records")
+    assert "\nclick 1 1 A\n" in newest and "do not repeat it" in newest
 
 
 def test_notes_that_never_come_leave_nothing_behind(monkeypatch) -> None:

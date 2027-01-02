@@ -89,6 +89,50 @@ def test_a_slider_cannot_write_a_line_of_the_prompt(
     run_script(monkeypatch, ["done"], check, content)
 
 
+def test_the_list_distinguishes_two_choices_from_one_with_a_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two selections were indistinguishable from a single label containing a bar."""
+    content = """<!doctype html><body style="height:1800px">
+<select multiple autofocus aria-label="Courses">
+<option selected>Geology | History<option>Geology<option>History</select>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert 'now "Geology | History", options' in texts[0]
+        assert 'now 2 selected: "Geology", "History", options' in texts[2]
+        assert r"2 selected: \"Geology\", \"History\"" in texts[3]
+
+    run_script(
+        monkeypatch,
+        ["key ArrowDown", "key Shift+ArrowDown", "scroll 600", "done"],
+        check,
+        content,
+    )
+
+
+def test_many_selected_courses_leave_room_for_the_next_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long list of selected courses pushed the lab time out of the next observation."""
+    courses = "".join(
+        f"<option>Field geology and environmental studies {i}" for i in range(40)
+    )
+    content = f"""<!doctype html><body style="height:1800px">
+<select multiple autofocus aria-label="Courses"><option selected>History{courses}</select>
+<p>{"Fieldwork notes. " * 85}</p><select><option>Evening lab</select>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("select[multiple] option:checked").count() == 41
+        assert (
+            '41 selected: "History", "Field geology and environmental studies 0"…'
+            in texts[1]
+        )
+        assert r"41 selected: \"History\"…" in texts[2]
+        assert '"Evening lab"' in texts[2]
+
+    run_script(monkeypatch, ["key Shift+End", "scroll 600", "done"], check, content)
+
+
 UNSEEN = """<!doctype html><body style="margin:0"><div id=list style="height:300px;width:300px;overflow:auto">
 <p style="height:500px">Ann</p><p>Ben <select><option>open<option selected>late</select> <input value=1234 aria-label="Card number"></p></div>
 <details><summary>More</summary>Hidden words</details>"""
@@ -105,6 +149,45 @@ def test_the_list_tells_what_is_out_of_sight(monkeypatch: pytest.MonkeyPatch) ->
         )
 
     run_script(monkeypatch, ["done"], check, UNSEEN)
+
+
+def test_scrolling_a_multiselect_keeps_the_selected_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scrolling past a selected course left its name in the prompt without its selection."""
+    content = """<!doctype html><style>[role=option]{line-height:40px}</style>
+<div role=listbox aria-multiselectable=true id=courses style="height:90px;overflow:auto">
+<div role=option aria-selected=true><span>陶艺</span><b>上午</b></div>
+<div role=option aria-selected=false>Drawing</div>
+<div role=option aria-selected=false>Music</div>
+<div role=option aria-selected=true>Dance</div>
+<span role=option aria-selected=true>Poetry</span><span role=option aria-selected=false>Choir</span></div>
+<script>courses.scrollTop=40</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert '"(selected) 陶艺 | 上午"' in texts[0]
+        assert 'option "Dance" (selected)' in texts[0]
+        assert '"Dance"\n"(selected) Poetry"\n"Choir"' in texts[0]
+
+    run_script(monkeypatch, ["done"], check, content)
+
+
+def test_a_hidden_list_is_reached_by_scrolling_its_parent_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A course below the visible panel was reported above it when the inner list was scrolled."""
+    content = """<!doctype html><div style="height:160px;overflow:auto">
+<div style="height:340px"></div>
+<div id=courses style="height:100px;overflow:auto">
+Geometry <select><option>Evening</option></select><div style="height:400px"></div>
+</div></div><script>courses.scrollTop=80</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            '"Geometry | Evening"' in texts[0].partition("Text out of sight below")[2]
+        )
+
+    run_script(monkeypatch, ["done"], check, content)
 
 
 VIEWS = """<!doctype html><body><button style="position:absolute;top:400px;left:0" onclick="list.innerText='6 Fay'">Next</button>

@@ -82,6 +82,31 @@ func TestBoxClosedWhileReadingKeepsTheFile(t *testing.T) {
 	}
 }
 
+// A new tab opened in the same window while a file is read stays empty, and
+// the file is read again in its own tab.
+func TestBoxNewTabWhileReadingKeepsTheFile(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.Features.SessionsOn = true
+	a.sessions()
+	a.slots[0].title = "First tab"
+	a.boxIn(textEditApp)
+	var back func()
+	read := 0
+	whileReading(t, func(context.Context) {
+		if read++; read == 1 {
+			back = a.freshSession()
+		}
+	})
+	a.boxAddFiles([]string{"/tmp/report.pdf"}, false)
+	if back == nil || !a.box.open || a.boxPending != 0 || len(a.box.textSegments)+len(a.box.images) != 0 {
+		t.Fatalf("new tab: open %v, %d waited for, %s", a.box.open, a.boxPending, boxAdds(a))
+	}
+	back()
+	if boxAdds(a) != "1 [report.pdf]" || a.box.textSegments[0].Reading || read != 2 {
+		t.Errorf("its own tab: %s, %+v, read %d times", boxAdds(a), a.box.textSegments, read)
+	}
+}
+
 // 6.11b: what was added for the next question while an answer is written
 // comes back after the card closed: pictures, and a file with its pages.
 func TestBoxClosedWhileAnsweringKeepsTheNextInput(t *testing.T) {

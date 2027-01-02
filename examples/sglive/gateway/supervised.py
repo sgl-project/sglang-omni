@@ -13,6 +13,9 @@ from io import FileIO
 from types import ModuleType
 from typing import Literal
 
+# Loading these takes most of a start. gateway.server needs them after the start line, which Voxt sends to a process that already waits for it.
+import anthropic  # noqa: F401
+import playwright.async_api  # noqa: F401
 import uvicorn
 from fastapi import FastAPI
 from gateway import config
@@ -21,6 +24,10 @@ from gateway.model_profiles import model_profile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
+
+if sys.platform == "darwin":
+    import ApplicationServices  # noqa: F401
+    import ScreenCaptureKit  # noqa: F401
 
 HOST = "127.0.0.1"
 STDIN, STDOUT, STDERR = 0, 1, 2
@@ -65,6 +72,8 @@ class Command(BaseModel):
     # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
     stop_or_mic: bool | None = None
     stop_keys: str | None = Field(None, max_length=100)
+    # The start is over, with the microphone open if the supervisor asked for it: the bar says so.
+    started: Literal[True] | None = None
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
@@ -366,6 +375,8 @@ class SupervisedServer(uvicorn.Server):
             await self.gateway.hold_microphone(command.hold)
         elif command.raw_mic is not None:
             self.gateway.raw_microphone = command.raw_mic
+        elif command.started:
+            self.gateway.show_started()
         else:
             self.wanted_mic = command.mic
         if self.wanted_mic is None or self.gateway.mic_pending:

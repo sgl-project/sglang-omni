@@ -50,6 +50,8 @@ type Settings struct {
 
 // General: languages and how the app stays around.
 type General struct {
+	// Window-only bindings never go to the global hotkey service.
+	ScaleKeys ScaleKeys `json:"scaleKeys,omitzero"`
 	// Language is the UI language as a BCP-47 tag ("en", "zh-Hans"), or ""
 	// to follow the system (its first preferred language, systemLanguage);
 	// see i18n.Match.
@@ -76,6 +78,14 @@ type General struct {
 	// does not restore what was there, and a result the answer card shows
 	// is copied too (Voxt 1.x's "Also copy result to clipboard").
 	CopyResult bool `json:"copyResult,omitempty"`
+}
+
+// ScaleKeys overrides the platform shortcuts. An empty field uses the
+// default, "off" disables that action, otherwise it holds a key chord.
+type ScaleKeys struct {
+	Increase string `json:"increase,omitempty"`
+	Decrease string `json:"decrease,omitempty"`
+	Reset    string `json:"reset,omitempty"`
 }
 
 // Privacy: what VoxtNew keeps on this Mac and what it logs.

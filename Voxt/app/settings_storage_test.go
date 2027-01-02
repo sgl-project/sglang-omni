@@ -53,7 +53,7 @@ func TestStorageModels(t *testing.T) {
 	appRelaunch = func() { relaunched = true }
 	defer func() { appRelaunch = old }()
 	tt.SetSize(windowWidth, 1400)
-	clickControl(t, tt, "Reset Voxt…")
+	clickControl(t, tt, "Reset Voxt")
 	choose(t, tt, "Everything…")
 	if !has(tt, "Other apps also use these models, so they are kept: Qwen3-ASR 0.6B (4bit) (712.8 MB)") {
 		t.Fatalf("no kept models: %q", tt.Texts())
@@ -173,19 +173,18 @@ func TestModelFolderChange(t *testing.T) {
 	defer func() { chooseDir, appRelaunch = oldChoose, oldRelaunch }()
 	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
-	clickControl(t, tt, "Model library")
-	click(t, tt, "Change…")
+	click(t, tt, "Change")
 	if relaunched || !toasted(a, tt, "The models are already there") {
 		t.Fatalf("the same folder: relaunched %v, toasts %q", relaunched, a.toasts)
 	}
 	chosen = a.dataDir() // Erase everything would delete the models with it
-	click(t, tt, "Change…")
+	click(t, tt, "Change")
 	if relaunched || !toasted(a, tt, "Choose a folder outside Voxt's data and logs.") {
 		t.Fatalf("Voxt's data folder: relaunched %v, toasts %q", relaunched, a.toasts)
 	}
 
 	chosen = dir
-	click(t, tt, "Change…")
+	click(t, tt, "Change")
 	frames(tt)
 	if !relaunched {
 		t.Fatalf("no restart: %q", a.toasts)
@@ -243,8 +242,7 @@ func TestModelFolderBringsOtherLibraries(t *testing.T) {
 	defer func() { chooseDir, appRelaunch = oldChoose, oldRelaunch }()
 	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
-	clickControl(t, tt, "Model library")
-	click(t, tt, "Change…")
+	click(t, tt, "Change")
 	frames(tt)
 	if root, _ := a.fam.Shared().Get(actnow.KeyModelsRoot); !fammodels.SameHub(root, dir) {
 		t.Fatalf("models.root = %q, toasts %q", root, a.toasts)

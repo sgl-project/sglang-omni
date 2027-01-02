@@ -993,10 +993,10 @@ def test_playground_test_workflow_runs_chromium_browser_guards_for_sglive_change
 
 
 @pytest.mark.parametrize("sglive_changed", [False, True])
-def test_playground_discovers_cpu_executor_tests(
+def test_playground_selects_executor_and_voice_tests(
     tmp_path: Path, sglive_changed: bool
 ) -> None:
-    """Playground skipped executor tests even when SGLive changed."""
+    """Check the executor, Sophon and delegate selections in both the smoke and expanded runs."""
     workflow = load_yaml_mapping(PLAYGROUND_WORKFLOW_PATH)
     jobs = workflow["jobs"]
     assert isinstance(jobs, Mapping)
@@ -1012,6 +1012,9 @@ def test_playground_discovers_cpu_executor_tests(
     (tmp_path / "tests").mkdir()
     for suite in ("check", "lines", "new"):
         (tmp_path / f"tests/test_executor_{suite}.py").touch()
+    voice_tests = ("tests/test_sophon.py", "tests/test_front_delegate.py")
+    for path in voice_tests:
+        (tmp_path / path).touch()
 
     # Capture the paths after Bash expands the workflow's globs.
     capture = 'pip() { :; }\npython() { printf "%s\\n" "$@"; }\n'
@@ -1026,6 +1029,8 @@ def test_playground_discovers_cpu_executor_tests(
         path for path in selected if path.startswith("tests/test_executor_")
     ]
     assert executor_tests == (["tests/test_executor_new.py"] if sglive_changed else [])
+    for path in voice_tests:
+        assert selected.count(path) == (1 if sglive_changed else 0)
 
 
 def test_process_pull_request_blocks_when_latest_sglive_browser_guards_run_is_skipped() -> (

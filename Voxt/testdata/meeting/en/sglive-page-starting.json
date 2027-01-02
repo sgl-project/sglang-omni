@@ -9,13 +9,7 @@
       "label": "SGLive",
       "text": "⌃⌥S"
     },
-    "keys_do": "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.",
-    "stop_key": {
-      "id": "sglive-stop/0",
-      "label": "Stop SGLive",
-      "text": "Esc"
-    },
-    "stop_keys": "Esc",
+    "keys_do": "Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.",
     "model": "OpenAI · gpt-4.1",
     "examples": [
       "“Open Safari and look up the weather in Paris.”",

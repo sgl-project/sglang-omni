@@ -78,24 +78,32 @@ var newBoxNativeWindow = func(options mygo.WindowOptions) boxDropWindow { return
 // newBoxWindow creates the input box's window: an ordinary one, above
 // every window until it takes the front (cardFront), or a panel with
 // options.Panel (boxPanel).
-func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions rewriteBoxActions, options mygo.WindowOptions) boxWindow {
-	options.Content = hudContent(func(context *ui.Context) {
-		state, local := view()
-		scaledCardView(state.scale, func(context *ui.Context) {
-			rewriteBoxView(context, state, actions, local)
-			if actions.drawn != nil {
-				actions.drawn()
-			}
-		})(context)
-	})
+func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions func() rewriteBoxActions, options mygo.WindowOptions) boxWindow {
+	options.Content = hudContent(boxWindowContent(view, actions))
 	options.Vibrancy = mygo.VibrancyHUD
 	options.NonActivating = false // it takes typing; an ordinary window: a click brings VoxtNew in front
 	options.DisableClose = true
 	window := newBoxNativeWindow(options)
-	// Only what no element takes: a drop on an open menu.
-	window.OnFileDrop(func(event *mygo.FileDropEvent) { actions.addFiles(event.Paths) })
-	window.OnMove(actions.moved)
+	// Only what no element takes: a drop on an open menu. The action is read
+	// per draw so a kept window follows the current tab.
+	window.OnFileDrop(func(event *mygo.FileDropEvent) { actions().addFiles(event.Paths) })
+	window.OnMove(func() { actions().moved() })
 	return window
+}
+
+// boxWindowContent builds actions per draw so their slot guard covers only
+// switches made during that draw, not later switches in a kept window.
+func boxWindowContent(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions func() rewriteBoxActions) func(*ui.Context) {
+	return func(context *ui.Context) {
+		state, local := view()
+		act := actions()
+		scaledCardView(state.scale, func(context *ui.Context) {
+			rewriteBoxView(context, state, act, local)
+			if act.drawn != nil {
+				act.drawn()
+			}
+		})(context)
+	}
 }
 
 // rewriteBoxView draws the input box from its state, actions and local text.
@@ -216,9 +224,10 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				}
 			}
 
-			if state.Card != nil && state.Sized { // Copy and Insert stay under the answer
-				ui.Box(context).Grow(1).MinHeight(0)
-			}
+			// The empty room is over what goes into the next turn: Copy and
+			// Insert stay under the answer, the quotes at the composer.
+			ui.Box(context).Grow(1).MinHeight(0).Margin(-8, 0, 0, 0). // no second gap
+											Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.spare = r.H })
 
 			// The text box stays at the card's foot. The quotes over it are as
 			// high as they are, so that a full composer cannot push them out.
@@ -277,10 +286,6 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				})
 			})
 
-			if !state.Conversation && !state.Sized {
-				ui.Box(context).Grow(1).MinHeight(0).Margin(-8, 0, 0, 0). // no second gap
-												Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.spare = r.H })
-			}
 			// What the clipboard brought stays reachable while earlier text
 			// inputs scroll.
 			boxAdded(context, state, actions, local, true)
@@ -309,7 +314,7 @@ func boxSendKeys(context *ui.Context, state rewriteBoxViewState, actions rewrite
 	if local.typing || boxMenuOpen(actions, local) {
 		return
 	}
-	if state.EnterSends && context.Shortcut(0, ui.KeyEnter) || context.Shortcut(ui.Cmd, ui.KeyEnter) || context.Shortcut(ui.Ctrl, ui.KeyEnter) {
+	if returnPressed(context, state.EnterSends) {
 		actions.send()
 	}
 }
@@ -382,11 +387,13 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
 		// The composer's field (boxComposer draws its face).
-		textArea.Lines(2, boxTextLines(state)).Padding(0, boxBarRoom, 0, 8).TrackScroll(&local.fieldScroll)
 		least, most := boxTextHeight(context, state)
-		if state.Sized && state.Card == nil {
-			textArea.Lines(2, 1000).Grow(1)
+		lines := boxTextLines(state)
+		if state.Sized && state.Card == nil && !boxHasAdded(state) { // the empty room may show more of the text
+			lines = max(lines, int(float32(state.FaceHeight)*boxTextShare/least))
+			most = float32(lines) * least
 		}
+		textArea.Lines(2, lines).Padding(0, boxBarRoom, 0, 8).TrackScroll(&local.fieldScroll)
 		boxScroll(textArea, tok(context.Theme()), &local.fieldScroll, least, most, &local.fit.cut[1])
 	}
 	changed := func() {
@@ -398,7 +405,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	textArea.OnTextKey(func(key ui.TextKey) bool {
 		switch {
-		case key.Key == ui.KeyEnter && (key.Mods == ui.Cmd || key.Mods == ui.Ctrl || key.Mods == 0 && state.EnterSends):
+		case returnKeySends(key, state.EnterSends):
 			if !boxMenuOpen(actions, local) {
 				changed()
 				actions.send()
@@ -480,11 +487,7 @@ func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rew
 	overlayLocal := actions.cardLocal()
 	overlayLocal.Card.selection = ""
 	turns := ui.Scroll(context.Key("box-turns")).MinHeight(0).MinWidth(0).TrackScroll(&local.turnScroll)
-	if state.Sized {
-		turns.MinHeight(layout.CardBtn).Shrink(boxGivesFirst * boxGivesFirst) // the answer scrolls before the composer gives way
-	} else {
-		turns.Grow(1)
-	}
+	turns.MinHeight(layout.CardBtn).Shrink(boxGivesFirst * boxGivesFirst) // the answer scrolls before the composer gives way
 	cardFade(context, turns, state.Alpha, func(r ui.Rect) float32 {
 		local.fit.turns.shown = r.H
 		return local.turnScroll.MaxY - local.turnScroll.Y
