@@ -3711,7 +3711,12 @@ def test_the_bar_shows_the_words_at_a_cut_once(
     async def broadcast(event: dict[str, str]) -> None:
         shown.append(event["text"])
 
-    gateway = Mock(samples={}, broadcast=broadcast, locked_task=Mock(return_value=None))
+    gateway = Mock(
+        samples={},
+        broadcast=broadcast,
+        locked_task=Mock(return_value=None),
+        words_before=Mock(return_value=""),
+    )
     source = first_words.FirstWords(gateway)
     long_speech = bytes(int(source.longest_s * 2 * speech.MIC_RATE))
 

@@ -69,6 +69,7 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
         resume_question: bool = False,
         asked: str | None = None,
         talk_before: str | None = None,
+        is_rest: bool = False,
         to_agent: bool = False,
         requests: object = (),
     ) -> str:

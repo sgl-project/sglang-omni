@@ -10,7 +10,7 @@ import httpx
 from gateway.config import settings
 from gateway.executor.actions import RISKY
 from gateway.executor.requests import request_options_kwargs
-from gateway.executor.task_speech import QUOTE, TaskSpeech, sentences
+from gateway.executor.task_speech import QUOTE, TaskSpeech, put_after, sentences
 from gateway.router import judge_for_task
 from gateway.session.listen_ahead import REVISION, AsrPartials
 from gateway.session.options import (
@@ -63,9 +63,15 @@ def revisions(text: str) -> list[str]:
     ]
 
 
-def record_transcript(speech: TaskSpeech, text: str) -> None:
+def record_transcript(
+    speech: TaskSpeech, text: str, *, goes_on: bool = False, is_rest: bool = False
+) -> None:
     changes = revisions(text)
-    speech.pending.append(text)
+    if is_rest:
+        speech.rest = put_after(speech.rest, text)
+    else:
+        pass
+    speech.hear(text, goes_on)
     speech.changed.set()
     speech.revised |= changes != revisions(speech.observed)
     speech.observed = ""
@@ -188,6 +194,7 @@ class FirstWords(AsrPartials):
             gateway.hearing.readings.add(text)
         if gateway.bar is not None and not is_final:
             shown = self.shown_text if text == self.heard_text else text
+            shown = put_after(gateway.words_before(gateway.hearing), shown)
             await gateway.broadcast({"type": "speech_preview", "text": shown})
         else:
             pass

@@ -293,6 +293,13 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
         self.quiet_s = 0.0
         self.speech_end: float | None = None
         self.last_speech_end: float | None = None
+        # When the user ended the spoken request of the running task, until they speak again.
+        self.request_end: float | None = None
+        self.request_words = ""
+        # Words that are not for SGLive wait for the user to go on, see Speech.wait_for_more.
+        self.is_passing_over = False
+        # The parts of the speech so far that go on from one another.
+        self.said: list[Heard] = []
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = self.new_memory()
         # The conversation of the newest request, None for a client that names none, and the memories of the others.
