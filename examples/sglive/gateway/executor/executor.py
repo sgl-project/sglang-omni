@@ -1908,7 +1908,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             else:
                                 pass
                             if await speech.reconsider(
-                                action["action"], self.may_act.understood, active=active
+                                action["action"],
+                                self.may_act.understood,
+                                active=active,
+                                is_last_step=step + 1 >= MAX_STEPS,
                             ):
                                 refresh = True
                                 break

@@ -14,7 +14,7 @@ import httpx
 import pytest
 from gateway.bar.state import Bar, Phase
 from gateway.config import Settings
-from gateway.executor import browser
+from gateway.executor import browser, task_speech
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
@@ -39,6 +39,8 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         )  # the macOS desktop path, with a fake page: runs on any platform
     patch_all(monkeypatch, "executor", "STYLE", "line")
     monkeypatch.setattr(browser, "SETTLE_S", 0)
+    # The scripts count the replies. test_executor_added_request.py has the look before done.
+    monkeypatch.setattr(task_speech, "LOOKS_FOR_ADDED", False)
 
 
 @dataclass(frozen=True)
