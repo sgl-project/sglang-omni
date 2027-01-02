@@ -375,11 +375,16 @@ int SpeechServedModel::Speak(
     return 413;
   } else {
   }
-  const Json body = Json::parse(*raw_body, nullptr, false);
-  if (body.is_discarded()) {
+  Json body;
+  try {
+    body = omni_server::ParseJson<Json>(*raw_body);
+  } catch (const std::invalid_argument &error) {
+    return omni_server::BadRequest(connection, error.what());
+  } catch (const Json::exception &) {
     return omni_server::BadRequest(connection,
                                    "speech request body must be valid JSON");
-  } else if (!body.is_object()) {
+  }
+  if (!body.is_object()) {
     return omni_server::BadRequest(connection,
                                    "speech request body must be a JSON object");
   } else {

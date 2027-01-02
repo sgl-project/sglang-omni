@@ -12,7 +12,14 @@ import wave
 from pathlib import Path
 
 import pytest
-from native_server import REQUEST_TIMEOUT_SECONDS, SupervisedServer
+from native_server import (
+    MAX_JSON_DEPTH,
+    OVERFLOWING_JSON_DEPTH,
+    REQUEST_TIMEOUT_SECONDS,
+    HttpResponse,
+    SupervisedServer,
+    nested_arrays,
+)
 
 # stub_server's speech sample rate and request body limit.
 STUB_SAMPLE_RATE = 24000
@@ -132,6 +139,26 @@ def test_invalid_requests_get_400(
     )
     assert response.status == 400
     assert response.json()["detail"] == detail
+
+
+@pytest.mark.parametrize("path", ["/v1/audio/speech", "/generate"])
+def test_a_body_nested_too_deep_gets_400_and_the_server_keeps_serving(
+    speech_server: SupervisedServer, path: str
+) -> None:
+    def post(depth: int) -> HttpResponse:
+        # The body's object is the first level.
+        body = f'{{"input":"hello","x":{nested_arrays(depth - 1)},"a":1,"b":2}}'
+        return speech_server.request(
+            "POST", path, body.encode(), {"Content-Type": "application/json"}
+        )
+
+    for depth in (MAX_JSON_DEPTH + 1, OVERFLOWING_JSON_DEPTH):
+        response = post(depth)
+        assert response.status == 400
+        assert response.json()["detail"] == (
+            f"JSON must be nested at most {MAX_JSON_DEPTH} levels deep"
+        )
+    assert post(MAX_JSON_DEPTH).status == 200
 
 
 def test_a_body_over_the_limit_gets_413(speech_server: SupervisedServer) -> None:

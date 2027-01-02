@@ -25,6 +25,10 @@ CONTINUE_TIMEOUT_SECONDS = 1
 EXIT_TIMEOUT_SECONDS = 10
 STATE_POLL_SECONDS = 0.02
 VOXT_SAMPLE_RATE = 16000
+# The deepest nesting a server accepts in a JSON body or event.
+MAX_JSON_DEPTH = 32
+# Deep enough that copying the value overflows an HTTP thread's stack.
+OVERFLOWING_JSON_DEPTH = 1000
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -209,6 +213,11 @@ def multipart_form(fields: dict[str, str], wav: bytes | None) -> tuple[str, byte
     else:
         pass
     return boundary, b"".join(parts) + f"--{boundary}--\r\n".encode()
+
+
+def nested_arrays(depth: int) -> str:
+    """JSON arrays nested depth levels deep."""
+    return "[" * depth + "]" * depth
 
 
 def silent_wav(

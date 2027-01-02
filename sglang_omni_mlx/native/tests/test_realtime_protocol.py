@@ -7,7 +7,13 @@ import base64
 import json
 
 import pytest
-from native_server import REQUEST_TIMEOUT_SECONDS, SupervisedServer
+from native_server import (
+    MAX_JSON_DEPTH,
+    OVERFLOWING_JSON_DEPTH,
+    REQUEST_TIMEOUT_SECONDS,
+    SupervisedServer,
+    nested_arrays,
+)
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
@@ -52,6 +58,9 @@ def test_a_session_numbers_its_events_and_ends_after_done(
     ("message", "code"),
     [
         ("not json", "invalid_json"),
+        (f'{{"type":{nested_arrays(MAX_JSON_DEPTH)}}}', "invalid_json"),
+        (f'{{"type":{nested_arrays(OVERFLOWING_JSON_DEPTH)}}}', "invalid_json"),
+        (f'{{"type":{nested_arrays(MAX_JSON_DEPTH - 1)}}}', "invalid_event"),
         (json.dumps({"type": "session.update", "session": {"turn_detection": {"type": "server_vad"}}}), "unsupported_session"),
         (json.dumps({"type": "session.update"}), "unsupported_session"),
         (json.dumps({"type": "input_audio_buffer.append", "audio": "not base64!"}), "invalid_audio"),

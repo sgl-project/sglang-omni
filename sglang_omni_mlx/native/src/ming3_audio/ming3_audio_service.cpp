@@ -168,8 +168,8 @@ int Ming3AudioService::Handle(mg_connection *connection) {
                                   ErrorBody(status, message));
   };
   try {
-    const auto request =
-        prepare_(ParseRequest(Json::parse(*body), model_name_));
+    const auto request = prepare_(
+        ParseRequest(omni_server::ParseJson<Json>(*body), model_name_));
     std::unique_lock lock(inference_, std::try_to_lock);
     if (!lock.owns_lock()) {
       return fail(429, "model busy");

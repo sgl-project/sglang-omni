@@ -5,6 +5,7 @@
 #include <chrono>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 #include "civetweb.h"
@@ -14,6 +15,28 @@
 namespace omni_server {
 
 using Json = nlohmann::ordered_json;
+
+// The deepest nesting ParseJson accepts.
+constexpr int kMaxJsonDepth = 32;
+// text parsed, or std::invalid_argument when nested deeper than kMaxJsonDepth.
+template <typename JsonType> JsonType ParseJson(const std::string &text) {
+  bool too_deep = false;
+  JsonType parsed = JsonType::parse(
+      text, [&too_deep](int depth, typename JsonType::parse_event_t event,
+                        JsonType &) {
+        too_deep =
+            too_deep || (depth >= kMaxJsonDepth &&
+                         (event == JsonType::parse_event_t::object_start ||
+                          event == JsonType::parse_event_t::array_start));
+        return !too_deep;
+      });
+  if (too_deep) {
+    throw std::invalid_argument("JSON must be nested at most " +
+                                std::to_string(kMaxJsonDepth) + " levels deep");
+  } else {
+    return parsed;
+  }
+}
 
 // body's field, or fallback when it is missing or null.
 Json FieldOr(const Json &body, const char *name, Json fallback);
