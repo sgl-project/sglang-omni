@@ -3151,6 +3151,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         finally:
                                             self.dispatch_permission = None
                                         line += PAGE_STEP_NOTES.get(self.page_step, "")
+                                        line += await self.selection_note(action)
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.

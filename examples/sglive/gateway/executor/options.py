@@ -40,6 +40,8 @@ if DUMP_DIR:
 
 # Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
 NOTES = settings.executor_notes and STYLE == "line"
+# Tell the model the text a drag or a selection key left selected; the screenshot shows only a highlight.
+SELECTION_READBACK = settings.selection_readback and not DESKTOP
 # Compare every part of the request with the page before a done counts; only measured in the browser.
 CHECKS = settings.executor_check and STYLE == "line" and not DESKTOP
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import json
 import math
 import os
 import re
@@ -18,7 +19,14 @@ from typing import Literal, Protocol
 
 import httpx
 from gateway import config
-from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, STYLE
+from gateway.executor.options import (
+    ANNOTATE,
+    CLIENT,
+    DESKTOP,
+    MACOS,
+    SELECTION_READBACK,
+    STYLE,
+)
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
@@ -829,6 +837,22 @@ PART_SELECTED_JS = (
     # A full selection can omit a trailing line break in innerText, but includes visible indentation.
     "return !!s&&part!==all&&s.toString().replaceAll('\\n','')!==e.innerText.replaceAll('\\n','')})"
 )
+
+SELECTION_KEY = re.compile(
+    r"shift\+(.+\+)?(arrow\w+|home|end|page\w+)|(control|meta|controlormeta)\+a",
+    re.IGNORECASE,
+)
+# The selected text and whether only part of the field is selected. None outside a textarea or an editor.
+SELECTION_JS = (
+    "(e=>{let text;"
+    "if(e.matches('textarea'))text=e.value.slice(e.selectionStart,e.selectionEnd);"
+    "else if(e.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
+    "if(!e.contains(s.anchorNode)||!e.contains(s.focusNode))return null;text=`${s}`}"
+    "else return null;"
+    f"return [text,{PART_SELECTED_JS}(e)]}})"
+)
+# Both ends of a long selection are kept, as a wrong range shows at an end.
+SELECTION_END_CHARACTERS = 100
 
 
 class BrowserActions:
@@ -1795,6 +1819,44 @@ class BrowserActions:
                 return None
             else:
                 return left + pixel[0], top + self.page_top + pixel[1]
+
+    async def selection_note(self, action: dict) -> str:
+        """What the receipt of a drag or a selection key says is now selected."""
+        if not SELECTION_READBACK or not (
+            action["action"] == "drag"
+            or action["action"] == "key"
+            and SELECTION_KEY.fullmatch(
+                normalize_shortcut(action["key"], desktop=False)
+            )
+        ):
+            return ""
+        else:
+            pass
+        try:
+            focused = await self.answered(self.innermost())
+            selection = focused and await self.answered(focused.evaluate(SELECTION_JS))
+        except PlaywrightError:
+            # The action went through; a page that cannot be read must not turn it into a failure.
+            return ""
+        if not selection:
+            return ""
+        else:
+            text, is_part = selection
+        if not text:
+            return "   (no text is selected)"
+        elif len(text) > 2 * SELECTION_END_CHARACTERS:
+            start, end = (
+                json.dumps(piece, ensure_ascii=False)
+                for piece in (
+                    text[:SELECTION_END_CHARACTERS],
+                    text[-SELECTION_END_CHARACTERS:],
+                )
+            )
+            quoted = f"{len(text)} characters, starting {start} and ending {end}"
+        else:
+            quoted = json.dumps(text, ensure_ascii=False)
+        whole = "" if is_part or not text.strip() else ", all of the field"
+        return f"   (selected text{whole}: {quoted})"
 
     async def execute(self, action: dict) -> None:
         press = self.dispatch_permission

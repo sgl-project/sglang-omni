@@ -193,6 +193,11 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    selection_readback: bool = option(
+        False,
+        "executor",
+        "tell the model which text a drag or selection key selected in a multi-line field, in the browser",
+    )
     executor_screens: int | None = option(
         None,
         "executor",

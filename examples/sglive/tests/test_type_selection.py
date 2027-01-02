@@ -5,6 +5,7 @@ import html
 import json
 
 import pytest
+from gateway.executor import browser as executor_browser
 from gateway.executor import model, options
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
@@ -437,3 +438,56 @@ def test_a_long_text_over_a_selected_word_is_typed_in_one_go(
 
     pieces = [f"{WORD}\n", line[:75], line[75:] + "\n"]
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check, content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [TEXTAREA, EDITOR, framed(EDITOR), shadowed(EDITOR)],
+    ids=["textarea", "editor", "frame-editor", "shadow-editor"],
+)
+@pytest.mark.parametrize(
+    "replies, selected",
+    [
+        (["drag 47 25 103 25 Monday"], "Monday"),
+        (["click 47 25 before Monday", "key shift+right"], "M"),
+    ],
+    ids=["drag", "key"],
+)
+def test_receipt_states_the_selected_text(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+    replies: list[str],
+    selected: str,
+) -> None:
+    """The model bolded a wrong range, as only the highlight showed what was selected."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert f'(selected text: "{selected}")' in texts[len(replies)]
+
+    monkeypatch.setattr(executor_browser, "SELECTION_READBACK", True)
+    run_script(monkeypatch, [*replies, "done"], check, content)
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
+def test_receipt_of_a_long_selection(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """A long selection must keep both ends, and the receipt stays as it was with the switch off."""
+    text = "a" * 150 + "b" * 150
+
+    async def check(page, runner, answer, texts) -> None:
+        note = (
+            f'(selected text, all of the field: 300 characters, starting "{"a" * 100}" '
+            f'and ending "{"b" * 100}")'
+        )
+        assert (note in texts[2]) == enabled
+        assert ("selected text" in texts[2]) == enabled
+
+    monkeypatch.setattr(executor_browser, "SELECTION_READBACK", enabled)
+    content = STYLE + f"<textarea class=note>{text}</textarea>"
+    run_script(
+        monkeypatch,
+        ["click 47 25 field", "key ctrl+a", "done"],
+        check,
+        content,
+    )
