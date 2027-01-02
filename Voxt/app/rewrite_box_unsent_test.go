@@ -7,6 +7,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -92,5 +93,52 @@ func TestRewriteDraftStaysWithAnsweredTab(t *testing.T) {
 	pumpCoexist(t, a, timers, "rewrite again", func() bool { return a.sess.State == session.Recording })
 	if len(a.slots) != 2 || a.slots[0].draft.Text != "typed under the answer" || a.box.text != "" {
 		t.Fatalf("tabs %d, old draft %q, new input %q", len(a.slots), a.slots[0].draft.Text, a.box.text)
+	}
+}
+
+// Words still being said, shown live, are kept when Transcribe's shortcut
+// ends the recording, through a dictation elsewhere, closing the card and
+// the Rewrite shortcut again.
+func TestRewriteLiveWordsSurviveTranscribe(t *testing.T) {
+	selFile := filepath.Join(t.TempDir(), "selection")
+	selectNow(t, selFile, "")
+	set, models, _ := fileSetup(t, "unused", &fakeChat{text: "x"})
+	models.ASRP = fakeStreamer{partial: "a long instruction", final: "a long instruction"}
+	models.Chat = titleSplitChat{main: models.Chat, titles: &fakeChat{text: "Named tab"}}
+	a := newSessionApp(t, "frame-ms=2,switch=com.apple.TextEdit,"+helpertest.Opt("selection-file", selFile)+","+script(t), func(s *settings.Settings) {
+		set(s)
+		s.Features.Rewrite.ShowCard, s.Features.SessionsOn, s.Privacy.KeepHistory = true, true, true
+		s.Features.Rewrite.PolishInstruction, s.Features.Transcribe.Enhance, s.Features.Transcribe.ShowCard = false, false, false
+		s.Audio.Sounds, s.Audio.Clean.Off, s.Audio.VAD.Off = false, true, true
+	}, models)
+	timers := (&fakeTimers{}).install(a.app)
+	a.loadSessions()
+	pumpCoexist(t, a, timers, "saved sessions", func() bool { return a.sessionsLoaded })
+	newNativeBoxWindows(t, a)
+	slack := helpertest.Apps["com.tinyspeck.slackmacgap"]
+	recording := func(kind store.Kind) {
+		pumpCoexist(t, a, timers, "recording", func() bool {
+			return a.sess.Kind == kind && a.sess.State == session.Recording && !a.sess.ReadingSelection && a.sess.Partial != ""
+		})
+	}
+	ended := func() {
+		pumpCoexist(t, a, timers, "the end", func() bool { return a.sess.State.Ended() })
+	}
+	fireBoxHotkey(t, a, "rewrite/0", textEditApp)
+	recording(store.KindRewrite)
+	fireBoxHotkey(t, a, "transcribe/0", slack) // ends it
+	ended()
+	fireBoxHotkey(t, a, "transcribe/0", slack)
+	recording(store.KindTranscribe)
+	fireBoxHotkey(t, a, "transcribe/0", slack)
+	ended()
+	if got := a.box.text + a.box.held; !a.box.open || got != "a long instruction" {
+		t.Fatalf("after the dictation: open %v, %q", a.box.open, got)
+	}
+	a.boxCloseCard()
+	fireBoxHotkey(t, a, "rewrite/0", slack)
+	recording(store.KindRewrite)
+	if got := a.box.text + a.box.held; got != "a long instruction" {
+		t.Fatalf("after reopening: tab %d of %d, %q", a.slot+1, len(a.slots), got)
 	}
 }
