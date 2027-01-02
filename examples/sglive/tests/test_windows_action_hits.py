@@ -6,7 +6,7 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.executor import checks, executor
@@ -451,6 +451,203 @@ def test_windows_page_action_hits_handles_click_drag_focus_offgrid_and_errors(
         assert await page.action_hits(1, {"action": "click", "x": 500, "y": 500}) == (
             None,
         )
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_action_hits_locks_bar_for_click_under_bar_without_moving_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    events: list[str] = []
+    locked = False
+    controller = Mock(position=(10, 10))
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1000, 1000))
+    )
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = windows_desktop.DesktopMouse()
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    async def lock_pointer() -> int:
+        nonlocal locked
+        events.append("lock")
+        locked = True
+        return 7
+
+    def unlock_pointer(pointer_id: int) -> None:
+        nonlocal locked
+        events.append(f"unlock:{pointer_id}")
+        locked = False
+
+    page.pointer_bar = Mock(
+        window_process_id=42,
+        lock_pointer=AsyncMock(side_effect=lock_pointer),
+        unlock_pointer=Mock(side_effect=unlock_pointer),
+    )
+
+    def fake_process_at(x: int, y: int) -> int:
+        # Bar covers x >= 400 when unlocked; once click-through, the underlying app owns the point.
+        if x >= 400 and not locked:
+            return 42
+        return 99
+
+    current_button = {
+        "runtime_id": (20,),
+        "chain": ((20,),),
+        "labels": ("Pay now",),
+        "disabled": False,
+        "is_page": False,
+    }
+
+    def fake_hit_point(x: int, y: int) -> dict | None:
+        events.append(f"hit:{x},{y}:{locked}")
+        if x >= 400 and not locked:
+            return {
+                "runtime_id": (1,),
+                "chain": ((1,),),
+                "labels": (),
+                "disabled": False,
+                "is_page": True,
+            }
+        return current_button
+
+    monkeypatch.setattr(windows_desktop, "process_at", fake_process_at)
+    monkeypatch.setattr(uia, "hit_point", fake_hit_point)
+
+    async def run() -> None:
+        # Point outside the bar skips pointer lock completely.
+        safe_hits = await page.action_hits(123, {"action": "click", "x": 100, "y": 500})
+        assert safe_hits[0][1] == "Pay now"
+        assert events == ["hit:100,500:False"]
+        events.clear()
+
+        # Unlabelled click under the bar locks pointer before hit-testing, triggers confirmation,
+        # and catches target replacement behind the bar after confirmation.
+        asked: list[dict] = []
+
+        async def confirm(prompt: dict) -> bool:
+            nonlocal current_button
+            asked.append(prompt)
+            current_button = {
+                "runtime_id": (21,),
+                "chain": ((21,),),
+                "labels": ("Delete forever",),
+                "disabled": False,
+                "is_page": False,
+            }
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(
+                {"action": "click", "x": 500, "y": 500, "element": "button"}, 123
+            )
+        assert asked[0]["target"] == "Pay now"
+        assert events == [
+            "lock",
+            "hit:500,500:True",
+            "unlock:7",
+            "lock",
+            "hit:500,500:True",
+            "unlock:7",
+        ]
+        # UIA hit-testing must never move the user's cursor.
+        assert controller.position == (10, 10)
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_action_hits_locks_bar_once_for_drag_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    locked = False
+    still_blocking = False
+
+    controller = Mock(position=(0, 0))
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1000, 1000))
+    )
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = windows_desktop.DesktopMouse()
+
+    async def lock_pointer() -> int:
+        nonlocal locked
+        events.append("lock")
+        locked = True
+        return 11
+
+    def unlock_pointer(pointer_id: int) -> None:
+        nonlocal locked
+        events.append(f"unlock:{pointer_id}")
+        locked = False
+
+    bar = Mock(
+        window_process_id=42,
+        lock_pointer=AsyncMock(side_effect=lock_pointer),
+        unlock_pointer=Mock(side_effect=unlock_pointer),
+    )
+    page.pointer_bar = bar
+
+    monkeypatch.setattr(
+        windows_desktop,
+        "process_at",
+        lambda x, y: 42 if (not locked or still_blocking) else 99,
+    )
+    monkeypatch.setattr(
+        uia,
+        "hit_point",
+        lambda x, y: (
+            events.append(f"hit:{x},{y}")
+            or {
+                "runtime_id": (x,),
+                "chain": ((x,),),
+                "labels": ("Card" if x < 500 else "Delete forever",),
+                "disabled": False,
+                "is_page": False,
+            }
+        ),
+    )
+
+    async def run() -> None:
+        nonlocal still_blocking
+        drag_hits = await page.action_hits(
+            1, {"action": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500}
+        )
+        assert [item[1] for item in drag_hits] == ["Card", "Delete forever"]
+        assert events == ["lock", "hit:100,100", "hit:800,500", "unlock:11"]
+
+        # If the panel stays over the point after bar_ack, fail closed and still unlock.
+        events.clear()
+        still_blocking = True
+        with pytest.raises(PlaywrightError, match="Desktop panel is still visible"):
+            await page.action_hits(1, {"action": "click", "x": 500, "y": 500})
+        assert events == ["lock", "unlock:11"]
+
+        # If locking times out, fail closed without calling uia.hit_point.
+        events.clear()
+        still_blocking = False
+        bar.lock_pointer.side_effect = TimeoutError
+        with pytest.raises(PlaywrightError, match="did not release pointer control"):
+            await page.action_hits(1, {"action": "click", "x": 500, "y": 500})
+        assert events == []
+
+        # Also works when a test replaces mouse with a lightweight namespace carrying bar.
+        bar.lock_pointer.side_effect = lock_pointer
+        page.mouse = SimpleNamespace(size=(1000, 1000), bar=bar)
+        events.clear()
+        hit = await page.hit_point(500, 500)
+        assert hit is not None and hit[1] == "Delete forever"
+        assert events == ["lock", "hit:500,500", "unlock:11"]
 
     asyncio.run(run())
 

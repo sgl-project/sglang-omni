@@ -7,7 +7,7 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -851,6 +851,35 @@ AIM_PIXELS = 2
 SCROLL_PIXELS_PER_STEP = 100
 
 
+@asynccontextmanager
+async def _lock_bar(
+    bar: BarProcess | None,
+    points: Sequence[tuple[int, int]],
+    *,
+    crosses: bool = False,
+    verify_clear: bool = False,
+) -> AsyncIterator[None]:
+    """Make an interactive status bar click-through while targeting points it covers."""
+    bar_pid = bar.window_process_id if bar is not None else None
+    if (
+        bar is None
+        or bar_pid is None
+        or not (crosses or any(process_at(*point) == bar_pid for point in points))
+    ):
+        yield
+        return
+    try:
+        pointer_id = await bar.lock_pointer()
+    except TimeoutError as exc:
+        raise PlaywrightError("Desktop panel did not release pointer control") from exc
+    try:
+        if verify_clear and any(process_at(*point) == bar_pid for point in points):
+            raise PlaywrightError("Desktop panel is still visible")
+        yield
+    finally:
+        bar.unlock_pointer(pointer_id)
+
+
 class DesktopMouse:
     def __init__(self, guard: Callable[[], None] | None = None) -> None:
         self.controller = mouse.Controller()
@@ -878,24 +907,19 @@ class DesktopMouse:
             pass
 
     @asynccontextmanager
-    async def bar_out_of_the_way(self, crosses: bool = False) -> AsyncIterator[None]:
+    async def bar_out_of_the_way(
+        self,
+        crosses: bool = False,
+        points: Sequence[tuple[int, int]] | None = None,
+        *,
+        verify_clear: bool = False,
+    ) -> AsyncIterator[None]:
         """Has a status bar under the pointer, or one that a drag may cross, pass input through to the window below."""
-        bar = self.bar
-        if bar is None or not (
-            crosses or process_at(*self.controller.position) == bar.window_process_id
+        checked = (self.controller.position,) if points is None else points
+        async with _lock_bar(
+            self.bar, checked, crosses=crosses, verify_clear=verify_clear
         ):
             yield
-        else:
-            try:
-                pointer_id = await bar.lock_pointer()
-            except TimeoutError as exc:
-                raise PlaywrightError(
-                    "Desktop panel did not release pointer control"
-                ) from exc
-            try:
-                yield
-            finally:
-                bar.unlock_pointer(pointer_id)
 
     def point(self, x: float, y: float) -> tuple[int, int]:
         """The pixel of the screen at this point of the picture that the model sees."""
@@ -1401,15 +1425,36 @@ class DesktopPage:
         py = max(0, min(height - 1, int(y / 1000 * height)))
         return px, py
 
-    async def hit_point(self, x: object, y: object) -> tuple[WindowsHit, str] | None:
+    def _valid_screen_point(self, x: object, y: object) -> tuple[int, int] | None:
         if not on_grid(x, y):
             return None
         width, height = self.mouse.size
         if width <= 0 or height <= 0:
             return None
+        return self.screen_point(x, y)
+
+    @asynccontextmanager
+    async def _clear_bar_for_hits(
+        self, points: Sequence[tuple[int, int]]
+    ) -> AsyncIterator[None]:
+        """Make an interactive status bar click-through before UIA hit-testing points under it."""
+        bar = getattr(self.mouse, "bar", None)
+        if bar is None or not points:
+            yield
+            return
+        bar_lock = getattr(self.mouse, "bar_out_of_the_way", None)
+        if bar_lock is not None:
+            async with bar_lock(points=points, verify_clear=True):
+                yield
+        else:
+            async with _lock_bar(bar, points, verify_clear=True):
+                yield
+
+    async def _hit_screen_point(
+        self, px: int, py: int
+    ) -> tuple[WindowsHit, str] | None:
         from gateway.desktop import uia
 
-        px, py = self.screen_point(x, y)
         try:
             info = await asyncio.get_running_loop().run_in_executor(
                 uia.THREAD, uia.hit_point, px, py
@@ -1417,6 +1462,13 @@ class DesktopPage:
         except (comtypes.COMError, OSError):
             return None
         return hit_entry(info)
+
+    async def hit_point(self, x: object, y: object) -> tuple[WindowsHit, str] | None:
+        point = self._valid_screen_point(x, y)
+        if point is None:
+            return None
+        async with self._clear_bar_for_hits((point,)):
+            return await self._hit_screen_point(*point)
 
     async def hit_focused(self) -> tuple[WindowsHit, str] | None:
         from gateway.desktop import uia
@@ -1437,8 +1489,22 @@ class DesktopPage:
         if kind in ("click", "double_click"):
             return (await self.hit_point(action.get("x"), action.get("y")),)
         if kind == "drag":
-            start = await self.hit_point(action.get("x"), action.get("y"))
-            end = await self.hit_point(action.get("to_x"), action.get("to_y"))
+            start_point = self._valid_screen_point(action.get("x"), action.get("y"))
+            end_point = self._valid_screen_point(action.get("to_x"), action.get("to_y"))
+            points = tuple(
+                point for point in (start_point, end_point) if point is not None
+            )
+            async with self._clear_bar_for_hits(points):
+                start = (
+                    await self._hit_screen_point(*start_point)
+                    if start_point is not None
+                    else None
+                )
+                end = (
+                    await self._hit_screen_point(*end_point)
+                    if end_point is not None
+                    else None
+                )
             return (start, end)
         if presses_focused(action):
             return (await self.hit_focused(),)
