@@ -734,9 +734,14 @@ def test_stale_cache_publication_is_cleaned_under_lock(tmp_path: Path) -> None:
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_staging_ring_waits_before_reusing_buffers(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("direct_ram_copy", [False, True])
+def test_staging_ring_restores_all_chunks(
+    monkeypatch: pytest.MonkeyPatch, direct_ram_copy: bool
 ) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.weight_cache.uses_host_page_tables",
+        lambda device: direct_ram_copy,
+    )
     monkeypatch.setattr("sglang_omni.scheduling.weight_cache.SHARD_BYTES", 1024)
     monkeypatch.setattr("sglang_omni.scheduling.weight_cache.CHUNK_BYTES", 1024)
     device = torch.device("cuda:0")
@@ -751,11 +756,17 @@ def test_staging_ring_waits_before_reusing_buffers(
     )
     staging_ring = StagingRing(device)
     buffer_addresses = [buffer.data_ptr() for buffer in staging_ring.buffers]
+    for buffer in staging_ring.buffers:
+        buffer.fill_(123)
     for _ in range(3):
         with torch.no_grad():
             module.weight.zero_()
         weights.restore(staging_ring)
         assert torch.equal(module.weight, expected)
+        if direct_ram_copy:
+            assert all(torch.all(buffer == 123) for buffer in staging_ring.buffers)
+        else:
+            assert any(torch.any(buffer != 123) for buffer in staging_ring.buffers)
         assert buffer_addresses == [
             buffer.data_ptr() for buffer in staging_ring.buffers
         ]
