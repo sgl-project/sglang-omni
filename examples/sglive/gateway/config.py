@@ -204,6 +204,11 @@ class Settings(BaseModel):
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    background_window: bool = option(
+        False,
+        "screen",
+        "capture a pinned Windows task window with its dialogs and menus, and act through UI Automation",
+    )
     annotate: bool = option(
         False,
         "screen",

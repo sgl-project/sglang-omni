@@ -23,6 +23,7 @@ ANNOTATE = (
     and settings.status_bar
     and settings.executor_style == "line"
 )
+BACKGROUND_WINDOW = settings.background_window and WINDOWS
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 # note (luojiaxuan): "tick" drives the streaming tick policy of gateway.tick on a phone-sized page.
 STYLE = settings.executor_style

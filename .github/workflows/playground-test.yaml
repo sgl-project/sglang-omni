@@ -105,6 +105,7 @@ jobs:
             done
             gateway_tests+=(
               tests/test_approved_input_box.py tests/test_approved_windows_*.py tests/test_windows_copy.py
+              tests/test_windows_background.py
             )
             # Comes with the start sounds (#7363): skipped while it is not there.
             if [[ -f tests/test_approved_start.py ]]; then

@@ -73,6 +73,7 @@ from gateway.executor.model import (
     wait_after,
 )
 from gateway.executor.options import (
+    BACKGROUND_WINDOW,
     CHECKS,
     CLIENT,
     DESKTOP,
@@ -3280,6 +3281,34 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
+                            elif (
+                                BACKGROUND_WINDOW
+                                and self.page.background_window
+                                and action["action"] not in ("wait", "annotate")
+                                and not (
+                                    entry is not None and "taskbar_runtime_id" in entry
+                                )
+                            ):
+                                self.check_uninterrupted()
+                                try:
+                                    dispatch_started_ns = time.monotonic_ns()
+                                    observation = await self.page.act(
+                                        fence,
+                                        action,
+                                        entry,
+                                    )
+                                finally:
+                                    dispatch_completed_ns = time.monotonic_ns()
+                                if isinstance(observation, dict):
+                                    execution_method = observation.get(
+                                        "execution_method"
+                                    )
+                                    if "desktop_point" in observation:
+                                        desktop_point = observation.get("desktop_point")
+                                    else:
+                                        pass
+                                else:
+                                    pass
                             elif entry is not None and "taskbar_runtime_id" in entry:
                                 if action["action"] != "click" or action.get(
                                     "modifiers"
@@ -3453,7 +3482,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             status == "succeeded"
                             and sends
-                            and execution_method in ("accessibility", "pointer")
+                            and (
+                                execution_method in ("accessibility", "pointer")
+                                or (
+                                    isinstance(execution_method, str)
+                                    and execution_method.startswith("uia:")
+                                )
+                            )
                         ):
                             # A press can report success without the
                             # page receiving it. Check before claiming anything about it.
