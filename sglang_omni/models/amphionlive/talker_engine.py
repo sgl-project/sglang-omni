@@ -23,9 +23,11 @@ from sglang_omni.models.dots_tts.codec import (
 from sglang_omni.models.dots_tts.engine_builder import (
     DotsSchedulerExtras,
     DotsTTSEngineBuilder,
+    DotsTTSSessionAdapterFactory,
 )
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.request_builders import build_stream_output
+from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.step_scheduler import ShutdownCallback
@@ -37,7 +39,35 @@ DEFAULT_INITIAL_SILENCE_PATCHES = 2
 
 
 class SpeechEngineBuilder(DotsTTSEngineBuilder):
-    """Keep dots memory sizing, tail initialization and graph capture."""
+    """Size the speech tail by open sessions and the backbone by request slots."""
+
+    def __init__(
+        self,
+        *,
+        max_open_sessions: int,
+        ode_steps: int,
+        dit_patch_capacity: int,
+        enable_cuda_graph: bool,
+        session_adapter_factory: DotsTTSSessionAdapterFactory,
+    ) -> None:
+        super().__init__(
+            optimize=enable_cuda_graph,
+            num_steps=ode_steps,
+            max_audio_patches=DEFAULT_MAX_PATCHES,
+            max_running_requests=(
+                max_open_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
+            ),
+            dit_patch_capacity=dit_patch_capacity,
+            enable_streaming_session=True,
+            session_adapter_factory=session_adapter_factory,
+        )
+        self.max_open_sessions: int = max_open_sessions
+
+    def prepare_acoustic_tail(
+        self, model: DotsTTSSGLangModel, max_running_requests: int, num_steps: int
+    ) -> None:
+        # note (NEMOyota): A session holds at most one reply, even when the scheduler reserves extra slots for retained KV.
+        super().prepare_acoustic_tail(model, self.max_open_sessions, num_steps)
 
     def make_model_runner(
         self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
@@ -116,14 +146,11 @@ def create_speech_engine(
             ode_steps=ode_steps,
         )
 
-    capacity = max_open_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
     builder = SpeechEngineBuilder(
-        optimize=enable_cuda_graph,
-        num_steps=ode_steps,
-        max_audio_patches=DEFAULT_MAX_PATCHES,
-        max_running_requests=capacity,
+        max_open_sessions=max_open_sessions,
+        ode_steps=ode_steps,
         dit_patch_capacity=dit_patch_capacity,
-        enable_streaming_session=True,
+        enable_cuda_graph=enable_cuda_graph,
         session_adapter_factory=create_adapter,
     )
     scheduler = builder.build(
@@ -139,7 +166,8 @@ def create_speech_engine(
             "sampling_backend": "pytorch",
             "max_total_tokens": max(
                 MIN_ENGINE_TOTAL_TOKENS,
-                capacity * (2 * DEFAULT_MAX_PATCHES + ENGINE_TOKEN_HEADROOM),
+                builder.max_running_requests
+                * (2 * DEFAULT_MAX_PATCHES + ENGINE_TOKEN_HEADROOM),
             ),
             **(server_args_overrides or {}),
         },
