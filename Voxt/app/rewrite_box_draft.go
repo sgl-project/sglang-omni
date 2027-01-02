@@ -139,3 +139,19 @@ func (a *app) loadAskDraft() {
 		})
 	})
 }
+
+// unsentRewrite says this session's card holds input and nothing of it was
+// ever sent: a new tab would leave the user with an empty field.
+func (a *app) unsentRewrite() bool {
+	n := a.slotIndex(a.slot)
+	if n < 0 || a.slots[n].conv != "" || a.answer.open || a.boxSessionID() != "" {
+		return false
+	}
+	if !a.box.open {
+		d := a.askDraft
+		return d.Text != "" || len(d.Segments) > 0 || len(d.Images) > 0
+	}
+	return a.box.text != "" || a.box.held != "" ||
+		slices.ContainsFunc(a.box.textSegments, func(s boxTextSegment) bool { return !s.Copied }) ||
+		slices.ContainsFunc(a.box.imageInfo, func(i boxImageInfo) bool { return !i.Copied })
+}

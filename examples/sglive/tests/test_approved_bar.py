@@ -490,7 +490,7 @@ def test_the_bar_stays_where_the_user_put_it_and_follows_no_application(
     """Chenyang: it does not go along to the display of the front application, and stays where it was dragged to."""
     other = Mock()
     for name in ("frame", "visibleFrame"):
-        getattr(other, name).return_value = AppKit.NSMakeRect(1440, 0, 1440, 900)
+        getattr(other, name).return_value = AppKit.NSMakeRect(1440, 350, 1920, 1080)
     other.deviceDescription.return_value = {"NSScreenNumber": 2}
     main = desktop.screen
     screens = Mock(screens=lambda: [main, other], mainScreen=lambda: main)

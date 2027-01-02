@@ -4,8 +4,16 @@ import math
 import sys
 
 import AppKit
+from gateway.bar.colors import COLORS, components
 from gateway.bar.fonts import bar_font, bar_points
-from gateway.bar.state import HINT_GAP, LINE_HEIGHT, PADDING, TITLE_GAP, TITLE_SIZE
+from gateway.bar.state import (
+    HINT_GAP,
+    LINE_HEIGHT,
+    PADDING,
+    SELECTION_OPACITY,
+    TITLE_GAP,
+    TITLE_SIZE,
+)
 
 CAPTION_LINE_HEIGHT = bar_points(LINE_HEIGHT)
 GUIDANCE_HEIGHT_POINTS = bar_points(17)
@@ -108,7 +116,9 @@ class ConfirmationContent:
         # A window that never takes the keyboard has no selection of its own.
         manager.addTemporaryAttribute_value_forCharacterRange_(
             AppKit.NSBackgroundColorAttributeName,
-            AppKit.NSColor.selectedTextBackgroundColor(),
+            AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+                *components(COLORS.accent), SELECTION_OPACITY
+            ),
             selection,
         )
 

@@ -47,6 +47,7 @@ from gateway.executor.page_scripts import (
     CONTROL_JS,
     DESCRIBE_JS,
     ENTER_SEARCHES_JS,
+    FOCUSED_FIELD_JS,
     FRAME_POINT_JS,
     IN_PLACE_JS,
     INNERMOST_JS,
@@ -72,6 +73,7 @@ from gateway.executor.targets import (
     KINDS,
     changed_under,
     control_key,
+    has_word,
     hits_named,
     name_kind,
     name_words,
@@ -569,15 +571,20 @@ class PageChecks:
 
     async def innermost(self, *point: float) -> ElementHandle | None:
         """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
+        handle = await self.innermost_handle(INNERMOST_JS, *point)
+        return handle if isinstance(handle, ElementHandle) else None
+
+    async def innermost_handle(self, script: str, *point: float) -> JSHandle | None:
         try:
             async with asyncio.timeout(None) as limit:
                 frame = self.page
                 while True:
-                    handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
+                    handle = await frame.evaluate_handle(script, list(point))
                     self.handles.append(handle)
-                    if not isinstance(handle, ElementHandle):
-                        return None
-                    elif len(self.page.frames) == 1:
+                    if (
+                        not isinstance(handle, ElementHandle)
+                        or len(self.page.frames) == 1
+                    ):
                         return handle
                     else:
                         inner = await handle.content_frame()
@@ -1369,15 +1376,15 @@ class PageChecks:
             self.send_buttons.clear()
             await self.release()
 
-    async def focused(self) -> tuple[Page, ElementHandle] | None:
-        """The page and its focused element, including inside frames and open shadow roots."""
+    async def focused(self) -> tuple[Page, JSHandle] | None:
+        """The page and its focus check, including inside frames and open shadow roots."""
         page = self.page
         try:
-            element = await self.answered(self.innermost())
+            check = await self.answered(self.innermost_handle(FOCUSED_FIELD_JS))
         except PlaywrightError:
             return None
         else:
-            return (page, element) if element is not None else None
+            return (page, check) if check is not None else None
 
     def read_focus(self) -> asyncio.Task | None:
         """Starts reading the focused element. Only typing waits for it: a page that a click is leaving answers late."""
@@ -1388,17 +1395,20 @@ class PageChecks:
         self.focus_read = asyncio.create_task(self.focused())
         return self.focus_read
 
-    async def left_field(self, focus_read: asyncio.Task | None) -> bool:
-        """Whether the text field that had the focus has lost it; focus moving into a first field is no harm."""
+    async def left_field(
+        self, focus_read: asyncio.Task | None, *, replacing: bool = False
+    ) -> bool:
+        """Whether the field lost focus or a replacement would overwrite a newer edit."""
         focused = await focus_read if focus_read is not None else None
         if focused is None:
             return False
         else:
-            page, element = focused
+            page, check = focused
         try:
             return page is not self.page or await self.answered(
-                element.evaluate(
-                    "e=>(e.isContentEditable||e.matches('input,textarea'))&&!e.matches(':focus')"
+                check.evaluate(
+                    "(check,replace)=>typeof check==='function'&&check(replace)",
+                    replacing,
                 )
             )
         except PlaywrightError:
@@ -1417,18 +1427,16 @@ class PageChecks:
         acted: bool,
         *,
         check_context: bool = False,
+        repeat_words: list[str] | None = None,
     ) -> tuple[bool | None, bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
             return None, False
+        arguments = [layout, points, again or acted, again, check_context, repeat_words]
         try:
-            result = await self.answered(
-                self.page.evaluate(
-                    IN_PLACE_JS, [layout, points, again or acted, again, check_context]
-                )
-            )
+            result = await self.answered(self.page.evaluate(IN_PLACE_JS, arguments))
             return result if check_context else (result, False)
         except PlaywrightError:
             # Navigation invalidates the saved layout. A different page can have
@@ -1474,7 +1482,12 @@ class PageChecks:
             fresh = None
             if not points:
                 reasons: list[str] = []
-                moved = await self.left_field(focused)
+                moved = await self.left_field(
+                    focused,
+                    replacing=not acted
+                    and action["action"] == "type"
+                    and "typed" not in action,
+                )
                 if not moved and "inserted" in action and "typed" not in action:
                     # note (Songyi Li): The first field may have gained focus after a click and may lose it on the first input.
                     moved = await self.read_focus() is None
@@ -1499,6 +1512,27 @@ class PageChecks:
                 if MACOS:
                     place = self.listed_place(action, target)
                 else:
+                    previous = (
+                        self.metrics[-1].action if acted and self.metrics else None
+                    )
+                    if (
+                        previous is not None
+                        and action["action"] == "click"
+                        and self.click_count is None
+                        and all(
+                            previous.get(field) == action.get(field)
+                            for field in ("action", "x", "y", "element", "modifiers")
+                        )
+                    ):
+                        words = name_words(action.get("element") or "")
+                        label = (previous.get("target") or "").lower()
+                        repeat_words = (
+                            words
+                            if all(has_word(label, word) for word in words)
+                            else None
+                        )
+                    else:
+                        repeat_words = None
                     place, context_changed = await self.place(
                         layout,
                         list(zip([aim, *points[1:]], points)),
@@ -1507,6 +1541,7 @@ class PageChecks:
                         check_context=(check_controls or strong)
                         and not spatial
                         and (not changed or again),
+                        repeat_words=repeat_words,
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.

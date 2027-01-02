@@ -99,6 +99,45 @@ func headChanges(old []spokenWord, oldText, text string) ([]headChange, bool) {
 	return changes, true
 }
 
+// sameBreaks says whether text is broken where oldText is: in every gap
+// between two words that both have, a sentence ends in both or in neither,
+// and so with a comma. Where a space parts the words, a comma may be left
+// out. The mark that ends a text does not count.
+func sameBreaks(oldText, text string) bool {
+	old, now := spokenWords(oldText), spokenWords(text)
+	spans, ok := differences(old, now)
+	if !ok {
+		return false
+	}
+	i, j := 0, 0
+	for _, s := range append(spans, span{len(old), len(old), len(now), len(now)}) {
+		for ; i+1 < s.i1; i, j = i+1, j+1 {
+			if !sameBreak(oldText[old[i].end:old[i+1].start], text[now[j].end:now[j+1].start]) {
+				return false
+			}
+		}
+		i, j = s.i2, s.j2
+	}
+	return true
+}
+
+// sameBreak compares what two texts have between the same two words.
+func sameBreak(a, b string) bool {
+	const stops, commas = "。！.!…", "，、；：,;:"
+	if strings.ContainsAny(a, stops) || strings.ContainsAny(b, stops) {
+		return strings.ContainsAny(a, stops) && strings.ContainsAny(b, stops)
+	}
+	x, y := strings.ContainsAny(a, commas), strings.ContainsAny(b, commas)
+	if x == y {
+		return true
+	}
+	other := a
+	if x {
+		other = b
+	}
+	return strings.ContainsFunc(other, unicode.IsSpace)
+}
+
 // abbreviated says whether words[i:j], within text, end in a mark of their
 // own ("Mrs."), which is not the sentence's.
 func abbreviated(text string, words []spokenWord, i, j int) bool {
