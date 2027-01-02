@@ -197,7 +197,7 @@ def parse_multi_choice_response(
 ) -> tuple[str, bool]:
     """Extract a single answer letter from the model response.
 
-    Priority: Answer: X, then (A), then a space-padded letter, then the option text, with the last occurrence breaking ties.
+    Priority: Answer: X, then (A) or **A**, then a space-padded letter, then the option text, with the last occurrence breaking ties.
     Returns (choice, is_unparseable); a response that names no option returns an empty choice, which scores as wrong.
     An option quoted at the start of a line, such as "B. Black.", counts as a space-padded letter.
     """
@@ -220,7 +220,8 @@ def parse_multi_choice_response(
 
     candidates: list[str] = []
     for choice in all_choices:
-        if f"({choice})" in response:
+        # A markdown-bold letter is as explicit as a bracketed one, so "A man waves. The answer is **B**." is B.
+        if f"({choice})" in response or f"**{choice}**" in response:
             candidates.append(choice)
     if not candidates:
         quoted_option = rf"^\s*([{''.join(all_choices)}])(?:\.(?!\S)[^.\n]*| $)"
@@ -247,7 +248,7 @@ def parse_multi_choice_response(
 
     starts: list[int] = []
     for can in candidates:
-        pos = response.rfind(f"({can})")
+        pos = max(response.rfind(f"({can})"), response.rfind(f"**{can}**"))
         if pos == -1:
             pos = response.rfind(f" {can} ")
         if pos == -1 and index2ans.get(can):
