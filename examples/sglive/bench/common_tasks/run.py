@@ -375,6 +375,8 @@ async def idle(server: ModuleType) -> None:
 async def converse(task: Task, server: ModuleType, client: Client, env: Env) -> None:
     """Says the task's utterances at their moments and returns once the last request has ended."""
     said_at = 0
+    gateway = server.gateway
+    held_task = None
     for index, utterance in enumerate(task.utterances):
         finished = asyncio.create_task(idle(server))
         waits = [finished]
@@ -401,6 +403,26 @@ async def converse(task: Task, server: ModuleType, client: Client, env: Env) -> 
         await client.is_heard.wait()
         if index == 0 and isinstance(task, CheckpointTask):
             await client.prepared.wait()
+            held_task = gateway.task
+        elif held_task is not None:
+            # Note (destire-mio): An accepted change takes over as the running task. Waiting for it to finish would miss later page triggers.
+            if gateway.pending is not None:
+                await asyncio.wait(
+                    (held_task, gateway.pending), return_when=asyncio.FIRST_COMPLETED
+                )
+            else:
+                pass
+            if (
+                gateway.task is held_task
+                and not held_task.done()
+                and not gateway.user_paused
+            ):
+                gateway.executor.may_act.unpaused.set()
+            else:
+                pass
+            held_task = None
+        else:
+            pass
     await idle(server)
 
 
@@ -414,14 +436,12 @@ async def prepare_checkpoint(
     started = asyncio.Event()
 
     def observe(event: dict) -> None:
-        if event["type"] == "task" and not started.is_set():
+        if event["type"] == "task":
             gateway.executor.may_act.unpaused.clear()
-            started.set()
-        elif started.is_set() and event["type"] in ("task", "ignored", "declined"):
-            # A rejected change can leave the original executor in charge.
-            if event["type"] != "task" and gateway.executor:
-                gateway.executor.may_act.unpaused.set()
             gateway.observer = None
+            started.set()
+        else:
+            pass
 
     gateway.observer = observe
     await started.wait()
@@ -435,8 +455,9 @@ async def prepare_checkpoint(
         (time.perf_counter(), {"type": "handoff", "actions": task.prefix})
     )
     if len(task.utterances) == 1:
-        gateway.observer = None
         executor.may_act.unpaused.set()
+    else:
+        pass
     client.prepared.set()
 
 
