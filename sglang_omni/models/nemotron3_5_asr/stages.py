@@ -20,6 +20,7 @@ def create_nemotron3_5_asr_executor(
     num_lookahead_tokens: int = 3,
     max_batch_size: int = 8,
     max_batch_wait_ms: float = 2.0,
+    max_batch_audio_s: float = 960.0,
     enable_encoder_cuda_graph: bool = True,
     encoder_graph_max_batch_size: int = 16,
     session_max_concurrency: int | None = None,
@@ -55,6 +56,8 @@ def create_nemotron3_5_asr_executor(
         )
     elif not math.isfinite(max_batch_wait_ms) or max_batch_wait_ms < 0:
         raise ValueError("max_batch_wait_ms must be finite and non-negative")
+    elif not math.isfinite(max_batch_audio_s) or max_batch_audio_s <= 0:
+        raise ValueError("max_batch_audio_s must be finite and positive")
     else:
         runner = Nemotron3_5ASRModelRunner(
             model_path,
@@ -68,6 +71,7 @@ def create_nemotron3_5_asr_executor(
             runner,
             max_batch_size=max_batch_size,
             max_batch_wait_ms=max_batch_wait_ms,
+            max_batch_audio_s=max_batch_audio_s,
             max_pending_tasks=2 * concurrency + max_open_sessions,
             max_open_sessions=max_open_sessions,
             max_state_bytes=max_state_bytes,
