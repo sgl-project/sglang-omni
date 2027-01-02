@@ -51,6 +51,9 @@ NOISE_QUIETEST_CHUNKS = 6
 SPEECH_START_TO_NOISE_RATIO = 8
 SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
+# A request can go on after a longer pause. The task begins anyway, but a step that sends, deletes or pays waits for
+# this much silence.
+FINAL_SILENCE_S = 2.0
 VAD_TRACE = settings.vad_trace
 # The trace and its utterances folder would otherwise be lost silently: their writers swallow OSError.
 if VAD_TRACE:
@@ -513,11 +516,24 @@ class Speech:
         """Whether first words hold the task, which they do until all of their part is judged or dropped."""
         return any(map(self.awaits_verdict, self.first_words.holding))
 
+    async def wait_for_silence(self) -> None:
+        """Waits until FINAL_SILENCE_S after the last sound, or until somebody speaks again."""
+        words = self.executor.may_act.speech
+        while (
+            not self.speech
+            and self.last_speech_end is not None
+            # New words lead to a new step anyway.
+            and not (words and words.needs_update(False))
+            and time.perf_counter() - self.last_speech_end < FINAL_SILENCE_S
+        ):
+            await asyncio.sleep(0.01)
+
     async def hear_out(self, check: SpeechCheck) -> bool:
         """Waits once for the verdict on what has been said up to now, before a step that cannot be undone.
 
         A step that sends, deletes or pays waits for every part begun before it, however long its verdict takes: the
-        bounds are SEGMENT_S, HEARD_LIMIT_S and HEARD_JOB_LIMIT_S. Any other waits CAREFUL_WAIT_S at most. True when
+        bounds are SEGMENT_S, HEARD_LIMIT_S and HEARD_JOB_LIMIT_S. After that it waits for FINAL_SILENCE_S,
+        as the request itself may go on after a pause. Any other waits CAREFUL_WAIT_S at most. True when
         the user was asked and has answered: the step is theirs then, and only a stop or a change holds it.
         """
         sensitive = check.limit_s is None
@@ -541,7 +557,10 @@ class Speech:
                 # after it was talk, and the Send that looked at the last part only went out.
                 doubted = self.in_doubt(due)
                 lost = [part for part in doubted if part.is_lost]
-                if not doubted or self.pending_change is not None:
+                if self.pending_change is not None:
+                    return False
+                elif not doubted:
+                    await self.wait_for_silence()
                     return False
                 elif is_again or not lost:
                     break
