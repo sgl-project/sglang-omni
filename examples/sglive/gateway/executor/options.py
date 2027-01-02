@@ -42,6 +42,8 @@ if DUMP_DIR:
 NOTES = settings.executor_notes and STYLE == "line"
 # Compare every part of the request with the page before a done counts; only measured in the browser.
 CHECKS = settings.executor_check and STYLE == "line" and not DESKTOP
+# Offer select "TEXT", which selects in a rich-text editor of the page.
+SELECT_TEXT = settings.executor_select_text and STYLE == "line" and not DESKTOP
 
 
 def dump(text: str) -> None:
