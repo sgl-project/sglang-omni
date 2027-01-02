@@ -207,6 +207,8 @@ class MiniCPMOPreprocessor:
                     processor = AutoProcessor.from_pretrained(
                         self.model_dir, trust_remote_code=True
                     )
+                    # The checkpoint image processor sizes placeholders from this attribute, not the per-call mode.
+                    processor.image_processor.downsample_mode = self.downsample_mode
                     if self.device.type == "cuda":
                         processor.process_image = CUDAImageProcessor(
                             processor.image_processor, self.device

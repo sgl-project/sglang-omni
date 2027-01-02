@@ -14,6 +14,8 @@ MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5
 | Native full duplex | `examples/configs/minicpm_o5_5_session.yaml` |
 | Full-duplex Agent (FC) | `examples/configs/minicpm_o5_5_duplex_fc.yaml` or `examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml` |
 
+For 2x 64 GB Ascend 910_9382 NPU deployments, see the `examples/configs/minicpm_o5_5_*_tp2_npu.yaml` configs and the [Ascend NPU installation guide](../other_platforms/installation_npu.md#minicpm-o-55).
+
 ## Speculative decoding
 
 MiniCPM-o 5.5 simplex chat can use the [VL-only DSpark draft](https://huggingface.co/openbmb/MiniCPM-o-5_5-VL-only-DSpark) for text and vision prompts. This draft is for simplex chat, not full-duplex sessions, and it does not apply to MiniCPM-o 4.5. It stays off by default because it has not been validated on GPU. The draft revision is pinned in `sglang_omni/speculative/draft_registry.py`.

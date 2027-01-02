@@ -36,6 +36,7 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     HistoryCut,
     cut_retained_kv,
     cut_token_ids,
+    move_retained_kv,
     retained_history_length,
 )
 from tests.unit_test.fixtures.accelerator import require_cuda
@@ -412,3 +413,129 @@ def test_window_accepts_a_hybrid_full_attention_pool_and_skips_replay() -> None:
     check_window_kv_cache(MiniCPMODuplexWindow(cut_strategy="replay"), hnd_hybrid)
     with pytest.raises(ValueError, match="window.sliding_window_mode off"):
         check_window_kv_cache(MiniCPMODuplexWindow(), hnd_hybrid)
+
+
+class FakeNPUPagedPool(MHATokenToKVPool):
+    """Minimal NPUMHATokenToKVPool stand-in without requiring torch_npu."""
+
+    __module__ = "sglang.srt.hardware_backend.npu.memory_pool_npu"
+
+    def __init__(
+        self,
+        *,
+        use_fia: bool,
+        is_modelslim_mxfp8: bool = False,
+        kv_cache_layout: str = "nhd",
+        contiguous: bool = True,
+    ) -> None:
+        self.size = 10
+        self.page_size = 4
+        self.start_layer = 0
+        self.layer_num = 1
+        self.is_modelslim_mxfp8 = is_modelslim_mxfp8
+        self.kv_cache_layout = kv_cache_layout
+        num_pages = self.size // self.page_size + 1  # 3 pages -> 12 slots
+        shape_4d = (
+            (num_pages * self.page_size, 1, 2, HEAD_DIM)
+            if use_fia
+            else (num_pages, self.page_size, 2, HEAD_DIM)
+        )
+        self.base_key_buffer = torch.randn(num_pages, self.page_size, 2, HEAD_DIM)
+        self.base_value_buffer = torch.randn(num_pages, self.page_size, 2, HEAD_DIM)
+        key_view = self.base_key_buffer.view(*shape_4d)
+        value_view = self.base_value_buffer.view(*shape_4d)
+        if not contiguous:
+            key_view = (
+                self.base_key_buffer.transpose(2, 3)
+                .contiguous()
+                .view(shape_4d[0], shape_4d[1], shape_4d[3], shape_4d[2])
+                .transpose(2, 3)
+            )
+            value_view = (
+                self.base_value_buffer.transpose(2, 3)
+                .contiguous()
+                .view(shape_4d[0], shape_4d[1], shape_4d[3], shape_4d[2])
+                .transpose(2, 3)
+            )
+        self.key_buffer = key_view
+        self.value_buffer = value_view
+
+    @property
+    def is_quantized_kv_cache(self) -> bool:
+        return False
+
+    def get_key_buffer(self, layer_id: int) -> torch.Tensor:
+        return self.key_buffer
+
+    def get_value_buffer(self, layer_id: int) -> torch.Tensor:
+        return self.value_buffer
+
+
+FakeNPUPagedPool.__name__ = "NPUMHATokenToKVPool"
+FakeNPUPagedPool.__qualname__ = "NPUMHATokenToKVPool"
+
+
+class WrongModuleNPUPagedPool(FakeNPUPagedPool):
+    """Same class name from the wrong module must be rejected."""
+
+    __module__ = "example.unrelated.memory_pool_npu"
+
+
+WrongModuleNPUPagedPool.__name__ = "NPUMHATokenToKVPool"
+WrongModuleNPUPagedPool.__qualname__ = "NPUMHATokenToKVPool"
+
+
+@pytest.mark.parametrize("use_fia", [False, True])
+def test_window_accepts_npu_mha_paged_pool_and_moves_rows_in_place(
+    use_fia: bool,
+) -> None:
+    pool = FakeNPUPagedPool(use_fia=use_fia)
+    check_window_kv_cache(MiniCPMODuplexWindow(), pool)
+    check_window_kv_cache(MiniCPMODuplexWindow(), FakeHybridKVPool(pool, [3, 7]))
+
+    source_slots = torch.tensor([5, 6, 7], dtype=torch.int64)
+    target_slots = torch.tensor([1, 2, 3], dtype=torch.int64)
+    distances = torch.tensor([4, 4, 4], dtype=torch.int64)
+    expected_keys = (
+        pool.base_key_buffer.view(-1, 2, HEAD_DIM).index_select(0, source_slots) + 1.0
+    )
+    expected_values = (
+        pool.base_value_buffer.view(-1, 2, HEAD_DIM)
+        .index_select(0, source_slots)
+        .clone()
+    )
+
+    move_retained_kv(
+        pool,
+        source_slots,
+        target_slots,
+        distances,
+        lambda keys, shift_distances: keys + 1.0,
+    )
+
+    torch.testing.assert_close(
+        pool.base_key_buffer.view(-1, 2, HEAD_DIM).index_select(0, target_slots),
+        expected_keys,
+    )
+    torch.testing.assert_close(
+        pool.base_value_buffer.view(-1, 2, HEAD_DIM).index_select(0, target_slots),
+        expected_values,
+    )
+
+    for rejected_pool in (
+        FakeNPUPagedPool(use_fia=use_fia, is_modelslim_mxfp8=True),
+        FakeNPUPagedPool(use_fia=use_fia, kv_cache_layout="hnd"),
+        WrongModuleNPUPagedPool(use_fia=use_fia),
+    ):
+        with pytest.raises(ValueError, match="window.sliding_window_mode off"):
+            check_window_kv_cache(MiniCPMODuplexWindow(), rejected_pool)
+
+    non_contiguous_pool = FakeNPUPagedPool(use_fia=use_fia, contiguous=False)
+    with pytest.raises(AssertionError, match="contiguous"):
+        move_retained_kv(
+            non_contiguous_pool,
+            source_slots,
+            target_slots,
+            distances,
+            lambda keys, shift_distances: keys,
+        )

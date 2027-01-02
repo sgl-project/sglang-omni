@@ -48,6 +48,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.history_cut import is_npu_mha_kv_pool
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,16 @@ def check_window_kv_cache(window: MiniCPMODuplexWindow, kv_cache: KVCache) -> No
     checked = (
         kv_cache.full_kv_pool if isinstance(kv_cache, HybridLinearKVPool) else kv_cache
     )
+    is_npu_pool = isinstance(checked, MHATokenToKVPool) and is_npu_mha_kv_pool(checked)
+    is_supported_mha_pool = type(checked) is MHATokenToKVPool or is_npu_pool
+    # is_modelslim_mxfp8 exists only on NPUMHATokenToKVPool and keeps separate scale buffers.
+    has_npu_mxfp8_scales = is_npu_pool and bool(
+        getattr(checked, "is_modelslim_mxfp8", False)
+    )
     if (
-        type(checked) is not MHATokenToKVPool
+        not is_supported_mha_pool
         or checked.is_quantized_kv_cache
+        or has_npu_mxfp8_scales
         or checked.kv_cache_layout != "nhd"
     ):
         raise ValueError(

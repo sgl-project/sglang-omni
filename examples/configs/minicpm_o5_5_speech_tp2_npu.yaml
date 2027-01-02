@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# MiniCPM-o 5.5 simplex speech (text and audio output) on two Ascend NPUs (64 GB each)
+# with a TP=2 BF16 thinker. The thinker shards across both cards; preprocessing and the
+# encoders share card 0, and the talker and Code2Wav share card 1.
+#
+#   python -m sglang_omni.cli serve --config examples/configs/minicpm_o5_5_speech_tp2_npu.yaml \
+#     --model-path /path/to/MiniCPM-o-5_5 --port 8000
+config_cls: MiniCPMOSpeechPipelineConfig
+model_path: /path/to/MiniCPM-o-5_5
+# 4x matches the Vision evaluation setup; remove this line for the default 16x.
+downsample_mode: "4x"
+stages:
+  preprocessing:
+    gpu: 0
+    factory:
+      max_concurrency: 32
+  image_encoder:
+    gpu: 0
+  audio_encoder:
+    gpu: 0
+  thinker:
+    # A TP stage must run in its own process, apart from the pipeline stages.
+    process: thinker
+    gpu: [0, 1]
+    tp_size: 2
+    gpu_memory_fraction: 0.65
+    factory:
+      max_seq_len: 32768
+    engine:
+      attention_backend: ascend
+      sampling_backend: pytorch
+      disable_cuda_graph: false
+      enable_torch_compile: false
+      # Ascend's SglChunkGatedDeltaRule kernel requires bfloat16 SSM state matching q/k/v.
+      mamba_ssm_dtype: bfloat16
+      # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
+      disable_radix_cache: true
+      max_running_requests: 32
+  talker:
+    gpu: 1
+    gpu_memory_fraction: 0.15
+    engine:
+      attention_backend: ascend
+      sampling_backend: pytorch
+      disable_cuda_graph: false
+      enable_torch_compile: false
+      disable_radix_cache: true
+  code2wav:
+    gpu: 1
+    factory:
+      # Code2Wav validates torch.compile and CUDA Flow graphs on CUDA only.
+      enable_dit_torch_compile: false
+      enable_hift_torch_compile: false
+      enable_flow_cuda_graph: false
+      enable_flow_variable_length: false
+      max_batch_size: 8
+      max_batch_cost: 1024

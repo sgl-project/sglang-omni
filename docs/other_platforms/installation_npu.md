@@ -368,6 +368,26 @@ Workers inherit the CPU list. This leaves memory placement to the OS and reserve
 
 Run the same [serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics) from a separate shell with `--concurrency 1,4`. Compare fresh starts with and without the `taskset` line, keeping all other settings fixed. Check first audio and unit lag alongside deadline misses, playback underruns and single-session latency. To restore inherited affinity, remove the `taskset` line and restart.
 
+### MiniCPM-o 5.5
+
+MiniCPM-o 5.5 runs on two 64 GB Ascend 910_9382 cards with the TP=2 BF16 example configs below. Each config uses the `ascend` attention backend and `pytorch` sampling backend, sets `mamba_ssm_dtype: bfloat16` on `thinker`, keeps the default `ep_size=1`, and disables the radix cache and `torch.compile`. The full-duplex configs (`session` and `duplex_fc`) also set `mps: "off"`, `window.cut_strategy: kv_only`, `speech.dtype: float32`, and `speech.enable_chunk_npu_graph: true` with `PER_STREAM_QUEUE=1` on the `speech` worker. See the [MiniCPM-o 5.5 cookbook](../cookbook/minicpm_o_5_5.md) for request examples and the FC protocol.
+
+| Mode | Config |
+|---|---|
+| Chat (text output) | `examples/configs/minicpm_o5_5_chat_tp2_npu.yaml` |
+| Text to speech | `examples/configs/minicpm_o5_5_speech_tp2_npu.yaml` |
+| Native full duplex | `examples/configs/minicpm_o5_5_session_tp2_npu.yaml` |
+| Full-duplex Agent (FC) | `examples/configs/minicpm_o5_5_duplex_fc_tp2_npu.yaml` |
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path /path/to/MiniCPM-o-5_5 \
+  --config examples/configs/minicpm_o5_5_chat_tp2_npu.yaml \
+  --port 8000
+```
+
+For `session` and `duplex_fc`, also pass `--enable-realtime` and `--reference_audio /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav`. Validated on Ascend 910_9382 / CANN 9.3.0 / torch 2.13.0 / torch_npu 2.13.0.post1 / SGLang v1.0.0.
+
 ### MiniMax-Music3
 
 See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.

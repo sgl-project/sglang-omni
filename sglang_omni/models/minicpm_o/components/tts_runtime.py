@@ -385,8 +385,11 @@ class MiniCPMOVocoderRuntime:
             list(self.synthesize_batch(batch))
         for request in requests:
             self.close_session(request.session_id)
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        empty_cache = getattr(
+            torch.get_device_module(self.token2wav.device), "empty_cache", None
+        )
+        if empty_cache is not None:
+            empty_cache()
         else:
             pass
 

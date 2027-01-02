@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# Native full-duplex MiniCPM-o 5.5 (realtime sessions) on two Ascend NPUs (64 GB each)
+# with a TP=2 BF16 thinker. Perception and speech share card 0 with thinker rank 0;
+# the talker shares card 1 with thinker rank 1.
+#
+#   python -m sglang_omni.cli serve --config examples/configs/minicpm_o5_5_session_tp2_npu.yaml \
+#     --model-path /path/to/MiniCPM-o-5_5 \
+#     --reference_audio /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav \
+#     --enable-realtime --port 8000
+config_cls: MiniCPMODuplexPipelineConfig
+model_path: /path/to/MiniCPM-o-5_5
+max_sessions: 2
+reference_audio: /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav
+window:
+  sliding_window_mode: basic
+  basic_window_high_tokens: 8000
+  basic_window_low_tokens: 6000
+  cut_strategy: kv_only
+sampling:
+  listen_speak_decision_mode: binary
+  speak_threshold: 0.3
+  strict_unit: true
+  log_prob: true
+speech:
+  # Ascend Speech Flow graph replay requires float32.
+  dtype: float32
+  n_timesteps: 5
+  enable_chunk_cuda_graph: false
+  # Verified with PER_STREAM_QUEUE=1 scoped to the speech process only.
+  enable_chunk_npu_graph: true
+mps: "off"
+stages:
+  perception:
+    process: perception
+    gpu: 0
+    gpu_memory_fraction: 0.08
+  thinker:
+    # A TP stage must run in its own process, apart from the pipeline stages.
+    process: thinker
+    gpu: [0, 1]
+    tp_size: 2
+    gpu_memory_fraction: 0.65
+    env:
+      # Omit PER_STREAM_QUEUE=1: triggers rtEventDestroy SIGSEGV during decode NPU graph capture on CANN 9.3.0.
+      TASK_QUEUE_ENABLE: "1"
+      ASCEND_LAUNCH_BLOCKING: "0"
+    engine:
+      attention_backend: ascend
+      sampling_backend: pytorch
+      disable_cuda_graph: false
+      enable_torch_compile: false
+      # Ascend's SglChunkGatedDeltaRule kernel requires bfloat16 SSM state matching q/k/v.
+      mamba_ssm_dtype: bfloat16
+      # A hybrid backbone cannot restore its linear-attention state from the radix cache;
+      # the thinker builder also sets this automatically when it detects the backbone.
+      disable_radix_cache: true
+  talker:
+    process: talker
+    gpu: 1
+    gpu_memory_fraction: 0.12
+    env:
+      # Omit PER_STREAM_QUEUE=1: triggers rtEventDestroy SIGSEGV during decode NPU graph capture on CANN 9.3.0.
+      TASK_QUEUE_ENABLE: "1"
+      ASCEND_LAUNCH_BLOCKING: "0"
+    engine:
+      attention_backend: ascend
+      sampling_backend: pytorch
+      disable_cuda_graph: false
+      enable_torch_compile: false
+      disable_radix_cache: true
+  speech:
+    process: speech
+    gpu: 0
+    gpu_memory_fraction: 0.12
+    env:
+      # Scoped to speech only: setting PER_STREAM_QUEUE=1 on thinker triggers rtEventDestroy SIGSEGV on CANN 9.3.0.
+      PER_STREAM_QUEUE: "1"
+      TASK_QUEUE_ENABLE: "1"
+      ASCEND_LAUNCH_BLOCKING: "0"
