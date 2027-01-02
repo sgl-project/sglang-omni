@@ -678,6 +678,8 @@ class Speech:
             and not self.dictating
             and not self.pending_confirm
             and not self.pending_question
+            # Nothing uses a prefill during a task, and it would delay the task's own requests.
+            and self.locked_task() is None
         ):
             # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
             camera = self.make_executor(True, self.on_executor_event)
@@ -714,7 +716,12 @@ class Speech:
     async def prefill_screen(self, screen: ScreenPrefill) -> None:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
         previous_sample = None
-        while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
+        while (
+            self.speech
+            and self.clients
+            and screen.sent < LISTEN_PREFILL_SENDS
+            and not screen.refused
+        ):
             if not screen.inflight:
                 try:
                     if MACOS:
