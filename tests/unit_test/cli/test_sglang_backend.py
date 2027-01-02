@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -61,18 +62,27 @@ def run_and_expect_success(*argv: str) -> None:
     assert exc_info.value.code == 0
 
 
-def test_distribution_registers_backend_without_owning_sglang_executable() -> None:
-    pyproject = (Path(__file__).parents[3] / "pyproject.toml").read_text(
-        encoding="utf-8"
-    )
-    scripts = pyproject.split("[project.scripts]", 1)[1].split("\n[", 1)[0]
-    entry_points = pyproject.split('[project.entry-points."sglang.serve_backends"]', 1)[
-        1
-    ].split("\n[", 1)[0]
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "pyproject.toml",
+        "pyproject_cpu.toml",
+        "pyproject_musa.toml",
+        "pyproject_npu.toml",
+        "pyproject_rocm.toml",
+        "pyproject_xpu.toml",
+    ],
+)
+def test_distribution_registers_backend_without_owning_sglang_executable(
+    manifest: str,
+) -> None:
+    with (Path(__file__).parents[3] / manifest).open("rb") as file:
+        project = tomllib.load(file)["project"]
 
-    assert 'sgl-omni = "sglang_omni.cli:app"' in scripts
-    assert "\nsglang = " not in scripts
-    assert 'omni = "sglang_omni.cli.sglang_backend:create_backend"' in entry_points
+    assert project["scripts"]["sgl-omni"] == "sglang_omni.cli:app"
+    assert "sglang" not in project["scripts"]
+    backends = project["entry-points"]["sglang.serve_backends"]
+    assert backends["omni"] == "sglang_omni.cli.sglang_backend:create_backend"
 
 
 def test_factory_implements_sglang_backend_contract() -> None:
@@ -85,7 +95,7 @@ def test_factory_implements_sglang_backend_contract() -> None:
     backend = create_backend()
 
     assert isinstance(backend, serve_backends.ServeBackend)
-    assert backend.api_version == serve_backends.SERVE_BACKEND_API_VERSION
+    assert backend.api_version == 1
     assert backend.run is run
     assert backend.detect is None
     assert backend.requires_model_path is False
@@ -312,6 +322,18 @@ def test_sglang_serve_matches_sgl_omni_serve(
         expected_result is ExpectedResult.LAUNCHED
     )
     assert sglang_outcome == sgl_omni_outcome
+
+
+def test_incompatible_host_rejects_omni_before_launch(
+    launches: list[ServeOutcome], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve_backends = pytest.importorskip("sglang.cli.serve_backends")
+    monkeypatch.setattr(serve_backends, "SERVE_BACKEND_API_VERSION", 2)
+
+    with pytest.raises(RuntimeError, match="uses API version 1.*requires version 2"):
+        serve_with_sglang(("--config", "pipeline.yaml"), launches, monkeypatch)
+
+    assert not launches
 
 
 def test_positional_model_path_matches_model_path_flag(
