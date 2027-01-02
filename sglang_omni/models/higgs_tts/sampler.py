@@ -13,11 +13,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
-from sglang.srt.layers.sampler import multinomial_with_seed
 
 from sglang_omni.models.higgs_tts.reset_kernels import reset_sampler_row
 from sglang_omni.models.higgs_tts.utils import BOC_ID, EOC_ID
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling.categorical import multinomial_with_seed
 
 # Sentinel seed for rows with no user seed: keeps the legacy unseeded
 # torch.multinomial path, so unseeded decode is byte-identical to before.
@@ -349,9 +349,7 @@ def sample_independent_batched(
         cb = torch.arange(N, device=logits_BNV.device).view(1, N).expand(B, N)
         positions = (step_B.view(B, 1) * N + cb).reshape(B * N)
         seeds_flat = seeds_B.clamp_min(0).view(B, 1).expand(B, N).reshape(B * N)
-        seeded_flat = multinomial_with_seed(
-            torch.log(probs), seeds_flat, positions
-        ).squeeze(-1)
+        seeded_flat = multinomial_with_seed(torch.log(probs), seeds_flat, positions)
         has_seed = (seeds_B >= 0).view(B, 1).expand(B, N).reshape(B * N)
         codes_flat = torch.where(has_seed, seeded_flat, codes_flat)
     else:

@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING, Iterable
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.sampler import multinomial_with_seed
 from torch import Tensor, nn
 from transformers import PretrainedConfig
 
+from sglang_omni.sampling.categorical import multinomial_with_seed
 from sglang_omni.vendor.sglang.core import ForwardBatch
 from sglang_omni.vendor.sglang.layers import (
     MergedColumnParallelLinear,
@@ -477,7 +477,7 @@ class S2ProSGLangTextModel(nn.Module):
         unseeded_choice = torch.multinomial(probs, num_samples=1)
         seeded_choice = multinomial_with_seed(
             torch.log(probs), seeds.clamp_min(0), self.step_count[:bs]
-        )
+        ).unsqueeze(-1)
         choice = torch.where((seeds >= 0).unsqueeze(-1), seeded_choice, unseeded_choice)
         semantic_token = top_k_indices.gather(-1, choice).squeeze(-1)
 

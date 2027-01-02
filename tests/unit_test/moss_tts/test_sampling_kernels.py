@@ -13,11 +13,9 @@ from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
 from sglang_omni.models.moss_tts.model_runner import MossTTSModelRunner
-from sglang_omni.models.moss_tts.sampling_kernels import (
-    multinomial_with_seed_and_token_ids,
-    seeded_gumbel_argmax,
-)
+from sglang_omni.models.moss_tts.sampling_kernels import seeded_gumbel_argmax
 from sglang_omni.models.moss_tts.sglang_model import MossTTSDelaySGLangModel
+from sglang_omni.sampling.categorical import multinomial_with_seed as sample_columns
 
 pytestmark = pytest.mark.accelerator
 
@@ -85,7 +83,7 @@ def test_token_id_sampler_matches_sglang_at_the_uint32_max_hash() -> None:
 
     hashes = murmur_hash32(seeds.to(torch.uint64), positions, token_ids)
     expected = multinomial_with_seed(scores, seeds, positions).view(-1)
-    actual = multinomial_with_seed_and_token_ids(scores, seeds, positions, token_ids)
+    actual = sample_columns(scores, seeds, positions, token_ids=token_ids)
 
     assert hashes[0, 0].item() == torch.iinfo(torch.uint32).max
     assert expected.item() == 1
