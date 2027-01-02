@@ -1193,6 +1193,9 @@ class WindowsHit:
     chain: tuple[tuple[int, ...], ...]
     disabled: bool = False
     is_page: bool = False
+    checkout: bool = False
+    checkout_enter: bool = False
+    contextual_risk: bool = False
 
 
 def on_grid(x: object, y: object) -> bool:
@@ -1220,6 +1223,9 @@ def hit_entry(info: dict | None) -> tuple[WindowsHit, str] | None:
             chain=chain,
             disabled=bool(info.get("disabled")),
             is_page=bool(info.get("is_page")),
+            checkout=bool(info.get("checkout")),
+            checkout_enter=bool(info.get("checkout_enter")),
+            contextual_risk=bool(info.get("contextual_risk")),
         ),
         label,
     )
@@ -1445,6 +1451,11 @@ class DesktopPage:
         return ()
 
     @staticmethod
+    def presses_checkout(hit: tuple[WindowsHit, str], enter: bool = False) -> bool:
+        """Whether a Windows UIA hit presses a button or Enter in a field on a checkout page."""
+        return bool(hit[0].checkout or (enter and hit[0].checkout_enter))
+
+    @staticmethod
     def same_hits(target: int, before: tuple, after: tuple) -> bool:
         """Whether the Windows controls hit after confirmation still match those approved."""
         if before == after:
@@ -1462,6 +1473,12 @@ class DesktopPage:
             if first_hit.is_page or second_hit.is_page:
                 return False
             if risky_control(second_label) and not risky_control(first_label):
+                return False
+            if (
+                (second_hit.checkout and not first_hit.checkout)
+                or (second_hit.checkout_enter and not first_hit.checkout_enter)
+                or (second_hit.contextual_risk and not first_hit.contextual_risk)
+            ):
                 return False
             first_ids = set(first_hit.chain)
             if first_hit.runtime_id:

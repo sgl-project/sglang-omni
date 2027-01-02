@@ -912,7 +912,16 @@ class PageChecks:
         has_hits = MACOS or WINDOWS
         hits = await self.page.action_hits(target, action) if has_hits else ()
         risky_hit = next(
-            (entry for entry in hits if entry and risky_control(entry[1])), None
+            (
+                entry
+                for entry in hits
+                if entry
+                and (
+                    risky_control(entry[1])
+                    or getattr(entry[0], "contextual_risk", False)
+                )
+            ),
+            None,
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         if WINDOWS and hit:
@@ -975,6 +984,19 @@ class PageChecks:
                     # The question names the button, not the group around it.
                     hit = item
                     break
+        if WINDOWS and not risky and action["action"] != "drag":
+            enter = presses_enter(action)
+            presses_checkout = getattr(self.page, "presses_checkout", None)
+            if presses_checkout is not None:
+                for item in hits:
+                    if item and presses_checkout(item, enter):
+                        action["checkout"] = True
+                        hit = item
+                        break
+            else:
+                pass
+        else:
+            pass
         # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
         checkout = action.get("checkout", False)
         label = action.get("target") or ""
