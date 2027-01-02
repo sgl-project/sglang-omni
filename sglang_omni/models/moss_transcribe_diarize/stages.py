@@ -80,8 +80,6 @@ def create_sglang_moss_transcribe_diarize_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
-    total_gpu_memory_fraction: float | None = None,
-    process_total_gpu_memory_fraction: float | None = None,
     max_running_requests: int = 64,
     max_new_tokens: int | None = None,
     context_length: int | None = None,
@@ -160,8 +158,6 @@ def create_sglang_moss_transcribe_diarize_executor(
             gpu_id=gpu_id,
             dtype=dtype,
             server_args_overrides=server_args_overrides,
-            total_gpu_memory_fraction=total_gpu_memory_fraction,
-            process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
         )
     finally:
         if builder.draft_checkpoint is not None:

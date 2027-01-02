@@ -495,8 +495,6 @@ def create_sglang_tts_engine_executor(
     *,
     device: str | None = None,
     gpu_id: int | None = None,
-    total_gpu_memory_fraction: float | None = None,
-    process_total_gpu_memory_fraction: float | None = None,
     max_new_tokens: int = 2048,
     top_k: int = 30,
     ras_window: int = 16,
@@ -518,8 +516,6 @@ def create_sglang_tts_engine_executor(
         device=device,
         gpu_id=gpu_id,
         server_args_overrides=server_args_overrides,
-        total_gpu_memory_fraction=total_gpu_memory_fraction,
-        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
     )
 
 

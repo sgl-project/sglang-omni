@@ -19,6 +19,7 @@ import sglang_omni.models.qwen3_tts.stages as qwen3_tts_stages
 import sglang_omni.models.voxcpm_common.stages as voxcpm_stages
 import sglang_omni.pipeline.stage_workers as stage_workers
 import sglang_omni.utils.gpu_memory as gpu_memory
+from sglang_omni.scheduling.stage_kv_budget import stage_gpu_memory_fraction_budget
 
 ACCELERATOR_ONLY = pytest.mark.skipif(
     not (
@@ -552,9 +553,9 @@ def test_stage_uses_shared_gpu_startup_lock_matches_kv_budget_contract(
         "can_account_process_gpu_memory",
         lambda gpu_id: nvml_process_accounting,
     )
-    factory_args: dict[str, object] = {}
+    factory_arg_defaults: dict[str, str | int | float | None] = {}
     if delivered_fraction is not None:
-        factory_args["total_gpu_memory_fraction"] = delivered_fraction
+        factory_arg_defaults["total_gpu_memory_fraction"] = delivered_fraction
     else:
         pass
     factory = SimpleNamespace(
@@ -567,11 +568,11 @@ def test_stage_uses_shared_gpu_startup_lock_matches_kv_budget_contract(
         allow_child_processes=allow_child_processes,
         holds_kv_cache=holds_kv_cache,
         kv_cache_bytes=kv_cache_bytes,
-        factory_arg_defaults={"total_gpu_memory_fraction": 0.35},
+        factory_arg_defaults=factory_arg_defaults,
     )
 
     result = stage_workers.stage_uses_shared_gpu_startup_lock(
-        spec, 0, factory_args, factory=factory
+        spec, 0, {}, factory=factory
     )
 
     assert result is expected_shared, "shared lock eligibility did not match KV budget"
@@ -810,3 +811,131 @@ def test_construct_scheduler_fails_closed_when_process_memory_accounting_drops(
 
     assert observed_locks == [True], "shared failure never retries in-place"
     assert factory_calls == 1, "factory runs at most once per worker process"
+
+
+def test_profile_process_gpu_memory_budget_enforces_strict_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    total_memory = 100 * 1024**3
+    process_memory = 25 * 1024**3
+    monkeypatch.setattr(
+        gpu_memory,
+        "get_gpu_device_info",
+        lambda gpu_id: gpu_memory.GpuDeviceInfo(
+            logical_gpu_id=gpu_id,
+            device_id=gpu_id,
+            name="fake",
+            total_memory_bytes=total_memory,
+        ),
+    )
+    monkeypatch.setattr(
+        gpu_memory,
+        "get_process_gpu_memory_bytes",
+        lambda gpu_id: process_memory,
+    )
+
+    budget = gpu_memory.profile_process_gpu_memory_budget(0, memory_fraction=0.40)
+
+    assert budget == gpu_memory.ProcessGpuMemoryBudget(
+        gpu_id=0,
+        total_memory_bytes=total_memory,
+        process_memory_bytes=process_memory,
+        memory_fraction=0.40,
+        available_bytes=15 * 1024**3,
+    ), "NVML process budget subtracts process footprint from total-GPU share"
+
+    monkeypatch.setattr(
+        gpu_memory,
+        "get_process_gpu_memory_bytes",
+        lambda gpu_id: None,
+    )
+
+    assert (
+        gpu_memory.profile_process_gpu_memory_budget(0, memory_fraction=0.40) is None
+    ), "non-strict profile returns None so EX callers can fall back"
+    with pytest.raises(
+        gpu_memory.ProcessGpuMemoryUnavailableError,
+        match="NVML reported no active GPU memory",
+    ):
+        gpu_memory.profile_process_gpu_memory_budget(
+            0, memory_fraction=0.40, require_process_memory=True
+        )
+    with gpu_memory.require_process_scoped_gpu_memory():
+        with pytest.raises(
+            gpu_memory.ProcessGpuMemoryUnavailableError,
+            match="NVML reported no active GPU memory",
+        ):
+            gpu_memory.profile_process_gpu_memory_budget(0, memory_fraction=0.40)
+
+
+def test_profile_scoped_gpu_kv_available_bytes_reuses_stage_fraction_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    total_memory = 100 * 1024**3
+    process_memory = 20 * 1024**3
+    draft_ring_bytes = 2 * 1024**3
+    configurator = object.__new__(sglang_model_runner.KVCacheConfigurator)
+    configurator.device = "cuda"
+    configurator.gpu_id = 0
+    configurator.mambaish_config = None
+    monkeypatch.setattr(
+        sglang_model_runner.KVCacheConfigurator,
+        "_dflash_draft_kv_ring_bytes",
+        lambda self: draft_ring_bytes,
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            world_group=SimpleNamespace(world_size=1, cpu_group=None)
+        ),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_schedule",
+        lambda: SimpleNamespace(mem_fraction_static=0.35),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_gpu_device_info",
+        lambda gpu_id: gpu_memory.GpuDeviceInfo(
+            logical_gpu_id=gpu_id,
+            device_id=gpu_id,
+            name="fake",
+            total_memory_bytes=total_memory,
+        ),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_process_gpu_memory_bytes",
+        lambda gpu_id: process_memory,
+    )
+
+    with stage_gpu_memory_fraction_budget(
+        "chat", stage_fraction=0.35, process_fraction=0.35
+    ):
+        with gpu_memory.require_process_scoped_gpu_memory():
+            available_bytes = sglang_model_runner.profile_scoped_gpu_kv_available_bytes(
+                configurator, pre_model_load_memory=80.0
+            )
+
+    assert (
+        available_bytes == 13 * 1024**3
+    ), "scoped external SGLang profiling deducts process memory and draft KV ring"
+
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_process_gpu_memory_bytes",
+        lambda gpu_id: None,
+    )
+    with stage_gpu_memory_fraction_budget(
+        "chat", stage_fraction=0.35, process_fraction=0.35
+    ):
+        with gpu_memory.require_process_scoped_gpu_memory():
+            with pytest.raises(
+                gpu_memory.ProcessGpuMemoryUnavailableError,
+                match="NVML reported no active GPU memory",
+            ):
+                sglang_model_runner.profile_scoped_gpu_kv_available_bytes(
+                    configurator, pre_model_load_memory=80.0
+                )

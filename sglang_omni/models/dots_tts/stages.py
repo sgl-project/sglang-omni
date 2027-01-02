@@ -475,8 +475,6 @@ def create_sglang_latent_engine_executor(
     num_steps: int | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
-    total_gpu_memory_fraction: float | None = None,
-    process_total_gpu_memory_fraction: float | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[DotsTTSSGLangRequestData]:
     from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
@@ -496,12 +494,7 @@ def create_sglang_latent_engine_executor(
         gpu_id=gpu_id,
         dtype=precision,
         server_args_overrides=server_args_overrides,
-        total_gpu_memory_fraction=total_gpu_memory_fraction,
-        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
     )
-
-
-# note (0xtoward): dots.tts acoustic-tail startup validates whole-device free memory via mem_get_info, so keep this factory on LOCK_EX.
 
 
 def create_vocoder_executor(

@@ -34,6 +34,16 @@ class StartupLockWaitCallback(Protocol):
         """Run once per poll while another process holds the startup lock."""
 
 
+class ProcessMemoryQuery(Protocol):
+    def __call__(self, logical_gpu_id: int) -> int | None:
+        """Return active GPU memory bytes for this process on logical_gpu_id."""
+
+
+class DeviceInfoQuery(Protocol):
+    def __call__(self, logical_gpu_id: int) -> GpuDeviceInfo:
+        """Return GPU metadata for logical_gpu_id."""
+
+
 class InvalidGpuDeviceError(RuntimeError):
     pass
 
@@ -372,6 +382,81 @@ def get_gpu_startup_lock_path(
 
 class ProcessGpuMemoryUnavailableError(RuntimeError):
     """Raised when process-scoped GPU memory accounting is required but unavailable."""
+
+
+@dataclass(frozen=True)
+class ProcessGpuMemoryBudget:
+    """Measured NVML process GPU memory and derived KV-cache headroom."""
+
+    gpu_id: int
+    total_memory_bytes: int
+    process_memory_bytes: int
+    memory_fraction: float
+    available_bytes: int
+
+
+def profile_process_gpu_memory_budget(
+    logical_gpu_id: int,
+    *,
+    memory_fraction: float,
+    require_process_memory: bool | None = None,
+    get_process_memory: ProcessMemoryQuery | None = None,
+    get_device_info: DeviceInfoQuery | None = None,
+) -> ProcessGpuMemoryBudget | None:
+    """Compute KV headroom from total GPU memory minus this PID's NVML footprint.
+
+    Returns None when NVML process attribution is unavailable and process-scoped
+    accounting is not required; raises ProcessGpuMemoryUnavailableError when
+    strict attribution is required.
+    """
+    strict = (
+        is_process_scoped_gpu_memory_required()
+        if require_process_memory is None
+        else require_process_memory
+    )
+    query_process_memory = (
+        get_process_gpu_memory_bytes
+        if get_process_memory is None
+        else get_process_memory
+    )
+    query_device_info = (
+        get_gpu_device_info if get_device_info is None else get_device_info
+    )
+    process_memory = query_process_memory(logical_gpu_id)
+    total_memory = query_device_info(logical_gpu_id).total_memory_bytes
+
+    if total_memory is None:
+        raise RuntimeError(
+            "Colocated SGLang AR stage requires total GPU memory for "
+            f"gpu_id={logical_gpu_id}. Check CUDA_VISIBLE_DEVICES and CUDA "
+            "device visibility."
+        )
+    else:
+        pass
+
+    if process_memory is None or process_memory <= 0:
+        if strict:
+            raise ProcessGpuMemoryUnavailableError(
+                f"NVML reported no active GPU memory for PID on gpu_id={logical_gpu_id}"
+            )
+        else:
+            return None
+    else:
+        pass
+
+    available_bytes = calculate_stage_budget_available_bytes(
+        total_memory_bytes=total_memory,
+        accounted_memory_bytes=process_memory,
+        memory_fraction=memory_fraction,
+        accounted_memory_label="process_used",
+    )
+    return ProcessGpuMemoryBudget(
+        gpu_id=logical_gpu_id,
+        total_memory_bytes=total_memory,
+        process_memory_bytes=process_memory,
+        memory_fraction=memory_fraction,
+        available_bytes=available_bytes,
+    )
 
 
 class ProcessScopedMemoryRequirement(threading.local):

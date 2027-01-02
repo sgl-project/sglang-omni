@@ -50,6 +50,7 @@ from torch import nn
 from sglang_omni.model_runner.jit_warmup import start_jit_kernel_warmup
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.platforms import cpu_numa_memory, cpu_numa_topology, current_platform
+from sglang_omni.scheduling.stage_kv_budget import current_stage_fraction_budget
 from sglang_omni.utils.cpu import cgroup_memory_limits_and_usage
 from sglang_omni.utils.gpu_memory import (
     ProcessGpuMemoryUnavailableError,
@@ -59,6 +60,7 @@ from sglang_omni.utils.gpu_memory import (
     get_gpu_device_info,
     get_process_gpu_memory_bytes,
     is_process_scoped_gpu_memory_required,
+    profile_process_gpu_memory_budget,
 )
 
 if current_platform.is_cuda():
@@ -303,34 +305,29 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
             return self.shared_budget(capped_bytes)
         else:
-            process_memory = get_process_gpu_memory_bytes(self.gpu_id)
-            device_info = get_gpu_device_info(self.gpu_id)
-            total_memory = device_info.total_memory_bytes
-
-            if total_memory is None:
-                raise RuntimeError(
-                    "Colocated SGLang AR stage requires total GPU memory for "
-                    f"gpu_id={self.gpu_id}. Check CUDA_VISIBLE_DEVICES and CUDA "
-                    "device visibility."
-                )
-            else:
-                pass
-
-            if process_memory is None or process_memory <= 0:
-                if is_process_scoped_gpu_memory_required():
-                    raise ProcessGpuMemoryUnavailableError(
-                        f"NVML reported no active GPU memory for PID on gpu_id={self.gpu_id}"
-                    )
-                else:
-                    pass
+            budget = profile_process_gpu_memory_budget(
+                self.gpu_id,
+                memory_fraction=process_fraction,
+                get_process_memory=get_process_gpu_memory_bytes,
+                get_device_info=get_gpu_device_info,
+            )
+            if budget is None:
+                total_memory = get_gpu_device_info(self.gpu_id).total_memory_bytes
+                assert total_memory is not None
                 available_bytes = self.profile_available_bytes_from_stage_load_delta(
                     pre_model_load_memory,
                     total_memory,
                 )
             else:
-                available_bytes = self.profile_available_bytes_from_process_memory(
-                    total_memory,
-                    process_memory,
+                available_bytes = budget.available_bytes
+                logger.info(
+                    f"SGLang AR memory profile: gpu_mem_accounting=nvml_process "
+                    f"gpu_id={self.gpu_id} "
+                    f"total_gpu_memory_fraction={process_fraction:.3f} "
+                    f"mem_fraction_static={get_schedule().mem_fraction_static:.3f} "
+                    f"total={format_bytes_gib(budget.total_memory_bytes)} "
+                    f"process_used={format_bytes_gib(budget.process_memory_bytes)} "
+                    f"available_for_kv={format_bytes_gib(available_bytes)}"
                 )
 
         draft_ring_bytes = (
@@ -636,6 +633,138 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             f"available_for_kv={format_bytes_gib(available_bytes)}"
         )
         return available_bytes
+
+
+def finalize_fraction_kv_available_bytes(
+    configurator: KVCacheConfigurator,
+    available_bytes: int,
+) -> int:
+    """Subtract draft KV ring and hybrid state cache from a fraction budget."""
+    draft_ring_bytes = (
+        configurator._dflash_draft_kv_ring_bytes()
+    )  # noqa: leading-underscore  # upstream name
+    if configurator.mambaish_config is None:
+        kv_bytes = available_bytes - draft_ring_bytes
+        if kv_bytes <= 0:
+            raise RuntimeError(
+                "Colocated GPU memory budget leaves no KV-cache headroom after the "
+                f"draft KV ring: budget={format_bytes_gib(available_bytes)}, "
+                f"ring={format_bytes_gib(draft_ring_bytes)}."
+            )
+        else:
+            return kv_bytes
+    else:
+        pass
+    kv_bytes = int(
+        configurator._handle_max_mamba_cache(  # noqa: leading-underscore  # upstream name
+            available_bytes / (1 << 30)
+        )
+        * (1 << 30)
+    )
+    state_bytes = available_bytes - kv_bytes
+    kv_bytes -= draft_ring_bytes
+    if kv_bytes <= 0:
+        raise RuntimeError(
+            "Colocated GPU memory budget leaves no KV-cache headroom after the "
+            f"hybrid state cache: state={format_bytes_gib(state_bytes)}, "
+            f"budget={format_bytes_gib(available_bytes)}. Raise the stage memory "
+            "fraction or lower max_running_requests."
+        )
+    else:
+        pass
+    logger.info(
+        f"SGLang AR memory profile: hybrid_state={format_bytes_gib(state_bytes)} "
+        f"available_for_kv={format_bytes_gib(kv_bytes)}"
+    )
+    return kv_bytes
+
+
+def profile_scoped_gpu_kv_available_bytes(
+    configurator: KVCacheConfigurator,
+    pre_model_load_memory: float,
+) -> int:
+    """Profile KV headroom for an external SGLang scheduler under stage_kv_budget.
+
+    Reuses the same stage_kv_budget fraction scope, NVML process-accounting
+    contract, and draft/hybrid deductions as OmniKVCacheConfigurator.
+    """
+    scoped = current_stage_fraction_budget()
+    process_fraction = None if scoped is None else scoped.effective_process_fraction()
+    if process_fraction is None or str(configurator.device) == "cpu":
+        if (
+            is_process_scoped_gpu_memory_required()
+            and str(configurator.device) != "cpu"
+        ):
+            raise ProcessGpuMemoryUnavailableError(
+                "Cannot fall back to device-wide free-memory KV profiling "
+                "while holding a shared GPU startup lock"
+            )
+        else:
+            return KVCacheConfigurator._profile_available_bytes(  # noqa: leading-underscore  # upstream name
+                configurator, pre_model_load_memory
+            )
+    else:
+        pass
+
+    def compute_rank_bytes() -> int:
+        budget = profile_process_gpu_memory_budget(
+            configurator.gpu_id,
+            memory_fraction=process_fraction,
+            get_process_memory=get_process_gpu_memory_bytes,
+            get_device_info=get_gpu_device_info,
+        )
+        if budget is None:
+            stage_fraction = (
+                process_fraction
+                if scoped is None or scoped.effective_stage_fraction() is None
+                else scoped.effective_stage_fraction()
+            )
+            assert stage_fraction is not None
+            total_memory = get_gpu_device_info(configurator.gpu_id).total_memory_bytes
+            assert total_memory is not None
+            world_group = get_parallel().world_group
+            post_model_load_memory = get_available_gpu_memory(
+                configurator.device,
+                configurator.gpu_id,
+                distributed=world_group.world_size > 1,
+                cpu_group=world_group.cpu_group,
+            )
+            stage_load_bytes = calculate_stage_load_delta_bytes(
+                pre_model_load_memory_gib=pre_model_load_memory,
+                post_model_load_memory_gib=post_model_load_memory,
+            )
+            available_bytes = calculate_stage_budget_available_bytes(
+                total_memory_bytes=total_memory,
+                accounted_memory_bytes=stage_load_bytes,
+                memory_fraction=stage_fraction,
+                accounted_memory_label="stage_load_used",
+            )
+        else:
+            available_bytes = budget.available_bytes
+            logger.info(
+                f"SGLang AR memory profile: gpu_mem_accounting=nvml_process "
+                f"gpu_id={configurator.gpu_id} "
+                f"total_gpu_memory_fraction={process_fraction:.3f} "
+                f"mem_fraction_static={get_schedule().mem_fraction_static:.3f} "
+                f"total={format_bytes_gib(budget.total_memory_bytes)} "
+                f"process_used={format_bytes_gib(budget.process_memory_bytes)} "
+                f"available_for_kv={format_bytes_gib(available_bytes)}"
+            )
+        return finalize_fraction_kv_available_bytes(configurator, available_bytes)
+
+    failure: Exception | None = None
+    try:
+        rank_bytes = compute_rank_bytes()
+    except Exception as exc:
+        failure = exc
+        rank_bytes = 0
+    reduced_bytes = OmniKVCacheConfigurator.min_across_tp_ranks(rank_bytes)
+    if reduced_bytes <= 0:
+        raise failure or RuntimeError(
+            "A tensor-parallel rank has no KV-cache headroom."
+        )
+    else:
+        return reduced_bytes
 
 
 class CFGCudaGraphRunner(DecodeCudaGraphRunner):

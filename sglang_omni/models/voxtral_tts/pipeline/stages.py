@@ -156,8 +156,6 @@ def create_generation_executor(
     *,
     device: str | None = None,
     gpu_id: int | None = None,
-    total_gpu_memory_fraction: float | None = None,
-    process_total_gpu_memory_fraction: float | None = None,
     max_new_tokens: int = 4096,
     enable_async_decode: bool = True,
     async_decode_min_batch_size: int = 1,
@@ -169,17 +167,6 @@ def create_generation_executor(
         VoxtralTtsEngineBuilder,
     )
 
-    memory_kwargs: dict[str, float] = {}
-    if total_gpu_memory_fraction is not None:
-        memory_kwargs["total_gpu_memory_fraction"] = total_gpu_memory_fraction
-    else:
-        pass
-    if process_total_gpu_memory_fraction is not None:
-        memory_kwargs["process_total_gpu_memory_fraction"] = (
-            process_total_gpu_memory_fraction
-        )
-    else:
-        pass
     return VoxtralTtsEngineBuilder(
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
@@ -188,7 +175,6 @@ def create_generation_executor(
         device=device,
         gpu_id=gpu_id,
         server_args_overrides=server_args_overrides,
-        **memory_kwargs,
     )
 
 

@@ -41,25 +41,12 @@ def create_sglang_whisper_asr_executor(
     pre_lm_max_batch_size: int = 8,
     pre_lm_max_batch_wait_ms: int = 0,
     pre_lm_cache_pin_host_memory: bool = True,
-    total_gpu_memory_fraction: float | None = None,
-    process_total_gpu_memory_fraction: float | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ):
     from sglang_omni.models.whisper_asr.engine_builder import WhisperASREngineBuilder
 
     if encoder_attention_backend is None:
         encoder_attention_backend = WhisperASRFactoryArgs().encoder_attention_backend
-    else:
-        pass
-    memory_kwargs: dict[str, float] = {}
-    if total_gpu_memory_fraction is not None:
-        memory_kwargs["total_gpu_memory_fraction"] = total_gpu_memory_fraction
-    else:
-        pass
-    if process_total_gpu_memory_fraction is not None:
-        memory_kwargs["process_total_gpu_memory_fraction"] = (
-            process_total_gpu_memory_fraction
-        )
     else:
         pass
     return WhisperASREngineBuilder(
@@ -99,7 +86,6 @@ def create_sglang_whisper_asr_executor(
         gpu_id=gpu_id,
         dtype=dtype,
         server_args_overrides=server_args_overrides,
-        **memory_kwargs,
     )
 
 

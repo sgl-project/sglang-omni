@@ -25,6 +25,12 @@ else:
     pass
 
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.stage_kv_budget import (
+    FRACTION_UNSET,
+    FractionUnsetType,
+    consume_stage_kv_cache_bytes,
+    resolve_stage_fraction_budget,
+)
 from sglang_omni.utils.gpu_compat import (
     get_visible_gpu_sm_version,
     gpu_architecture_for_sm,
@@ -121,8 +127,10 @@ def create_sglang_infrastructure(
     nccl_port: int | None = None,
     model_arch_override: str | None = None,
     weight_prefix: str | None = None,
-    total_gpu_memory_fraction: float | None = None,
-    process_total_gpu_memory_fraction: float | None = None,
+    total_gpu_memory_fraction: float | None | FractionUnsetType = FRACTION_UNSET,
+    process_total_gpu_memory_fraction: (
+        float | None | FractionUnsetType
+    ) = FRACTION_UNSET,
     defer_cuda_graph_capture: bool = False,
     enable_prefill_input_embeds: bool = False,
     before_memory_pool: Callable[["ModelWorker"], None] | None = None,
@@ -147,7 +155,6 @@ def create_sglang_infrastructure(
     # publishing is therefore not retried here.
     from sglang_omni.model_runner.model_worker import ModelWorker, ModelWorkerConfig
     from sglang_omni.scheduling.sglang_backend import create_tree_cache
-    from sglang_omni.scheduling.stage_kv_budget import consume_stage_kv_cache_bytes
     from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
 
     if get_context().is_config_namespace_published("model"):
@@ -185,12 +192,16 @@ def create_sglang_infrastructure(
     logger.info(describe_sglang_runtime_configuration(server_args, gpu_id))
 
     kv_cache_bytes = consume_stage_kv_cache_bytes()
+    resolved_stage_fraction, resolved_process_fraction = resolve_stage_fraction_budget(
+        stage_fraction=total_gpu_memory_fraction,
+        process_fraction=process_total_gpu_memory_fraction,
+    )
     worker_config = ModelWorkerConfig(
         model_arch_override=model_arch_override,
         weight_prefix=weight_prefix,
         nccl_port=nccl_port,
-        total_gpu_memory_fraction=total_gpu_memory_fraction,
-        process_total_gpu_memory_fraction=process_total_gpu_memory_fraction,
+        total_gpu_memory_fraction=resolved_stage_fraction,
+        process_total_gpu_memory_fraction=resolved_process_fraction,
         kv_cache_bytes=kv_cache_bytes,
         enable_prefill_input_embeds=enable_prefill_input_embeds,
     )
