@@ -2144,6 +2144,8 @@ class BrowserActions:
             else:
                 pass
             check_dispatch(press)
+            # The screen cannot show what a dropdown held before, so a swap of two of them was swapped back.
+            self.chosen_before = await select.evaluate("e=>e.selectedOptions[0]?.label")
             await select.select_option(label=match, timeout=5000)
             if picker_open:
                 # The option can open another page, and then there is no picker left to close.

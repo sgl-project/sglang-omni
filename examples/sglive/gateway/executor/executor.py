@@ -3384,6 +3384,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
+                                        self.chosen_before = None
                                         self.check_uninterrupted()
                                         self.dispatch_permission = (
                                             self.may_act.press_guard()
@@ -3410,6 +3411,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         finally:
                                             self.dispatch_permission = None
                                         line += PAGE_STEP_NOTES.get(self.page_step, "")
+                                        if self.chosen_before is not None:
+                                            # Two spaces: three start a note, and a noted line gets no SMALL CHANGE.
+                                            line += f'  (was "{self.chosen_before}")'
+                                        else:
+                                            pass
                             if any(done is action for done in self.irreversible):
                                 # Note (Jiaxin Deng): one mail went out five times, as nothing told the model the first send
                                 # had worked. Worded without "done", which made it confirm with a bare done.
