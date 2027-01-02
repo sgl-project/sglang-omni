@@ -172,3 +172,20 @@ Both models raise the level of very quiet speaker references. The 2B translator 
 For English dubbing, the 2B model can repeat the source transcript on the translation line. After the transcript line, the decoder suppresses tokens containing Chinese characters, Japanese kana or Korean syllables. Check names and quoted words in the translation.
 
 The service generates a transcript and translation, reuses the audio embeddings to extract the target hidden states, and projects them into the bundled CosyVoice3 language model. With the BF16 9B package the alignment pass can share a CUDA graph with translation requests. While the translator builds or decodes other requests, it can wait up to 20 ms to group prefills. To use the original scheduling and run alignment eagerly, add `--translate.engine.enable_return_hidden_states false`. A translation that hits the output limit is rejected before synthesis. Increase `max_tokens` or supply a shorter clip. A target that exceeds the bridge's 512 positions cannot be synthesized. The native 2B distributed checkpoint loader checks the published metadata digest before loading tensor shards.
+
+## Ascend NPU
+
+Follow the [Ascend NPU installation guide](../other_platforms/installation_npu.md), then start an Omni checkpoint with the BF16 example configuration:
+
+```bash
+sgl-omni serve \
+  --model-path IndexTeam/Index-Translate-omni-2B \
+  --config examples/configs/index_translate_npu.yaml \
+  --port 8000
+```
+
+The example keeps decode and breakable prefill graphs enabled with `attention_backend: ascend`. With `stages.translate.tp_size > 1` it exports `TASK_QUEUE_ENABLE=0`, because CANN 9.1 corrupts the host heap when per-stream task queues and HCCL graph capture run together. Startup rejects TP>1 graph runs without it or with `ASCEND_LAUNCH_BLOCKING=1`.
+
+On NPU the pipeline requests `mamba_ssm_dtype: bfloat16` (the checkpoint declares float32; CUDA keeps it), because the Ascend chunk GDN operator only accepts a BF16 SSM state. Pass `--translate.engine.mamba_ssm_dtype` to override it. GDN extend layers inside the prefill graph run eagerly because SGLang's GDN prefill-graph extend path requires CUDA; the other layers stay in the graph.
+
+The 2B and 9B checkpoints have been run on one Ascend 910_9362; 35B runs with `tp_size: 2` on two chips (see `examples/configs/index_translate_35b_npu.yaml`). The FP8 and Echo packages have not been run on NPU.

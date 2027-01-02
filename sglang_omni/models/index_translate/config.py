@@ -15,6 +15,7 @@ from sglang_omni.config.schema import (
     FactoryArgs,
     PipelineConfig,
     StageConfig,
+    stage_process_name,
 )
 from sglang_omni.models.index_translate import AUDIO_LIMIT_SECONDS, IndexRequestError
 from sglang_omni.models.index_translate.package import AUDIO_FILES
@@ -133,6 +134,27 @@ class IndexTranslatePipelineConfig(PipelineConfig):
         if is_bf16_omni_on_cuda(self.model_path):
             # Capture GDN inside the prefill graph on supported backends.
             defaults.setdefault("SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND", "1")
+        else:
+            pass
+        if (
+            current_platform.is_npu()
+            and type(self).stage_config_cls(stage_name).engine_stage
+            and self.stage_named(stage_name).tp_size > 1
+        ):
+            # CANN 9.1 corrupts the host heap when per-stream task queues and
+            # HCCL graph capture run together, so TP>1 graphs run without a
+            # host task queue.
+            process_name = stage_process_name(self.stage_named(stage_name))
+            written = {
+                key
+                for stage in self.stages
+                if stage_process_name(stage) == process_name
+                for key in stage.env
+            }
+            if "TASK_QUEUE_ENABLE" not in written:
+                defaults.setdefault("TASK_QUEUE_ENABLE", "0")
+            else:
+                pass
         else:
             pass
         return defaults
