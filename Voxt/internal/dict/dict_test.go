@@ -73,6 +73,12 @@ func TestExportImport(t *testing.T) {
 	if err != nil || len(back) != 1 || back[0].Term != "VoxtNew" || len(back[0].Aliases) != 2 {
 		t.Errorf("txt round trip %+v %v", back, err)
 	}
+	// A term that starts like a comment comes back as a term.
+	marked := []store.Term{{Term: "#voxt-dev", Aliases: []string{"vox dev"}, Enabled: true}, {Term: "//nolint", Enabled: true}, {Term: `\#x`, Enabled: true}, {Term: `\\//x`, Enabled: true}}
+	back, _, err = Import(Export(marked, Text), Text)
+	if err != nil || !reflect.DeepEqual(back, marked) {
+		t.Errorf("txt round trip of %+v: %+v %v", marked, back, err)
+	}
 }
 
 func TestImportVariants(t *testing.T) {

@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -19,8 +20,10 @@ from sglang_omni.models.flashhead.model import (
     FlashHeadModel,
     audio_windows,
     lab_statistics,
+    portrait_tensor,
 )
 from sglang_omni.models.flashhead.node import (
+    AVATAR_SETTINGS,
     CHUNK_FRAMES,
     CHUNK_MS,
     FPS,
@@ -32,6 +35,7 @@ from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
     ChunkRenderer,
     RendererState,
+    SessionSettings,
     SpeechVideoHooks,
 )
 from sglang_omni.platforms import current_platform
@@ -48,6 +52,8 @@ JPEG_QUALITY = 80
 
 @dataclass(frozen=True, kw_only=True)
 class FlashHeadState(RendererState):
+    reference_latents: torch.Tensor
+    portrait_colors: tuple[torch.Tensor, torch.Tensor]
     # Note (Junnan Li): The motion latents and the generators after the Session's last chunk.
     motion_latents: torch.Tensor
     noise_generator_state: torch.Tensor
@@ -55,32 +61,22 @@ class FlashHeadState(RendererState):
 
 
 class FlashHeadRenderer(ChunkRenderer):
+    avatar_settings = AVATAR_SETTINGS
+
     def __init__(
         self, model: FlashHeadModel, portrait: Image.Image, geometry: ChunkGeometry
     ) -> None:
         self.model = model
         self.geometry = geometry
         with device_guard(model.device):
-            posterior_generator = torch.Generator(device=model.device).manual_seed(SEED)
-            self.portrait, self.reference_latents = model.reference(
-                portrait, posterior_generator
-            )
-            self.portrait_colors = lab_statistics(self.portrait)
-            # note (ratish): A Session starts from the portrait's first latent frame and the seed, as the official pipeline does.
-            self.first_state = FlashHeadState(
-                motion_latents=self.reference_latents[:, :1],
-                noise_generator_state=torch.Generator(device=model.device)
-                .manual_seed(SEED)
-                .get_state(),
-                posterior_generator_state=posterior_generator.get_state(),
-            )
+            picture, self.first_state = self.encode_portrait(portrait, SEED)
         self.audio_end = geometry.window_samples * FPS // SAMPLE_RATE_HZ
         self.audio_start = self.audio_end - GENERATED_FRAMES
         # Note (Junnan Li): Every chunk runs on the one thread the warm-up primed, as a thread's first chunk on the GPU pays a one-time setup.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
         self.idle_picture = (
             encode_jpeg(
-                ((self.portrait[0, :, 0].float() + 1) * 127.5)
+                ((picture[0, :, 0].float() + 1) * 127.5)
                 .clamp(0, 255)
                 .to(torch.uint8)
                 .cpu(),
@@ -92,6 +88,49 @@ class FlashHeadRenderer(ChunkRenderer):
 
     def create_state(self) -> FlashHeadState:
         return self.first_state
+
+    def encode_portrait(
+        self, portrait: Image.Image, seed: int
+    ) -> tuple[torch.Tensor, FlashHeadState]:
+        device = self.model.device
+        posterior = torch.Generator(device=device).manual_seed(SEED)
+        picture, reference = self.model.reference(portrait, posterior)
+        return picture, FlashHeadState(
+            reference_latents=reference,
+            portrait_colors=lab_statistics(picture),
+            motion_latents=reference[:, :1],
+            noise_generator_state=torch.Generator(device=device)
+            .manual_seed(seed)
+            .get_state(),
+            posterior_generator_state=posterior.get_state(),
+        )
+
+    def idle_picture_for(self, settings: SessionSettings) -> bytes:
+        if settings.image is None:
+            return self.idle_picture
+        else:
+            with Image.open(io.BytesIO(settings.image)) as picture:
+                pixels = portrait_tensor(picture)[0, :, 0]
+            return encode_jpeg(pixels, quality=JPEG_QUALITY).numpy().tobytes()
+
+    def prepare(self, settings: SessionSettings) -> FlashHeadState:
+        seed = SEED if settings.seed is None else settings.seed
+        with device_guard(self.model.device):
+            if settings.image is None:
+                noise = torch.Generator(device=self.model.device).manual_seed(seed)
+                return replace(
+                    self.first_state, noise_generator_state=noise.get_state()
+                )
+            else:
+                with Image.open(io.BytesIO(settings.image)) as picture:
+                    _, state = self.encode_portrait(picture, seed)
+                return state
+
+    def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
+        if settings.image is None and settings.seed is None:
+            return super().prepare_state(settings)
+        else:
+            return self.device_thread.submit(self.prepare, settings)
 
     def draw(
         self, state: FlashHeadState, speech: np.ndarray
@@ -108,8 +147,8 @@ class FlashHeadRenderer(ChunkRenderer):
             video, motion_latents = model.generate(
                 audio,
                 state.motion_latents,
-                self.reference_latents,
-                self.portrait_colors,
+                state.reference_latents,
+                state.portrait_colors,
                 noise_generator,
                 posterior_generator,
             )
@@ -123,7 +162,8 @@ class FlashHeadRenderer(ChunkRenderer):
             jpegs = encode_jpeg(list(pixels), quality=JPEG_QUALITY)
             ends = np.cumsum([len(jpeg) for jpeg in jpegs])[:-1]
             return (
-                FlashHeadState(
+                replace(
+                    state,
                     motion_latents=motion_latents,
                     noise_generator_state=noise_generator.get_state(),
                     posterior_generator_state=posterior_generator.get_state(),

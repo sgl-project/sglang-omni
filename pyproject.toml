@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.13"
 dependencies = [
     # Core dependencies
+    "psutil>=6.0.0",
     "pyzmq>=25.0.0",          # ZMQ messaging for control plane
     "msgpack>=1.0.0",         # Message serialization
     "msgspec",                # msgspec.Struct support
@@ -222,6 +223,7 @@ torchvision = [{ index = "pytorch-cu134", marker = "sys_platform == 'linux'" }]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 markers = [
+    "docs_review_exhaustive: exhaustive docs review scoring checks with synthetic findings",
     "benchmark: performance benchmark tests (may require GPU and long runtime)",
     "tts_stage(name): select an in-file TTS benchmark CI stage",
     "accelerator: requires accelerator hardware",

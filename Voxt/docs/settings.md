@@ -126,6 +126,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `general.keepOnTop` | bool | `false` | `true` keeps the main window above other apps | Menu bar → Window → Keep on Top |
 | `general.closeToTray` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `general.launchAtLogin` | bool | `false` | General → Open Voxt at login |
+| `general.scaleKeys.increase` | string | absent | Keyboard chord, `off` to clear, empty for ⌘+ and ⌘= | Main window shortcut, if available |
+| `general.scaleKeys.decrease` | string | absent | Keyboard chord, `off` to clear, empty for ⌘− | Main window shortcut, if available |
+| `general.scaleKeys.reset` | string | absent | Keyboard chord, `off` to clear, empty for ⌘0 | Main window shortcut, if available |
 | `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Legacy disabled features also lose their shortcuts. Turning their links back on in Appearance restores them |
 
 ### Appearance (Settings → Appearance)
@@ -136,7 +139,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.cardTint` | string | absent | Optional `#rrggbb` tint for floating recording, transcript, translation, rewrite and task cards | Card tint |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
-| `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
+| `appearance.scale` | number | `1` | `0.9` to `1.25` in steps of `0.05` (snapped to the nearest) | Interface size |
 | `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
@@ -235,10 +238,10 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.transcribe.hotkeys` | array of shortcuts | `[{"keys": "RightOption", "trigger": "tap"}]` | Transcribe |
 | `features.translate.hotkeys` | array of shortcuts | `[{"keys": "RightOption+Shift", "trigger": "tap"}]` | Translate |
 | `features.rewrite.hotkeys` | array of shortcuts | `[{"keys": "Control+RightOption", "trigger": "tap"}]` | Rewrite |
-| `features.meeting.hotkeys` | array of shortcuts | absent (none) | Start or end a meeting |
+| `features.meeting.hotkeys` | array of shortcuts | absent (none) | Meetings: press once to start, again to end |
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Cancel |
-| `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Save a note |
+| `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
 | `features.taskCapsule` | bool | absent (`false`) | Settings → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
 | `features.task` | shortcut | `{"keys": "Control+Option+C", "trigger": "tap"}` | Press once to record a Vocode task and again to review the draft. Existing installs keep their shortcut, including no shortcut. Double tap and long press require Accessibility access |
 | `features.taskModel.provider` | string | absent (official DeepSeek) | General → Model for tasks (shown while Tasks is on). It lists the services saved in Models. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
@@ -253,13 +256,12 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
-| `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on. After that it stops a running task, or else turns the microphone on or off. Esc also stops a task. |
 | `features.sglive.largeBar` | bool | absent (`false`) | Settings → SGLive → Larger floating bar. The next time SGLive opens, the Mac bar uses larger text, buttons and captions. |
 | `features.sglive.approveAll` | bool | absent (`false`) | Settings → SGLive → Ask only about money and permanent deletion. If it is off, SGLive also asks when it is not sure. Voxt starts the gateway with `--approve-all`. A change closes SGLive. |
 | `features.sglive.maxSteps` | integer | absent (50) | Settings → SGLive → Most steps in one task: 10, 25, 50, 100 or 300. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
 | `features.sglive.gaze` | bool | absent (`false`) | Settings → Experiments → SG Live gaze assistance on macOS. Camera frames stay on the device. The selected model may receive the current and previous gaze locations. A change closes the SGLive bar. |
 | `features.sglive.polish` | bool | absent (`false`) | Settings → SGLive → Polish what you say to SGLive. What you say goes through the clean-up of Transcribe, also if AI polish is off there, and SGLive shows and uses the result. The model for text clean-up gets the words. Voxt starts the gateway with `--polish-requests`. A change closes SGLive. |
-| `features.sglive.stopShortcut` | shortcut | absent (Esc) | Settings → SGLive → Stop (tap only). It stops what SGLive does while its bar is open, and can be the same as `features.sglive.shortcut`. With keys that do not work, or that another feature has, it is Esc. |
 | `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
 | `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
 | `features.sglive.model.model` | string | absent | The model ID |
@@ -313,7 +315,7 @@ The changed files list offers **Show in Finder** for executables, .command scrip
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Rewrite, Notes, Meetings, Vocode, Paste the last result, Cancel recording, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -358,6 +360,7 @@ And their own fields:
 | `features.transcribe.structure` | bool | `false` | Settings → Transcribe → Instructions → Paragraphs and lists |
 | `features.transcribe.cleanAfterStop` | bool | `false` | | Settings → Transcribe → When it polishes → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
 | `features.transcribe.cleanByTurn` | bool | `false` | | Settings → Transcribe → When it polishes → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
+| `features.transcribe.cleanAskOnPunctuation` | bool | `false` | | Settings → Transcribe → Ask again when punctuation changes (shown with Fastest): fewer wrong commas and full stops. The answer asked at a pause is not taken when the final text has its words with other punctuation within; the final text is sent again, so the result comes later. A comma where the other text has a space, and the mark at the end, do not count |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
 | `features.transcribe.omitTrailingPeriod` | bool | `false` | | Formatting → Omit trailing period (strips one isolated trailing declarative period; preserves ellipses, questions, exclamations, abbreviations, and protected spans) |
 | `features.transcribe.chineseSpacing` | string | `""` (`"latin"`) | `"off"`, `"latin"`, `"latin_and_digits"` | Formatting → Auto-space English & numbers (empty resolves to `"latin"`; skips Japanese Kana and non-Han scripts) |

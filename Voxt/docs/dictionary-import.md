@@ -15,7 +15,7 @@ $VOXT dictionary import terms.txt --json
 
 - `FILE` is read as Dictionary → Import… reads it, by its extension:
   - CSV (any other extension): the columns `term`, `aliases`, `note`, `enabled`, by a header that names them (also `词条`, `别名`, `备注`, `启用`) or in that order. Aliases are separated by commas or semicolons.
-  - Text (`.txt`): a term per line, `Term = alias, alias` for aliases, `#` for a comment.
+  - Text (`.txt`): a term per line, `Term = alias, alias` for aliases, `#` or `//` for a comment (write `\#` or `\//` for a term that starts with one).
   - A Voxt 1.x dictionary export (`.json`).
 - `--dry-run` says how many terms the import would add and update, and saves nothing.
 - `--json` prints the result as one JSON object (`added`, `updated`, `skipped`, `dry_run`) instead of a sentence.

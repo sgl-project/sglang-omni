@@ -224,9 +224,10 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				}
 			}
 
-			if state.Card != nil && state.Sized { // Copy and Insert stay under the answer
-				ui.Box(context).Grow(1).MinHeight(0)
-			}
+			// The empty room is over what goes into the next turn: Copy and
+			// Insert stay under the answer, the quotes at the composer.
+			ui.Box(context).Grow(1).MinHeight(0).Margin(-8, 0, 0, 0). // no second gap
+											Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.spare = r.H })
 
 			// The text box stays at the card's foot. The quotes over it are as
 			// high as they are, so that a full composer cannot push them out.
@@ -285,10 +286,6 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				})
 			})
 
-			if !state.Conversation && !state.Sized {
-				ui.Box(context).Grow(1).MinHeight(0).Margin(-8, 0, 0, 0). // no second gap
-												Draw(func(_ *ui.Painter, r ui.Rect) { local.fit.spare = r.H })
-			}
 			// What the clipboard brought stays reachable while earlier text
 			// inputs scroll.
 			boxAdded(context, state, actions, local, true)
@@ -317,7 +314,7 @@ func boxSendKeys(context *ui.Context, state rewriteBoxViewState, actions rewrite
 	if local.typing || boxMenuOpen(actions, local) {
 		return
 	}
-	if state.EnterSends && context.Shortcut(0, ui.KeyEnter) || context.Shortcut(ui.Cmd, ui.KeyEnter) || context.Shortcut(ui.Ctrl, ui.KeyEnter) {
+	if returnPressed(context, state.EnterSends) {
 		actions.send()
 	}
 }
@@ -390,11 +387,13 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
 		// The composer's field (boxComposer draws its face).
-		textArea.Lines(2, boxTextLines(state)).Padding(0, boxBarRoom, 0, 8).TrackScroll(&local.fieldScroll)
 		least, most := boxTextHeight(context, state)
-		if state.Sized && state.Card == nil {
-			textArea.Lines(2, 1000).Grow(1)
+		lines := boxTextLines(state)
+		if state.Sized && state.Card == nil && !boxHasAdded(state) { // the empty room may show more of the text
+			lines = max(lines, int(float32(state.FaceHeight)*boxTextShare/least))
+			most = float32(lines) * least
 		}
+		textArea.Lines(2, lines).Padding(0, boxBarRoom, 0, 8).TrackScroll(&local.fieldScroll)
 		boxScroll(textArea, tok(context.Theme()), &local.fieldScroll, least, most, &local.fit.cut[1])
 	}
 	changed := func() {
@@ -406,7 +405,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	textArea.OnTextKey(func(key ui.TextKey) bool {
 		switch {
-		case key.Key == ui.KeyEnter && (key.Mods == ui.Cmd || key.Mods == ui.Ctrl || key.Mods == 0 && state.EnterSends):
+		case returnKeySends(key, state.EnterSends):
 			if !boxMenuOpen(actions, local) {
 				changed()
 				actions.send()
@@ -488,11 +487,7 @@ func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rew
 	overlayLocal := actions.cardLocal()
 	overlayLocal.Card.selection = ""
 	turns := ui.Scroll(context.Key("box-turns")).MinHeight(0).MinWidth(0).TrackScroll(&local.turnScroll)
-	if state.Sized {
-		turns.MinHeight(layout.CardBtn).Shrink(boxGivesFirst * boxGivesFirst) // the answer scrolls before the composer gives way
-	} else {
-		turns.Grow(1)
-	}
+	turns.MinHeight(layout.CardBtn).Shrink(boxGivesFirst * boxGivesFirst) // the answer scrolls before the composer gives way
 	cardFade(context, turns, state.Alpha, func(r ui.Rect) float32 {
 		local.fit.turns.shown = r.H
 		return local.turnScroll.MaxY - local.turnScroll.Y

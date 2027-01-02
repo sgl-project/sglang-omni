@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from gateway.executor.options import VOICE_STOPS
 from gateway.session.options import VOCABULARY
 
 # A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
@@ -32,6 +33,8 @@ STOP_WORDS = re.compile(
     r"^\W*(?:(?:急?停|停下来?|停住|停止|别动|等等|等一下|stop(?: it| now)?|halt)\W*)+$",
     re.IGNORECASE,
 )
+ACTION_BAN = re.compile(r"(?:别|不要)[点按发]了")
+WAIT_WORDS = re.compile(r"^\W*(?:(?:等等|等一下)\W*)+$")
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
@@ -40,7 +43,7 @@ STOP_SENTENCE = re.compile(
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
-    r"|住手|(?:别|不要)[点按发]了)",
+    rf"|住手|{ACTION_BAN.pattern})",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
@@ -161,6 +164,12 @@ def names_sglive(text: str) -> bool:
     return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
 
 
+def is_called_first(text: str) -> bool:
+    """Whether the words begin with the name as a call, "SGLive，到哪了？", and not as in "SGLive 挺好用的"."""
+    called = CALLED_FIRST.match(in_simplified(text))
+    return bool(called) and called[0].strip()[-1] in ",，:：!！、.。"
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
@@ -173,11 +182,28 @@ def is_stop(text: str) -> bool:
     return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
 
 
+def ends_task(text: str) -> bool:
+    return VOICE_STOPS and is_stop(text)
+
+
+def without_stop(verdict: str | None) -> str | None:
+    """Where words do not stop a task, a stop such as "别发了" still keeps back a step that sends, deletes or pays."""
+    return "unsure" if verdict == "stop" and not VOICE_STOPS else verdict
+
+
 def says_stop(sentence: str) -> bool:
     """Whether a sentence, or every part of it between commas, is a stop: "先停一下，别点了"."""
     sentence = sentence.rstrip(".!?。！？ ")
     return any(
         all(STOP_WORDS.search(part) or STOP_SENTENCE.fullmatch(part) for part in parts)
+        and (
+            VOICE_STOPS
+            or not any(ACTION_BAN.search(part) for part in parts)
+            or any(
+                not (ACTION_BAN.search(part) or WAIT_WORDS.search(part))
+                for part in parts
+            )
+        )
         for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
     )
 
@@ -185,6 +211,14 @@ def says_stop(sentence: str) -> bool:
 RESUME_PREVIOUS_TASK = re.compile(
     r"(?:resume (?:the )?(?:previous|original) task|continue (?:the )?(?:previous|original) task|"
     r"继续(?:原来|之前|刚才)的任务|继续原任务)[.!?。！？ ]*",
+    re.IGNORECASE,
+)
+
+# What goes on with a task that the user paused. Only then is it read so.
+CONTINUES = re.compile(
+    rf"(?!.*[?？]\s*$)\W*(?:{OWN_NAME}\W*)?(?:(?:好[了的]?|嗯|可以了?|行了?|那|ok(?:ay)?|please|请|你)\W*)*"
+    r"(?:(?:继续|恢复|接着)(?:吧|做|弄|执行|来|干|任务|(?:做|执行)?(?:原来|之前|刚才|这个)的?任务)*(?:吧|了|啊|呀)?"
+    r"|(?:continue|resume|go on|carry on|keep going)(?: (?:the|this|that|previous|original|it|with|task|please)\b)*)\W*",
     re.IGNORECASE,
 )
 

@@ -577,7 +577,7 @@ func TestPrivacyClearsHistory(t *testing.T) {
 	tt.SetSize(windowWidth, 1000)
 	a.navigate("/settings/storage")
 	frames(tt)
-	click(t, tt, "Clear history…")
+	clickControl(t, tt, "Clear history")
 	if !a.clearHistoryAsk {
 		t.Fatal("no confirmation")
 	}

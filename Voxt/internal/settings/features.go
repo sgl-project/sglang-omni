@@ -189,6 +189,10 @@ type Transcribe struct {
 	// session's live and early clean-ups). The Transcribe page sets both
 	// through CleanWhen.
 	CleanAfterStop bool `json:"cleanAfterStop,omitempty"`
+	// CleanAskOnPunctuation, with the head start, asks about the Final again
+	// when it has the words of the text asked about but other commas or full
+	// stops within. Off by default: the early answer is taken.
+	CleanAskOnPunctuation bool `json:"cleanAskOnPunctuation,omitempty"`
 	// CleanByTurn, with CleanAfterStop off, cleans up while the user speaks
 	// one turn at a time only: no head start request for the whole text at
 	// pauses (session's headstart.go). Off: both, the fastest and costliest.
@@ -368,7 +372,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut, f.SGLive.StopShortcut}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {

@@ -105,6 +105,7 @@ class Session:
         words: str,
         *context,
         allow_stop: bool = False,
+        **options: object,
     ) -> dict:
         if words == "judge failure":
             raise self.failure
@@ -268,6 +269,29 @@ def test_browser_answers_the_open_question_in_its_own_conversation(
             )
             assert session.gateway.conversation == "work"
             assert socket.of("question_answered")[0]["text"] == "Friday"
+            await until(lambda: socket.of("done"))
+
+    asyncio.run(run())
+
+
+def test_browser_action_ban_answers_the_open_question_when_voice_stops_are_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Clearing question_id on is_stop switched conversations instead of answering the open question."""
+
+    async def run() -> None:
+        patch_all(monkeypatch, "session", "VOICE_STOPS", False)
+        patch_all(monkeypatch, "executor", "VOICE_STOPS", False)
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            session.answer = "别发了"
+            socket.send(text("ask", "a") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(text("别发了") | {"question_id": 1})
+            await until(
+                lambda: socket.of("question_answered") or socket.of("question_changed")
+            )
+            assert session.gateway.conversation == "work"
+            assert socket.of("question_answered")[0]["text"] == "别发了"
             await until(lambda: socket.of("done"))
 
     asyncio.run(run())
@@ -469,7 +493,7 @@ def test_words_with_an_id_are_judged_against_the_task(
 ) -> None:
     """The router took a remark for a request, and the task that was running ended as superseded."""
 
-    async def judge(http, url, model, words: str, *context) -> str:
+    async def judge(http, url, model, words: str, *context, **options) -> str:
         return {"nice weather": "ignore", "open": "other"}[words]
 
     async def run() -> None:
@@ -1471,7 +1495,9 @@ def test_a_finished_task_reports_its_end_only_after_the_reply_is_judged(
             socket.send(text("fail", "change"))
             await until(lambda: "change" in socket.ended())
 
-            async def judge(*request: object, resume_question: bool = False) -> str:
+            async def judge(
+                *request: object, resume_question: bool = False, **options: object
+            ) -> str:
                 assert resume_question
                 session.route_started.set()
                 await session.resume_route.wait()
@@ -1568,7 +1594,9 @@ def test_remark_while_planning_keeps_the_correction_until_the_verdict(
             judging, decided = asyncio.Event(), asyncio.Event()
             contexts: list[list[str]] = []
 
-            async def judge(http, url, model, words, instructions, *context) -> str:
+            async def judge(
+                http, url, model, words, instructions, *context, **options
+            ) -> str:
                 contexts.append(list(instructions))
                 judging.set()
                 await decided.wait()

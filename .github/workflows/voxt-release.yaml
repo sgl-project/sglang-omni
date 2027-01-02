@@ -15,7 +15,9 @@ name: Voxt Release
 # the same way and keep their disk image and its SHA-256 as an artifact,
 # without the ZIP, which only a release's update uses. A beta from main is
 # also a prerelease voxt-vX.Y.Z-beta.YYYYMMDD.N with them, the last five
-# kept, which the app's Beta updates offers. A beta takes the Omni runtime and the SGLive gateway from the cache when
+# kept, which the app's Beta updates offers. It also updates the rolling
+# voxt-beta-latest prerelease with Voxt-beta-arm64.dmg so docs and READMEs can
+# link straight to the newest beta DMG. A beta takes the Omni runtime and the SGLive gateway from the cache when
 # they were built from the same sources. Any other run (a pull request that
 # changes the release, or this workflow by hand) builds the same app ad
 # hoc, unsigned, and keeps its disk image the same way.
@@ -379,6 +381,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-appcast.sh feed-check beta "$VERSION" "$GITHUB_REPOSITORY"
 
+      # Keep a stable direct-download URL for the newest signed macOS beta DMG
+      # (used by the docs and READMEs). scripts/update-rolling-beta.sh swaps
+      # assets safely without force-moving the tag and ignores non-404 errors.
+      - name: Update the rolling voxt-beta-latest release
+        id: rolling_beta
+        if: env.IS_BETA == 'true' && env.IS_SIGNED == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/update-rolling-beta.sh "$VERSION" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$ARTIFACTS_DIR"
+
       # The app users have, not a test build: the beta before this one, from its own release, checks for
       # updates, downloads this beta, verifies and installs it. A failure here means installed betas cannot
       # update, and the next beta has to fix it.
@@ -395,6 +407,11 @@ jobs:
           else
             echo "no earlier beta to update from"
           fi
+
+      # Whoever clicks Download Voxt Beta in the docs gets this beta. Also when the check above failed.
+      - name: Check that the beta download link works
+        if: ${{ !cancelled() && steps.rolling_beta.outcome == 'success' }}
+        run: scripts/check-rolling-beta.sh "$GITHUB_REPOSITORY" "$ARTIFACTS_DIR/Voxt-$VERSION-arm64.dmg"
 
       - name: Create the draft release
         if: env.IS_RELEASE == 'true'

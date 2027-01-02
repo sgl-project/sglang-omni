@@ -75,21 +75,96 @@ func (a *app) sgliveStyle() sglive.BarStyle {
 	return style
 }
 
-// runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
-func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style sglive.BarStyle) error {
+// sgliveGateway is the gateway with what the process gets as its arguments.
+func (a *app) sgliveGateway(with sgliveOpening) sglive.Gateway {
 	gateway, _ := gatewayInApp()
-	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = setup.steps, setup.approveAll, setup.polish
-	gateway.Gaze = setup.gaze
-	gateway.Style = style
-	gateway.Log = a.logSGLive
+	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = with.setup.steps, with.setup.approveAll, with.setup.polish
+	gateway.Style = with.style
+	gateway.Gaze = with.setup.gaze
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")
 	}
+	return gateway
+}
+
+// sgliveSpare is a process that has loaded its libraries, so that the bar opens
+// at once. It has no key and shows nothing. Main thread only.
+type sgliveSpare struct {
+	with  sgliveOpening
+	asked int         // counts the changes, so that a late process is not kept
+	run   *sglive.Run // nil while it starts, or if it could not
+}
+
+// warmSGLive has a spare process for what the bar would run with now, or none
+// if the bar is open or would not open.
+func (a *app) warmSGLive() {
+	phase := a.bar.view.Phase
+	if !a.prefs.Features.SGLive.On || !sgliveShipped() || a.quitting || phase == sgliveStarting || phase == sgliveOpen {
+		a.dropSGLiveSpare()
+		return
+	}
+	setup, trouble := a.sgliveSetupNow()
+	with := sgliveOpening{setup, a.sgliveStyle()}
+	if trouble == nil && with == a.bar.spare.with {
+		return
+	}
+	a.dropSGLiveSpare()
+	if trouble != nil {
+		return
+	}
+	spare := &a.bar.spare
+	spare.with = with
+	asked, gateway := spare.asked, a.sgliveGateway(with)
+	go func() {
+		// macOS can keep telling a process that it lacks a permission it got later.
+		if slices.Contains(sglivePermissions, proto.PermissionAccessibility) {
+			if got, err := gateway.Permissions(context.Background()); err != nil || got != (sglive.Permissions{Accessibility: true, ScreenRecording: true, InputMonitoring: true}) {
+				return
+			}
+		}
+		run, err := gateway.Warm(sglive.Model{BaseURL: setup.model.BaseURL, Name: setup.model.Model})
+		if err != nil {
+			a.logSGLive("warning", "SGLive will open slowly: "+err.Error())
+			return
+		}
+		a.post(func() {
+			if asked == spare.asked {
+				spare.run = run
+			} else {
+				go run.Discard()
+			}
+		})
+	}()
+}
+
+// takeSGLiveSpare is the spare process if it is for with, else nil.
+func (a *app) takeSGLiveSpare(with sgliveOpening) *sglive.Run {
+	spare := &a.bar.spare
+	run := spare.run
+	if run != nil && spare.with != with {
+		go run.Discard()
+		run = nil
+	}
+	*spare = sgliveSpare{asked: spare.asked + 1}
+	return run
+}
+
+func (a *app) dropSGLiveSpare() {
+	if run := a.takeSGLiveSpare(a.bar.spare.with); run != nil {
+		go run.Discard()
+	}
+}
+
+// runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
+func (a *app) runSGLive(ctx context.Context, start int, with sgliveOpening, spare *sglive.Run) error {
+	gateway := a.sgliveGateway(with)
+	gateway.Spare = spare
+	gateway.Log = a.logSGLive
 	gateway.Started = func(pid int) { a.followSGLive(pid, true) }
 	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
 	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
 	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
-	err := a.runGateway(ctx, start, gateway, setup.model)
+	err := a.runGateway(ctx, start, gateway, with.setup.model)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, sglive.ErrClosed) {
 		a.logSGLive("warning", err.Error())
 	}

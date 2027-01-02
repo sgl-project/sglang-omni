@@ -122,6 +122,53 @@ func TestMove(t *testing.T) {
 	}
 }
 
+// TestMoveLeavesNothingOfDeletedEntries: a recording deleted after it was
+// copied does not stay in the new folder, where no entry names it. A file
+// that was there before the move is not Move's to delete.
+func TestMoveLeavesNothingOfDeletedEntries(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all=%t", all), func(t *testing.T) {
+			h := openHistory(t, 4)
+			from, to := h.AudioDir(), filepath.Join(t.TempDir(), "Recordings")
+			if err := os.Mkdir(to, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			put(t, h, to, "e1.wav", "RIFF e1")
+			commit := func() error {
+				h.SetAudioDir(to)
+				return nil
+			}
+			res, err := Move(ctx, h, to, commit, func(done, total int) {
+				if done != total {
+					return
+				}
+				var err error
+				if all {
+					_, err = h.DeleteAudio(ctx)
+				} else {
+					err = errors.Join(h.Delete(ctx, "e0"), h.Delete(ctx, "e1"))
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, moved := []string{"e1.wav", "e2.wav"}, 1
+			if all {
+				want, moved = []string{"e1.wav"}, 0
+			}
+			if got := files(t, to); !slices.Equal(got, want) || res.Moved != moved || res.Missing != 0 {
+				t.Errorf("in the new folder %v, want %v; result %+v, want %d moved", got, want, res, moved)
+			}
+			if got := files(t, from); len(got) != 0 {
+				t.Errorf("left in the old folder %v", got)
+			}
+		})
+	}
+}
+
 // TestMoveBackKeepsFallbackRecordings: a recording kept in the default
 // folder while the chosen one was on a disconnected drive survives
 // "Use default" after the drive is back. Moving back used to take

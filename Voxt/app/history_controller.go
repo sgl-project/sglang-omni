@@ -98,12 +98,13 @@ func (a *app) loadHistory() {
 	h := &a.hist
 	h.seq++
 	h.loading, h.stale = true, false
-	seq, kind, search, want := h.seq, a.histUI.kind(), strings.TrimSpace(a.histUI.query), a.histUI.wants()
+	seq, want := h.seq, a.histUI.wants()
+	query := store.HistoryQuery{Kind: a.histUI.kind(), Search: strings.TrimSpace(a.histUI.query), WithAudio: a.histUI.onlyRecordings, Limit: historyLimit}
 	history := a.lib.store.History()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		list, err := history.List(ctx, store.HistoryQuery{Kind: kind, Search: search, Limit: historyLimit})
+		list, err := history.List(ctx, query)
 		a.post(func() {
 			if seq != a.hist.seq {
 				return
@@ -202,7 +203,11 @@ func filterHistory(entries []store.Entry, hideFailed, onlyRecordings bool) []sto
 }
 
 func (a *app) setHistoryFilter(hideFailed, onlyRecordings bool) {
+	reload := onlyRecordings != a.histUI.onlyRecordings // the store picks them: the list holds only the newest entries
 	a.histUI.hideFailed, a.histUI.onlyRecordings, a.histUI.sel = hideFailed, onlyRecordings, ""
+	if reload {
+		a.loadHistory()
+	}
 }
 
 // addWordFromHistory opens Dictionary's Add a word.
@@ -309,6 +314,9 @@ func (a *app) openHistoryEntry(entry store.Entry) {
 		if kind == entry.Kind && a.histUI.tab != 0 && a.histUI.tab != index+1 {
 			a.histUI.tab, a.hist.listFor = index+1, ""
 		}
+	}
+	if a.histUI.onlyRecordings {
+		a.hist.listFor = "" // the list has no other entries
 	}
 	a.histUI.query, a.histUI.hideFailed, a.histUI.onlyRecordings = "", false, false
 	a.histUI.sel = entry.ID

@@ -28,6 +28,8 @@ type taskSetup struct {
 // installHarness sets up the runtime in dir (tests replace it).
 var installHarness = harness.Install
 
+var verifyHarness = harness.VerifyDesktop
+
 // deepseekTopUpURL is where a DeepSeek account gets balance, and
 // storageSettingsURL opens Storage in System Settings.
 const (
@@ -116,6 +118,10 @@ func (a *app) setUpHarness(action string) {
 		// An old task card may still offer to install after the user installed the app.
 		bin, lookupErr := a.harnessBinary()
 		var err error
+		// Voxt's own copy also stands in for one that fails verification.
+		if action == taskFixCompatible && (lookupErr == harness.ErrDesktopInvalid || lookupErr == nil && checkHarness(ctx, bin) != nil) {
+			lookupErr, bin = expected, "" // the user's app is not touched
+		}
 		if lookupErr == expected && ctx.Err() == nil {
 			harness.CleanInstallStaging(ctx, dir, bin)
 			if !taskInstallFits(dir, bin) {

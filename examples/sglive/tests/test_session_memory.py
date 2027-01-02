@@ -14,6 +14,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import gateway as session_gateway
 from gateway.session import routing
 from gateway.session.gateway import Gateway
+from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import FOLD_EVENTS, EventKind, SessionMemory
 from patching import patch_all
 
@@ -535,6 +536,7 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
     assert after_the_last == []
 
 
+@pytest.mark.parametrize("ahead", [False, True])
 @pytest.mark.parametrize(
     "later_requests, interrupted", [(7, False), (8, False), (12, False), (8, True)]
 )
@@ -543,6 +545,7 @@ def test_the_router_can_see_the_earlier_request_it_may_leave_out(
     tmp_path: Path,
     later_requests: int,
     interrupted: bool,
+    ahead: bool,
 ) -> None:
     """Eight finished requests push the email out of the last 16 events while it still fits in the session."""
     route = AsyncMock(return_value={"action": "look"})
@@ -554,6 +557,7 @@ def test_the_router_can_see_the_earlier_request_it_may_leave_out(
     async def run() -> tuple[Gateway, list[str]]:
         gateway = Gateway()
         gateway.tabs = Tabs([Mock(title=AsyncMock(return_value=""))])
+        gateway.listen_ahead = ListenAhead(gateway) if ahead else None
         gateway.memory.record(EventKind.INSTRUCTION, "my email is ada@example.com")
         gateway.memory.record(EventKind.RESULT, "Remembered.")
         for number in range(later_requests):
@@ -578,8 +582,8 @@ def test_the_router_can_see_the_earlier_request_it_may_leave_out(
     session_context = execute.await_args.args[0].split("Session so far:\n")[1]
     assert session_context.startswith("\n".join(session))
     assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
-    # After a stop even the speculative step gets the earlier requests.
+    # After a stop, or with Listen Ahead, even the speculative step gets the earlier requests.
     characters = len("\n".join(session))
     assert gateway.samples["context_characters"] == (
-        [characters] if interrupted else [0, characters]
+        [characters] if interrupted or ahead else [0, characters]
     )

@@ -254,14 +254,14 @@ func (r *meetingsRepo) ListMeetings(ctx context.Context, q store.MeetingQuery) (
 	var where []string
 	var args []any
 	if s := strings.TrimSpace(q.Search); s != "" {
+		p := likePattern(s)
 		if useFTS(s) {
-			where = append(where, `seq IN (SELECT meeting_seq FROM meeting_segments WHERE rowid IN (
-SELECT rowid FROM meeting_segments_fts WHERE meeting_segments_fts MATCH ?))`)
-			args = append(args, ftsPhrase(s))
+			where = append(where, `(title LIKE ? ESCAPE '\' OR seq IN (SELECT meeting_seq FROM meeting_segments WHERE rowid IN (
+SELECT rowid FROM meeting_segments_fts WHERE meeting_segments_fts MATCH ?)))`)
+			args = append(args, p, ftsPhrase(s))
 		} else {
-			p := likePattern(s)
-			where = append(where, `seq IN (SELECT meeting_seq FROM meeting_segments WHERE text LIKE ? ESCAPE '\' OR translation LIKE ? ESCAPE '\')`)
-			args = append(args, p, p)
+			where = append(where, `(title LIKE ? ESCAPE '\' OR seq IN (SELECT meeting_seq FROM meeting_segments WHERE text LIKE ? ESCAPE '\' OR translation LIKE ? ESCAPE '\'))`)
+			args = append(args, p, p, p)
 		}
 	}
 	sql := `SELECT ` + meetingColumns + ` FROM meetings`

@@ -24,6 +24,10 @@ class FakeExecutor:
 
     block = False
     reading = nullcontext
+    base_url = (
+        "http://127.0.0.1:9"  # Listen Prefill asks which server the screen goes to
+    )
+    key_variable = None
     no_done = False
     fail: Exception | None = None
     after_confirm: asyncio.Event | None = (
@@ -37,6 +41,9 @@ class FakeExecutor:
 
     async def allowed(self, *args, **_) -> bool:
         return True
+
+    def beside_user(self, *_: object) -> nullcontext:
+        return nullcontext()
 
     async def stop_loading(self) -> None:
         pass

@@ -113,10 +113,11 @@ func (a *app) cardAwaitsReturn() bool {
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
-	if e.Binding == proto.HotkeyCancel {
-		a.stopSGLiveTask() // whatever else it does here
-	}
-	if a.sgliveStopPressed(e) { // also while a shortcut is recorded, or under an older configuration
+	late := e.Generation > 0 && e.Generation < a.hotkeyGen
+	if e.Binding == hotkey.SGLive && (late || a.keyRec.ID != "") {
+		if a.bar.process != nil {
+			a.bar.process.StopTask() // no longer sure to be for the microphone, but never lost
+		}
 		return
 	}
 	if a.keyRec.ID != "" {
@@ -126,14 +127,14 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	// (it was on its way when the session changed) belongs to that old
 	// configuration, not to whatever runs now: drop it. Generation 0 is
 	// an old helper or a Carbon shortcut the app fired itself.
-	if e.Generation > 0 && e.Generation < a.hotkeyGen {
+	if late {
 		return
 	}
 	target := a.front
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if _, _, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
+	if e.Binding == hotkey.SGLive {
 		if e.Phase == proto.PhaseTrigger {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
@@ -259,7 +260,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), a.switching(), finish)
 	switch d.Action {
 	case hotkey.Switch:
-		a.switchFeatureTo(d.Feature) // session_switch.go
+		a.switchFeatureTo(d.Feature, true) // session_switch.go
 	case hotkey.Start:
 		if n, ok := hotkey.SessionSlot(d.Feature); ok {
 			// Session 1, 2 or 3 of the list, or the next one, around (#4005).
@@ -339,7 +340,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// microphone; the next press (or the hold's release)
 			// finishes the recording. An open box keeps its window: the
 			// new session opens in a new tab of it.
-			undo := a.freshSession() // session_slots.go
+			var undo func()
+			if !a.unsentRewrite() { // else the card goes on with what waits in it
+				undo = a.freshSession() // session_slots.go
+			}
 			if !a.openBox(target, req) && undo != nil {
 				undo() // the card stays where it was
 			}
@@ -374,6 +378,8 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.boxShortcutStop(target)
 		} else if a.boxDictationAsk && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
 			a.boxSend()
+		} else if a.taskVoiceOnCard() && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
+			a.sendTaskWhenHeard()
 		} else {
 			a.stopSession()
 		}
@@ -408,9 +414,6 @@ func (a *app) hotkeyPlan() hotkey.Plan {
 	if a.returnFinishes() {
 		shown = append(shown, hotkey.FinishID)
 	}
-	if a.bar.view.Phase == sgliveOpen { // else its keys are the other apps'
-		shown = append(shown, hotkey.SGLiveStop)
-	}
 	return hotkey.Build(a.prefs.Features, shown)
 }
 
@@ -422,12 +425,10 @@ func (a *app) syncHotkeys() {
 	cardGeneration := a.cardHotkeyGeneration()
 	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
-	a.tellSGLiveStopKeys()
 	if !a.helperReady() {
-		a.hotkeysSent, a.bar.watchedStop = "", ""
+		a.hotkeysSent = ""
 		return
 	}
-	watchedStop := a.sgliveWatchedStop(plan)
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
@@ -481,8 +482,7 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		was := a.hotkeys.Installed
-		a.hotkeys, a.bar.watchedStop = st, watchedStop
-		a.tellSGLiveStopKeys()
+		a.hotkeys = st
 		if st.Installed != was {
 			a.syncCarbon(a.hotkeyPlan())
 		}

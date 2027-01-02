@@ -212,7 +212,8 @@
               }
             ],
             "disabled": false
-          }
+          },
+          "recheck": false
         },
         "asr_status": {
           "key": "tr-asr-model",

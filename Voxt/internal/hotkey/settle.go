@@ -7,9 +7,9 @@ import (
 )
 
 // bound are the ids with keys, the ones that keep them first: two of them
-// never have the same (Settle, TakenBy), but for SGLive's two. SGLive is last: turning it on
-// takes no other feature's keys.
-var bound = slices.Concat([]string{Transcribe, Translate, Rewrite, Note, Meeting, Task, PasteLast, CancelID}, Sessions, []string{SGLive, SGLiveStop})
+// never have the same (Settle, TakenBy). SGLive is last: turning it on takes no
+// other feature's keys.
+var bound = slices.Concat([]string{Transcribe, Translate, Rewrite, Note, Meeting, Task, PasteLast, CancelID}, Sessions, []string{SGLive})
 
 // SetKeys gives feature's index-th shortcut keys, "" for none; a new one is
 // tapped. It replaces the slice it changes, so that a copy of f keeps the
@@ -39,9 +39,6 @@ func SetKeys(f *settings.Features, feature string, index int, keys string) {
 		return
 	case SGLive:
 		one(&f.SGLive.Shortcut)
-		return
-	case SGLiveStop:
-		one(&f.SGLive.StopShortcut)
 		return
 	case PasteLast:
 		one(&f.PasteLast)
@@ -92,7 +89,7 @@ func TakenBy(f settings.Features, feature string, index int, c Chord) string {
 			if other == feature && i == index {
 				continue
 			}
-			if theirs, err := Parse(h.Keys); err == nil && theirs.Overlaps(c) && !mayShare(feature, other, c, theirs) {
+			if theirs, err := Parse(h.Keys); err == nil && theirs.Overlaps(c) {
 				return other
 			}
 		}
@@ -112,7 +109,7 @@ func Settle(f *settings.Features) {
 	for _, feature := range bound {
 		for i := 0; i < len(HotkeysOf(*f, feature)); {
 			c, err := Parse(HotkeysOf(*f, feature)[i].Keys)
-			if err == nil && slices.ContainsFunc(seen, func(k keys) bool { return k.chord.Overlaps(c) && !mayShare(k.feature, feature, k.chord, c) }) {
+			if err == nil && slices.ContainsFunc(seen, func(k keys) bool { return k.chord.Overlaps(c) }) {
 				SetKeys(f, feature, i, "")
 				continue
 			}
