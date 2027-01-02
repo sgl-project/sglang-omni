@@ -484,26 +484,10 @@ def decode_scheduler():
     return scheduler
 
 
-def test_decode_kv_remains_live_across_ownership_transitions(
-    monkeypatch: pytest.MonkeyPatch, is_async_decode_stage: bool
-) -> None:
-    monkeypatch.setattr(
-        _Upstream,
-        "is_fully_idle",
-        lambda self, **kwargs: not self.waiting_queue,
-    )
-    scheduler = decode_scheduler()
-    bind_real_kv_pools(scheduler)
-    bind_request_lists(scheduler)
-    request_pool = scheduler.req_to_token_pool
+def configure_prebuilt_decode(
+    scheduler: OmniDecodeScheduler, *, is_async_decode_stage: bool = False
+) -> list[Req]:
     allocator = scheduler.token_to_kv_pool_allocator
-    scheduler.pd_receiver = DecodeKVReceiver(
-        pool_id="decode:kv",
-        allocator=allocator,
-        admissions=scheduler.pd_admissions,
-        resume_schema="test-v1",
-        lifecycle_lock=scheduler.pd_lifecycle_lock,
-    )
     scheduler.session_bridge = None
     scheduler.tp_size = 1
     scheduler.is_entry_rank = True
@@ -567,6 +551,32 @@ def test_decode_kv_remains_live_across_ownership_transitions(
                 ),
             ),
         )
+    )
+    return streamed
+
+
+def test_decode_kv_remains_live_across_ownership_transitions(
+    monkeypatch: pytest.MonkeyPatch, is_async_decode_stage: bool
+) -> None:
+    monkeypatch.setattr(
+        _Upstream,
+        "is_fully_idle",
+        lambda self, **kwargs: not self.waiting_queue,
+    )
+    scheduler = decode_scheduler()
+    bind_real_kv_pools(scheduler)
+    bind_request_lists(scheduler)
+    request_pool = scheduler.req_to_token_pool
+    allocator = scheduler.token_to_kv_pool_allocator
+    scheduler.pd_receiver = DecodeKVReceiver(
+        pool_id="decode:kv",
+        allocator=allocator,
+        admissions=scheduler.pd_admissions,
+        resume_schema="test-v1",
+        lifecycle_lock=scheduler.pd_lifecycle_lock,
+    )
+    streamed = configure_prebuilt_decode(
+        scheduler, is_async_decode_stage=is_async_decode_stage
     )
     released = []
     release = scheduler.request_retirer.release

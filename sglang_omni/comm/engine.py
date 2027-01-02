@@ -74,6 +74,7 @@ class PendingTransfer(msgspec.Struct):
     retain_pending_on_failure: bool = False
     receiver_terminal: bool = False
     cleanup_requested: bool = False
+    kv_identity: tuple[str, str] | None = None
 
 
 def pending_transfer_bytes(pending: PendingTransfer) -> int | None:
@@ -160,6 +161,7 @@ class CommEngine:
         self.kv_receivers: dict[str, KVReceiver] = {}
         self.kv_ready: dict[str, asyncio.Future[KVTransferReadyMessage]] = {}
         self.outbound_kv_requests: dict[str, str] = {}
+        self.kv_peers: dict[str, str] = {}
         self.inbound_kv: dict[str, InboundKVTransfer] = {}
         self.aborted_kv_requests: set[str] = set()
         self.rank_recv_socket: PullSocket | None = None
@@ -439,6 +441,7 @@ class CommEngine:
             tp_rank=self.tp_rank,
             tp_size=self.tp_size,
         )
+        ready_future = None
         try:
             if request_id in self.aborted_kv_requests:
                 raise KVTransferCancelled(
@@ -457,7 +460,7 @@ class CommEngine:
             else:
                 pass
 
-            transport = self.router.outbound(to_stage)
+            transport = self.router.outbound_kv(to_stage, self.tp_rank)
             if transport is not TransportKind.CUDA_IPC:
                 raise NotImplementedError(
                     "paged KV transfer currently supports only cuda_ipc; topology "
@@ -481,6 +484,7 @@ class CommEngine:
             prepare_start = _comm_now_ns()
             self.kv_ready[transfer_id] = ready_future
             self.outbound_kv_requests[transfer_id] = request_id
+            self.kv_peers[transfer_id] = to_stage
             await send_to_endpoint(
                 self.rank_send_sockets,
                 self.rank_endpoints[to_stage][self.tp_rank],
@@ -546,6 +550,7 @@ class CommEngine:
                 lease=lease,
                 retain_pending_on_failure=True,
             )
+            self.pending[data_ref.object_id].kv_identity = (request_id, to_stage)
             # DataReady may expose the source from this point onward. Pending
             # now owns the lease even if publication or its caller is cancelled.
             lease = None
@@ -590,8 +595,15 @@ class CommEngine:
             )
             raise
         finally:
-            self.kv_ready.pop(transfer_id, None)
-            self.outbound_kv_requests.pop(transfer_id, None)
+            if (
+                ready_future is not None
+                and self.kv_ready.get(transfer_id) is ready_future
+            ):
+                self.kv_ready.pop(transfer_id)
+                self.outbound_kv_requests.pop(transfer_id, None)
+                self.kv_peers.pop(transfer_id, None)
+            else:
+                pass
             if lease is not None:
                 lease.release()
             else:
@@ -602,7 +614,14 @@ class CommEngine:
             while not self.closed:
                 message = await recv_socket.recv()
                 if isinstance(message, KVTransferPrepareMessage):
-                    if message.request_id in self.aborted_kv_requests:
+                    if self.tp_size == 2 and (
+                        message.to_stage != self.router.stage_name
+                        or len(self.rank_endpoints.get(message.from_stage, ())) != 2
+                    ):
+                        continue
+                    elif message.transfer_id in self.inbound_kv:
+                        continue
+                    elif message.request_id in self.aborted_kv_requests:
                         ready = self.kv_ready_failure(
                             message,
                             f"request {message.request_id!r} was aborted",
@@ -625,7 +644,13 @@ class CommEngine:
                             "Ignoring stale KV transfer ready for %s",
                             message.transfer_id,
                         )
-                    elif not future.done():
+                    elif (
+                        not future.done()
+                        and message.request_id
+                        == self.outbound_kv_requests.get(message.transfer_id)
+                        and message.from_stage == self.kv_peers.get(message.transfer_id)
+                        and message.to_stage == self.router.stage_name
+                    ):
                         future.set_result(message)
                     else:
                         pass
@@ -651,6 +676,23 @@ class CommEngine:
 
     async def receive_rank_kv(self, message: DataReadyMessage) -> None:
         data_ref = DataRef.from_dict(message.data_ref)
+        state = self.inbound_kv.get(data_ref.object_id)
+        if self.tp_size == 2 and (
+            message.to_stage != self.router.stage_name
+            or len(self.rank_endpoints.get(message.from_stage, ())) != 2
+            or (state is None and message.request_id not in self.aborted_kv_requests)
+            or (
+                state is not None
+                and (
+                    state.copy_started
+                    or state.request.request_id != message.request_id
+                    or state.request.from_stage != message.from_stage
+                )
+            )
+        ):
+            return
+        else:
+            pass
         error: Exception | None = None
         if message.request_id in self.aborted_kv_requests:
             error = RuntimeError(f"request {message.request_id!r} was aborted")
@@ -934,6 +976,7 @@ class CommEngine:
                 pass
         self.kv_ready.clear()
         self.outbound_kv_requests.clear()
+        self.kv_peers.clear()
         self.aborted_kv_requests.clear()
         self.router.close()
 
@@ -952,6 +995,13 @@ class CommEngine:
                 ack.from_stage,
                 ack.to_stage,
             )
+            return
+        else:
+            pass
+        if pending.kv_identity is not None and pending.kv_identity != (
+            ack.request_id,
+            ack.from_stage,
+        ):
             return
         else:
             pass
