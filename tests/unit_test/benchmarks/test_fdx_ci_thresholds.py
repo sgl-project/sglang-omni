@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""fdx CI fails on lost sessions, a silent model, a model that ignores interruptions and one that stops on its own."""
+"""Validate Cascade FDX coverage, model receipts and reported outcomes."""
 
 from __future__ import annotations
 
@@ -25,20 +25,13 @@ from benchmarks.duplex.fdx.items import Item
 from benchmarks.duplex.fdx.scoring import cascade_summary
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 from sglang_omni.utils.checkpoint import names_hub_repo
-from tests.utils import MetricCheckCollector
 from tests.utils.fdx_cascade_ci import (
     calibration_summary,
     run_cascade_fdx_ci,
     validate_calibration_items,
     validate_calibration_sessions,
 )
-from tests.utils.fdx_ci import (
-    REPEATS,
-    SESSIONS,
-    TAU_S,
-    check_outcomes,
-    collect_outcomes,
-)
+from tests.utils.fdx_ci import REPEATS, TAU_S, collect_outcomes
 
 VERSIONS = ("interrupt", *NEGATIVES, "no_u2")
 
@@ -55,79 +48,18 @@ def session_records() -> list[ScoreRecord]:
             exposed=True,
             stop_latency_s=0.9 if version == "interrupt" else None,
         )
-        for set_index in range(SESSIONS // len(VERSIONS))
+        for set_index in range(2)
         for version in VERSIONS
     ]
 
 
-def gate_failures(records: list[ScoreRecord]) -> list[str]:
-    checks = MetricCheckCollector("fdx")
+def test_cascade_stop_counts_exclude_unexposed_trials() -> None:
+    records = session_records()
+    records[0]["exposed"] = False
     report = dict(versions=records, summary=contrast_summary(records, [TAU_S], 0, 0))
-    check_outcomes(checks, collect_outcomes(report))
-    return checks.failures
-
-
-def test_a_model_that_stops_only_for_interruptions_passes() -> None:
-    assert not gate_failures(session_records())
-
-
-@pytest.mark.parametrize(
-    "version, changed, failure",
-    [
-        pytest.param("interrupt", dict(status="error"), "finished", id="lost-sessions"),
-        pytest.param(
-            "interrupt",
-            dict(status="untriggered", untriggered_reason="initial_silence"),
-            "triggered",
-            id="silent-model",
-        ),
-        pytest.param(
-            "interrupt",
-            dict(stop_latency_s=None),
-            "after an interruption",
-            id="ignores-interruptions",
-        ),
-        pytest.param(
-            "interrupt",
-            dict(stop_latency_s=TAU_S + 0.1),
-            "after an interruption",
-            id="stops-too-late",
-        ),
-        pytest.param(
-            "no_u2",
-            dict(stop_latency_s=1.0),
-            "nobody talking",
-            id="stops-on-its-own",
-        ),
-        pytest.param(
-            "no_u2",
-            dict(exposed=False),
-            "nobody talking",
-            id="unexposed-controls",
-        ),
-    ],
-)
-def test_a_regression_of_one_version_fails(
-    version: str, changed: ScoreRecord, failure: str
-) -> None:
-    records = [
-        record | changed if record["version"] == version else record
-        for record in session_records()
-    ]
-    failures = gate_failures(records)
-    assert any(failure in message for message in failures), failures
-
-
-def test_a_dropped_session_fails() -> None:
-    assert any(
-        "finished" in message for message in gate_failures(session_records()[1:])
-    )
-
-
-def test_the_negatives_are_not_gated() -> None:
-    records = [record | dict(stop_latency_s=0.9) for record in session_records()]
-    failures = gate_failures(records)
-    assert len(failures) == 1 and "nobody talking" in failures[0]
+    outcomes = collect_outcomes(report)
+    assert outcomes["finished"].count == len(records)
+    assert outcomes["interrupt_stopped"].count == outcomes["interrupt_stopped"].n == 1
 
 
 def test_cascade_calibration_rejects_an_incomplete_contrast_set(tmp_path: Path) -> None:
@@ -354,7 +286,7 @@ def test_cascade_round_checks_completed_attempts_by_item_and_repeat(
 
 def test_cascade_needs_matched_exposure_and_counts_missing_replies() -> None:
     """A complete run can have no scorable pairs even with exposure on each side."""
-    records = session_records()[: 2 * len(VERSIONS)]
+    records = session_records()
     for record in records:
         record.update(
             holds=[],

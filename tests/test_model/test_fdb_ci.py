@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Full-Duplex-Bench CI for one interaction strategy, selected by FDB_CI_STRATEGY.
-
-Usage:
-    FDB_CI_STRATEGY=turn-based pytest tests/test_model/test_fdb_ci.py -s -x
-"""
+"""Run Full-Duplex-Bench against the Cascade CI baseline."""
 
 import sys
 

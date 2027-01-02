@@ -6,9 +6,9 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 
 | Strategy | How the conversation works | Reference system | GPUs | Launch | Benchmark `ENGINE` | CI label |
 | --- | --- | --- | --- | --- | --- | --- |
-| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Moshi, Nemotron VoiceChat, Haru, and AmphionLive-1.0 | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [PersonaPlex / Moshi](#native-full-duplex-personaplex), [Haru](#native-full-duplex-haru), [AmphionLive-1.0](#native-full-duplex-amphionlive) | `minicpmo` (default) | `run-native-duplex` |
+| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Moshi, Nemotron VoiceChat, Haru, and AmphionLive-1.0 | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [PersonaPlex / Moshi](#native-full-duplex-personaplex), [Haru](#native-full-duplex-haru), [AmphionLive-1.0](#native-full-duplex-amphionlive) | `minicpmo` (default) | — |
 | Turn-based | ATD detects turns, the Thinker answers from audio, and S2-Pro speaks | Fish Realtime1-Mini | 2 H200 | [Fish Realtime1-Mini](#turn-based-fish-realtime1-mini) | — | — |
-| Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
+| Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | — |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
 
 All three run as a [Session](#session-graph) on the server and speak the same realtime protocol, so one browser demo, one client and one benchmark cover them all. `GET /v1/realtime/capabilities` says which strategy a server runs: a native server answers `"native_full_duplex":true`, a turn-based server or cascade `"interaction":"turn_based"`.
@@ -1376,13 +1376,16 @@ Export is deterministic: exporting a recording again reproduces every eligible W
 
 ### Duplex CI
 
-The `run-native-duplex`, `run-turn-based-duplex` and `run-cascaded-duplex` labels each run this runbook on one strategy, with the first 5 samples of every v1.5 category and v1.0 subset except `icc_backchannel`, and gate the scores against that strategy's own baseline; [CI Labels](ci_labels.md#duplex) describes the gates. The same job runs locally, with `FDB_CI_STRATEGY` set to `full-duplex`, `turn-based` or `cascaded`, two GPUs visible, and `OMNI_CI_HOME` set to a work directory. The job uses `$OMNI_CI_HOME/fdb` as its `FDB_WORK` and deletes its run `ci-<engine>` there before recording:
+`run-cascaded-duplex` runs Full-Duplex-Bench on Cascade with the first 5 samples of each v1.5 category and v1.0 subset except `icc_backchannel`. See [CI Labels](ci_labels.md#duplex) for the regression checks and optional FDX calibration.
+
+To run the same FDB job locally, expose two GPUs and choose a work directory. Each run replaces `$OMNI_CI_HOME/fdb/runs/ci-cascade`.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1 OMNI_CI_HOME=$HOME/omni-ci FDB_CI_STRATEGY=turn-based pytest tests/test_model/test_fdb_ci.py -v -s -x
+CUDA_VISIBLE_DEVICES=0,1 OMNI_CI_HOME=$HOME/omni-ci FDB_CI_STRATEGY=cascaded pytest tests/test_model/test_fdb_ci.py -v -s -x
 ```
 
-The job gates the four v1.5 behavior rates, the two v1.5 latency means, the three v1.0 rates and the UTMOS and voice similarity means; the omission rate and the semantic judge's two rates are reported only. It records MiniCPM-o with `--gpus 0,1 --num-shards 16`, so that job needs GPUs 0 and 1 visible, Qwen3-Omni with `--num-shards 4` and the cascade with `--num-shards 16`, and pins the judge to revision `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, where a fresh `setup` resolves the judge's current Hub revision and reuses it afterwards. The sample counts and the gates are in `tests/utils/fdb_ci.py`, the presets and baselines in `tests/test_model/fdb_ci_config.py`.
+- `tests/test_model/fdb_ci_config.py` sets the Cascade baseline and `--num-shards 16`.
+- `tests/utils/fdb_ci.py` sets the sample counts and gates and pins the judge to `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`. A fresh standalone `setup` resolves the current Hub revision and reuses it afterwards.
 
 (unified-v10-metrics)=
 

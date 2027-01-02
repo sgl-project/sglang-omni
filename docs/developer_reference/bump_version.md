@@ -394,7 +394,7 @@ any delta outside noise. Measurements and inferences are labeled as what
 they are.
 
 Run CI on every H100 model stage with
-`/tag-and-rerun-ci asr tts mps omni full-duplex cascaded`. A stage without a
+`/tag-and-rerun-ci asr tts mps omni cascaded`. A stage without a
 model label draws its model at random, so give each preset its own run on the
 new image before merge: keep those stage labels and add one model label per
 stage, for example

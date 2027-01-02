@@ -127,7 +127,7 @@ One JSON object per line. Audio paths are relative to the items file, and all au
 
 ## CI
 
-`tests/test_model/test_fdx_ci.py` runs MiniCPM-o on six sets of recorded speech ([dataset](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev)) under the `run-native-duplex` label. The sets are there to catch regressions and are too few to compare systems. [CI Labels](../../../docs/developer_reference/ci_labels.md#duplex) describes the gates.
+`tests/test_model/test_fdx_cascade_ci.py` checks Cascade on six [sets of recorded speech](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev). This sample is too small to compare systems. See [CI Labels](../../../docs/developer_reference/ci_labels.md#duplex) for the checks.
 
 ### Cascade calibration
 
