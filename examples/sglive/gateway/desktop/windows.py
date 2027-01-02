@@ -21,6 +21,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
+from gateway.desktop.windows_input import mark_input
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import presses_focused, risky_control, split_shortcut
 from gateway.executor.browser import UserActed
@@ -1649,6 +1650,8 @@ class DesktopPage:
         )
 
 
+mark_input()
+
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
@@ -1660,7 +1663,7 @@ MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
-# injected, like this program's own clicks through pynput, whose extra information is 0.
+# injected, like this program's own clicks, which carry the mark of windows_input.
 MI_WP_SIGNATURE = 0xFF515700
 SIGNATURE_MASK = 0xFFFFFF00
 MOUSE_WHEELS = (mouse.Listener.WM_MOUSEWHEEL, mouse.Listener.WM_MOUSEHWHEEL)
