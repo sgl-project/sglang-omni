@@ -134,14 +134,17 @@ func TestSuggestionEditOpensDialogAndSaveAccepts(t *testing.T) {
 	a, tt := suggestTester(t, twoSuggestions...)
 	a.navigate("/dictionary")
 	clickControl(t, tt, "先编辑 Claude Code 再加入")
+	if !hasExact(tt, "Voxt 识别为“Cloud Code”") {
+		t.Fatal("the dialog did not show what Voxt heard")
+	}
 	if !a.dictUI.editOpen || a.dictUI.edit.term != "Claude Code" || a.dictUI.edit.aliases != "" || a.dictUI.edit.id != "" {
 		t.Fatalf("dialog %+v", a.dictUI.edit)
 	}
 	click(t, tt, "词条的别名")
-	tt.Type("Cloud Code")
+	tt.Type("Clawed Code")
 	click(t, tt, "保存")
 	ts := terms(t, a)
-	if len(ts) != 1 || ts[0].Term != "Claude Code" || !slices.Equal(ts[0].Aliases, []string{"Cloud Code"}) || a.dictUI.editOpen {
+	if len(ts) != 1 || ts[0].Term != "Claude Code" || !slices.Equal(ts[0].Aliases, []string{"Clawed Code"}) || a.dictUI.editOpen {
 		t.Fatalf("terms %+v open %v", ts, a.dictUI.editOpen)
 	}
 	if !hasExact(tt, "1") || slices.Contains(tt.AccessLabels(), "忽略 Claude Code") {

@@ -89,7 +89,7 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 			dictionaryTermsView(c, state, actions, local, hits)
 		}
 	})
-	termDialog(c, actions, local)
+	termDialog(c, state, actions, local)
 	scanDialog(c, &state.Scan, actions, local)
 	dictSettingsDialog(c, state, actions, local)
 	dictionaryProfileDialogs(c, state, actions, local)
@@ -301,17 +301,25 @@ func termRow(c *ui.Context, term dictionaryTermViewState, query string, at int, 
 	}).Height(px(t, dictRowH))
 }
 
-func termDialog(c *ui.Context, actions dictionaryActions, local *dictionaryLocalUI) {
+func termDialog(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI) {
 	t := c.Theme()
 	if !local.editOpen {
 		return
 	}
 	edit := &local.edit
 	title := i18n.T("Add a word")
+	subtitle := ""
 	if edit.id != "" {
 		title = i18n.T("Edit word")
+	} else if edit.suggestion != "" {
+		for _, suggestion := range state.Suggestions {
+			if suggestion.Key == edit.suggestion && suggestion.HeardText != "" {
+				subtitle = i18n.T("Voxt heard “%s”", suggestion.HeardText)
+				break
+			}
+		}
 	}
-	if dialogFrame(c, "term-dlg", &local.editOpen, title, "", 460, func() {
+	if dialogFrame(c, "term-dlg", &local.editOpen, title, subtitle, 460, func() {
 		fieldInfo(c, i18n.T("Word"), i18n.T("As it should be written: Voxt, Kubernetes, 豆包."), func() {
 			input := ui.TextInput(c.Key("term-term"), &edit.term).Label(i18n.T("Term as written")).Placeholder("Voxt").AutoFocus()
 			if input.Changed() {

@@ -67,6 +67,7 @@
   "Use different dictionary entries for different situations.": "在不同场合使用不同的词条",
   "Use the dictionary": "使用词典",
   "Vox T, 沃克斯特": "Vox T, 沃克斯特",
+  "Voxt heard “%s”": "Voxt 识别为“%s”",
   "Voxt will send %d Transcribe result to %s to find names and terms. Nothing is added until you confirm.": "Voxt 会把 %d 条转录结果发给 %s，找出人名和术语。你确认后才会加入词典。",
   "Voxt will send %d Transcribe results to %s to find names and terms. Nothing is added until you confirm.": "Voxt 会把 %d 条转录结果发给 %s，找出人名和术语。你确认后才会加入词典。",
   "Work": "工作",
