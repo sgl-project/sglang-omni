@@ -22,7 +22,10 @@ type PolishCase struct {
 	Input      string `json:"input,omitempty"`
 	// Turns simulates real-time ASR turn boundaries (VAD pauses or soft-commits)
 	// for evaluating streaming / incremental cleanup against full-context cleanup.
-	Turns         []string `json:"turns,omitempty"`
+	Turns []string `json:"turns,omitempty"`
+	// Clean is the expected answer, for the cases whose words and
+	// punctuation are scored (Compare, ComparePunct).
+	Clean         string   `json:"clean,omitempty"`
 	Must          []string `json:"must,omitempty"`
 	MustNot       []string `json:"mustNot,omitempty"`
 	MinParagraphs int      `json:"minParagraphs,omitempty"`

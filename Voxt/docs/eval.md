@@ -35,6 +35,21 @@ VoxtNew ships a few curated models with parameters we tune, so their quality is 
   - it changes the language: its share of Chinese moves more than 30 points from the input's;
   - it copies the example: 4 Chinese characters or 5 words in a row from compose's example answer, absent from the input.
 
+### Punctuation
+
+The error rates drop punctuation, so `eval.ComparePunct` scores it on its
+own: in each gap between two words of the expected answer and the answer,
+is there a mark (precision and recall), and is it the same kind (comma,
+end of a sentence, question)? The mark at the very end is not counted.
+
+The `punctuation` set of `testdata/eval/compose_cases.json` has sentences
+whose punctuation a recogniser gets wrong, each with the expected answer.
+`TestEvalCompose` prints their scores and how many words changed:
+
+```
+VOXT_EVAL_COMPOSE=1 go test -count=1 -timeout 10m -run TestEvalCompose -v ./app
+```
+
 ## Running it
 
 On mac-air, from the persistent models and runtimes:

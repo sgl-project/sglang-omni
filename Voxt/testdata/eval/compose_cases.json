@@ -359,6 +359,87 @@
       "mustNot": ["all external testers tonight", "turned on by default", "Wait, hold on"],
       "minParagraphs": 1,
       "maxParagraphs": 2
+    },
+    {
+      "id": "zh-punct-verb-split",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "这个界面挺好的，点叉是关闭点，问号是帮助",
+      "clean": "这个界面挺好的，点叉是关闭，点问号是帮助。"
+    },
+    {
+      "id": "zh-punct-extra-comma",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "评审里提过，对旧版的优化都得保留",
+      "clean": "评审里提过对旧版的优化都得保留。"
+    },
+    {
+      "id": "zh-punct-wanted-comma",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "评审里提过旧版的优化都得保留",
+      "clean": "评审里提过，旧版的优化都得保留。"
+    },
+    {
+      "id": "zh-punct-thinking-pause",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "我想把这个，文件发给小李",
+      "clean": "我想把这个文件发给小李。"
+    },
+    {
+      "id": "zh-punct-question",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "你明天来吗我明天来",
+      "clean": "你明天来吗？我明天来。"
+    },
+    {
+      "id": "zh-punct-list",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "苹果香蕉和梨都要",
+      "clean": "苹果、香蕉和梨都要。"
+    },
+    {
+      "id": "zh-punct-mixed",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "把 PR 合了再发版本 2.1",
+      "clean": "把 PR 合了，再发版本 2.1。"
+    },
+    {
+      "id": "zh-punct-spoken-mark",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "逗号用得太多了",
+      "clean": "逗号用得太多了。"
+    },
+    {
+      "id": "zh-punct-right-already",
+      "set": "punctuation",
+      "task": "transcribe",
+      "lang": "zh",
+      "structure": false,
+      "input": "我们周三开会，地点在二楼。",
+      "clean": "我们周三开会，地点在二楼。"
     }
   ]
 }
