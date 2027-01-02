@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"path/filepath"
 	"time"
 
@@ -60,7 +59,7 @@ func (a *app) harnessBinary() (string, error) {
 	if err == nil || err == harness.ErrDesktopInvalid {
 		// A copy installed for Voxt stands in for one that fails verification.
 		own, ownErr := harness.FindRuntime(a.taskInstallDir(harness.ErrDesktopUnknown))
-		if ownErr == nil && (err != nil || verifyHarness(context.Background(), bin) != nil) {
+		if ownErr == nil && (err != nil || checkedHarness(bin) != nil) {
 			return own, nil
 		}
 		return bin, err

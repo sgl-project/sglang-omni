@@ -119,7 +119,7 @@ func (a *app) setUpHarness(action string) {
 		bin, lookupErr := a.harnessBinary()
 		var err error
 		// Voxt's own copy also stands in for one that fails verification.
-		if action == taskFixCompatible && (lookupErr == harness.ErrDesktopInvalid || lookupErr == nil && verifyHarness(ctx, bin) != nil) {
+		if action == taskFixCompatible && (lookupErr == harness.ErrDesktopInvalid || lookupErr == nil && checkHarness(ctx, bin) != nil) {
 			lookupErr, bin = expected, "" // the user's app is not touched
 		}
 		if lookupErr == expected && ctx.Err() == nil {
