@@ -3,11 +3,17 @@
 
 from __future__ import annotations
 
+import fcntl
 import importlib
 import logging
 import os
+import re
+import shutil
+import subprocess
 from collections.abc import Mapping, MutableMapping, Sequence
+from importlib import metadata
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sglang_omni.utils.gpu_memory import (
     get_device_handle,
@@ -20,6 +26,18 @@ from sglang_omni.utils.gpu_memory import (
 logger = logging.getLogger(__name__)
 
 DEFAULTED_JIT_CACHE_DIR: str | None = None
+SYSTEM_CUDA_HOME = Path("/usr/local/cuda")
+CUDA_DRIVER_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+    "/lib64",
+    "/lib",
+    "/usr/lib64-nvidia",
+    "/usr/local/nvidia/lib64",
+    "/usr/lib/wsl/lib",
+)
 
 _FLASHINFER_USE_CUDA_NORM = "FLASHINFER_USE_CUDA_NORM"
 _FLASHINFER_CUDA_ARCH_LIST = "FLASHINFER_CUDA_ARCH_LIST"
@@ -246,12 +264,140 @@ def apply_torch_compile_cache_env(
         return cache_directory
 
 
+def derive_pip_cuda_home() -> Path | None:
+    """Expose a matching NVIDIA wheel toolkit in the layout expected by CUDA JITs."""
+
+    def _find_driver() -> Path | None:
+        ldconfig = shutil.which("ldconfig") or shutil.which(
+            "ldconfig", path="/sbin:/usr/sbin"
+        )
+        try:
+            if ldconfig is None:
+                listing = ""
+            else:
+                listing = subprocess.check_output(
+                    [ldconfig, "-p"], text=True, timeout=5
+                )
+        except (OSError, subprocess.SubprocessError) as error:
+            logger.debug(
+                f"Checking standard driver paths after ldconfig failed: {error}"
+            )
+            listing = ""
+        paths = re.findall(r"^\s*libcuda\.so\.1\s+.*=> (/.+)$", listing, re.M)
+        paths.extend(f"{directory}/libcuda.so.1" for directory in CUDA_DRIVER_DIRS)
+        return next((Path(path) for path in paths if Path(path).is_file()), None)
+
+    try:
+        compiler = metadata.distribution("nvidia-cuda-nvcc")
+    except metadata.PackageNotFoundError:
+        return None
+    major = compiler.version.split(".")[0]
+    wheel = Path(compiler.locate_file(f"nvidia/cu{major}")).absolute()
+    nvcc = wheel / "bin/nvcc"
+    header = wheel / "include/cuda_runtime_api.h"
+    runtime = wheel / f"lib/libcudart.so.{major}"
+    directories = ("bin", "include", "nvvm")
+    if (
+        not nvcc.is_file()
+        or not os.access(nvcc, os.X_OK)
+        or not header.is_file()
+        or not runtime.is_file()
+        or not (wheel / "include" / "cccl").is_dir()
+        or not all((wheel / name).is_dir() for name in directories)
+    ):
+        return None
+    else:
+        pass
+
+    driver = _find_driver()
+    if driver is None:
+        return None
+    else:
+        pass
+
+    try:
+        output = subprocess.check_output([nvcc, "--version"], text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"Cannot run {nvcc} --version: {error}") from error
+    release = re.search(r"release (\d+\.\d+)", output)
+    macro = re.search(
+        r"^\s*#\s*define\s+CUDART_VERSION\s+(\d+)", header.read_text(), re.M
+    )
+    if not release or not macro:
+        raise RuntimeError(f"Cannot verify nvcc and CUDART_VERSION in {wheel}")
+    else:
+        version = int(macro[1])
+        header_version = f"{version // 1000}.{version % 1000 // 10}"
+    if release[1] != header_version:
+        try:
+            runtime_version = metadata.version("nvidia-cuda-runtime")
+        except metadata.PackageNotFoundError:
+            runtime_version = header_version
+        raise RuntimeError(
+            f"CUDA wheel version mismatch in {wheel}: nvidia-cuda-nvcc {compiler.version} "
+            f"(nvcc {release[1]}) and nvidia-cuda-runtime {runtime_version} "
+            f"(CUDART_VERSION {version}, CUDA {header_version}). Install a matching toolkit "
+            f"using uv pip install --target toolchain 'cuda-toolkit[nvcc,cudart,cccl]=={release[1]}.*' "
+            "and prepend toolchain to PYTHONPATH, or set CUDA_HOME to a matching toolkit."
+        )
+    else:
+        pass
+
+    home = Path.home() / ".cache/sglang-omni" / f"cuda-home-cu{major}"
+    (home / "lib/stubs").mkdir(parents=True, exist_ok=True)
+    links = {home / name: wheel / name for name in directories}
+    links.update(
+        {
+            home / "lib" / path.name: path
+            for path in runtime.parent.iterdir()
+            if path.is_file()
+        }
+    )
+    links[home / "lib/libcudart.so"] = Path(runtime.name)
+    links[home / "lib/stubs/libcuda.so"] = driver
+    links[home / "lib64"] = Path("lib")
+
+    # A concurrent replacement can invalidate readlink even when both targets match.
+    with (home / ".lock").open("a") as lock, TemporaryDirectory(dir=home) as staging:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # note (linqi): CUDA 13.0 through 13.2 ship CCCL headers only under include/cccl.
+        if (wheel / "cccl").is_dir():
+            links[home / "cccl"] = wheel / "cccl"
+        else:
+            (home / "cccl").unlink(missing_ok=True)
+        for link, target in links.items():
+            if link.is_symlink() and link.readlink() == target:
+                continue
+            else:
+                temporary = Path(staging) / link.name
+                temporary.symlink_to(target)
+                os.replace(temporary, link)
+    return home
+
+
 def apply_gpu_compat_env_defaults(
     env: MutableMapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Apply GPU compatibility env overrides to the current process."""
     target_env = os.environ if env is None else env
     overrides = get_gpu_compat_env_defaults(target_env)
+    path = target_env.get("PATH", os.defpath)
+    if (
+        "CUDA_HOME" not in target_env
+        and "CUDA_PATH" not in target_env
+        and shutil.which("nvcc", path=path) is None
+        and not SYSTEM_CUDA_HOME.exists()
+    ):
+        home = derive_pip_cuda_home()
+        if home is not None:
+            overrides["CUDA_HOME"] = str(home)
+            target_env["PATH"] = (
+                f"{home}/bin{os.pathsep}{path}" if path else str(home / "bin")
+            )
+        else:
+            pass
+    else:
+        pass
     for key, value in overrides.items():
         target_env[key] = value
         logger.info(f"Applied GPU compatibility env override: {key}={value}")
