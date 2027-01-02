@@ -17,8 +17,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
-// Settings → Storage: Export… writes the library to the chosen file;
-// Import… asks first, then stages the chosen file and restarts.
+// Settings → Storage: Export writes the library to the chosen file;
+// Import asks first, then stages the chosen file and restarts.
 func TestStorageLibraryExportImport(t *testing.T) {
 	source := &memKeys{m: map[string]string{
 		"llm.openai": "example-model-secret", "asr.openai": "example-speech-secret",
@@ -46,10 +46,9 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	defer func() { chooseExportFile, chooseLibraryFile, appRelaunch = oldSave, oldOpen, oldRelaunch }()
 	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/storage")
-	clickControl(t, tt, "Library")
 	frames(tt)
 
-	click(t, tt, "Export…")
+	click(t, tt, "Export")
 	if hasPrefix(tt, "Anyone with this file") {
 		t.Fatal("keys enabled by default")
 	}
@@ -64,7 +63,7 @@ func TestStorageLibraryExportImport(t *testing.T) {
 
 	plain := file
 	for _, withKeys := range []bool{false, true, false} {
-		click(t, tt, "Export…")
+		click(t, tt, "Export")
 		if hasPrefix(tt, "Anyone with this file") {
 			t.Fatal("previous consent carried over")
 		}
@@ -98,9 +97,8 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	})
 	tt.SetSize(windowWidth, 2400)
 	b.navigate("/settings/storage")
-	clickControl(t, tt, "Library")
 	frames(tt)
-	click(t, tt, "Import…")
+	click(t, tt, "Import")
 	frames(tt)
 	if relaunched {
 		t.Fatal("restarted before the question")

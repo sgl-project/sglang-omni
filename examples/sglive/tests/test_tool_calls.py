@@ -26,6 +26,7 @@ from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
 from patching import FakeObservation, patched, patched_all, unfocused_page
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 from pydantic import JsonValue
 
 
@@ -251,8 +252,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             await gateway.http.aclose()
 
     async def test_wait_still_reuses_decoded_frames(self) -> None:
-        """Compare every capture, decoding each distinct consecutive frame once."""
-        for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
+        """Decode the step's screen and each distinct consecutive capture once."""
+        for levels, expected_decodes in (((0, 2, 4, 5), 5), ((42, 42), 2)):
             with self.subTest(levels=levels):
                 frames = []
                 for gray in levels:
@@ -266,6 +267,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     AsyncMock(),
                     AsyncMock(),
                 )
+                agent.seen = screen.ScreenSample(frames[0])
                 with (
                     patched("executor", "DESKTOP", True),
                     patch.object(agent, "screenshot", side_effect=frames) as capture,
@@ -1712,6 +1714,50 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await gateway.http.aclose()
 
+    async def test_an_app_opens_although_another_window_came_to_the_front(
+        self,
+    ) -> None:
+        """ "Open the clock" said while the calculator was opening was cancelled, as the calculator came to the front."""
+        for action, is_cancelled in (
+            ({"action": "open_app", "name": "Clock"}, False),
+            ({"action": "set_system_mute", "state": "muted"}, False),
+            ({"action": "press_key", "key": "Enter"}, True),
+        ):
+            with self.subTest(action=action["action"]):
+                gateway = Gateway()
+                page = MagicMock()
+                page.act = AsyncMock()
+                page.page_ready = AsyncMock(return_value=False)
+                page.action_hits = AsyncMock(return_value=())
+                page.foreground.return_value = "calculator"
+                page.security_switch.return_value = None
+                page.set_system_mute = lambda muted: muted
+                gateway.tabs = Tabs([page])
+                gateway.task_target = ("finder", None)
+                gateway.executor = agent = executor.Executor(
+                    "", "local", gateway.tabs, AsyncMock(), AsyncMock(return_value=True)
+                )
+                agent.may_act.set()
+                agent.is_risky = AsyncMock(return_value=False)
+                gateway.on_executor_event = AsyncMock()
+                gateway.broadcast = AsyncMock()
+                try:
+                    with (
+                        patched("session", "MACOS", True),
+                        patched("session", "DESKTOP", True),
+                        patched("session", "CLIENT", False),
+                        patched("executor", "MACOS", True),
+                        patched("executor", "DESKTOP", True),
+                    ):
+                        if is_cancelled:
+                            with self.assertRaisesRegex(PlaywrightError, "Foreground"):
+                                await gateway.fast(action, 0)
+                            page.act.assert_not_awaited()
+                        else:
+                            self.assertTrue(await gateway.fast(action, 0))
+                finally:
+                    await gateway.http.aclose()
+
     async def test_volume_and_mute_change_the_sound_on_windows_and_macos(self) -> None:
         for action, answer in (
             ({"action": "set_system_volume", "percent": 75}, "System volume is 75%."),
@@ -1987,6 +2033,38 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             {"action": "drag", "id": 2, "to_x": 500, "to_y": 250},
         )
 
+    async def test_tools_record_reasoning_and_xml_text_only_when_requested(
+        self,
+    ) -> None:
+        """The step record missed both stages even when the executor read the XML answer."""
+        stream = event({"reasoning_content": "A"}) + event(
+            {
+                "content": "<function=answer><parameter=content>green</parameter></function>"
+            },
+            "stop",
+        )
+        emit = AsyncMock()
+        executor_requests.start_turn(emit, "colors")
+        with patch.dict(os.environ, SGLIVE_STEP_TIMING="0"):
+            await self.stream_actions(stream)
+        with patch.dict(os.environ, SGLIVE_STEP_TIMING="1"):
+            await self.stream_actions(stream)
+            answer = {"name": "answer", "arguments": '{"content":"green"}'}
+            tool = {"index": 0, "id": "a", "function": answer}
+            alternative = {"index": 1, "delta": {"reasoning": "B", "content": "red"}}
+            await self.stream_actions(
+                f"data: {json.dumps({'choices': [alternative]})}\n\n"
+                + event({"tool_calls": [tool]}, "tool_calls")
+            )
+        previous, measured, structured = [call.args[0] for call in emit.await_args_list]
+        self.assertIsNone(previous["first_text_ms"])
+        self.assertNotIn("first_reasoning_ms", previous)
+        self.assertLessEqual(measured["first_chunk_ms"], measured["first_reasoning_ms"])
+        self.assertLessEqual(measured["first_reasoning_ms"], measured["first_text_ms"])
+        self.assertLessEqual(measured["first_text_ms"], measured["elapsed_ms"])
+        self.assertIsNone(structured["first_text_ms"])
+        self.assertNotIn("first_reasoning_ms", structured)
+
     async def test_drag_tool_call_parses_destination_coordinates(self) -> None:
         call = {
             "index": 0,
@@ -2180,7 +2258,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first, [{"action": "click", "x": 45, "y": 97}])
         self.assertEqual(
             second,
-            [{"action": "drag", "x": 953, "y": 875, "to_x": 500, "to_y": 450}],
+            [{"action": "drag", "x": 953.125, "y": 875, "to_x": 500, "to_y": 450}],
         )
         self.assertEqual(third, [{"action": "click", "x": 956, "y": 143}])
 

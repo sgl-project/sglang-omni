@@ -11,8 +11,10 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import numpy as np
 import pytest
+from gateway.config import Settings
 from gateway.executor.checks import SpeechCheck
 from gateway.executor.executor import ActionPermission, Executor
+from gateway.executor.task_speech import TaskSpeech
 from gateway.session import first_words, routing, speaker
 from gateway.session.gateway import Gateway
 from gateway.session.speaker import Speakers, load_speaker_model
@@ -128,6 +130,35 @@ def test_only_the_person_who_asked_for_a_task_stops_it(
                 assert not gateway.paused_change
             else:
                 pass
+
+    asyncio.run(run())
+
+
+def test_only_the_task_speaker_can_correct_a_screen_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unverified partial must not change the next click before the speaker check."""
+
+    async def run() -> None:
+        other, mine = "把日期改成周六", "把日期改成周日"
+        async with (
+            asyncio.timeout(5),
+            room(monkeypatch, {BYSTANDER: other, USER: mine}) as gateway,
+        ):
+            await run_task(gateway)
+            speech = gateway.executor.may_act.speech = TaskSpeech()
+            for _ in range(LONG_CHUNKS):
+                await gateway.on_mic(BYSTANDER)
+            assert gateway.first_words.job is not None
+            await gateway.first_words.job
+            assert other not in speech.observe()
+            await say(gateway)
+            await settle(gateway)
+            assert ignored_reasons(gateway) == ["other_voice"]
+            assert not speech.pending
+            await say(gateway, *[USER] * SHORT_CHUNKS)
+            await settle(gateway)
+            assert mine in speech.observe()
 
     asyncio.run(run())
 
@@ -294,6 +325,8 @@ def test_who_asks_for_a_task_and_who_changes_it_may_touch_it(
     """The next task belongs to the one who asks for it, and a typed one to everybody."""
 
     async def run() -> None:
+        # Note (Zihao Wang): this test needs the router to replace the task when another speaker changes it.
+        patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=False))
         words = {USER: "买键盘", BYSTANDER: "小助手，换个牌子"}
         async with (
             asyncio.timeout(5),

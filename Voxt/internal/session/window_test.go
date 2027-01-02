@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -410,5 +411,32 @@ func TestBoxInputTypedOnly(t *testing.T) {
 				t.Errorf("format %v, want %v", reqs[0].Format, tc.wantFormat)
 			}
 		})
+	}
+}
+
+// TestFollowUpKeepsEarlierPictures: a picture added to a follow-up goes after
+// those of the turns before it, and the time limit counts them all.
+func TestFollowUpKeepsEarlierPictures(t *testing.T) {
+	one, two := append([]byte{0xff, 0xd8, 0xff}, make([]byte, 300_000)...), []byte{0xff, 0xd8, 0xff, '2'}
+	model := &fakeLLM{text: "The first is larger."}
+	h := newHarness(t, &fakeFile{text: "compare it with the first"}, model, func(c *Config, s *settings.Settings) {
+		c.BoxInput = func(context.Context) (string, [][]byte, error) { return "", [][]byte{two}, nil }
+		c.WriteTimeout = time.Minute
+	})
+	id, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Box: true, Target: slack, Images: [][]byte{one},
+		Previous: []compose.Turn{{Instruction: "what is it", Answer: compose.Answer{Content: "A chart."}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.speak(id, 3)
+	if end := h.rec.wait(t); end.State != Done {
+		t.Fatalf("end %s %+v", end.State, end.Problem)
+	}
+	last := model.requests()[len(model.requests())-1]
+	if !equalBytes(last.Images, [][]byte{one, two}) {
+		t.Errorf("%d pictures went", len(last.Images))
+	}
+	if want := time.Minute + 20*time.Second + 3*time.Second; last.Timeout < want {
+		t.Errorf("the time limit is %v, want at least %v", last.Timeout, want)
 	}
 }

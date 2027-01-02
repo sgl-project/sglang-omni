@@ -124,6 +124,8 @@ func ModelErrorTextFor(translator *i18n.Translator, err error) (msg, more string
 			return translator.T("The language model stopped or did not answer. Try again in a moment."), more
 		case llm.CodeResponsesOnly:
 			return translator.T("This model needs the Responses API. For OpenAI and custom services, choose it under API format in Advanced."), more
+		case llm.CodeNoImages:
+			return translator.T("This model cannot see pictures. Choose another model in Settings."), more
 		case llm.CodeContextLength:
 			return translator.T("The text is too long for the language model."), more
 		case llm.CodeCancelled:

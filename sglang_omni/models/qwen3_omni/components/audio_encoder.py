@@ -313,7 +313,8 @@ class PackedAudioEncoder(nn.Module):
         )
         return {
             "audio_embeds": audio_embeds,
-            "audio_feature_lengths": audio_feature_lengths,
+            # note (ratish): the thinker's request build reads these on the scheduler thread, where a device tensor waits for the card.
+            "audio_feature_lengths": lengths_cpu,
             "audio_output_lengths": audio_output_lengths,
         }
 

@@ -35,6 +35,15 @@ void SendContinueIfExpected(mg_connection *connection) {
 
 } // namespace
 
+Json FieldOr(const Json &body, const char *name, Json fallback) {
+  const auto found = body.find(name);
+  if (found == body.end() || found->is_null()) {
+    return fallback;
+  } else {
+    return *found;
+  }
+}
+
 void WriteResponse(mg_connection *connection, int status,
                    const std::string &reason, const std::string &content_type,
                    const std::string &body) {

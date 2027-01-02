@@ -306,7 +306,9 @@ func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, r
 		}
 		recognised += ch.End - ch.Start
 		text := sanitizeSegmentText(res.Text, req, true)
-		if i > 0 {
+		// Only a hard cut makes chunks share audio; after a pause, the same
+		// words were said again.
+		if i > 0 && ch.Start < chunks[i-1].End {
 			text = DedupeOverlapText(prevText, text)
 		}
 		text = collapseLoops(text)

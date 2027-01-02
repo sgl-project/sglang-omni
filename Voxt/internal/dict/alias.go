@@ -20,8 +20,9 @@ type Span struct {
 // words, ignoring case, any run of spaces for a space; Chinese,
 // Japanese and Korean ones match anywhere. At each place the longest
 // match wins, and a term already written as itself stays (so Replace
-// changes its own output no further). An alias two terms share goes to
-// the first.
+// changes its own output no further), with an alias of another term
+// inside it too: "小明" for 晓明 leaves the term 王小明 alone. An alias two
+// terms share goes to the first.
 func Replace(text string, terms []store.Term) string {
 	text, _ = matchText(text, terms, false)
 	return text
@@ -94,6 +95,7 @@ func matchText(text string, terms []store.Term, highlight bool) (string, []Span)
 			patterns = append(patterns, pattern{words, term, utf8.RuneCountInString(strings.Join(words, " "))})
 		}
 	}
+	var plain []string // terms without aliases
 	for _, t := range terms {
 		term := strings.TrimSpace(t.Term)
 		if !t.Enabled || term == "" {
@@ -106,12 +108,18 @@ func matchText(text string, terms []store.Term, highlight bool) (string, []Span)
 				replaced = true
 			}
 		}
-		if replaced || highlight {
+		if replaced {
 			add(term, "")
+		} else {
+			plain = append(plain, term)
 		}
 	}
-	if len(patterns) == 0 {
+	if len(patterns) == 0 && !highlight {
 		return text, nil
+	}
+	// After the aliases: one that is all of another term is still replaced.
+	for _, term := range plain {
+		add(term, "")
 	}
 	sort.SliceStable(patterns, func(i, j int) bool { return patterns[i].size > patterns[j].size })
 	// Each place tries only the patterns that start with its letter, in

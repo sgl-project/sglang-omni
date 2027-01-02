@@ -28,7 +28,11 @@ from sglang_omni.models.flashhead.model import (
 )
 from sglang_omni.models.flashhead.node import CHUNK_FRAMES, GENERATED_FRAMES
 from sglang_omni.models.flashhead.renderer import FlashHeadRenderer
-from sglang_omni.models.speech_video_common.session import ChunkGeometry
+from sglang_omni.models.speech_video_common.session import (
+    ChunkGeometry,
+    SessionSettings,
+)
+from sglang_omni.proto.request import OmniRequest
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 EXIF_ORIENTATION = 0x0112
@@ -140,16 +144,20 @@ class StubModel:
     def __init__(self, device: torch.device = torch.device("cpu")) -> None:
         self.device = device
         self.motion_in: list[torch.Tensor] = []
+        self.reference_seeds: list[int] = []
+        self.reference_levels: list[float] = []
+        self.lightness: list[float] = []
         self.noise: list[float] = []
         self.posterior: list[float] = []
         self.audio_shapes: list[tuple[int, ...]] = []
 
     def reference(self, picture, posterior_generator):
+        self.reference_seeds.append(posterior_generator.initial_seed())
         torch.rand(1, device=self.device, generator=posterior_generator)
         portrait = (
             portrait_tensor(picture).to(self.device, dtype=self.dtype) / 255 - 0.5
         ) * 2
-        return portrait, torch.zeros(128, 3, 16, 16, device=self.device)
+        return portrait, portrait.mean().expand(128, 3, 16, 16)
 
     def audio_features(self, speech):
         frames = int(len(speech) * 25 / 16000)
@@ -168,6 +176,8 @@ class StubModel:
     ):
         self.audio_shapes.append(tuple(audio.shape))
         self.motion_in.append(motion_latents)
+        self.reference_levels.append(reference_latents.mean().item())
+        self.lightness.append(portrait_colors[0][..., 0].item())
         self.noise.append(
             torch.rand(1, device=self.device, generator=noise_generator).item()
         )
@@ -203,6 +213,49 @@ def test_the_renderer_starts_a_session_from_the_portrait_and_carries_its_state()
     assert model.posterior == [drawn[1], drawn[2], drawn[1]]
     assert np.asarray(Image.open(io.BytesIO(first[0]))).mean() > 250
     assert torch.equal(again.motion_latents, state.motion_latents)
+
+
+def test_interleaved_sessions_keep_their_portraits_and_seed_only_the_noise() -> None:
+    model = StubModel()
+    renderer = FlashHeadRenderer(model, Image.new("RGB", (64, 64), "black"), GEOMETRY)
+    stage_picture = renderer.idle_picture
+    picture = io.BytesIO()
+    Image.new("RGB", (96, 64), "white").save(picture, "PNG")
+    image = {"media_type": "image/png", "data": picture.getvalue()}
+    custom = SessionSettings.from_request(
+        OmniRequest(None, params={"avatar": {"image": image, "seed": 0}}),
+        renderer.avatar_settings,
+    )
+    with Image.open(io.BytesIO(renderer.idle_picture_for(custom))) as idle:
+        assert idle.format == "JPEG"
+        assert idle.size == (512, 512)
+        assert np.asarray(idle).mean() > 250
+    seeded = SessionSettings(seed=7)
+    assert renderer.idle_picture_for(seeded) == stage_picture
+
+    speech = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
+    first, _ = renderer.render(renderer.prepare_state(custom).result(), speech)
+    renderer.render(renderer.prepare_state(seeded).result(), speech)
+    renderer.render(first, speech)
+    renderer.render(renderer.prepare_state(SessionSettings()).result(), speech)
+
+    assert model.reference_seeds == [42, 42]
+    assert model.reference_levels == [1, -1, 1, -1]
+    assert model.lightness == pytest.approx([100, 0, 100, 0], abs=0.01)
+    assert [motion.mean().item() for motion in model.motion_in] == [1, -1, 2, -1]
+    custom_noise = torch.rand(2, generator=torch.Generator().manual_seed(0)).tolist()
+    seeded_noise = torch.rand(1, generator=torch.Generator().manual_seed(7)).item()
+    default = torch.rand(3, generator=torch.Generator().manual_seed(42)).tolist()
+    assert model.noise == [custom_noise[0], seeded_noise, custom_noise[1], default[0]]
+    assert model.posterior == [default[1], default[1], default[2], default[1]]
+
+
+def test_flashhead_refuses_an_avatar_prompt() -> None:
+    with pytest.raises(ValueError, match="prompt"):
+        SessionSettings.from_request(
+            OmniRequest(None, params={"avatar": {"prompt": "smile"}}),
+            FlashHeadRenderer.avatar_settings,
+        )
 
 
 @pytest.mark.accelerator

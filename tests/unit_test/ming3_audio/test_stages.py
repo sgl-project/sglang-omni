@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Stage routing for speech synthesis and audio understanding."""
 
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import torch
@@ -74,7 +74,7 @@ def test_thinker_statistics_reach_the_client_with_text_and_speech(
     speculative_details: SpecTokensDetailsDict | None,
 ) -> None:
     """Thinker acceptance statistics must survive text and speech result conversion."""
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     monkeypatch.setattr(
         stages,
         "create_sglang_infrastructure",

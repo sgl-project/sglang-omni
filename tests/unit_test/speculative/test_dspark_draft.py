@@ -18,6 +18,10 @@ def test_reduced_heads_load_in_target_token_order_without_replacing_target_embed
     draft.config = Qwen3Config(vocab_size=10)
     draft.projector_type = None
     draft.is_nemotron_35_draft = False
+    draft.own_lm_head = None
+    draft.use_hc = False
+    draft.corrector = None
+    draft._glm_dspark_quarot_config = None  # noqa: leading-underscore  # upstream name
     draft.confidence_head = None
     draft.layers = nn.ModuleList()
     draft.lm_head = nn.Linear(2, 3, bias=False)

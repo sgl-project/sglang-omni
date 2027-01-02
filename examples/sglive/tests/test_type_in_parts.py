@@ -186,6 +186,85 @@ def test_the_start_is_on_the_page_before_the_reply_ends(
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
 
 
+def test_a_streamed_second_row_starts_in_the_next_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A split before the line break put the second row in the last cell of the first."""
+    html = """<table role="grid"><tr><td><input><td><input>
+    <tr><td><input id="next"><td><input></table>
+    <script>document.querySelector("input").focus();
+    document.onkeydown=e=>{if(e.key==="Enter")document.getElementById("next").focus()}</script>"""
+    pieces = [
+        r'type_json "Introduction to Astronomy\tNorth Campus Hall\n文',
+        '学\\t东楼"\n',
+    ]
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        values = await page.eval_on_selector_all(
+            "input", "fields=>fields.map(e=>e.value)"
+        )
+        assert values == [
+            "Introduction to Astronomy",
+            "North Campus Hall",
+            "文学",
+            "东楼",
+        ]
+        assert not any(event.get("status") == "skipped" for event in events)
+
+    run_typing(monkeypatch, [pieces, ["done"]], AsyncMock(), check, html)
+
+
+@pytest.mark.parametrize("ending", ["", "\n"])
+def test_streamed_rows_do_not_repeat_in_the_last_focused_cell(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """Checking all rows in one editable cell rewrote the last value or the next row."""
+    html = """<table role="grid" id="courses">
+    <tr><td>Art<td><tr><td><td><tr><td>Music<td>North</table>
+    <script>
+    for (const cell of courses.querySelectorAll("td")) {
+        cell.role = "gridcell";
+        cell.contentEditable = "true";
+    }
+    courses.rows[0].cells[0].focus();
+    courses.onkeydown = e => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        courses.rows[e.target.parentElement.rowIndex + 1]?.cells[0].focus();
+    };</script>"""
+    prefix = "Introduction to applied mathematics for engineers"
+    text = prefix + " Labs\tEast\nMusic\tWest" + ending
+
+    async def between(page: Page, runner: Executor) -> None:
+        assert await page.locator("td").first.inner_text() == prefix
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        assert await page.locator("td").all_inner_texts() == [
+            prefix + " Labs",
+            "East",
+            "Music",
+            "West",
+            "Music",
+            "North",
+        ]
+        assert not any(event.get("status") == "skipped" for event in events)
+
+    line = "type_json " + json.dumps(text)
+    split = line.index(" Labs") + 2
+    pieces = [line[:split], line[split:] + "\n"]
+    run_typing(monkeypatch, [pieces, ["done"]], between, check, html)
+
+
 @pytest.mark.parametrize("drops", ["false", "true"])
 @pytest.mark.parametrize("text", [LINES, FIRST + "\n- bring the notes"])
 def test_a_rich_editor_never_shows_a_wrong_text(
@@ -237,6 +316,80 @@ def test_a_field_that_stops_answering_is_reported(
 
     pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\nkey Tab\n"]
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+COURSE_TITLE = "Introduction to applied mathematics for engineers"
+TITLE_LIMIT = f"maxlength={len(COURSE_TITLE)}"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "third", "title", "expected", "error"),
+    [
+        ("readonly", "", "", "CS101", ["CS102", "", ""], "read-only"),
+        ("", "readonly", "", "CS101", ["CS101", "", ""], "read-only"),
+        ("", "maxlength=2", "", "CS101", ["CS101", "", ""], "maxlength"),
+        ("", "disabled", "readonly", "CS101", ["CS101", "", ""], "focus did not move"),
+        ("readonly", "", "", "", ["CS102", "A😀", "East"], ""),
+        (
+            "maxlength=5",
+            "maxlength=3 value=Mon",
+            "",
+            "CS101",
+            ["CS101", "A😀", "East"],
+            "",
+        ),
+        (TITLE_LIMIT, "", "", COURSE_TITLE, [COURSE_TITLE, "A😀", "East"], ""),
+        (
+            TITLE_LIMIT,
+            "readonly",
+            "",
+            COURSE_TITLE,
+            [COURSE_TITLE, "", ""],
+            "read-only",
+        ),
+    ],
+)
+def test_grid_cells_check_only_their_own_text(
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    second: str,
+    third: str,
+    title: str,
+    expected: list[str],
+    error: str,
+) -> None:
+    """A grid filled later cells after a rejected value or charged them to the first cell's limit."""
+    html = f"""<table><tr><td><input {first} value=CS102><td><input {second}><td><input {third}>
+    <tr><td>ENG<td>Fri<td>West<tr><td>ART<td>Wed<td>Hall</table>
+    <script>document.querySelector("input").focus();window.enters=0;
+    document.onkeydown=e=>{{if(e.key==="Enter")enters++}}</script>"""
+    pieces = [f'type_json "{title}\\tA', '😀\\tEast\\n"\n']
+
+    async def between(page: Page, runner: Executor) -> None:
+        before = title if title == COURSE_TITLE else "CS102"
+        assert await page.locator("input").first.input_value() == before
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(e => e.value)"
+        )
+        assert values == expected
+        assert await page.evaluate("enters") == (0 if error else 1)
+        if error:
+            (failure,) = [e for e in events if e.get("status") == "failed"]
+            assert error in failure["message"]
+            assert failure["type"] == (
+                "action_feedback" if title == COURSE_TITLE else "action"
+            )
+        else:
+            assert not any(e.get("status") in ("failed", "skipped") for e in events)
+
+    run_typing(monkeypatch, [pieces, ["done"]], between, check, html)
 
 
 def test_maxlength_rejects_the_first_part_and_allows_a_shorter_retry(

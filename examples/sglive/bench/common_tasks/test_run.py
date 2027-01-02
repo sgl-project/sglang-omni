@@ -1515,6 +1515,11 @@ def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
     ("answer", "form", "expected"),
     [
         ("You have 12 left.", "12", True),
+        ('{"vendor": "Harbor Print", "amount": 640.0}', "640", True),
+        ("The total is $1,280.", "1280.00", True),
+        ("640.01 or 6400 or 460.0", "640", False),
+        ("12.0.1 or 12.0:30 or 1.12.0", "12", False),
+        ("22:30.0", "22:30", False),
         ("The total is $1,280.", "1280", True),
         ("The total is $1,280.500.", "1280.5", True),
         ("4.5 litres", "4.500", True),
