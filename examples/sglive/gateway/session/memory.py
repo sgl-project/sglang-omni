@@ -273,6 +273,18 @@ class SessionMemory:
             EventKind.REPLY,
         )
 
+    def requests(self, count: int = 3) -> list[str]:
+        """The newest requests of the user, oldest first, each cut to a line."""
+        kept = sorted(
+            (
+                request
+                for request in [*self.folded, *self.events]
+                if request.kind is EventKind.INSTRUCTION
+            ),
+            key=lambda request: request.request_number,
+        )
+        return [request.text[:200] for request in kept[-count:]]
+
     def recent_lines(self) -> list[str]:
         """The newest events plus earlier user instructions, for the routing call."""
         recent = self.events[-self.recent_events :]

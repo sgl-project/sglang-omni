@@ -134,6 +134,8 @@ class TaskSpeech:
     click_label: str = ""
     clicks: int = 0
     total: int | None = None
+    # The user's requests before this task: what new words may follow on from.
+    earlier: list[str] = field(default_factory=list)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     preview: str = ""
     observed: str = ""
@@ -235,6 +237,15 @@ class TaskSpeech:
             pass
         if self.shown or self.preview:
             task += f"\n{SPEECH_RULE}"
+            if self.earlier:
+                task += (
+                    "\nThe user's earlier requests to you, oldest first: "
+                    + json.dumps(self.earlier, ensure_ascii=False)
+                    + ". They only help to tell whether speech is for you, as words that follow on from one of them "
+                    "can be. Do not do them again."
+                )
+            else:
+                pass
         else:
             pass
         if self.shown:

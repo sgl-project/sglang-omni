@@ -650,7 +650,10 @@ class Routing:
             )
             and not settings.front_ws
         ):
-            speech = executor.may_act.speech = TaskSpeech(pause_seconds=VAD_EARLY_S)
+            # Taken before this request is recorded, so these are the ones before it.
+            speech = executor.may_act.speech = TaskSpeech(
+                pause_seconds=VAD_EARLY_S, earlier=self.memory.requests()
+            )
         else:
             speech = None
 
