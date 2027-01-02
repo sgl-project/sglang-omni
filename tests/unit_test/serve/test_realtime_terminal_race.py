@@ -88,3 +88,57 @@ async def test_completion_wins_if_cancel_arrives_during_terminal_send(
         if event["type"] == "response.done"
     )
     assert done["status"] == "completed"
+
+
+class RecordingWebSocket:
+    application_state = WebSocketState.CONNECTED
+    client_state = WebSocketState.CONNECTED
+
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    async def send_text(self, payload: str) -> None:
+        self.events.append(json.loads(payload))
+
+
+class FailingTranscriptionClient(StreamingClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.request_count = 0
+
+    async def completion_stream(
+        self, request: Any, *, request_id: str, audio_format: str = "wav"
+    ) -> AsyncIterator[CompletionStreamChunk]:
+        self.request_count += 1
+        if self.request_count == 2:
+            raise ValueError("Requested token count exceeds the context length")
+        else:
+            pass
+        async for chunk in super().completion_stream(
+            request, request_id=request_id, audio_format=audio_format
+        ):
+            yield chunk
+
+
+@pytest.mark.asyncio
+async def test_failed_transcription_is_reported_and_keeps_the_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_module, "StreamingVAD", FakeVAD)
+    websocket = RecordingWebSocket()
+    session = RealtimeSession(
+        websocket,  # type: ignore[arg-type]
+        client=FailingTranscriptionClient(),  # type: ignore[arg-type]
+        model_name="qwen3-omni",
+        supports_audio_output=True,
+    )
+
+    await session.run_turn("item_user", "audio")
+
+    failed = websocket.events[-1]
+    assert failed["type"] == "conversation.item.input_audio_transcription.failed"
+    assert failed["item_id"] == "item_user"
+    assert failed["error"]["code"] == "transcription_failed"
+    assert [(entry.role, entry.text) for entry in session.conversation] == [
+        ("assistant", "answer")
+    ]

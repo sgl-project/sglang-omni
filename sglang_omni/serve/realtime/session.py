@@ -1118,6 +1118,26 @@ class RealtimeSession:
                 )
             )
             return transcript
+        except Exception as exc:
+            asyncio.get_running_loop().call_exception_handler(
+                {
+                    "message": "Realtime input audio transcription failed",
+                    "exception": exc,
+                }
+            )
+            await self.send(
+                make_event(
+                    "conversation.item.input_audio_transcription.failed",
+                    item_id=item_id,
+                    content_index=0,
+                    error={
+                        "type": "server_error",
+                        "code": "transcription_failed",
+                        "message": "Input audio transcription failed.",
+                    },
+                )
+            )
+            return ""
         finally:
             self.active_request_id = None
 
