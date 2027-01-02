@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 # 32 MiB, so keys below 32 frames save nothing measurable; the step keeps the padding
 # under half a clip, and clips past 256 frames run eager.
 DEFAULT_QWEN3_TTS_REFERENCE_ENCODER_BUCKET_FRAMES = (32, 48, 64, 96, 128, 192, 256)
+# note (cocoa): At 12.5 Hz, 3–8 s references need 38–100 frames. Padding to a larger frame count can change residual quantization on Ascend.
+NPU_REFERENCE_ENCODER_BUCKET_FRAMES = tuple(range(38, 101))
 # note (ratish): a kernel with several configs keeps whichever its first launch timed fastest, and a split LayerNorm sums in that config's order, so codes moved between compiles; these options leave every kernel one config.
 REFERENCE_ENCODER_INDUCTOR_OPTIONS: dict[str, bool] = {
     "triton.autotune_pointwise": False,
@@ -161,10 +163,16 @@ class Qwen3TTSReferenceEncoderCudaGraphRunner:
         self.encoder = encoder
         self.hop = int(hop)
         self.num_quantizers = int(num_quantizers)
-        self.bucket_frames = tuple(sorted({int(f) for f in bucket_frames}))
         self.stream = stream
         param = next(encoder.parameters())
         self.device = param.device
+        configured_frames = tuple(sorted({int(f) for f in bucket_frames}))
+        self.bucket_frames = (
+            NPU_REFERENCE_ENCODER_BUCKET_FRAMES
+            if self.device.type == "npu"
+            and configured_frames == DEFAULT_QWEN3_TTS_REFERENCE_ENCODER_BUCKET_FRAMES
+            else configured_frames
+        )
         self.device_module = torch.get_device_module(self.device)
         self.graph_backend: DeviceGraphBackend | None = (
             current_platform.get_device_graph_backend(self.device)
@@ -250,10 +258,13 @@ class Qwen3TTSReferenceEncoderCudaGraphRunner:
         ).audio_codes
 
     def bucket_for(self, frames: int) -> int | None:
-        return smallest_bucket(frames, self.graphs)
+        if self.device.type == "npu":
+            return frames if frames in self.graphs else None
+        else:
+            return smallest_bucket(frames, self.graphs)
 
     def encode(self, waveform: torch.Tensor) -> torch.Tensor | None:
-        """Codes (frames, quantizers) of a waveform (samples,); None above the largest bucket."""
+        """Return reference codes or None when no captured shape can serve the clip."""
         samples = waveform.numel()
         frames = -(-samples // self.hop)
         bucket = self.bucket_for(frames)
@@ -265,6 +276,11 @@ class Qwen3TTSReferenceEncoderCudaGraphRunner:
         captured = self.graphs[bucket]
         # note (ratish): the captured tail padding keeps the last clip's samples past this one out of every code.
         self.clip_samples.fill_(samples)
+        if self.device.type == "npu":
+            # note (cocoa): Match the eager encoder's zero padding when a shorter clip reuses the last partial frame.
+            captured.static_input[0, 0, samples:].zero_()
+        else:
+            pass
         captured.static_input[0, 0, :samples].copy_(waveform)
         captured.graph.replay()
         self.replays += 1
