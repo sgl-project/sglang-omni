@@ -2302,7 +2302,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     is VisualChange.STRONG
                                 ):
                                     guessed = ""
-                                    pending_pure_wait = True
                                     pending_wait_owner = None
                                     if valid and decision_capture.reusable(
                                         self.page,
