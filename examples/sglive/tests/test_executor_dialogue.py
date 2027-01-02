@@ -1131,6 +1131,47 @@ def test_progress_between_failed_navigations(
     asyncio.run(run())
 
 
+def test_rechecking_a_temporary_title_keeps_the_tab_note_reminder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loading title made the executor report leaving the current window and skip the next note reminder."""
+
+    async def run() -> None:
+        patch_all(monkeypatch, "executor", "NOTES", True)
+        agent, prompts, _ = line_executor(
+            monkeypatch,
+            [
+                "click #1\n",
+                "The catalog is refreshing.",
+                "Still waiting.",
+                "click #2\n",
+                "note Geology is 9 credits\nclick #2\n",
+                "done Finished\n",
+            ],
+        )
+        agent.page.title.side_effect = lambda: (
+            "Loading" if len(prompts) in (1, 2) else "Catalog"
+        )
+        agent.page.mouse.size = (1280, 800)
+        agent.page.elements.return_value = [
+            {"role": "button", "name": "Refresh", "rect": (10, 20, 90, 40)},
+            {
+                "role": "tab",
+                "name": "Reading list",
+                "rect": (100, 20, 200, 40),
+                "inactive_tab": True,
+            },
+        ]
+        agent.may_act.set()
+        assert await agent.run("Refresh, then open Reading list") == "Finished"
+        assert "Active window: Catalog" in prompts[3] and "NOT NOTED" not in prompts[3]
+        assert "HELD ONCE" in prompts[4] and "This is your last look" in prompts[4]
+        assert "[Catalog] Geology is 9 credits" in prompts[5]
+        assert agent.execute.await_count == 2
+
+    asyncio.run(run())
+
+
 def test_looking_again_does_not_repeat_a_navigation_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1154,6 +1195,31 @@ def test_looking_again_does_not_repeat_a_navigation_failure(
         agent.may_act.set()
         assert await agent.run("Open the course guide") == "Finished"
         assert agent.execute.await_count == 4
+
+    asyncio.run(run())
+
+
+def test_rechecking_a_transient_page_change_keeps_navigation_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A temporary loading notice allowed five navigation attempts instead of three."""
+
+    async def run() -> None:
+        navigate = "goto https://course.test/guide\n"
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch,
+            [navigate] * 2
+            + ["The guide is loading.", "Still waiting."]
+            + [navigate] * 3,
+        )
+        agent.execute = AsyncMock(side_effect=PlaywrightError("net::ERR_ABORTED"))
+        agent.read_page_lines = AsyncMock(
+            side_effect=lambda: ["Loading"] if len(prompts) == 2 else ["Overview"]
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the course guide") is None
+        assert agent.execute.await_count == 3
+        assert agent.emit.await_args.args[0]["status"] == "stuck"
 
     asyncio.run(run())
 

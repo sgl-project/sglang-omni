@@ -1405,8 +1405,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.page_lines,
                     self.load_stopped,
                     dialogs,
+                    failures_since_change,
                     idle_waits,
                     idle_scrolls_since,
+                    self.noted,
+                    self.unnoted,
                     held_for_note,
                     noted_page,
                     label,
@@ -1832,8 +1835,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and left_page not in self.noted
                     ):
                         # A click or a shortcut that switches windows is only seen afterwards, too late to hold it.
-                        self.noted.add(left_page)
-                        self.unnoted[left_page] = left_label
+                        self.noted = {*self.noted, left_page}
+                        self.unnoted = {**self.unnoted, left_page: left_label}
                 started = time.perf_counter()
                 if MACOS and self.native_draft_target is not None:
                     if (
@@ -3762,8 +3765,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.page_lines,
                         self.load_stopped,
                         dialogs,
+                        failures_since_change,
                         idle_waits,
                         idle_scrolls_since,
+                        self.noted,
+                        self.unnoted,
                         held_for_note,
                         noted_page,
                         label,
