@@ -455,15 +455,37 @@ def stable_text_length(text: str, finished: bool = False) -> int:
         return end
     else:
         pass
-    grow_start = growing_tail_start(text, end)
-    if grow_start is not None:
-        return grow_start
+    # note (0xtoward): Check before a trailing newline too so unfinished chunks hold numerals across newline boundaries.
+    candidate_ends = (end, end - 1) if end > 0 and text[end - 1] == "\n" else (end,)
+    earliest_grow_start: int | None = None
+    for candidate_end in candidate_ends:
+        grow_start = growing_tail_start(text, candidate_end)
+        if grow_start is not None:
+            earliest_grow_start = (
+                grow_start
+                if earliest_grow_start is None
+                else min(earliest_grow_start, grow_start)
+            )
+        else:
+            pass
+    if earliest_grow_start is not None:
+        return earliest_grow_start
     else:
         pass
-    scale_match = scale_tail_match(text, end)
-    if scale_match is not None and any(
-        word.startswith(scale_match[1]) for word in SCALE_WORDS
-    ):
-        return scale_match[0]
+    earliest_scale_start: int | None = None
+    for candidate_end in candidate_ends:
+        scale_match = scale_tail_match(text, candidate_end)
+        if scale_match is not None and any(
+            word.startswith(scale_match[1]) for word in SCALE_WORDS
+        ):
+            earliest_scale_start = (
+                scale_match[0]
+                if earliest_scale_start is None
+                else min(earliest_scale_start, scale_match[0])
+            )
+        else:
+            pass
+    if earliest_scale_start is not None:
+        return earliest_scale_start
     else:
         return end
