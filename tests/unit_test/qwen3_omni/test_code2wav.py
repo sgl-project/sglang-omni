@@ -22,7 +22,7 @@ from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
 )
 
 from sglang_omni.config.schema import StageConfig
-from sglang_omni.models.qwen3_omni.components import code2wav_scheduler
+from sglang_omni.models.qwen3_omni.components import code2wav, code2wav_scheduler
 from sglang_omni.models.qwen3_omni.components.code2wav import (
     Qwen3OmniCode2Wav,
     Qwen3OmniIncrementalCodec,
@@ -1036,6 +1036,43 @@ def test_channels_last_code2wav_matches_the_hf_forward(
     assert actual.shape == expected.shape
     assert actual.is_contiguous()
     torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not current_platform.is_cuda() or not torch.cuda.is_available(),
+    reason="Code2Wav pointwise GEMM targets SM103",
+)
+@pytest.mark.parametrize(
+    ("channels", "length"), [(96, 513), (192, 319), (384, 31), (768, 1600)]
+)
+@torch.inference_mode()
+def test_code2wav_pointwise_graph_preserves_bf16_rounding(
+    monkeypatch: pytest.MonkeyPatch, channels: int, length: int
+) -> None:
+    """A bias added to the FP32 accumulator changes samples at BF16 rounding boundaries."""
+    if torch.cuda.get_device_capability() != (10, 3):
+        pytest.skip("Code2Wav pointwise GEMM targets SM103")
+    conv = torch.nn.Conv1d(channels, channels, 1, device="cuda", dtype=torch.bfloat16)
+    module = SimpleNamespace(conv=conv, padding=0)
+    frames = torch.randn(3, length, channels, device="cuda", dtype=torch.bfloat16)
+    launch = Mock(wraps=code2wav.pointwise_conv)
+    monkeypatch.setattr(code2wav, "pointwise_conv", launch)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        code2wav.causal_conv(module, frames)
+        launch.assert_called_once()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            actual = code2wav.causal_conv(module, frames)
+        for _ in range(2):
+            frames.normal_()
+            graph.replay()
+            expected = code2wav.channels_last_conv1d(
+                frames, conv, conv.weight, conv.bias, length
+            )
+            assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
 
 
 @pytest.mark.accelerator
