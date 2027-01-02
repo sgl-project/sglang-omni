@@ -1011,6 +1011,55 @@ class TestSavedAudio:
         assert exit_code == 0
         assert json.loads((tmp_path / "audio" / "generated.json").read_text()) == []
 
+    @pytest.mark.parametrize(
+        ("received_samples", "reported_seconds", "is_success"),
+        [
+            pytest.param(6400, 0.6, False, id="missing-200ms"),
+            pytest.param(12800, 0.6, False, id="repeated-200ms"),
+            pytest.param(9608, 0.6, True, id="half-millisecond-rounding"),
+            pytest.param(9609, 0.6, False, id="one-sample-past-rounding"),
+            pytest.param(16000, True, False, id="boolean-is-not-one-second"),
+        ],
+    )
+    def test_sse_duration_checks_saved_audio(
+        self,
+        tmp_path: Path,
+        received_samples: int,
+        reported_seconds: float | bool,
+        is_success: bool,
+    ) -> None:
+        """A missing or repeated audio delta used to leave the recording eligible for scoring."""
+        audio_dir = tmp_path / "audio"
+        config = make_config(
+            tmp_path,
+            "--stream-format",
+            "sse",
+            "--response-format",
+            "wav",
+            "--save-audio-dir",
+            str(audio_dir),
+        )
+        recorder = StreamRecorder(
+            config, sequence=0, request_id="r", sample_id="s", text="t", warmup=False
+        )
+        recorder.start_response(200, {"X-Sample-Rate": "16000"})
+        recorder.mark_sent(0.0)
+        for payload in (b"RIFF" + bytes(40), bytes(received_samples * 2)):
+            encoded = base64.b64encode(payload).decode()
+            recorder.add_sse_audio(encoded, len(encoded), 0.1)
+        recorder.add_sse_done(
+            {"finish_reason": "stop", "duration": reported_seconds}, 64, 0.2
+        )
+        recorder.mark_completed(0.2)
+        recorder.save_audio()
+        record = recorder.finalize(load_start=0.0)
+        write_generated_metadata(config, [record])
+        (entry,) = json.loads((audio_dir / "generated.json").read_text("utf-8"))
+
+        assert record.is_success is is_success
+        assert entry["is_success"] is is_success
+        assert entry["error"] == (None if is_success else "audio_duration_mismatch")
+
     def test_sse_audio_is_saved(self, tmp_path: Path) -> None:
         sender = pytest.importorskip("benchmarks.tts_serving.stream_stress.sender")
         config = make_config(

@@ -17,6 +17,8 @@ from benchmarks.tts_serving.stream_stress.config_parser import StressConfig
 
 LOGGER = logging.getLogger(__name__)
 WAV_HEADER_BYTES = 44
+# note (hitmannoob): speech.audio.done rounds to milliseconds. Allow half a millisecond plus a nanosecond for floating-point sums.
+SSE_DURATION_TOLERANCE_S = 0.0005 + 1e-9
 
 
 def percentile(values: list[float], percentile_rank: float) -> float | None:
@@ -532,6 +534,7 @@ class StreamRecorder:
             "partial_audio_frame",
             "invalid_pcm_bit_depth",
             "audio_too_short",
+            "audio_duration_mismatch",
             "invalid_wav_header",
             "invalid_base64_audio",
             "sse_error",
@@ -634,6 +637,18 @@ class StreamRecorder:
         ):
             reasons.add("missing_done_event")
         if self.sse_done:
+            server_duration_s = self.sse_done.get("duration")
+            if server_duration_s is not None and (
+                type(server_duration_s) not in (int, float)
+                or not (
+                    audio_duration_s - SSE_DURATION_TOLERANCE_S
+                    <= server_duration_s
+                    <= audio_duration_s + SSE_DURATION_TOLERANCE_S
+                )
+            ):
+                reasons.add("audio_duration_mismatch")
+            else:
+                pass
             reason = self.sse_done.get("finish_reason")
             if isinstance(reason, str) and reason.lower() in (
                 "error",
