@@ -550,7 +550,8 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         let space = Space(), downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), freeBytes: { _ in space.bytes })
         downloader.start()
         let state = await waitFor(downloader) { if case .failed = $0.phase { return true } else { return false } }
-        #expect(state.phase == .failed(.insufficientSpace(neededBytes: 37 + 3 * 4, availableBytes: 40)))
+        let neededBytes: Int64 = 37 + 3 * 4
+        #expect(state.phase == .failed(.insufficientSpace(neededBytes: neededBytes, availableBytes: 40)))
         #expect(fixture.site.requests.isEmpty)
         space.bytes = 1 << 30
         downloader.resume()

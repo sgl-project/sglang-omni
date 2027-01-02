@@ -753,7 +753,10 @@ struct DiagnosticsBundleTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         // 2 seconds of realistic speech-like audio (both raw and cleaned).
-        let rawSamples = (0..<(2 * 16_000)).map { sin(Float($0) * 0.04) * 0.18 + sin(Float($0) * 0.19) * 0.04 }
+        let rawSamples = (0..<(2 * 16_000)).map { i -> Float in
+            let sampleIndex = Float(i)
+            return sin(sampleIndex * 0.04) * 0.18 + sin(sampleIndex * 0.19) * 0.04
+        }
         let cleanedSamples = (0..<(2 * 16_000)).map { sin(Float($0) * 0.04) * 0.24 }
         let rawWAV = WAV.encode(rawSamples, sampleRate: 16_000)
         let cleanedWAV = WAV.encode(cleanedSamples, sampleRate: 16_000)
