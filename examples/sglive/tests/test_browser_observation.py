@@ -2013,6 +2013,9 @@ def test_a_scroll_on_a_page_that_hangs_still_succeeds():
         "deadline-unchanged",
         "deadline-changed",
         "deadline-after-failed",
+        "deadline-pause",
+        "deadline-resumed",
+        "deadline-stop",
         "changed_twice",
         "changed_twice_expired",
         "expired-changed",
@@ -2030,9 +2033,43 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
             fallback_shots = []
             fallback_confirmations = []
             confirm_preview = executor.confirm_preview
+            screenshots, steps, paused_at = [], [], []
+            waiting_for_permission = asyncio.Event()
+            page_screenshot = page.screenshot
+            permission_wait = runner.may_act.wait
+
+            async def screenshot_page(**options):
+                shot = await page_screenshot(**options)
+                screenshots.append(shot)
+                return shot
+
+            async def wait_for_permission():
+                if not runner.may_act.is_set():
+                    waiting_for_permission.set()
+                return await permission_wait()
 
             async def confirm_fallback(sample, capture, **options):
-                result = await confirm_preview(sample, capture, **options)
+                async def interrupted_capture(deadline):
+                    paused_at.append((len(screenshots), len(frames), runner.step))
+                    if scenario == "deadline-stop":
+                        runner.stopped.set()
+                    else:
+                        runner.may_act.clear()
+                        if scenario == "deadline-resumed":
+                            await page.evaluate(
+                                "document.body.style.background = 'purple'"
+                            )
+                            runner.may_act.set()
+                    return await capture(deadline)
+
+                if scenario in ("deadline-pause", "deadline-resumed", "deadline-stop"):
+                    result = await confirm_preview(
+                        sample, interrupted_capture, **options
+                    )
+                else:
+                    result = await confirm_preview(sample, capture, **options)
+                if scenario in ("deadline-pause", "deadline-stop"):
+                    assert len(screenshots) == paused_at[0][0]
                 fallback_confirmations.append((sample, result))
                 return result
 
@@ -2076,7 +2113,13 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     sample = await capture(deadline)
                     if first:
                         first = False
-                        if scenario not in ("deadline-unchanged", "deadline-changed"):
+                        if scenario not in (
+                            "deadline-unchanged",
+                            "deadline-changed",
+                            "deadline-pause",
+                            "deadline-resumed",
+                            "deadline-stop",
+                        ):
                             await page.evaluate(
                                 "document.body.style.background = 'blue'"
                             )
@@ -2088,9 +2131,18 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     "deadline-unchanged",
                     "deadline-changed",
                     "deadline-after-failed",
+                    "deadline-pause",
+                    "deadline-resumed",
+                    "deadline-stop",
                 ):
                     assert result is None
-                    if scenario in ("deadline-changed", "deadline-after-failed"):
+                    if scenario in (
+                        "deadline-changed",
+                        "deadline-after-failed",
+                        "deadline-pause",
+                        "deadline-resumed",
+                        "deadline-stop",
+                    ):
                         await page.evaluate("document.body.style.background = 'blue'")
                 elif scenario == "expired-changed":
                     assert result is not None
@@ -2131,9 +2183,20 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 nonlocal proposing
                 proposing = False
                 frames.append(base64.b64decode(image.split(",", 1)[1]))
+                steps.append(runner.step)
                 if len(frames) == 1:
                     yield "wait\n"
                 elif len(frames) == 2:
+                    if scenario in ("deadline-pause", "deadline-resumed"):
+                        assert len(fallback_confirmations) == 1
+                        initial, confirmed = fallback_confirmations[0]
+                        assert confirmed is None
+                        assert frames[-1] != initial.data
+                        assert steps[-1] == paused_at[0][2]
+                        await page.evaluate("document.body.style.background = 'lime'")
+                        proposing = True
+                        yield "done old answer\n"
+                        return
                     if scenario in (
                         "deadline-unchanged",
                         "deadline-changed",
@@ -2191,6 +2254,12 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         )
                         else "done old answer\n"
                     )
+                elif (
+                    scenario in ("deadline-pause", "deadline-resumed")
+                    and len(frames) == 3
+                ):
+                    assert not any(e.get("status") == "completed" for e in events)
+                    yield "click 500 500 Finish\n"
                 elif (
                     scenario in ("changed_twice", "changed_twice_expired")
                     and len(frames) == 3
@@ -2254,6 +2323,16 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         assert await page.evaluate("window.finished") == 1
                     yield "done new answer\n"
 
+            async def resume_after_pause():
+                await asyncio.wait_for(waiting_for_permission.wait(), timeout=5)
+                assert not runner.may_act.is_set()
+                assert len(screenshots) == paused_at[0][0]
+                assert len(frames) == paused_at[0][1] == 1
+                await page.evaluate("document.body.style.background = 'purple'")
+                runner.may_act.set()
+
+            monkeypatch.setattr(page, "screenshot", screenshot_page)
+            monkeypatch.setattr(runner.may_act, "wait", wait_for_permission)
             runner.emit = emit
             monkeypatch.setattr(executor, "CHECKS", False)
             patch_all(monkeypatch, "executor", "NOTES", True)
@@ -2261,8 +2340,29 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
             monkeypatch.setattr(browser.WaitCapture, "capture", probe)
             monkeypatch.setattr(runner, "screenshot", normal_screenshot)
             monkeypatch.setattr(Executor, "deltas", deltas)
-            result = await runner.run("Finish when ready")
-            if scenario in ("unchanged", "slow-unchanged", "deadline-unchanged"):
+            resume = (
+                asyncio.create_task(resume_after_pause())
+                if scenario == "deadline-pause"
+                else None
+            )
+            try:
+                if resume is not None:
+                    result = await asyncio.wait_for(
+                        runner.run("Finish when ready"), timeout=15
+                    )
+                    await resume
+                else:
+                    result = await runner.run("Finish when ready")
+            finally:
+                if resume is not None and not resume.done():
+                    resume.cancel()
+                    await asyncio.gather(resume, return_exceptions=True)
+            if scenario == "deadline-stop":
+                assert result is None and len(frames) == 1
+                assert len(screenshots) == paused_at[0][0]
+                assert len(fallback_confirmations) == 1
+                assert not any(e.get("status") == "completed" for e in events)
+            elif scenario in ("unchanged", "slow-unchanged", "deadline-unchanged"):
                 assert result == "old answer" and len(frames) == 2
                 assert len(refreshes) == 1
                 assert not normal_shots
@@ -2275,7 +2375,12 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     e.get("status") == "completed" and e.get("answer") == "old answer"
                     for e in events
                 )
-                if scenario in ("changed_twice", "changed_twice_expired"):
+                if scenario in ("deadline-pause", "deadline-resumed"):
+                    assert (
+                        len(frames) == 4 and await page.evaluate("window.finished") == 1
+                    )
+                    assert len(refreshes) == 1
+                elif scenario in ("changed_twice", "changed_twice_expired"):
                     assert len(refreshes) == 2 and len(frames) == 5
                 else:
                     assert len(refreshes) == int(
