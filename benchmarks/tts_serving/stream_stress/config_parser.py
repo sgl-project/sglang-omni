@@ -47,6 +47,7 @@ class StressConfig:
     text_field: str
     text_id_field: str | None
     text_repeat: str
+    text_offset: int
     ref_format: str
 
     qpm: float
@@ -90,7 +91,7 @@ class StressConfig:
     strict: bool
 
     def entry_for(self, index: int) -> CorpusEntry:
-        return self.corpus[index % len(self.corpus)]
+        return self.corpus[(self.text_offset + index) % len(self.corpus)]
 
     def payload_for(self, entry: CorpusEntry) -> dict[str, Any]:
         """The request body for one prompt; its own language and reference override the run's."""
@@ -144,6 +145,7 @@ class StressConfig:
                 "text_field": self.text_field,
                 "text_id_field": self.text_id_field,
                 "corpus_size": len(self.corpus),
+                "text_offset": self.text_offset,
                 "first_sample_ids": [entry.sample_id for entry in self.corpus[:5]],
             },
             "load": {
@@ -371,6 +373,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="cycle",
         help="cycle or randomly sample prompts when the corpus is reused",
     )
+    corpus.add_argument(
+        "--text-offset",
+        type=int,
+        default=0,
+        help=(
+            "corpus row of the first measured request in cycle mode; request i "
+            "uses row (offset + i) mod the corpus size"
+        ),
+    )
 
     load = parser.add_argument_group("load and QPM")
     load.add_argument(
@@ -575,6 +586,8 @@ def resolve_options(options: argparse.Namespace) -> StressConfig:
         errors.append("--total-requests must be > 0")
     if options.warmup < 0:
         errors.append("--warmup cannot be negative")
+    if options.text_offset < 0:
+        errors.append("--text-offset cannot be negative")
     if options.max_concurrency < 0:
         errors.append("--max-concurrency cannot be negative")
     if not 0 < options.ramp_start_fraction <= 1:
@@ -697,6 +710,7 @@ def resolve_options(options: argparse.Namespace) -> StressConfig:
         text_field=options.text_field,
         text_id_field=options.text_id_field,
         text_repeat=options.text_repeat,
+        text_offset=options.text_offset,
         ref_format=options.ref_format,
         qpm=qpm,
         total_requests=total_requests,
@@ -1032,8 +1046,9 @@ def describe_plan(config: StressConfig) -> str:
             redact_payload(config.payload_for(config.corpus[0])), ensure_ascii=False
         )[:600],
         f"text corpus      : {len(config.corpus)} prompts from {config.corpus_path} "
-        f"(field={config.text_field}), first sample_id={config.corpus[0].sample_id} "
-        f"text={config.corpus[0].text[:60]!r}",
+        f"(field={config.text_field}), offset={config.text_offset}, "
+        f"first sample_id={config.entry_for(0).sample_id} "
+        f"text={config.entry_for(0).text[:60]!r}",
         f"output           : {config.output}",
         "config snapshot  : "
         + json.dumps(config_snapshot, ensure_ascii=False)[:300]
