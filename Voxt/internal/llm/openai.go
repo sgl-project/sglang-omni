@@ -159,6 +159,9 @@ func (o *OpenAI) bodyWith(req Request, model string, stream, streamUsage, extra,
 	}
 	applyGenerationWith(b, p, model, stream, thinking)
 	capOutput(b, p, model, req, msgs, last)
+	if p.ID == "openrouter" && thinking && p.Generation.Thinking.Mode == ThinkBudget {
+		limitOpenRouterClaudeBudget(b, model, p.Generation.ExtraBody)
+	}
 	if pred := strings.TrimSpace(req.Prediction); pred != "" && req.Format == FormatText && !o.responsesAPI() && !o.messagesAPI() && supportsPredictedOutputs(o.preset.ID, o.preset.BaseURL, model) {
 		b["prediction"] = map[string]any{"type": "content", "content": pred}
 		// OpenAI Predicted Outputs rejects max_tokens / max_completion_tokens with HTTP 400.

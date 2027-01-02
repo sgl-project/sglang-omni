@@ -201,6 +201,35 @@ func applyGenerationWith(b map[string]any, p Preset, model string, stream, think
 	mergePatch(b, g.ExtraBody)
 }
 
+// limitOpenRouterClaudeBudget runs after the output cap, including the
+// one-token warm-up. Claude's reasoning budget must be below the total
+// output limit. Keep that limit and leave explicit JSON budgets alone.
+// https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+func limitOpenRouterClaudeBudget(b map[string]any, model string, extra map[string]any) {
+	route := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "~")
+	if !strings.HasPrefix(route, "anthropic/claude-") {
+		return
+	}
+	override, _ := extra["reasoning"].(map[string]any)
+	if _, set := override["max_tokens"]; set {
+		return
+	}
+	reasoning, _ := b["reasoning"].(map[string]any)
+	budget, _ := reasoning["max_tokens"].(int)
+	limit, _ := b["max_tokens"].(int)
+	if n, ok := b["max_tokens"].(float64); ok { // ExtraBody JSON
+		limit = int(n)
+	}
+	if limit <= 0 || budget < limit {
+		return
+	}
+	if limit <= 1024 { // No room for Claude's minimum manual budget and an answer.
+		delete(reasoning, "max_tokens")
+	} else {
+		reasoning["max_tokens"] = limit - 1
+	}
+}
+
 // mergePatch applies patch to doc as a JSON merge patch (RFC 7386): an
 // object merges into a copy of the object doc holds under its key (the
 // preset's are shared), null removes the key, any other value replaces it.
