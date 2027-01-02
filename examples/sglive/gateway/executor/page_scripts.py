@@ -128,14 +128,42 @@ STAY_JS = (
     # A Latin text is no other label for a Chinese one, as an icon font writes a bin as delete.
     "||!(/[\\u4e00-\\u9fff]/.test(label)?/[\\u4e00-\\u9fff]/:/[\\p{L}\\d]/u).test(/\\d/.test(label)?saidHere:uncounted(saidHere)))return null;"
 )
+# A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
+OWN_NAMES_JS = (
+    "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"
+    "else if((n=n.previousSibling).textContent.trim())return n.textContent}return ''})(),"
+    "e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
+    "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
+    ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
+)
+LABELLED_JS = (
+    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
+    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
+)
+SNAP_DISTANCE = (
+    "Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom))"
+)
 DESCRIBE_JS = (
-    f"([x,y,kind])=>{{{CONTROL_JS}"
+    f"([x,y,kind,name,radius])=>{{{CONTROL_JS}{LABELLED_JS}"
     "const e=under(x,y).at(-1);if(!e||e.matches('iframe,frame'))return null;"
     "const local=[e.ownerDocument];for(const root of local)for(const node of root.querySelectorAll('*'))"
     "if(node.shadowRoot)local.push(node.shadowRoot);"
     "const unlinked=local.some(root=>[...root.querySelectorAll('label')].some(l=>!l.control));"
     f"const c=up(e,'{CONTROLS}')||e;"
-    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!up(e,kind),"
+    # A multiple select contains every option name, even when the click lands on a different row.
+    "let option=null;"
+    "if(name&&c.matches('select[multiple]:enabled')&&e.matches('option')&&e.label!==name){"
+    "const [row,duplicate]=[...c.options].filter(o=>o.label===name);"
+    "if(row&&!duplicate&&row.matches(':enabled')&&!row.closest('[aria-disabled=true i]')&&"
+    "row.checkVisibility({opacityProperty:true,visibilityProperty:true})){"
+    # A name shared with the list or a group does not identify the option.
+    f"const names=({OWN_NAMES_JS})(c);"
+    "names.push(labelled(c),c.title,c.name,...Array.from(c.querySelectorAll('optgroup'),g=>g.label));"
+    "const plain=s=>s.trim().replace(/\\s+/g,' ').toLowerCase();"
+    "if(names.some(s=>plain(s)===plain(name)))return null;"
+    "const r=whole(row);"
+    f"if({SNAP_DISTANCE}<=radius&&open(row,r))option=[r.x+r.width/2,r.y+r.height/2]}}}}"
+    f"return {{option,tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!up(e,kind),"
     f"unlinked_label:unlinked,text:{CONTROL_TEXT}.slice(0,300)}}}}"
 )
 SNAP_JS = (
@@ -150,7 +178,7 @@ SNAP_JS = (
     "const r=rect(c);if(!r.width||!r.height)continue;"
     f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
     "if(label?!wholeLabel.test(labelText(c)):!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
-    "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
+    f"const d={SNAP_DISTANCE};"
     "if(d>radius)continue;"
     "const hits=under(r.x+r.width/2,r.y+r.height/2);"
     "if(!hits.length||!(label?up(hits.at(-1),any)===c:hits.some(h=>holds(c,h))))continue;"
@@ -324,20 +352,11 @@ READ_ICON_JS = (
     "return {button,icon:button.firstElementChild&&!hidden&&!submits?button.innerHTML:null}}"
 )
 SAME_ICON_JS = "(now,first)=>!now.button||now.icon!==null&&now.button===first?.button&&now.icon===first.icon"
-# A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
-OWN_NAMES_JS = (
-    "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"
-    "else if((n=n.previousSibling).textContent.trim())return n.textContent}return ''})(),"
-    "e.getAttribute('aria-label')||'',...[...e.labels].map(l=>{const c=l.cloneNode(true);"
-    "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
-    ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
-)
 EDITABLE = "[contenteditable]:not([contenteditable=false i])"
 # Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
 # which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.
 PRIVATE_FIELD_JS = (
-    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
-    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
+    f"{LABELLED_JS}"
     "const isPrivateItself=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
     "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
     "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),labelled(e),"

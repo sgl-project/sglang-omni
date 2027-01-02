@@ -296,17 +296,20 @@ class PageChecks:
         kind = name_kind(action["element"])
         x, y = self.pixel(action)
         try:
-            target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
+            option = action["element"] if action["action"] == "click" else None
+            target = await self.page.evaluate(
+                DESCRIBE_JS, [x, y, kind, option, SNAP_RADIUS_PX]
+            )
             if target is None:
                 return
             else:
                 named = hits_named(words, target)
-            if named and target["kind"]:
+            if named and target["kind"] and not target["option"]:
                 return
             else:
                 pass
             async with self.clickable_labels(bool(target.get("unlinked_label"))):
-                centre = await self.page.evaluate(
+                centre = target["option"] or await self.page.evaluate(
                     SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
                 )
                 # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
