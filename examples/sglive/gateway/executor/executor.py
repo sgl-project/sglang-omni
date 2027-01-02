@@ -547,17 +547,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             )
             return True
 
-    async def unchanged_target(self, fence: object, seen: ScreenSample) -> object:
-        """The window in front, if the user's input changed nothing that the model saw; else the old one, which is refused."""
+    async def unchanged_target(
+        self, fence: object, seen: ScreenSample
+    ) -> tuple[object, bool]:
+        """The target to check and whether the screen changed within the same window."""
         current = self.page.foreground()
-        if (
-            self.page.is_same_window(fence)
-            and classify_wait_change(seen, ScreenSample(await self.screenshot()))
+        if not self.page.is_same_window(fence):
+            return fence, False
+        elif (
+            classify_wait_change(seen, ScreenSample(await self.screenshot()))
             is VisualChange.UNCHANGED
         ):
-            return current
+            return current, False
         else:
-            return fence
+            return fence, True
 
     async def look_at_client(self) -> ClientLook | None:
         """The client's screen once the user neither speaks nor writes; None if the user ended the task."""
@@ -2529,11 +2532,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         planned = (
                             f"{action['action']} {action.get('element', '')}".strip()
                         )
-                        changed = (
-                            f"changed before {planned}, so it was not done; aim again on this screenshot, "
+                        skipped = (
+                            f"before {planned}, so it was not done; aim again on this screenshot, "
                             "or write done and say so if it is not there any more"
                         )
+                        changed = f"changed {skipped}"
                         is_user = False
+                        screen_changed = False
                         if (
                             WINDOWS or MACOS and self.page.foreground() != fence
                         ) and self.page.has_user_acted(fence):
@@ -2542,7 +2547,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if self.stopped.is_set():
                                 return None
                             elif len(results) == communication_results:
-                                fence = await self.unchanged_target(fence, sample)
+                                fence, screen_changed = await self.unchanged_target(
+                                    fence, sample
+                                )
                             else:
                                 pass
                         else:
@@ -2551,7 +2558,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             DESKTOP
                             and not CLIENT
                             and (
-                                self.page.foreground() != fence
+                                (current := self.page.foreground()) != fence
                                 or WINDOWS
                                 and self.page.has_user_acted(fence)
                             )
@@ -2566,9 +2573,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if typed_text
                                 else ""
                             )
-                            history.append(
-                                f"SKIPPED: the active window {changed}{retype}"
+                            same_window = (
+                                current.window == fence.window
+                                if MACOS
+                                else current == fence
                             )
+                            if not same_window or not self.page.has_user_acted(fence):
+                                reason = "the active window changed"
+                            elif screen_changed:
+                                reason = "the screen changed"
+                            else:
+                                reason = "user input interrupted the action"
+                            history.append(f"SKIPPED: {reason} {skipped}{retype}")
                             results.append(history[-1])
                             self.action_id += 1
                             await self.emit(
@@ -2578,7 +2594,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     "step": step,
                                     "action": action,
                                     "status": "skipped",
-                                    "message": "The active window changed; the agent must look again.",
+                                    "message": f"{reason.capitalize()}; the agent must look again.",
                                 }
                             )
                             break
