@@ -49,9 +49,15 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 		title := i18n.T("Words as you speak")
 		settingRow(c, "ov-live", title, "", func() {
 			if toggle(c.Key("ov-live-switch"), &local.liveText).Label(title).Changed() {
-				if local.liveText {
-					local.liveLayout = 1
-				}
+				// The layout is the user's choice (#7273): turning the words off
+				// must not force Lines, and turning them back on keeps the layout
+				// they had before, even when One line was chosen by hand.
+				actions.overlayEdited()
+			}
+		})
+		title = i18n.T("Live text layout")
+		settingRow(c, "ov-lines", title, "", func() {
+			if segmented(c.Key("ov-lines-seg"), &local.liveLayout, state.LiveLayoutOptions...).Label(title).Disabled(!local.liveText).Changed() {
 				actions.overlayEdited()
 			}
 		})

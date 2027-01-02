@@ -29,6 +29,9 @@ func TestLiveTextSwitch(t *testing.T) {
 	if o := a.settings.Get().Overlay; !o.HideLiveText {
 		t.Fatalf("settings %+v", o)
 	}
+	if o := a.settings.Get().Overlay; !o.LiveLines {
+		t.Errorf("off: the layout changed to %+v", o)
+	}
 	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "" {
 		t.Errorf("off: %q", text)
 	}
@@ -148,7 +151,8 @@ func TestLiveTextCard(t *testing.T) {
 // face growing with its lines up to layout.LinesMax and no higher. With
 // One line the face grows sideways and the start of what was said
 // scrolls away (#3644 FB5; the user, 11-09: the pill should grow in
-// lines).
+// lines). Turning "Words as you speak" off and on keeps the chosen layout
+// (#7273): it no longer forces Lines.
 func TestLiveLines(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	if !a.prefs.Overlay.LiveLines || !settings.Defaults().Overlay.LiveLines {
@@ -166,14 +170,30 @@ func TestLiveLines(t *testing.T) {
 		t.Fatalf("one line: %d×%d", w, h)
 	}
 	scrollSettingsToText(tt, "Words as you speak")
-	clickControl(t, tt, "Words as you speak") // off, and on again: in lines
+	clickControl(t, tt, "Words as you speak") // off, and on again: One line stays (#7273)
 	clickControl(t, tt, "Words as you speak")
 	frames(tt)
-	if !a.settings.Get().Overlay.LiveLines {
-		t.Fatal("not saved")
+	if a.settings.Get().Overlay.LiveLines {
+		t.Fatal("the layout changed while the words went off and on")
 	}
 	a.refreshSessionOverlay(time.Now())
 	_, one, _ := a.overlaySize(ovRecording)
+	if w, _, _ := a.overlaySize(ovRecording); w >= layout.LinesW {
+		t.Errorf("one line: %d wide", w)
+	}
+	// The layout control is back (#7273): with the words on, choosing Lines
+	// brings the wide face. A segmented control's segments are not pressable
+	// in the accessibility tree, so click the "Lines" text as the pointer
+	// would.
+	scrollSettingsToText(tt, "Live text layout")
+	if err := tt.Click("Lines"); err != nil {
+		t.Fatalf("Lines: %v (texts %q)", err, tt.Texts())
+	}
+	frames(tt)
+	if !a.settings.Get().Overlay.LiveLines {
+		t.Fatal("Lines not chosen")
+	}
+	a.refreshSessionOverlay(time.Now())
 	if w, _, _ := a.overlaySize(ovRecording); w != layout.LinesW {
 		t.Errorf("lines: %d wide", w)
 	}
