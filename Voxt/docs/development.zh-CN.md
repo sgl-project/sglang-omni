@@ -32,8 +32,9 @@ go tool mygo build                   # 生成 build/darwin-arm64/Voxt.app 和 dm
 
 macOS 按签名记住麦克风和辅助功能的授权。ad hoc 签名的构建（默认）每次重新构建签名都会变，所以重建以后 macOS 会忘掉授权：麦克风变成**拒绝且不再询问**，辅助功能在系统设置里看着是开的，却不起作用。辅助进程的授权就是 app 的（macOS 把 Voxt.app 当作它的责任进程），所以它也一样。解决办法：
 
-- **只改辅助进程时**：保留一个构建好的 app，用 bundle 外面的辅助进程运行它。辅助进程放在哪里都继承 app 的授权，重编它不受影响：
+- **只改辅助进程时**：保留一个 debug 构建的 app（`go tool mygo build -debug`），再用 bundle 外面的辅助进程运行它。正式 `go tool mygo build` 产物会忽略 `VOXTNEW_HELPER`，避免外部进程替换继承 app 权限的辅助进程：
   ```sh
+  go tool mygo build -debug
   scripts/build-helper.sh --out ~/voxtnew-dev
   open --env VOXTNEW_HELPER=$HOME/voxtnew-dev/voxtnew-helper build/darwin-arm64/Voxt.app
   ```

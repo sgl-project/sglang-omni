@@ -73,11 +73,21 @@ type Config struct {
 const beforeLoadTimeout = 5 * time.Second
 
 // Locate finds the runtime: $VOXTNEW_OMNI_RUNTIME (a directory with
-// bin/qwen3_asr_server, or the binary itself), else an omni directory
-// beside the running executable (the app bundle's Contents/Resources/omni
-// on macOS, <install dir>/omni elsewhere). It returns the server binary's
-// path.
+// bin/qwen3_asr_server, or the binary itself), else LocateBundled(exe).
+// Production builds call LocateBundled instead so the environment cannot swap
+// the runtime executable that runs as a child of the app.
 func Locate(exe string) (string, error) {
+	return locate(exe, true)
+}
+
+// LocateBundled finds the runtime only beside the running executable
+// (Contents/Resources/omni on macOS, <install dir>/omni elsewhere), ignoring
+// $VOXTNEW_OMNI_RUNTIME.
+func LocateBundled(exe string) (string, error) {
+	return locate(exe, false)
+}
+
+func locate(exe string, allowEnv bool) (string, error) {
 	var tried []string
 	try := func(p string) (string, bool) {
 		tried = append(tried, p)
@@ -91,11 +101,13 @@ func Locate(exe string) (string, error) {
 		}
 		return p, err == nil && fi.Mode().IsRegular()
 	}
-	if env := strings.TrimSpace(os.Getenv(EnvRuntime)); env != "" {
-		if p, ok := try(env); ok {
-			return p, nil
+	if allowEnv {
+		if env := strings.TrimSpace(os.Getenv(EnvRuntime)); env != "" {
+			if p, ok := try(env); ok {
+				return p, nil
+			}
+			return "", fmt.Errorf("omni: %s=%s has no %s or %s", EnvRuntime, env, ServerBinary, CPUBinary)
 		}
-		return "", fmt.Errorf("omni: %s=%s has no %s or %s", EnvRuntime, env, ServerBinary, CPUBinary)
 	}
 	if exe != "" {
 		dir := filepath.Dir(exe)
@@ -106,7 +118,10 @@ func Locate(exe string) (string, error) {
 			return filepath.Clean(p), nil
 		}
 	}
-	return "", fmt.Errorf("omni: no runtime (looked in %s; set %s)", strings.Join(tried, ", "), EnvRuntime)
+	if allowEnv {
+		return "", fmt.Errorf("omni: no runtime (looked in %s; set %s)", strings.Join(tried, ", "), EnvRuntime)
+	}
+	return "", fmt.Errorf("omni: no runtime (looked in %s)", strings.Join(tried, ", "))
 }
 
 // runtimeBinary is the server binary in a runtime directory: with the

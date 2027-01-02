@@ -42,8 +42,9 @@ From Linux, `scripts/mac.sh <command>` mirrors the project to a Mac (`MAC_HOST`,
 
 macOS keeps the Microphone and Accessibility grants for a signature. An ad hoc signed build (the default) has a new one each time the app is rebuilt, so after a rebuild macOS forgets them: the microphone turns **denied without asking again**, and Accessibility still shows on in System Settings but does not work. The helper's grants are the app's (macOS checks the helper against Voxt.app, its responsible process), so the same happens to it. Ways around it:
 
-- **Change only the helper:** keep one built app and run it with a helper outside the bundle. The helper inherits the app's grants wherever it lives, so rebuilding it costs nothing:
+- **Change only the helper:** keep one debug app (`go tool mygo build -debug`) and run it with a helper outside the bundle. Production `go tool mygo build` binaries ignore `VOXTNEW_HELPER` so external processes cannot swap the helper that inherits the app's grants:
   ```sh
+  go tool mygo build -debug
   scripts/build-helper.sh --out ~/voxtnew-dev
   open --env VOXTNEW_HELPER=$HOME/voxtnew-dev/voxtnew-helper build/darwin-arm64/Voxt.app
   ```
@@ -128,7 +129,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_FAMILY_ACCEPT` | `1` runs the model library acceptance test on the real Hugging Face cache and network (macOS). | Unset: the test skips |
 | `VOXTNEW_FLOWS` | Any value makes `TestOverlayFlowsTrace` log the steps of each overlay flow. | Unset: the test skips |
 | `VOXTNEW_FLOW_SHOTS` | Directory where the overlay flow tests write a picture of each step. | Unset: no pictures |
-| `VOXTNEW_HELPER` | Path of the `voxtnew-helper` executable to run. | Unset: the helper in the app bundle |
+| `VOXTNEW_HELPER` | Path of the `voxtnew-helper` executable to run (development builds only; ignored by production `mygo build` binaries). | Unset: the helper in the app bundle |
 | `VOXTNEW_HELPER_CAPTURE_FILE` | Tests only: the helper records this audio file instead of the microphone. | Unset: the microphone |
 | `VOXTNEW_HELPER_CAPTURE_SPEED` | Tests only: how many times faster than real time the helper plays the capture file. | `1` |
 | `VOXTNEW_HELPER_SYSTEM_FILE` | Tests only: the helper plays this audio file as the system audio capture. | Unset: the real system audio |
@@ -163,7 +164,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MTD_DIR` | MTD model snapshot that `TestEvalMTD` measures. | Unset: catalogue models only |
 | `VOXTNEW_MTD_DRAFT_DIR` | DFlash draft model snapshot that `TestEvalMTD` uses with the MTD model. | Unset: no draft |
 | `VOXTNEW_OMNI_MODELS` | Speech models for the latency test, as `id=folder;…`. | Set by `scripts/mac-latency.sh` |
-| `VOXTNEW_OMNI_RUNTIME` | Directory of the Omni runtime (`scripts/build-omni.sh --out DIR`). | Unset: the runtime in the app bundle |
+| `VOXTNEW_OMNI_RUNTIME` | Directory of the Omni runtime (`scripts/build-omni.sh --out DIR`, development builds only; ignored by production `mygo build` binaries). | Unset: the runtime in the app bundle |
 | `VOXTNEW_WINDOW_PAGES` | Comma-separated pages that `TestWindowPreview` writes, for example `/home,/settings/how-it-works`. | Unset: every page |
 | `VOXTNEW_WINDOW_SCENES` | Comma-separated scenes that `TestWindowPreview` writes: `en`, `zh`, `narrow`, `new`. | Unset: every scene |
 | `VOXTNEW_WINDOW_SHOTS` | Directory where `TestWindowPreview` writes the main window's pages as PNGs, in English and Chinese. | Unset: the test skips |

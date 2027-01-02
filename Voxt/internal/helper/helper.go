@@ -31,9 +31,9 @@ import (
 // helper/ (mygo.json macos.helperEntitlements).
 const BinName = "voxtnew-helper"
 
-// Find looks for voxtnew-helper: $VOXTNEW_HELPER, then the app's
-// resources (packaged, mygo dev, or go run from the project). It returns
-// an absolute path, or "" when there is none.
+// Find looks for voxtnew-helper: $VOXTNEW_HELPER, then FindBundled.
+// Production builds call FindBundled instead so the environment cannot swap
+// the helper binary that inherits the app's OS permissions.
 func Find(resources string) string {
 	if p := os.Getenv("VOXTNEW_HELPER"); p != "" {
 		if abs, err := filepath.Abs(p); err == nil {
@@ -41,15 +41,25 @@ func Find(resources string) string {
 		}
 		return p
 	}
+	return FindBundled(resources)
+}
+
+// FindBundled looks for voxtnew-helper only in the app's resources or beside
+// the executable, ignoring $VOXTNEW_HELPER.
+func FindBundled(resources string) string {
 	name := BinName
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	for _, p := range []string{
-		filepath.Join(resources, "helper", name),
-		filepath.Join(resources, runtime.GOOS+"-"+runtime.GOARCH, "helper", name),
-		filepath.Join(exeDir(), name),
-	} {
+	var candidates []string
+	if resources != "" {
+		candidates = append(candidates,
+			filepath.Join(resources, "helper", name),
+			filepath.Join(resources, runtime.GOOS+"-"+runtime.GOARCH, "helper", name),
+		)
+	}
+	candidates = append(candidates, filepath.Join(exeDir(), name))
+	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			if abs, err := filepath.Abs(p); err == nil {
 				return abs

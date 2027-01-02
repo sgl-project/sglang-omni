@@ -285,3 +285,36 @@ func TestLocate(t *testing.T) {
 		t.Error("a wrong env dir must not fall back to the bundle")
 	}
 }
+
+func TestLocateBundledIgnoresEnv(t *testing.T) {
+	dir := t.TempDir()
+	app := filepath.Join(dir, "VoxtNew.app", "Contents")
+	bundled := filepath.Join(app, "Resources", "omni", ServerBinary)
+	if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundled, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(dir, "external", ServerBinary)
+	if err := os.MkdirAll(filepath.Dir(external), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(external, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(EnvRuntime, external)
+	exe := filepath.Join(app, "MacOS", "VoxtNew")
+	if got, err := Locate(exe); err != nil || got != external {
+		t.Fatalf("Locate with env = %q %v, want %q", got, err, external)
+	}
+	if got, err := LocateBundled(exe); err != nil || got != bundled {
+		t.Fatalf("LocateBundled with env = %q %v, want %q", got, err, bundled)
+	}
+	if _, err := LocateBundled(filepath.Join(dir, "elsewhere", "VoxtNew")); err == nil {
+		t.Fatal("LocateBundled without bundled runtime succeeded despite missing bundle")
+	} else if strings.Contains(err.Error(), EnvRuntime) {
+		t.Errorf("LocateBundled error should not suggest %s: %v", EnvRuntime, err)
+	}
+}
