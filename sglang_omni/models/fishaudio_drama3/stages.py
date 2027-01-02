@@ -15,9 +15,6 @@ import torch
 from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
-    ChannelsLastDecoder,
-)
 from sglang_omni.models.fishaudio_drama3.config import (
     DEFAULT_ASYNC_DECODE_MIN_BATCH_SIZE,
     DEFAULT_CONTEXT_LENGTH,
@@ -52,7 +49,17 @@ from sglang_omni.models.fishaudio_drama3.speech_request import Drama3SpeechPrepr
 from sglang_omni.models.fishaudio_drama3.stateful_decoder import StatefulDACDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_graphs import StatefulGraphDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_state import DecoderStateArena
-from sglang_omni.models.fishaudio_drama3.stream_windows import (
+from sglang_omni.models.fishaudio_drama3.vocoder import (
+    Drama3IncrementalVocoderScheduler,
+    Drama3VocoderScheduler,
+)
+from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
+from sglang_omni.modules.fish_codec.channels_last_decoder import ChannelsLastDecoder
+from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.audio_stream import WindowDecoder
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
+from sglang_omni.scheduling.stream_windows import (
     crossfade_frames,
     discarded_frames,
     flush_window_shapes,
@@ -60,17 +67,8 @@ from sglang_omni.models.fishaudio_drama3.stream_windows import (
     stream_window_lengths,
     utterance_graph_lengths,
 )
-from sglang_omni.models.fishaudio_drama3.vocoder import (
-    Drama3IncrementalVocoderScheduler,
-    Drama3VocoderScheduler,
-)
-from sglang_omni.models.fishaudio_drama3.window_graphs import WindowGraphDecoder
-from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
-from sglang_omni.platforms import current_platform
-from sglang_omni.scheduling.audio_stream import WindowDecoder
-from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
+from sglang_omni.scheduling.window_graphs import WindowGraphDecoder
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import torch
 
+from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import DAC
 from sglang_omni.models.fishaudio_s2_pro.payload_types import S2ProState
+from sglang_omni.modules.fish_codec.channels_last_decoder import ChannelsLastDecoder
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.audio_stream import AudioCodec
 from sglang_omni.scheduling.audio_stream import FinalAudioData as S2ProFinalAudioData
@@ -21,10 +23,12 @@ from sglang_omni.scheduling.audio_stream import (
 )
 from sglang_omni.scheduling.audio_vocoder import StreamingVocoderScheduler
 from sglang_omni.scheduling.pipeline_state import build_usage
+from sglang_omni.scheduling.window_graphs import WindowGraphDecoder
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
 __all__ = [
     "S2ProVocoderScheduler",
+    "build_window_graph_decoder",
     "S2ProFinalAudioData",
     "StreamVocoderState",
     "WindowDecoder",
@@ -35,6 +39,23 @@ __all__ = [
     "resolve_stream_overlap_tokens",
     "trim_retained_stream_codes",
 ]
+
+
+def build_window_graph_decoder(
+    codec: DAC, *, device: torch.device, window_lengths: tuple[int, ...]
+) -> WindowGraphDecoder:
+    """The float16 decoder with one CUDA graph per stream window length; it converts the codec in place."""
+    codec.fold_weight_norm()
+    return WindowGraphDecoder(
+        ChannelsLastDecoder(codec, dtype=torch.float16),
+        num_codebooks=(
+            codec.quantizer.semantic_quantizer.n_codebooks
+            + codec.quantizer.quantizer.n_codebooks
+        ),
+        frame_length=int(codec.frame_length),
+        device=device,
+        window_lengths=window_lengths,
+    )
 
 
 class S2ProVocoderScheduler(StreamingVocoderScheduler):
@@ -52,6 +73,7 @@ class S2ProVocoderScheduler(StreamingVocoderScheduler):
         max_batch_size: int = 8,
         max_batch_wait_ms: int = 2,
         decode_window: WindowDecoder | None = None,
+        stream_followup_stride_ramp: tuple[int, ...] = (),
     ) -> None:
         super().__init__(
             codec,
@@ -63,6 +85,7 @@ class S2ProVocoderScheduler(StreamingVocoderScheduler):
             max_batch_size=max_batch_size,
             max_batch_wait_ms=max_batch_wait_ms,
             decode_window=decode_window,
+            stream_followup_stride_ramp=stream_followup_stride_ramp,
         )
 
     def validate_non_streaming_payload(self, payload: StagePayload) -> None:

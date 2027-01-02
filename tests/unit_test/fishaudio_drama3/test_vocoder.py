@@ -16,13 +16,6 @@ import torch
 import torch.nn.functional as F
 from dac.nn.layers import Snake1d
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
-    ChannelsLastDecoder,
-    PhaseLinearUpsample,
-    add_bias,
-    snake_channels_last_kernel,
-)
-from sglang_omni.models.fishaudio_drama3.codec_transformer import CodecTransformer
 from sglang_omni.models.fishaudio_drama3.config import (
     DEFAULT_CODEC_PATH,
     Drama3VocoderFactoryArgs,
@@ -35,21 +28,7 @@ from sglang_omni.models.fishaudio_drama3.request_builders import (
 from sglang_omni.models.fishaudio_drama3.stages import resolve_codec_directory
 from sglang_omni.models.fishaudio_drama3.stateful_decoder import StatefulDACDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_state import StreamState
-from sglang_omni.models.fishaudio_drama3.stream_windows import (
-    crossfade_frames,
-    discarded_frames,
-    flush_window_shapes,
-    frames_in_complete_windows,
-    stream_window_discards,
-    stream_window_lengths,
-    utterance_graph_lengths,
-)
 from sglang_omni.models.fishaudio_drama3.vocoder import Drama3VocoderScheduler
-from sglang_omni.models.fishaudio_drama3.window_graphs import (
-    WindowBatchDecoder,
-    WindowGraphDecoder,
-    window_graph_keys,
-)
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
     DAC,
     CausalConvNet,
@@ -58,11 +37,32 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac impor
 )
 from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
 from sglang_omni.models.fishaudio_s2_pro.streaming_vocoder import WindowDecoder
+from sglang_omni.modules.fish_codec.channels_last_decoder import (
+    ChannelsLastDecoder,
+    PhaseLinearUpsample,
+    add_bias,
+    snake_channels_last_kernel,
+)
+from sglang_omni.modules.fish_codec.codec_transformer import CodecTransformer
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.profiler import event_recorder
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.stream_windows import (
+    crossfade_frames,
+    discarded_frames,
+    flush_window_shapes,
+    frames_in_complete_windows,
+    stream_window_discards,
+    stream_window_lengths,
+    utterance_graph_lengths,
+)
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.scheduling.window_graphs import (
+    WindowBatchDecoder,
+    WindowGraphDecoder,
+    window_graph_keys,
+)
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,
@@ -1140,12 +1140,12 @@ def test_graph_replays_of_the_decoder_keep_the_bits_of_convs_adding_their_own_bi
             decoded = graphed(codes.clone())
             with monkeypatch.context() as patch:
                 patch.setattr(
-                    "sglang_omni.models.fishaudio_drama3.channels_last_decoder."
+                    "sglang_omni.modules.fish_codec.channels_last_decoder."
                     "channels_last_conv1d",
                     with_own_bias(channels_last_conv1d),
                 )
                 patch.setattr(
-                    "sglang_omni.models.fishaudio_drama3.channels_last_decoder."
+                    "sglang_omni.modules.fish_codec.channels_last_decoder."
                     "channels_last_conv_transpose1d",
                     with_own_bias(channels_last_conv_transpose1d),
                 )

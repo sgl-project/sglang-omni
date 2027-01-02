@@ -5,7 +5,6 @@ import torch
 import torch.nn.functional as F
 from dac.nn.layers import Snake1d
 
-from sglang_omni.models.fishaudio_drama3.codec_transformer import codec_transformer
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
     DAC,
     CausalConvNet,
@@ -13,6 +12,7 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac impor
     DecoderBlock,
     ResidualUnit,
 )
+from sglang_omni.modules.fish_codec.codec_transformer import codec_transformer
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,
@@ -245,8 +245,9 @@ class ChannelsLastDecoder:
     def __init__(self, codec: DAC, *, dtype: torch.dtype) -> None:
         if triton is None:
             raise RuntimeError(
-                "the channels-last codec decoder needs Triton; set "
-                "stages.vocoder.factory.decode_dtype to float32 to decode without it"
+                "the channels-last codec decoder needs Triton; to decode without it, set "
+                "stages.vocoder.factory.decode_dtype to float32 for Drama 3 or "
+                "stages.vocoder.factory.window_cuda_graphs to false for S2-Pro"
             )
         else:
             pass

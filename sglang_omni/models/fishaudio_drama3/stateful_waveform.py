@@ -7,10 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
-    ChannelsLastDecoder,
-)
 from sglang_omni.models.fishaudio_drama3.stateful_state import DecoderStateArena
+from sglang_omni.modules.fish_codec.channels_last_decoder import ChannelsLastDecoder
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,

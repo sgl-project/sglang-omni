@@ -11,9 +11,6 @@ import numpy as np
 import pytest
 import torch
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
-    ChannelsLastDecoder,
-)
 from sglang_omni.models.fishaudio_drama3.config import (
     DEFAULT_CODEC_PATH,
     Drama3VocoderFactoryArgs,
@@ -29,6 +26,7 @@ from sglang_omni.models.fishaudio_drama3.vocoder import (
 )
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import DAC
 from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
+from sglang_omni.modules.fish_codec.channels_last_decoder import ChannelsLastDecoder
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.profiler import event_recorder
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage

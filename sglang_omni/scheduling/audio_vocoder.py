@@ -151,11 +151,17 @@ class StreamingVocoderScheduler(StreamingSimpleScheduler, ABC):
         max_batch_size: int,
         max_batch_wait_ms: int,
         decode_window: WindowDecoder | None,
+        stream_followup_stride_ramp: tuple[int, ...] = (),
     ) -> None:
-        if stream_stride <= 0 or stream_followup_stride <= 0 or max_batch_size <= 0:
+        if (
+            min(stream_stride, *stream_followup_stride_ramp, stream_followup_stride)
+            <= 0
+        ):
             raise ValueError(
-                "stream_stride, stream_followup_stride, and max_batch_size must be > 0"
+                "stream_stride, stream_followup_stride_ramp and stream_followup_stride must be > 0"
             )
+        elif max_batch_size <= 0:
+            raise ValueError("max_batch_size must be > 0")
         else:
             pass
         if stream_crossfade_samples < 0 or max_batch_wait_ms < 0:
@@ -168,6 +174,7 @@ class StreamingVocoderScheduler(StreamingSimpleScheduler, ABC):
         self.codec: AudioCodec = codec
         self.device: torch.device = torch.device(device)
         self.stream_stride: int = stream_stride
+        self.stream_followup_stride_ramp: tuple[int, ...] = stream_followup_stride_ramp
         self.stream_followup_stride: int = stream_followup_stride
         self.stream_overlap_tokens: int = resolve_stream_overlap_tokens(
             codec, stream_overlap_tokens
@@ -213,6 +220,7 @@ class StreamingVocoderScheduler(StreamingSimpleScheduler, ABC):
             stream_overlap_tokens=self.stream_overlap_tokens,
             stream_crossfade_samples=self.stream_crossfade_samples,
             decode_window=self.decode_window,
+            stream_followup_stride_ramp=self.stream_followup_stride_ramp,
         )
         if audio_chunk is None:
             return []

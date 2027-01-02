@@ -14,19 +14,19 @@ import bisect
 import torch
 from dac.nn.layers import Snake1d
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
+from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
+    CausalConvNet,
+    CausalTransConvNet,
+    DecoderBlock,
+    ResidualUnit,
+)
+from sglang_omni.modules.fish_codec.channels_last_decoder import (
     SNAKE_BLOCK_CHANNELS,
     SNAKE_BLOCK_ROWS,
     ChannelsLastDecoder,
     libdevice,
     tl,
     triton,
-)
-from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
-    CausalConvNet,
-    CausalTransConvNet,
-    DecoderBlock,
-    ResidualUnit,
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph

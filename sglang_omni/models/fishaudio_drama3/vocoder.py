@@ -17,11 +17,6 @@ from sglang_omni.models.fishaudio_drama3.request_builders import Drama3Generatio
 from sglang_omni.models.fishaudio_drama3.stateful_decoder import StatefulDACDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_graphs import StatefulGraphDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_state import StreamState
-from sglang_omni.models.fishaudio_drama3.stream_windows import (
-    crossfade_frames,
-    discarded_frames,
-)
-from sglang_omni.models.fishaudio_drama3.window_graphs import WindowBatchDecoder
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import DAC
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.profiler.event_recorder import emit, get_recorder
@@ -36,7 +31,9 @@ from sglang_omni.scheduling.audio_stream import (
 )
 from sglang_omni.scheduling.audio_vocoder import StreamingVocoderScheduler
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.stream_windows import crossfade_frames, discarded_frames
 from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
+from sglang_omni.scheduling.window_graphs import WindowBatchDecoder
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
 logger = logging.getLogger(__name__)

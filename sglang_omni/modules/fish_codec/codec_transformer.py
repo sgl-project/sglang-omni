@@ -367,5 +367,5 @@ def codec_transformer(module: nn.Module) -> CodecTransformer | nn.Module:
     if reason is None:
         return CodecTransformer(module)
     else:
-        logger.info(f"Drama 3 codec transformer: module forward, {reason}")
+        logger.info(f"Codec transformer: module forward, {reason}")
         return module
