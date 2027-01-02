@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 import soundfile
 
+from benchmarks.duplex.reference_export import export_runs
 from benchmarks.duplex.run_artifacts import (
     TIMELINES,
     Timeline,
@@ -23,11 +25,14 @@ from benchmarks.duplex.run_artifacts import (
     load_output_transcripts,
     load_run,
 )
+from benchmarks.duplex.serving import summarize_level
+from benchmarks.duplex.v15_audio import AudioChannel, apply_audio_channel
 from benchmarks.eval.benchmark_duplex_v15 import main
 from tests.unit_test.fixtures.duplex_fakes import (
     SERVER_REVISION,
     peer_server,
     write_dataset,
+    write_sample,
 )
 
 SELECTED = [
@@ -111,6 +116,123 @@ def test_record_reports_declared_available_selected_and_failures(
         ("background_speech/1", "overlap"),
         ("background_speech/1", "clean"),
     }
+    manifest, _, _ = load_run(recorded["run"])
+    assert "input_channel" not in manifest["config"]
+    assert "output_channel" not in manifest["config"]
+    assert not list(recorded["run"].rglob("output-phone-8k.wav"))
+
+
+@pytest.mark.parametrize("channel", ["g711-alaw", "g711-ulaw"])
+def test_record_telephony_channel_preserves_input_and_output_duration(
+    tmp_path: Path, channel: AudioChannel
+) -> None:
+    dataset, run_dir = tmp_path / "data", tmp_path / "run"
+    sample_dir = write_sample(dataset, "user_interruption", "1")
+    samples = np.rint(16000 * np.sin(2 * np.pi * 440 * np.arange(6401) / 16000)).astype(
+        "<i2"
+    )
+    for filename in ("clean_input.wav", "input.wav"):
+        soundfile.write(sample_dir / filename, samples, 16000, subtype="PCM_16")
+    with peer_server() as url:
+        code, summary = run_cli(
+            ["record", "--dataset-root", str(dataset), "--url", url]
+            + ["--output", str(run_dir), "--server-revision", SERVER_REVISION]
+            + ["--model", "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B"]
+            + ["--dataset-revision", "fixture", "--timeout", "5"]
+            + ["--sample-id", "user_interruption/1"]
+            + ["--input-channel", channel, "--output-channel", channel]
+        )
+
+    assert code == 0, summary["failures"]
+    manifest, run, _ = load_run(run_dir)
+    assert manifest["config"]["input_channel"] == channel
+    assert manifest["config"]["output_channel"] == channel
+    variant = run["samples"][0]["variants"]["clean"]
+    variant_dir = run_dir / variant["directory"]
+    transformed_pcm16 = (variant_dir / "input.pcm").read_bytes()
+    assert len(transformed_pcm16) == samples.nbytes
+    assert transformed_pcm16 != samples.tobytes()
+    assert variant["input"]["sha256"] == hashlib.sha256(transformed_pcm16).hexdigest()
+    trace = [
+        json.loads(line)
+        for line in (variant_dir / "continuous.jsonl").read_text().splitlines()
+    ]
+    appends = [
+        record["event"]
+        for record in trace
+        if record["direction"] == "send"
+        and record["event"]["type"] == "input_audio_buffer.append"
+    ]
+    assert len(appends) > 1
+    assert b"".join(base64.b64decode(event["audio"]) for event in appends) == (
+        transformed_pcm16
+    )
+    phone = soundfile.info(variant_dir / "output-phone-8k.wav")
+    original = soundfile.info(variant_dir / "output-playout.wav")
+    assert phone.samplerate == 8000 and phone.channels == 1
+    assert original.samplerate == 22050
+    assert abs(phone.duration - original.duration) <= 1 / 8000
+    assert variant["files"]["output-phone-8k.wav"].endswith("output-phone-8k.wav")
+
+    reference = export_runs(
+        [run_dir], tmp_path / "reference", "fixture", dataset_root=dataset
+    )
+    assert reference["counts"]["eligible_variants"] == 2, reference["samples"]
+
+
+def test_g711_downlink_resamples_24khz_output() -> None:
+    t = np.arange(24001) / 24000
+    speech_band = 12000 * np.sin(2 * np.pi * 500 * t)
+    above_nyquist = 12000 * np.sin(2 * np.pi * 6000 * t)
+    pcm16 = np.rint(speech_band + above_nyquist).astype("<i2").tobytes()
+    phone_pcm16 = apply_audio_channel(
+        pcm16, 24000, "g711-alaw", output_sample_rate_hz=8000
+    )
+    samples = np.frombuffer(phone_pcm16, dtype="<i2")
+    assert len(samples) == 8001
+    expected = speech_band[::3]
+    np.testing.assert_allclose(samples[64:-64], expected[64:-64], atol=512)
+
+
+def test_phone_wav_export_failure_preserves_serving_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    dataset = tmp_path / "data"
+    run_dir = tmp_path / "run"
+    write_sample(dataset, "user_interruption", "1")
+    replace_path = Path.replace
+
+    def reject_phone_wav(path: Path, target: str | Path) -> Path:
+        if Path(target).name == "output-phone-8k.wav":
+            assert soundfile.info(path).samplerate == 8000
+            raise OSError("simulated WAV export failure")
+        else:
+            return replace_path(path, target)
+
+    monkeypatch.setattr(Path, "replace", reject_phone_wav)
+    with peer_server() as url:
+        code, summary = run_cli(
+            ["record", "--dataset-root", str(dataset), "--url", url]
+            + ["--output", str(run_dir), "--server-revision", SERVER_REVISION]
+            + ["--model", "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B"]
+            + ["--dataset-revision", "fixture", "--timeout", "5"]
+            + ["--sample-id", "user_interruption/1", "--output-channel", "g711-alaw"]
+        )
+
+    assert code == 0, summary["failures"]
+    assert summary["variant_status"] == {"pass": 2}
+    assert summary["qualified_pairs"] == 1
+    _, run, _ = load_run(run_dir)
+    for variant in run["samples"][0]["variants"].values():
+        assert variant["phone_audio_export_error"] == "simulated WAV export failure"
+        assert "output-playout.wav" in variant["files"]
+        assert "output-phone-8k.wav" not in variant["files"]
+    assert "simulated WAV export failure" in caplog.text
+    assert not list(run_dir.rglob("*output-phone-8k.wav*"))
+
+    serving = summarize_level(run_dir, playback_reserve_s=0.1)
+    assert serving["sessions_failed"] == 0
+    assert serving["unit_miss_rate"] == 0.0
 
 
 class FakeWhisper:

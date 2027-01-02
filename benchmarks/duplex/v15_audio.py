@@ -9,7 +9,9 @@ import hashlib
 import json
 import math
 import os
+from io import BytesIO
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import soundfile
@@ -18,6 +20,10 @@ from scipy.signal import resample_poly
 
 from benchmarks.duplex.client import PACKET_MS, SAMPLE_RATE
 from benchmarks.duplex.profiles import DEFAULT_PROFILE, PROFILES, ProfileName, Protocol
+
+AudioChannel = Literal["native", "g711-alaw", "g711-ulaw"]
+G711_SUBTYPES = {"g711-alaw": "ALAW", "g711-ulaw": "ULAW"}
+PHONE_SAMPLE_RATE_HZ = 8000
 
 PLAYOUT_CAVEATS = [
     "physical_acoustics",
@@ -121,6 +127,56 @@ def normalize_audio(path: Path) -> tuple[bytes, dict[str, JsonValue]]:
         pcm = np.clip(scaled, -32768, 32767).astype("<i2").tobytes()
     record["frames"] = len(pcm) // 2
     return pcm, record
+
+
+def apply_audio_channel(
+    pcm16: bytes,
+    source_sample_rate_hz: int,
+    audio_channel: AudioChannel,
+    *,
+    output_sample_rate_hz: int,
+) -> bytes:
+    """Simulate a G.711 channel and return mono little-endian PCM16."""
+    if audio_channel == "native" or not pcm16:
+        return pcm16
+    else:
+        input_samples = np.frombuffer(pcm16, dtype="<i2")
+
+    input_divisor = math.gcd(source_sample_rate_hz, PHONE_SAMPLE_RATE_HZ)
+    phone_samples = resample_poly(
+        input_samples.astype(np.float64) / 32768,
+        PHONE_SAMPLE_RATE_HZ // input_divisor,
+        source_sample_rate_hz // input_divisor,
+    )
+    phone_pcm16 = np.clip(np.rint(phone_samples * 32768), -32768, 32767).astype(
+        np.int16
+    )
+    with BytesIO() as encoded_audio:
+        soundfile.write(
+            encoded_audio,
+            phone_pcm16,
+            PHONE_SAMPLE_RATE_HZ,
+            format="WAV",
+            subtype=G711_SUBTYPES[audio_channel],
+        )
+        encoded_audio.seek(0)
+        decoded_samples, _ = soundfile.read(encoded_audio, dtype="float64")
+
+    output_divisor = math.gcd(PHONE_SAMPLE_RATE_HZ, output_sample_rate_hz)
+    output_samples = resample_poly(
+        decoded_samples,
+        output_sample_rate_hz // output_divisor,
+        PHONE_SAMPLE_RATE_HZ // output_divisor,
+    )
+    # note (Cole): A rounded-up 8 kHz frame can add a sample when converted back.
+    output_frames = (
+        len(input_samples) * output_sample_rate_hz + source_sample_rate_hz - 1
+    ) // source_sample_rate_hz
+    return (
+        np.clip(np.rint(output_samples[:output_frames] * 32768), -32768, 32767)
+        .astype("<i2")
+        .tobytes()
+    )
 
 
 def reconstruct_output(
