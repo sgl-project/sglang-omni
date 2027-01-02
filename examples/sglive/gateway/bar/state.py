@@ -42,6 +42,8 @@ VOICE_TITLE = "LIVE VOICE"
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
 # The screen shows through the boxes and the capsule.
 BOX_HEIGHT, GLASS_OPACITY = 256, 0.8
+# Of the accent, behind selected text.
+SELECTION_OPACITY = 0.22
 # A box is as high as its text, up to this height and this part of the screen, and then scrolls.
 BOX_MOST_HEIGHT, BOX_SCREEN_SHARE = 640, 0.6
 # A reply comes whole and is typed out at this pace.

@@ -6,7 +6,8 @@ import math
 
 import AppKit
 import objc
-from gateway.bar.colors import COLORS
+import Quartz
+from gateway.bar.colors import COLORS, components
 from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.state import (
     BOX_HEIGHT,
@@ -460,10 +461,9 @@ class TaskBox:
         else:
             name = "复制" if self.chinese else "Copy"
         font = AppKit.NSFont.systemFontOfSize_(COPY_FONT_POINTS)
-        color = (
-            AppKit.NSColor.labelColor()
-            if self.is_copied
-            else AppKit.NSColor.whiteColor()
+        # As Voxt draws its copy buttons: its quieter ink on a faint fill.
+        color = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+            *components(COLORS.secondary), 1
         )
         self.copy_button.setAttributedTitle_(
             AppKit.NSAttributedString.alloc().initWithString_attributes_(
@@ -474,9 +474,8 @@ class TaskBox:
                 },
             )
         )
-        blue = AppKit.NSColor.systemBlueColor()
         self.copy_button.layer().setBackgroundColor_(
-            (blue.colorWithAlphaComponent_(0.15) if self.is_copied else blue).CGColor()
+            Quartz.CGColorCreateSRGB(*components(COLORS.control), 1)
         )
         width = math.ceil(self.copy_button.attributedTitle().size().width) + 10
         box_width, box_height = self.placed[1]
