@@ -103,7 +103,7 @@ struct StreamingAndScenarioTests {
         #expect(session.state == .done)
         #expect(session.speech == "streamed hello world")
         #expect(session.result == "Streamed and cleaned.")
-        #expect(core.warmupCount >= 1)
+        #expect(await Self.waitUntil { core.warmupCount >= 1 })
         #expect(streamSession.appendedSamples > 0)
         #expect(streamSession.finished)
         #expect(speechEngine.batchCalls == 0)
@@ -134,7 +134,8 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        try await Task.sleep(for: .milliseconds(60))
+        let streamed = await Self.waitUntil { brokenStream.appendedSamples > 0 }
+        #expect(streamed)
         session.stop()
 
         let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
@@ -142,8 +143,52 @@ struct StreamingAndScenarioTests {
         #expect(session.state == .done)
         #expect(session.speech == "batch recovered speech")
         #expect(session.result == "Recovered via batch.")
+        #expect(brokenStream.finished)
+        #expect(brokenStream.cancelled)
         #expect(speechEngine.batchCalls == 1)
         // Archived full audio is still preserved in History.
+        let history = HistoryStore(directory: dir).entries()
+        #expect(history.count == 1)
+        #expect(history[0].audioID != nil)
+    }
+
+    @MainActor
+    @Test func voiceSessionFallbackWaitsThroughDelayedCompositionAndPreservesHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-fallback-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let core = StreamingTrackingCore(answer: "Recovered after slow compose.", processDelay: .milliseconds(120))
+        let recorder = FakeRecorder()
+        recorder.seconds = 1.0
+        let brokenStream = FakeStreamingSession(finishError: SpeechError.unavailable("stream dropped"))
+        let speechEngine = FakeStreamingEngine(streamSession: brokenStream, batchText: "batch recovered speech")
+
+        var env = SessionEnvironment(
+            core: core,
+            recorder: recorder,
+            keys: MemoryKeyStore(),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speechEngine },
+            microphoneAllowed: { true }
+        )
+        env.takes = TakeStore(directory: dir.appendingPathComponent("takes"))
+        env.archiveDeliveredAudio = true
+        env.streamInterval = .milliseconds(25)
+
+        let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
+        await session.start()
+        let streamed = await Self.waitUntil { brokenStream.appendedSamples > 0 }
+        #expect(streamed)
+        session.stop()
+
+        let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
+        #expect(settled)
+        #expect(session.state == .done)
+        #expect(session.speech == "batch recovered speech")
+        #expect(session.result == "Recovered after slow compose.")
+        #expect(brokenStream.finished)
+        #expect(brokenStream.cancelled)
+        #expect(speechEngine.batchCalls == 1)
         let history = HistoryStore(directory: dir).entries()
         #expect(history.count == 1)
         #expect(history[0].audioID != nil)
@@ -171,12 +216,13 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        try await Task.sleep(for: .milliseconds(60))
+        let streamed = await Self.waitUntil { streamSession.appendedSamples > 0 }
+        #expect(streamed)
         session.cancel()
-        try await Task.sleep(for: .milliseconds(40))
 
         #expect(session.state == .idle)
-        #expect(streamSession.cancelled)
+        let cancelled = await Self.waitUntil { streamSession.cancelled }
+        #expect(cancelled)
     }
 
     @Test func remoteSpeechEngineStreamsThroughCoreWhenProviderSupportsStreaming() async throws {
@@ -296,7 +342,8 @@ struct StreamingAndScenarioTests {
         let wavURL = try Recording(samples: samples).write(to: dir, name: "sample")
         let recorder = FileAudioRecorder(url: wavURL)
         let core = StreamingTrackingCore(answer: "Real WAV cleaned.")
-        let speechEngine = FakeStreamingEngine(streamSession: FakeStreamingSession(finalText: "real wav speech"), batchText: "real wav speech")
+        let streamSession = FakeStreamingSession(finalText: "real wav speech")
+        let speechEngine = FakeStreamingEngine(streamSession: streamSession, batchText: "real wav speech")
         let history = HistoryStore(directory: dir.appendingPathComponent("history"))
         let takes = TakeStore(directory: dir.appendingPathComponent("takes"))
 
@@ -314,11 +361,13 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        try await Task.sleep(for: .milliseconds(60))
+        let streamed = await Self.waitUntil { streamSession.appendedSamples > 0 }
+        #expect(streamed)
         session.stop()
 
         #expect(await Self.waitUntil { session.state == .done })
         #expect(session.result == "Real WAV cleaned.")
+        #expect(await Self.waitUntil { core.warmupCount >= 1 })
         let entry = try #require(history.entries().first)
         let audioID = try #require(entry.audioID)
         let exported = try takes.exportWAV(audioID)
@@ -362,7 +411,7 @@ struct StreamingAndScenarioTests {
 
     @MainActor
     private static func waitUntil(timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
+        let deadline = ContinuousClock.now + timeout * ciSlack
         while ContinuousClock.now < deadline {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(15))
@@ -377,9 +426,13 @@ private final class FakeStreamingSession: StreamingSpeechSession, @unchecked Sen
     private let lock = NSLock()
     private let finalText: String
     private let finishError: Error?
-    private(set) var appendedSamples = 0
-    private(set) var finished = false
-    private(set) var cancelled = false
+    private var _appendedSamples = 0
+    private var _finished = false
+    private var _cancelled = false
+
+    var appendedSamples: Int { lock.withLock { _appendedSamples } }
+    var finished: Bool { lock.withLock { _finished } }
+    var cancelled: Bool { lock.withLock { _cancelled } }
 
     init(finalText: String = "", finishError: Error? = nil) {
         self.finalText = finalText
@@ -387,17 +440,17 @@ private final class FakeStreamingSession: StreamingSpeechSession, @unchecked Sen
     }
 
     func append(_ samples: ArraySlice<Float>) async throws {
-        lock.withLock { appendedSamples += samples.count }
+        lock.withLock { _appendedSamples += samples.count }
     }
 
     func finish() async throws -> String {
-        lock.withLock { finished = true }
+        lock.withLock { _finished = true }
         if let finishError { throw finishError }
         return finalText
     }
 
     func cancel() async {
-        lock.withLock { cancelled = true }
+        lock.withLock { _cancelled = true }
     }
 }
 
@@ -405,7 +458,9 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
     private let lock = NSLock()
     private let streamSession: FakeStreamingSession
     private let batchText: String
-    private(set) var batchCalls = 0
+    private var _batchCalls = 0
+
+    var batchCalls: Int { lock.withLock { _batchCalls } }
 
     init(streamSession: FakeStreamingSession, batchText: String) {
         self.streamSession = streamSession
@@ -417,7 +472,7 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
     }
 
     func transcribe(_ input: SpeechInput) async throws -> String {
-        lock.withLock { batchCalls += 1 }
+        lock.withLock { _batchCalls += 1 }
         return batchText
     }
 }
@@ -427,17 +482,30 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     private let answer: String
     private let supportsRemoteStream: Bool
     private let remoteStreamText: String
-    private(set) var warmupCount = 0
-    private(set) var streamPushedBytes = 0
+    private let processDelay: Duration?
+    private var _warmupCount = 0
+    private var _streamPushedBytes = 0
 
-    init(answer: String, supportsRemoteStream: Bool = false, remoteStreamText: String = "") {
+    var warmupCount: Int { lock.withLock { _warmupCount } }
+    var streamPushedBytes: Int { lock.withLock { _streamPushedBytes } }
+
+    init(
+        answer: String,
+        supportsRemoteStream: Bool = false,
+        remoteStreamText: String = "",
+        processDelay: Duration? = nil
+    ) {
         self.answer = answer
         self.supportsRemoteStream = supportsRemoteStream
         self.remoteStreamText = remoteStreamText
+        self.processDelay = processDelay
     }
 
     func process(_ request: ProcessRequest) async throws -> ProcessResult {
-        ProcessResult(text: answer, latencyMillis: 5)
+        if let processDelay {
+            try await Task.sleep(for: processDelay)
+        }
+        return ProcessResult(text: answer, latencyMillis: 5)
     }
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
@@ -451,7 +519,7 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
     func languages() async throws -> [Language] { [] }
 
     func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
-        lock.withLock { warmupCount += 1 }
+        lock.withLock { _warmupCount += 1 }
         return WarmupResult(warmed: true, latencyMillis: 1)
     }
 
@@ -462,7 +530,7 @@ private final class StreamingTrackingCore: CoreService, @unchecked Sendable {
 
     func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult {
         let bytes = Data(base64Encoded: request.pcmBase64)?.count ?? 0
-        lock.withLock { streamPushedBytes += bytes }
+        lock.withLock { _streamPushedBytes += bytes }
         return StreamPushResult(bytesSent: bytes)
     }
 
