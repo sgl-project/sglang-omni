@@ -157,6 +157,8 @@ While it is open, SGLive remembers the conversation, so asking the same thing ag
 | 4 | The gateway was stuck and did not end in time. A key may still be down |
 | SIGTERM | It ended because of that signal |
 
+**A process that waits.** While SGLive is on and its bar is closed, Voxt keeps one such process that has loaded its libraries and waits for its first line, so that the shortcut opens the bar at once (`TestSGLiveOpensWithTheSpareProcess`). It takes about 110 MB of memory. It has no key, shows nothing and reads no screen. Voxt starts it only if macOS gives SGLive all three permissions, because macOS can keep refusing a process that started without them (`TestSGLiveHasNoSpareWithoutPermissions`). Another setting replaces it. If it is gone or does not fit, the shortcut starts a new process.
+
 `sglive/bin/python3.12 -I -B -m gateway --permissions` prints which of the three macOS permissions Voxt has, for example `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`. It only reads them and opens no dialog.
 
 On Windows `--supervised` works with `--client-screen`, and with `--desktop` but not `--native-client`. Voxt for Windows starts the gateway from `sglive\python.exe` in its folder, if it is there, with the arguments it uses on the Mac. No release contains it yet, and a gateway that refuses `--native-client` ends before its bar opens. Windows has no SIGTERM, and `TerminateProcess` is like SIGKILL, so Voxt closes standard input and waits. A stuck gateway lets go of the mouse button before it exits with code 4. The gateway does not watch the keys behind Voxt there, so a shortcut of Voxt counts as input of the user.

@@ -194,7 +194,7 @@ type sessionOverlayLayoutInput struct {
 	Measured       map[ovSized]ovMeasured
 	PreviewHeights map[string]int
 	Reveal         bool
-	Resizing       bool // the recording bar's edge is held
+	Resizing       bool // the height of the recording bar is being dragged
 	// StablePreview keeps the preview's first width while its working title
 	// replaces the mode name.
 	StablePreview bool

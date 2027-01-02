@@ -37,6 +37,7 @@ from gateway.session.options import (
     VISION_MODEL,
     VISION_URL,
 )
+from gateway.session.pause import UserPause
 from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
@@ -158,7 +159,7 @@ class DictationTurn:
     cancelled: bool = False
 
 
-class Gateway(Speech, Routing, Questions, BarControl, Front):
+class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
         self.without_frames: set[WebSocket] = set()
@@ -178,6 +179,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.composing_clients: set[WebSocket] = set()
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
+        # Cleans up the words that the input box under the bar shows next.
+        self.cleaning: asyncio.Task[None] | None = None
         self.bar_cleanup: asyncio.Task | None = None
         # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
         self.local_pages: list[WebSocket] = []
@@ -247,6 +250,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.confirm_is_extra = False
         # A request during the task has failed, or typing cut off its verdict: the task waits until the user says how to go on.
         self.paused_change = False
+        self.begin_unpaused()
         self.resume_question = False
         self.pending_question: asyncio.Future[str] | None = None
         self.question_replying: asyncio.Future[str] | None = None
@@ -547,6 +551,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
             return
+        if event["type"] in ("task", "question_answered") and self.cleaning is not None:
+            # These words are newer.
+            self.cleaning.cancel()
+            self.cleaning = None
+        else:
+            pass
         if event["type"] == "task":
             self.task_event = event
         elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
@@ -813,6 +823,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             elif event.get("answer"):
                 await self.front_inject(f"Task result: {event['answer']}")
         await self.hooks.on_executor_event(event)
+        if event["type"] == "speech_verdict":
+            event = self.show_verdict(event)
+        else:
+            pass
         if event["type"] != "frame":
             await self.broadcast(event)
 
@@ -905,7 +919,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = self.task_request = self.task_event = None
-        self.paused_change = False
+        self.paused_change = self.user_paused = False
         self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None

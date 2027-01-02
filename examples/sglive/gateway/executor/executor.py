@@ -51,6 +51,7 @@ from gateway.executor.checks import (
     PageChecks,
     SpeechChanged,
     SpeechCheck,
+    TaskPaused,
     Unanswered,
 )
 from gateway.executor.click_review import (
@@ -304,9 +305,22 @@ class ActionPermission(asyncio.Event):
         self.is_careful = False
         # Whether anything but a careful step keeps the executor from acting.
         self.is_held = True
+        # Cleared while the user has paused the task. A step that began before it went on was decided on an old screen.
+        self.unpaused = asyncio.Event()
+        self.unpaused.set()
+        self.resumed = 0
         # Speech in flight can still change the answer at the end of the task.
         self.understood = asyncio.Event()
         self.understood.set()
+
+    def stand_still(self) -> None:
+        self.unpaused.clear()
+        self.clear()
+
+    def go_on(self, *, look_again: bool) -> None:
+        """Ends the pause. Another reason to hold the task still does."""
+        self.resumed += look_again
+        self.unpaused.set()
 
     def user_speaks(self) -> None:
         if self.speech is not None:
@@ -521,13 +535,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         else:
             return self.page.acting_on(target)
 
-    async def waited_for_user(self) -> bool:
-        """Waits until the user pauses. False once they were in the way as often as a task has steps."""
+    async def waited_for_user(self, action: dict) -> bool:
+        """Lets the user finish what both cannot do at once. False once they were in the way as often as a task has steps."""
         self.user_waits += 1
         if self.user_waits > MAX_STEPS:
             return False
         else:
-            await self.page.wait_for_user()
+            # Note (Jiaxin Deng): a user who clicks beside a task helps with it, and the task goes on without a pause.
+            await self.page.wait_for_user(
+                shares_keys=action["action"] not in (*AIMED, "scroll", "wait")
+            )
             return True
 
     async def unchanged_target(self, fence: object, seen: ScreenSample) -> object:
@@ -659,6 +676,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             "do not repeat it. Look at the screen and go on from there"
         )
         return await self.run(self.task, resumed=True)
+
+    async def tell_verdict(self, speech: TaskSpeech) -> None:
+        """Whether the model took what was said during the task as a correction."""
+        if speech.verdict is not None:
+            accepted, dismissed = speech.verdict
+            speech.verdict = None
+            await self.emit(
+                {
+                    "type": "speech_verdict",
+                    "accepted": accepted,
+                    "dismissed": dismissed,
+                }
+            )
+        else:
+            pass
 
     async def run(self, task: str, *, resumed: bool = False) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -832,6 +864,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             steps_left = list(range(MAX_STEPS, self.step - 1, -1))
             while steps_left:
                 await self.drop_drawing()
+                await self.may_act.unpaused.wait()
+                pauses_over = self.may_act.resumed
                 step = self.step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
@@ -1814,6 +1848,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 or not self.may_act.understood.is_set()
                             )
                             first_screen_action = len(calls) == communication_results
+                            dismissed = (
+                                not calls
+                                and bool(speech.shown)
+                                and action["action"] != "unreadable"
+                                and speech.remember(self.last_reply)
+                            )
+                            await self.tell_verdict(speech)
                             if not first_screen_action and (
                                 speech.pending or not self.may_act.understood.is_set()
                             ):
@@ -1828,10 +1869,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     pass
                                 break
                             elif (
-                                not calls
-                                and speech.shown
-                                and action["action"] != "unreadable"
-                                and speech.remember(self.last_reply)
+                                dismissed
                                 and not plan
                                 and action["action"] in ("click", "done")
                                 and step != retried_speech_step
@@ -2495,7 +2533,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             WINDOWS or MACOS and self.page.foreground() != fence
                         ) and self.page.has_user_acted(fence):
-                            is_user = await self.waited_for_user()
+                            is_user = await self.waited_for_user(action)
                             await self.may_act.wait()
                             if self.stopped.is_set():
                                 return None
@@ -2678,6 +2716,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 entry,
                                 read_only=read_only,
                                 can_remind=not read_only,
+                                resumed=pauses_over,
                             ):
                                 if read_only and not self.stopped.is_set():
                                     held = action.get("target") or planned
@@ -2692,6 +2731,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     pass
                                 return None
                         except (DropdownOpen, NeedlessMark, SpeechChanged) as exc:
+                            if isinstance(exc, TaskPaused):
+                                steps_left.append(step)
+                            else:
+                                pass
                             if not isinstance(exc, NeedlessMark):
                                 self.forget_press(action)
                                 history.append(f"SKIPPED: {planned}. {exc}")
@@ -2715,7 +2758,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if (
                                 (MACOS or WINDOWS)
                                 and self.page.has_user_acted(fence)
-                                and await self.waited_for_user()
+                                and await self.waited_for_user(action)
                             ):
                                 steps_left.append(step)
                             elif skipped_step == step - 1:
@@ -3121,10 +3164,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
-                            user_acted = (
-                                isinstance(exc, UserActed)
-                                and await self.waited_for_user()
-                            )
+                            user_acted = isinstance(
+                                exc, UserActed
+                            ) and await self.waited_for_user(action)
                             if user_acted:
                                 steps_left.append(step)
                             else:

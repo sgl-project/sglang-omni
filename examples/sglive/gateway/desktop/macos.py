@@ -24,6 +24,7 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway.bar.state import BarProcess
 from gateway.desktop import accessibility as ax
+from gateway.desktop.beside_user import wait_beside_user
 from gateway.desktop.macos_app_lookup import (
     APP_LOOKUP_TIMEOUT_S,
     find_app_by_display_name,
@@ -100,9 +101,6 @@ APP_IDS = {
 IPHONE_MIRRORING = "com.apple.ScreenContinuity"
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
-# After an action met the user's own input: how long they must pause, and the longest wait for that.
-USER_PAUSE_S = 0.5
-USER_WAIT_S = 10
 APP_OPEN_TIMEOUT_S = 8
 APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
@@ -820,14 +818,8 @@ class DesktopPage:
         current = self.foreground()
         return replace(target, generation=current.generation) == current
 
-    async def wait_for_user(self) -> None:
-        """Wait until the user pauses, so that the next look is not out of date at once."""
-        deadline = time.monotonic() + USER_WAIT_S
-        while time.monotonic() < deadline and (
-            user_holds_button()
-            or time.monotonic() - self.monitor.acted_at < USER_PAUSE_S
-        ):
-            await asyncio.sleep(0.05)
+    async def wait_for_user(self, *, shares_keys: bool) -> None:
+        await wait_beside_user(self.monitor, user_holds_button, shares_keys=shares_keys)
 
     def foreground(self) -> Target:
         generation = self.monitor.generation

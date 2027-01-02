@@ -41,6 +41,7 @@ type sgliveBar struct {
 		startNotice int // the starting notice's sequence; 0: none
 		// saysReady: the sound of a finished start has not played yet.
 		saysReady bool
+		spare     sgliveSpare
 	}
 	sgliveEdits  []func(*settings.SGLive)
 	sgliveSave   <-chan struct{} // closed when the last edit has been written
@@ -56,6 +57,12 @@ type sgliveSetup struct {
 	steps      int
 	approveAll bool
 	polish     bool
+}
+
+// sgliveOpening is all that a process of the bar is started with.
+type sgliveOpening struct {
+	setup sgliveSetup
+	style sglive.BarStyle
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -126,18 +133,23 @@ func (a *app) openSGLive(mic bool) {
 	a.sgliveSound(a.cueTarget(startCue)) // at the press, before anything that takes time
 	b.saysReady = true
 	b.start++
-	start, before, gone, style := b.start, b.gone, make(chan struct{}), a.sgliveStyle()
+	start, before, gone, with := b.start, b.gone, make(chan struct{}), sgliveOpening{setup, a.sgliveStyle()}
+	spare := a.takeSGLiveSpare(with)
 	ctx, stop := context.WithCancel(context.Background())
 	b.with, b.wantMic, b.stop, b.gone = setup, mic, stop, gone
 	a.showSGLive(sgliveView{Phase: sgliveStarting})
 	a.showSGLiveStarting()
 	a.checkSGLiveSpeech(ctx)
 	go func() {
+		defer a.post(a.warmSGLive)
 		defer close(gone)
+		if spare != nil {
+			defer spare.Discard() // a start can end before it uses it
+		}
 		if before != nil {
 			<-before // two bars would both work the Mac
 		}
-		err := a.runSGLive(ctx, start, setup, style)
+		err := a.runSGLive(ctx, start, with, spare)
 		if ctx.Err() == nil {
 			a.post(func() {
 				if start == b.start {
@@ -244,7 +256,9 @@ func (a *app) closeSGLive() {
 
 // quitSGLive waits for the process and the last save before the library closes.
 func (a *app) quitSGLive() {
+	a.quitting = true // no spare process any more
 	a.closeSGLive()
+	a.dropSGLiveSpare()
 	if a.bar.gone != nil {
 		<-a.bar.gone
 	}
@@ -261,15 +275,18 @@ func (a *app) sgliveChanged() {
 		return
 	}
 	a.closeSGLive() // also the word of a problem that may be solved now
+	a.warmSGLive()
 }
 
-// speechMayBeReady takes back the word of a missing speech model once there is one.
+// speechMayBeReady takes back the word of a missing speech model once there is
+// one, and has a spare process only while there is one.
 func (a *app) speechMayBeReady() {
 	if b := &a.bar; b.needsSpeech && b.view.Phase == sgliveClosed {
 		if _, trouble := a.sgliveSetupNow(); trouble == nil || trouble.action != actionModels {
 			a.closeSGLive()
 		}
 	}
+	a.warmSGLive()
 }
 
 // sgliveStopped shows why the bar is not there; nil: the user closed it.
