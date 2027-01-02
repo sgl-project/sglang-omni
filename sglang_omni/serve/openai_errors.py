@@ -90,6 +90,7 @@ _BAD_REQUEST_MARKERS = (
     "Drama 3 request:",
     "Zonos3 request:",
     "Ming 3 ASR request:",
+    "SenseVoiceSmall request:",
     "YuE2 request:",
     "Magenta RT3 request:",
     "GPT-SoVITS request:",

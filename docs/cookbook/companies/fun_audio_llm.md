@@ -9,5 +9,6 @@ titlesonly: true
 ---
 
 ../fun_asr.md
+../sensevoice.md
 ../fun_cosyvoice3.md
 ```
