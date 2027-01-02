@@ -35,6 +35,8 @@ curl http://127.0.0.1:8000/v1/audio/speech \
 
 For reference-conditioned synthesis, supply ref_audio as a supported audio data URI or an authorized audio URL, and include `ref_text` for continuation. VoxCPM 1.x always uses continuation, treating a missing transcript as empty. For VoxCPM2 reference-only mode, omit `ref_text` or set it to `null`. An explicit string, including `""` or whitespace, selects continuation and is prepended verbatim to the target text. A local file path requires the server's explicit --allowed-local-media-path configuration; do not expose arbitrary filesystem access.
 
+Reference audio may be at most 30 seconds long. A longer reference fails the request with HTTP 400 before it is encoded. Encoding takes GPU memory in proportion to the reference length, so raise the limit with `--tts_engine.factory.max_reference_audio_seconds` only when the GPU has room. The engine keeps encoded references in host memory for reuse, up to 64 MiB. Change that budget with `--tts_engine.factory.reference_cache_max_bytes`. A value of `0` turns the cache off.
+
 ```json
 {
   "input": "The newly generated sentence.",

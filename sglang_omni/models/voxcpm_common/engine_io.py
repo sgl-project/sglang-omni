@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import logging
 import os
 import threading
 import time
@@ -45,47 +46,86 @@ from sglang_omni.utils.json import JsonValue
 
 MAX_AUDIO_TEXT_RATIO = 6
 MAX_AUDIO_TEXT_SLACK = 10
-REFERENCE_LATENT_CACHE_CAPACITY = 64
+REFERENCE_LATENT_CACHE_LOG_EVERY_LOOKUPS = 100
 XPU_DECODE_BUCKET_FRAMES = 64  # 2.56 s of audio
 
 ReferenceCacheKey = tuple[str, str, str, int, int]
 
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReferenceLatentCacheStats:
+    hits: int
+    misses: int
+    evictions: int
+    entries: int
+    resident_bytes: int
+
 
 class ReferenceLatentCache:
-    """Thread-safe LRU cache for encoded reference latents keyed by audio digest."""
+    """Thread-safe LRU cache for encoded reference latents, keyed by audio digest and bounded in bytes."""
 
-    def __init__(self, max_entries: int = REFERENCE_LATENT_CACHE_CAPACITY) -> None:
-        self.max_entries = max_entries
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self.resident_bytes = 0
         self.lock = threading.Lock()
-        self.entries: OrderedDict[
-            ReferenceCacheKey, tuple[torch.Tensor, torch.Tensor]
-        ] = OrderedDict()
+        self.entries: OrderedDict[ReferenceCacheKey, torch.Tensor] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
 
-    def get(
-        self, reference_key: ReferenceCacheKey, device: torch.device
-    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+    def get(self, reference_key: ReferenceCacheKey) -> torch.Tensor | None:
+        """Return a copy of the cached flat latents that the caller owns."""
         with self.lock:
             cached = self.entries.get(reference_key)
             if cached is None:
-                return None
+                self.misses += 1
             else:
+                self.hits += 1
                 self.entries.move_to_end(reference_key)
-                return cached[0].to(device=device), cached[1].to(device=device)
+            lookup_count = self.hits + self.misses
+        if lookup_count % REFERENCE_LATENT_CACHE_LOG_EVERY_LOOKUPS == 0:
+            logger.info(f"VoxCPM reference latent cache: {self.stats()}")
+        else:
+            pass
+        if cached is None:
+            return None
+        else:
+            return cached.clone()
 
-    def put(
-        self,
-        reference_key: ReferenceCacheKey,
-        encoded_latents: tuple[torch.Tensor, torch.Tensor],
-    ) -> None:
-        cpu_pair = (
-            encoded_latents[0].detach().cpu(),
-            encoded_latents[1].detach().cpu(),
-        )
+    def stats(self) -> ReferenceLatentCacheStats:
         with self.lock:
-            self.entries[reference_key] = cpu_pair
-            self.entries.move_to_end(reference_key)
-            while len(self.entries) > self.max_entries:
-                self.entries.popitem(last=False)
+            return ReferenceLatentCacheStats(
+                hits=self.hits,
+                misses=self.misses,
+                evictions=self.evictions,
+                entries=len(self.entries),
+                resident_bytes=self.resident_bytes,
+            )
+
+    def put(self, reference_key: ReferenceCacheKey, flat_latents: torch.Tensor) -> None:
+        """Store a copy of host latents, so later writes by the caller cannot reach the entry.
+
+        Latents larger than the whole budget are not stored.
+        """
+        if flat_latents.nbytes > self.max_bytes:
+            return
+        else:
+            pass
+        cached = flat_latents.clone()
+        with self.lock:
+            replaced = self.entries.pop(reference_key, None)
+            if replaced is not None:
+                self.resident_bytes -= replaced.nbytes
+            else:
+                pass
+            self.entries[reference_key] = cached
+            self.resident_bytes += cached.nbytes
+            while self.resident_bytes > self.max_bytes:
+                _, evicted = self.entries.popitem(last=False)
+                self.resident_bytes -= evicted.nbytes
+                self.evictions += 1
 
 
 def config_value(
@@ -198,6 +238,7 @@ def encode_reference(
     device: torch.device,
     patch_size: int,
     feat_dim: int,
+    max_reference_audio_seconds: float,
     reference_cache: ReferenceLatentCache | None = None,
     padding_mode: Literal["left", "right"] = "left",
     variant: Literal["voxcpm", "voxcpm2"] = "voxcpm2",
@@ -233,9 +274,9 @@ def encode_reference(
             int(patch_size),
             int(feat_dim),
         )
-        cached = reference_cache.get(reference_key, device)
+        cached = reference_cache.get(reference_key)
         if cached is not None:
-            return cached
+            return cached.reshape(-1, patch_size, feat_dim), cached
         else:
             pass
     else:
@@ -244,7 +285,13 @@ def encode_reference(
         decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
         try:
             with soundfile.SoundFile(decoder_source) as audio:
-                samples, sample_rate = librosa.load(audio, sr=None, mono=True)
+                # Decoding stops one second past the limit, so a small file that holds hours of audio costs no more.
+                samples, sample_rate = librosa.load(
+                    audio,
+                    sr=None,
+                    mono=True,
+                    duration=max_reference_audio_seconds + 1,
+                )
         except librosa.util.exceptions.ParameterError as error:
             raise AudioDecodeError(decode_error) from error
         except soundfile.LibsndfileError:
@@ -257,7 +304,12 @@ def encode_reference(
             source, source_name="VoxCPM reference"
         )
         samples = waveform.float().mean(dim=0).numpy()
-    if not samples.size or not np.isfinite(samples).all():
+    if samples.size > max_reference_audio_seconds * sample_rate:
+        raise ValueError(
+            f"VoxCPM reference audio is longer than the {max_reference_audio_seconds:g} s limit; "
+            "shorten it or raise max_reference_audio_seconds"
+        )
+    elif not samples.size or not np.isfinite(samples).all():
         raise AudioDecodeError(decode_error)
     elif sample_rate != int(vae.sample_rate):
         if variant == "voxcpm":
@@ -288,13 +340,13 @@ def encode_reference(
             .transpose(1, 2)
             .reshape(-1, feat_dim)
             .float()
+            .cpu()
         )
-    encoded_pair = (flat.reshape(-1, patch_size, feat_dim), flat)
     if reference_cache is not None and reference_key is not None:
-        reference_cache.put(reference_key, encoded_pair)
+        reference_cache.put(reference_key, flat)
     else:
         pass
-    return encoded_pair
+    return flat.reshape(-1, patch_size, feat_dim), flat
 
 
 def build_prompt_tensors(
@@ -437,10 +489,12 @@ def make_voxcpm_scheduler_adapters(
     vae: AudioVAE | AudioVAEV2,
     variant: Literal["voxcpm", "voxcpm2"],
     reset_request: ResetRequest,
+    reference_cache_max_bytes: int,
+    max_reference_audio_seconds: float,
     decode_whole_utterance: bool = False,
     flush_audio: FlushAudioQueue | None = None,
 ) -> tuple[RequestBuilder, ResultAdapter]:
-    reference_cache = ReferenceLatentCache()
+    reference_cache = ReferenceLatentCache(reference_cache_max_bytes)
 
     def request_builder(payload: StagePayload) -> VoxCPMSGLangRequestData:
         state = VoxCPMState.from_dict(payload.data)
@@ -459,6 +513,7 @@ def make_voxcpm_scheduler_adapters(
                     device=device,
                     patch_size=patch_size,
                     feat_dim=feat_dim,
+                    max_reference_audio_seconds=max_reference_audio_seconds,
                     padding_mode="right",
                     variant=variant,
                 )
@@ -471,6 +526,7 @@ def make_voxcpm_scheduler_adapters(
                 device=device,
                 patch_size=patch_size,
                 feat_dim=feat_dim,
+                max_reference_audio_seconds=max_reference_audio_seconds,
                 padding_mode="right" if state.reference_mode == "isolated" else "left",
                 variant=variant,
             )

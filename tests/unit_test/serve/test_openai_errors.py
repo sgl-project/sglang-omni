@@ -95,6 +95,7 @@ def test_request_id_conflicts_are_bad_requests() -> None:
         "VoxCPM temperature must be non-negative and finite in FP32",
         "VoxCPM cfg_value must be non-negative and finite in FP32",
         "VoxCPM prompt is too long: 129 > 128",
+        "VoxCPM reference audio is longer than the 30 s limit; shorten it or raise max_reference_audio_seconds",
         "VoxCPM prompt plus max_new_tokens exceeds model context: 100 + 50 > 128",
     ],
 )
