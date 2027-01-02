@@ -21,6 +21,7 @@ import httpx
 from gateway import config
 from gateway.executor.prompts import SYSTEM_PROMPT
 from gateway.model_profiles import model_profile
+from gateway.sse import event_lines
 from pydantic import JsonValue
 
 # Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
@@ -330,6 +331,11 @@ async def chunks_in_time(
     reply: httpx.Response, heard: list[float]
 ) -> AsyncIterator[bytes]:
     """The bytes of a reply; heard[0] is when its last data was read."""
+    timing = MODEL_TIMING.get()
+    if timing is not None:
+        timing.reached("response_ms")
+    else:
+        pass
     chunks = reply.aiter_bytes()
     while True:
         try:
@@ -341,57 +347,37 @@ async def chunks_in_time(
             ) from exc
         if chunk is None:
             return
+        elif timing is not None:
+            timing.reached("first_chunk_ms")
+            timing = None
         else:
-            yield chunk
+            pass
+        yield chunk
 
 
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
-    """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
-    pending = bytearray()
-    encoding = "utf-8-sig"
+    """Limit silence between data events and allow HTTP trailers after the final marker."""
     clock = asyncio.get_running_loop().time
     heard = [clock()]
     chunks = chunks_in_time(reply, heard)
-    timing = MODEL_TIMING.get()
-    if timing is not None:
-        timing.reached("response_ms")
-    async for chunk in chunks:
-        if timing is not None:
-            timing.reached("first_chunk_ms")
-        # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
-        for part in chunk.splitlines(keepends=True):
-            pending.extend(part)
-            if part.endswith((b"\r", b"\n")):
-                text = pending.rstrip(b"\r\n").decode(encoding, errors="replace")
-                encoding = "utf-8"
-                pending.clear()
-                if text:
-                    yield text
-                    payload = sse_payload(text)
-                    if payload == "[DONE]":
-                        # Note (shichangs): tool calls stop at the marker. Line readers continue for connection reuse.
-                        with suppress(httpx.HTTPError, TimeoutError):
-                            async with asyncio.timeout(STREAM_CLOSE_TIMEOUT_S):
-                                async for trailing in chunks:
-                                    if trailing.strip():
-                                        break
-                                    else:
-                                        pass
-                        return
-                    # After the yield: the time in which an action was performed is not the model's.
-                    elif payload:
-                        heard[0] = clock()
-                    else:
-                        pass
-                else:
-                    pass
-            else:
-                pass
-    tail = pending.decode(encoding, errors="replace")
-    if tail:
-        yield tail
-    else:
-        pass
+    async for text in event_lines(chunks):
+        yield text
+        payload = sse_payload(text)
+        if payload == "[DONE]":
+            # Note (shichangs): tool calls stop at the marker. Line readers continue for connection reuse.
+            with suppress(httpx.HTTPError, TimeoutError):
+                async with asyncio.timeout(STREAM_CLOSE_TIMEOUT_S):
+                    async for trailing in chunks:
+                        if trailing.strip():
+                            break
+                        else:
+                            pass
+            return
+        # After the yield: the time in which an action was performed is not the model's.
+        elif payload:
+            heard[0] = clock()
+        else:
+            pass
 
 
 def sse_payload(line: str) -> str:
