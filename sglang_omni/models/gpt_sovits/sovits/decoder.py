@@ -10,6 +10,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
+    HAS_CUTE_DSL,
+    RESIDUAL_BRANCHES,
+    supports_cute_dsl,
+)
 from sglang_omni.models.gpt_sovits.sovits.waveform import (
     WaveformGraph,
     fused_conv_post_tanh,
@@ -25,6 +30,11 @@ from sglang_omni.utils.channels_last_conv import (
     channels_last_weight,
 )
 
+if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.generator import WaveformChain
+else:
+    pass
+
 FLOW_COUNT = 4
 FLOW_KERNEL_SIZE = 5
 FLOW_WAVENET_LAYERS = 4
@@ -33,6 +43,9 @@ GENERATOR_FINAL_LEAKY_SLOPE = 0.01
 GENERATOR_EDGE_KERNEL_SIZE = 7
 # note (XXXXRT666): 16 latent frames are 0.32 s at 32 kHz; every length in a bucket shares the cuDNN plans of the channels-last generator
 GENERATOR_FRAME_BUCKET = 16
+# note (XXXXRT666): Bound the graph pool to the small V2 batches with high host launch cost.
+MAX_WAVEFORM_GRAPH_ROWS = 8
+CHAIN_ROW_CAPACITIES = (1, 2, 4, 8, 16)
 
 
 def padded_lengths(lengths: list[int], device: torch.device) -> torch.Tensor | None:
@@ -206,6 +219,14 @@ class ResidualBlock(nn.Module):
         )
         self.packed_narrow_weights: dict[int, torch.Tensor | None] = {}
 
+    def ordered_layers(self) -> list[nn.Conv1d]:
+        """The convolutions in the order they run, each dilated one before its plain one."""
+        return [
+            layer
+            for pair in zip(self.convs1, self.convs2, strict=True)
+            for layer in pair
+        ]
+
     def pack_narrow_weights(self) -> None:
         self.packed_narrow_weights = {
             id(convolution): pack_narrow_weight(convolution)
@@ -356,7 +377,9 @@ class Generator(nn.Module):
         self.uses_channels_last = False
         self.fuse_activations = False
         self.packed_conv_post_weight: torch.Tensor | None = None
-        self.waveform_graphs: dict[int, list[WaveformGraph]] = {}
+        # note (XXXXRT666): the graphs read the packed weights of the chain, so it has to outlive them.
+        self.waveform_chain: WaveformChain | None = None
+        self.waveform_graphs: list[WaveformGraph] = []
 
     def use_channels_last(self) -> None:
         """Runs the upsampling and residual convs over [batch, samples, channels] activations from here on: cuDNN's NHWC engines without a layout transpose around every conv."""
@@ -374,50 +397,130 @@ class Generator(nn.Module):
     def capture_waveforms(
         self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1
     ) -> None:
-        """Share a graph pool across short waveforms with an exact row count."""
-        weight = self.conv_pre.weight
+        """Share a graph pool across short waveforms of up to max_batch_size rows, in ascending capacity."""
+        device = self.conv_pre.weight.device
         self.fuse_activations = all(
             block.convs1[0].dilation[0] == 1 for block in self.resblocks
         )
-        stream = torch.cuda.Stream(device=weight.device)
+        stream = torch.cuda.Stream(device=device)
         pool = torch.cuda.graph_pool_handle()
-        stream.wait_stream(torch.cuda.current_stream(weight.device))
+        stream.wait_stream(torch.cuda.current_stream(device))
+        # note (XXXXRT666): Capture the largest activations first so smaller shapes reuse their blocks in the shared pool.
+        if (
+            supports_cute_dsl(device)
+            and self.conv_pre.weight.dtype == torch.float16
+            and self.blocks_per_upsample == RESIDUAL_BRANCHES
+        ):
+            chain = WaveformChain(
+                self.conv_pre,
+                list(self.ups),
+                [block.ordered_layers() for block in self.resblocks],
+                self.conv_post,
+                slope=GENERATOR_LEAKY_SLOPE,
+                final_slope=GENERATOR_FINAL_LEAKY_SLOPE,
+            )
+            # note (XXXXRT666): the kernels return at once for rows of length zero, so a graph can have a few unused rows.
+            rows = [rows for rows in CHAIN_ROW_CAPACITIES if rows < 2 * max_batch_size]
+            shapes = sorted(product(rows, frame_capacities), key=prod, reverse=True)
+            self.waveform_graphs = [
+                self.capture_chain(chain, *shape, stream, pool) for shape in shapes
+            ]
+            self.waveform_chain = chain
+        else:
+            rows = range(1, min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS) + 1)
+            shapes = sorted(product(rows, frame_capacities), key=prod, reverse=True)
+            self.waveform_graphs = [
+                self.capture_waveform(*shape, stream, pool) for shape in shapes
+            ]
+        self.waveform_graphs.sort(
+            key=lambda graph: (graph.latent.shape[0], graph.latent.shape[2])
+        )
+
+    def blank_timbre_bias(self, rows: int) -> torch.Tensor | None:
+        weight = self.conv_pre.weight
+        return None if self.cond is None else weight.new_zeros(rows, len(weight), 1)
+
+    def capture_chain(
+        self,
+        chain: WaveformChain,
+        rows: int,
+        frames: int,
+        stream: torch.cuda.Stream,
+        pool: tuple[int, int],
+    ) -> WaveformGraph:
+        weight = self.conv_pre.weight
+        # note (XXXXRT666): the kernels read [rows, frames, channels].
+        hidden_states = weight.new_zeros(rows, frames, chain.pre.shape.inputs)
+        bias = self.blank_timbre_bias(rows)
+        lengths = torch.zeros(rows, dtype=torch.int32, device=weight.device)
+        graph = torch.cuda.CUDAGraph()
+        with (
+            torch.cuda.stream(stream),
+            torch.cuda.graph(
+                graph, stream=stream, pool=pool, capture_error_mode="thread_local"
+            ),
+        ):
+            waveform = chain(hidden_states, bias, lengths)
+        return WaveformGraph(
+            graph=graph,
+            latent=hidden_states.transpose(1, 2),
+            timbre_bias=bias,
+            lengths=lengths,
+            waveform=waveform,
+        )
+
+    def launch_chain(
+        self,
+        chain: WaveformChain,
+        latent: torch.Tensor,
+        timbre_bias: torch.Tensor | None,
+        frame_lengths: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """The kernels of the graphs, launched one by one for a shape that no graph holds."""
+        rows, channels, frames = latent.shape
+        weight = self.conv_pre.weight
+        hidden_states = weight.new_zeros(rows, frames, chain.pre.shape.inputs)
+        hidden_states[:, :, :channels] = latent.transpose(1, 2)
+        if frame_lengths is None:
+            frame_lengths = torch.full(
+                (rows,), frames, dtype=torch.int32, device=weight.device
+            )
+        else:
+            pass
+        return chain(hidden_states, timbre_bias, frame_lengths)
+
+    def capture_waveform(
+        self,
+        rows: int,
+        frames: int,
+        stream: torch.cuda.Stream,
+        pool: tuple[int, int],
+    ) -> WaveformGraph:
+        weight = self.conv_pre.weight
+        latent = weight.new_zeros(rows, self.conv_pre.in_channels, frames)
+        bias = self.blank_timbre_bias(rows)
+        lengths = torch.full((rows,), frames, dtype=torch.int32, device=weight.device)
         with torch.cuda.stream(stream):
-            # note (XXXXRT666): Capture the largest activations first so smaller shapes reuse their blocks in the shared pool.
-            shapes = product(range(1, max_batch_size + 1), frame_capacities)
-            for rows, frames in sorted(shapes, key=prod, reverse=True):
-                latent = weight.new_zeros(rows, self.conv_pre.in_channels, frames)
-                bias = (
-                    weight.new_zeros(rows, self.conv_pre.out_channels, 1)
-                    if self.cond is not None
-                    else None
+            self.forward_channels_last(latent, bias, None, frame_lengths=lengths)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(
+                graph, stream=stream, pool=pool, capture_error_mode="thread_local"
+            ):
+                # note (XXXXRT666): The inverse flow can leave nonzero padding inside a shorter row. Mask it before the first convolution.
+                valid_mask = frame_mask(lengths, frames) if rows > 1 else None
+                waveform = self.forward_channels_last(
+                    mask_padding(latent, valid_mask),
+                    bias,
+                    valid_mask,
+                    frame_lengths=lengths,
                 )
-                lengths = torch.full(
-                    (rows,), frames, dtype=torch.int32, device=weight.device
-                )
-                self.forward_channels_last(latent, bias, None, frame_lengths=lengths)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-                ):
-                    # note (XXXXRT666): The inverse flow can leave nonzero padding inside a shorter row. Mask it before the first convolution.
-                    valid_mask = frame_mask(lengths, frames) if rows > 1 else None
-                    waveform = self.forward_channels_last(
-                        mask_padding(latent, valid_mask),
-                        bias,
-                        valid_mask,
-                        frame_lengths=lengths,
-                    )
-                self.waveform_graphs.setdefault(rows, []).insert(
-                    0,
-                    WaveformGraph(
-                        graph=graph,
-                        latent=latent,
-                        timbre_bias=bias,
-                        lengths=lengths,
-                        waveform=waveform,
-                    ),
-                )
+        return WaveformGraph(
+            graph=graph,
+            latent=latent,
+            timbre_bias=bias,
+            lengths=lengths,
+            waveform=waveform,
+        )
 
     def forward(
         self,
@@ -437,15 +540,22 @@ class Generator(nn.Module):
         if latent.shape[-1] >= 2 * GENERATOR_FRAME_BUCKET and (
             latent.shape[0] > 1 or frame_lengths is None
         ):
-            for graph in self.waveform_graphs.get(latent.shape[0], ()):
-                if latent.shape[-1] <= graph.latent.shape[-1]:
+            for graph in self.waveform_graphs:
+                rows, _, frames = graph.latent.shape
+                if latent.shape[0] <= rows and latent.shape[-1] <= frames:
                     return graph.replay(latent, timbre_bias, frame_lengths)
                 else:
                     pass
         else:
             pass
+        if self.waveform_chain is not None:
+            return self.launch_chain(
+                self.waveform_chain, latent, timbre_bias, frame_lengths
+            )
+        else:
+            pass
         valid_mask = frame_mask(frame_lengths, latent.shape[-1])
-        latent = mask_padding(latent, valid_mask)
+        latent = mask_padding(latent.to(self.conv_pre.weight.dtype), valid_mask)
         if self.uses_channels_last:
             return self.forward_channels_last(
                 latent, timbre_bias, valid_mask, frame_lengths=frame_lengths

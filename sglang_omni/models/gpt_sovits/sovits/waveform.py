@@ -680,7 +680,7 @@ def fused_residual_block(
 
 @dataclass(kw_only=True)
 class WaveformGraph:
-    """One frame bucket for a fixed batch size. Results must outlive the next replay."""
+    """One capacity of rows and frames. Results must outlive the next replay."""
 
     graph: torch.cuda.CUDAGraph
     latent: torch.Tensor
@@ -694,18 +694,20 @@ class WaveformGraph:
         timbre_bias: torch.Tensor | None,
         frame_lengths: torch.Tensor | None,
     ) -> torch.Tensor:
-        frames = latent.shape[-1]
+        rows, _, frames = latent.shape
         if frame_lengths is None:
-            self.lengths.fill_(frames)
+            self.lengths[:rows].fill_(frames)
         else:
-            self.lengths.copy_(frame_lengths)
-        self.latent[..., :frames].copy_(latent)
-        self.latent[..., frames:].zero_()
+            self.lengths[:rows].copy_(frame_lengths)
+        self.lengths[rows:].zero_()
+        # note (XXXXRT666): the kernels take the channels in whole strips, so the graph may have more of them.
+        self.latent[:rows, : latent.shape[1], :frames].copy_(latent)
+        self.latent[:rows, :, frames:].zero_()
         if self.timbre_bias is not None:
             assert timbre_bias is not None
-            self.timbre_bias.copy_(timbre_bias)
+            self.timbre_bias[:rows].copy_(timbre_bias)
         else:
             pass
         self.graph.replay()
         samples_per_frame = self.waveform.shape[-1] // self.latent.shape[-1]
-        return self.waveform[..., : frames * samples_per_frame].clone()
+        return self.waveform[:rows, :, : frames * samples_per_frame].clone()
