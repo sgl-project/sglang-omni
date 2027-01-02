@@ -76,6 +76,10 @@ class MiniCPMOThinkerSessionState:
     fc_close_queue: list[int] = field(default_factory=list)
     fc_spoken_count: int = 0
     fc_non_spoken_count: int = 0
+    # Parser events are materialized only at unit close. Track sampling separately.
+    fc_non_spoken_closer: int | None = None
+    fc_non_spoken_has_payload: bool = False
+    fc_non_spoken_eos_owed: bool = False
     fc_is_speaking: bool = False
     fc_turn_eos: bool = False
     fc_spoken_ids: list[int] = field(default_factory=list)

@@ -10,7 +10,10 @@ import numpy as np
 import torch
 
 from sglang_omni.audio.vad import StatelessVAD
-from sglang_omni.models.minicpm_o.components.streaming_perception import UNIT_SAMPLES
+from sglang_omni.models.minicpm_o.components.streaming_perception import (
+    UNIT_SAMPLES,
+    MiniCPMOPerceptionState,
+)
 from sglang_omni.models.minicpm_o.duplex_sampler import (
     build_fc_forbidden_token_index,
     fc_sample_step,
@@ -444,6 +447,8 @@ def test_fc_interrupt_holds_listen_through_silence_until_the_user_speaks() -> No
     state.is_turn_ended = False
     state.fc_in_tool_call = True
     state.fc_tool_call_buf = [PLAIN_TOKEN_ID]
+    state.fc_non_spoken_closer = SPECIAL_TOKENS.fc.tool_call_end
+    state.fc_non_spoken_has_payload = True
     adapter.control(
         SESSION,
         TimedChunk(CONTROL, 0, 0, 0, {"type": INTERRUPT}, format=SESSION_CONTROL),
@@ -452,6 +457,8 @@ def test_fc_interrupt_holds_listen_through_silence_until_the_user_speaks() -> No
     assert state.is_listen_held is True
     assert state.fc_in_tool_call is False
     assert state.fc_tool_call_buf == []
+    assert state.fc_non_spoken_closer is None
+    assert not state.fc_non_spoken_has_payload
 
     speak_logits = logits_for(
         **{str(SPECIAL_TOKENS.speak): 1.0, str(SPECIAL_TOKENS.listen): 0.0}
@@ -625,3 +632,179 @@ def test_barge_in_detector_requires_sustained_speech_and_resets_on_silence() -> 
     assert detector.hears_user(frame * 4, 0) is True
     detector.reset()
     assert detector.speech_frames == 0
+
+
+def test_fc_non_spoken_constrains_wrappers_before_sampling() -> None:
+    state = fc_state(non_spoken_budget_while_listening=16)
+    state.fc_phase = "non_spoken"
+    fc = SPECIAL_TOKENS.fc
+    for illegal, expected in (
+        (PLAIN_TOKEN_ID, fc.think_start),
+        (fc.tool_call_start, PLAIN_TOKEN_ID),
+        (fc.tool_call_end, fc.think_end),
+        (fc.no_action, fc.tool_call_start),
+        (fc.tool_call_end, PLAIN_TOKEN_ID),
+        (fc.no_action, fc.tool_call_end),
+        (PLAIN_TOKEN_ID, fc.non_spoken_eos),
+    ):
+        logits = logits_for(**{str(illegal): 10.0, str(expected): 9.0})
+        assert fc_sample_step(logits, state, SPECIAL_TOKENS) == expected
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.ai_non_spoken_slot_end
+    assert state.generated_history == state.fc_non_spoken_ids[:-1]
+
+
+def test_fc_non_spoken_budget_preserves_payload_and_owed_delimiter() -> None:
+    state = fc_state(non_spoken_budget_while_listening=1)
+    fc = SPECIAL_TOKENS.fc
+    for illegal, expected in (
+        (PLAIN_TOKEN_ID, fc.tool_call_start),
+        (fc.tool_call_end, PLAIN_TOKEN_ID),
+        (fc.no_action, fc.tool_call_end),
+        (fc.no_action, fc.non_spoken_eos),
+    ):
+        state.fc_phase = "non_spoken"
+        state.fc_non_spoken_count = 0
+        logits = logits_for(**{str(illegal): 10.0, str(expected): 9.0})
+        assert fc_sample_step(logits, state, SPECIAL_TOKENS) == expected
+        if expected != fc.non_spoken_eos:
+            assert (
+                fc_sample_step(logits, state, SPECIAL_TOKENS)
+                == fc.non_spoken_budget_reached
+            )
+        assert (
+            fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.ai_non_spoken_slot_end
+        )
+
+
+def test_fc_text_only_system_prompt_preserves_tool_block_boundary() -> None:
+    tokenizer = fc_tokenizer()
+    tokenizer.encode.side_effect = lambda text, **kwargs: [len(text)]
+    block = "<tools>\n[]\n</tools>\n"
+    state = MiniCPMOPerceptionState.open(
+        tokenizer=tokenizer,
+        processor=Mock(),
+        audio_encoder=Mock(),
+        image_encoder=Mock(),
+        prompt="agent",
+        max_slice_nums=1,
+        stack_frames=1,
+        mel_filter_bank=Mock(),
+        reference_embeds=None,
+        post_audio_prompt="tools:\n" + block + "\nnotes",
+        fc_mode=True,
+    )
+    assert state.prefix_schema == [("token", 6)]
+    assert state.prefix_token_ids == [
+        len("<|im_start|>system\n"),
+        len("agent"),
+        len("tools:\n"),
+        len(block),
+        len("\nnotes"),
+        len("<|im_end|>"),
+    ]
+
+
+def test_fc_sampled_tool_requires_payload_before_its_closer() -> None:
+    state = fc_state(greedy=False, temperature=1.0, top_k=1)
+    state.fc_phase = "non_spoken"
+    fc = SPECIAL_TOKENS.fc
+    logits = logits_for(**{str(PLAIN_TOKEN_ID): 5.0, str(fc.tool_call_start): 1.0})
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.tool_call_start
+    logits = logits_for(**{str(fc.tool_call_end): 5.0, str(PLAIN_TOKEN_ID): 1.0})
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == PLAIN_TOKEN_ID
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.tool_call_end
+
+
+def test_fc_strict_spoken_decision_and_text_have_distinct_choices() -> None:
+    state = fc_state(strict_unit=True)
+    t = SPECIAL_TOKENS
+    logits = logits_for(**{str(PLAIN_TOKEN_ID): 9, str(t.speak): 5, str(t.listen): 1})
+    assert fc_sample_step(logits, state, t) == t.speak
+    logits = logits_for(
+        **{
+            str(t.listen): 10,
+            str(t.speak): 9,
+            str(t.tts_pad): 8,
+            str(t.chunk_eos): 7,
+            str(PLAIN_TOKEN_ID): 5,
+            str(t.turn_eos): 1,
+        }
+    )
+    assert fc_sample_step(logits, state, t) == PLAIN_TOKEN_ID
+    assert fc_sample_step(logits, state, t) == t.chunk_eos
+    assert fc_sample_step(logits, state, t) == t.ai_spoken_slot_end
+    assert fc_sample_step(logits, state, t) == t.fc.ai_non_spoken_slot_start
+
+
+def test_fc_revised_pad_ends_continuing_speech_before_tool_call() -> None:
+    state = fc_state(strict_unit=True, listen_speak_decision_mode="binary")
+    state.is_turn_ended = False
+    t = SPECIAL_TOKENS
+    logits = logits_for(
+        **{
+            str(t.listen): 10,
+            str(t.speak): 1,
+            str(t.tts_pad): 11,
+            str(PLAIN_TOKEN_ID): 8,
+            str(t.fc.tool_call_start): 4,
+        }
+    )
+    for token in (
+        t.speak,
+        t.tts_pad,
+        t.chunk_eos,
+        t.ai_spoken_slot_end,
+        t.fc.ai_non_spoken_slot_start,
+        t.fc.tool_call_start,
+    ):
+        assert fc_sample_step(logits, state, t) == token
+    assert state.fc_spoken_count == 2
+    assert state.fc_non_spoken_count == 1
+
+
+def test_fc_legacy_binary_continuation_can_choose_pad() -> None:
+    state = fc_state(
+        strict_unit=True, listen_speak_decision_mode="binary", tts_pad_protocol="legacy"
+    )
+    state.is_turn_ended = False
+    t = SPECIAL_TOKENS
+    logits = logits_for(**{str(t.speak): 1, str(t.listen): 9, str(t.tts_pad): 2})
+    assert fc_sample_step(logits, state, t) == t.tts_pad
+    assert fc_sample_step(logits, state, t) == t.ai_spoken_slot_end
+    assert fc_sample_step(logits, state, t) == t.fc.ai_non_spoken_slot_start
+
+
+def test_fc_turn_end_uses_its_own_hidden_row_without_becoming_text() -> None:
+    from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
+        MiniCPMOThinkerModelRunner,
+    )
+
+    runner = Mock()
+    runner.resolve_special_tokens.return_value = SPECIAL_TOKENS
+    state = fc_state(strict_unit=True, listen_speak_decision_mode="binary")
+    data = SimpleNamespace(
+        thinker_state=state,
+        is_draft=False,
+        draft_token_ids=[],
+        accepted_draft_count=0,
+        pending_unit_token=None,
+        talker_conditions=[],
+        generated_unit_ids=[],
+    )
+    batch = SimpleNamespace(requests=[SimpleNamespace(request_id="fc", data=data)])
+    t = SPECIAL_TOKENS
+    for row, token in enumerate(
+        (t.speak, PLAIN_TOKEN_ID, t.turn_eos, t.chunk_eos, t.ai_spoken_slot_end)
+    ):
+        logits = logits_for(**{str(token): 10})
+        assert fc_sample_step(logits, state, t) == token
+        output = SimpleNamespace(
+            data=token, extra={"hidden_states": torch.tensor([[row]])}
+        )
+        MiniCPMOThinkerModelRunner.post_process_outputs(
+            runner, None, batch, {"fc": output}
+        )
+    assert data.generated_unit_ids == [PLAIN_TOKEN_ID]
+    assert [
+        (token, hidden.item(), ended) for token, hidden, ended in data.talker_conditions
+    ] == [(PLAIN_TOKEN_ID, 2, False), (t.turn_eos, 3, True)]

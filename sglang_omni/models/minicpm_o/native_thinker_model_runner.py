@@ -281,6 +281,9 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
                 if data.thinker_state.fc_step_kind == "fc_spoken_content":
                     data.generated_unit_ids.append(step_token_ids[-1])
                     data.pending_unit_token = step_token_ids[-1]
+                elif data.thinker_state.fc_step_kind == "fc_spoken_turn_eos":
+                    # The next forward carries the turn-end condition for speech only.
+                    data.pending_unit_token = step_token_ids[-1]
                 else:
                     data.pending_unit_token = None
                 continue

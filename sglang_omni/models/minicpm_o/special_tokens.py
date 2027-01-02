@@ -149,6 +149,7 @@ class MiniCPMOSpecialTokenIds:
     # None when the tokenizer has no FC slots; otherwise the FC protocol uses
     # ai_non_spoken_slot and input_event_slot inside each unit.
     fc: FcSpecialTokenIds | None = None
+    ordinary_end: int | None = None
 
     def protocol_token_ids(self) -> frozenset[int]:
         """Every special token id the duplex protocol knows, for filtering decoded text."""
@@ -223,6 +224,7 @@ def resolve_special_token_ids(
         audio_end,
     ) = resolved
     return MiniCPMOSpecialTokenIds(
+        ordinary_end=token_id_of(tokenizer, "<|endoftext|>"),
         unit=unit,
         unit_end=unit_end,
         image_start=image_start,

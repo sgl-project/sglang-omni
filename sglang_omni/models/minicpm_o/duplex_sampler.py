@@ -198,6 +198,99 @@ def append_fc_history(
     del history[: -thinker_state.sampling.repetition_window_size]
 
 
+def fc_ordinary_scores(
+    logits: torch.Tensor,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    forbidden_index: torch.Tensor | None,
+) -> torch.Tensor:
+    """Keep ordinary text only. The current slot restores its legal controls."""
+    scores = logits.clone()
+    if special_tokens.ordinary_end is not None:
+        scores[special_tokens.ordinary_end :] = -torch.inf
+    else:
+        for index in special_tokens.protocol_token_ids():
+            if 0 <= index < scores.numel():
+                scores[index] = -torch.inf
+            else:
+                pass
+    if forbidden_index is not None:
+        scores[forbidden_index] = -torch.inf
+    else:
+        pass
+    return scores
+
+
+def fc_spoken_scores(
+    logits: torch.Tensor,
+    state: MiniCPMOThinkerSessionState,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    forbidden_index: torch.Tensor | None,
+) -> torch.Tensor:
+    """Limit strict FC decisions, fresh speech and continuing speech separately."""
+    t = special_tokens
+    if state.fc_spoken_count == 0:
+        scores = torch.full_like(logits, -torch.inf)
+        scores[t.speak] = logits[t.speak]
+        if state.is_turn_ended:
+            scores[t.listen] = logits[t.listen]
+        elif state.sampling.tts_pad_protocol == "legacy":
+            scores[t.tts_pad] = logits[t.tts_pad]
+        else:
+            pass
+    else:
+        scores = fc_ordinary_scores(logits, t, forbidden_index)
+        scores[t.turn_eos] = logits[t.turn_eos]
+        if state.fc_spoken_count > 1:
+            scores[t.chunk_eos] = logits[t.chunk_eos]
+        elif not state.is_turn_ended and state.sampling.tts_pad_protocol == "revised":
+            scores[t.tts_pad] = logits[t.tts_pad]
+        else:
+            pass
+    return scores
+
+
+def draw_non_spoken(
+    logits: torch.Tensor,
+    state: MiniCPMOThinkerSessionState,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    forbidden_index: torch.Tensor | None,
+) -> int:
+    """Constrain generation before sampling, carrying unfinished spans across units."""
+    fc = special_tokens.fc
+    assert fc is not None
+    closer = state.fc_non_spoken_closer
+    if closer is None:
+        end = fc.non_spoken_eos if state.fc_non_spoken_eos_owed else fc.no_action
+        allowed = (end, fc.think_start, fc.tool_call_start)
+        scores = torch.full_like(logits, -torch.inf)
+        for index in allowed:
+            scores[index] = logits[index]
+    else:
+        scores = fc_ordinary_scores(logits, special_tokens, forbidden_index)
+        if closer != fc.tool_call_end or state.fc_non_spoken_has_payload:
+            scores[closer] = logits[closer]
+        else:
+            pass
+
+    token = fc_draw_token(scores, state)
+    if closer is None:
+        if token == fc.think_start:
+            state.fc_non_spoken_closer = fc.think_end
+        elif token == fc.tool_call_start:
+            state.fc_non_spoken_closer = fc.tool_call_end
+        else:
+            pass
+        state.fc_non_spoken_eos_owed = False
+        state.fc_non_spoken_has_payload = False
+    elif token == closer:
+        state.fc_non_spoken_closer = None
+        state.fc_non_spoken_eos_owed = True
+        state.fc_non_spoken_has_payload = False
+    else:
+        state.fc_non_spoken_has_payload = True
+    return token
+
+
 def fc_draw_token(
     logits: torch.Tensor,
     thinker_state: MiniCPMOThinkerSessionState,
@@ -242,11 +335,12 @@ def fc_decision_token(
     special_tokens: MiniCPMOSpecialTokenIds,
     probability: float,
     *,
+    logits: torch.Tensor,
     listen_forced: bool,
 ) -> int | None:
     """The spoken-slot decision token in binary mode, or None when direct sampling decides.
 
-    Mirrors the reference decoder: a turn already open locks speak, a forced
+    Mirrors the reference decoder: an open turn locks speak except for legacy padding, a forced
     listen wins only while no turn is open, and otherwise the {listen, speak}
     pair probability is compared strictly against speak_threshold.
     """
@@ -255,7 +349,13 @@ def fc_decision_token(
     if sampling.listen_speak_decision_mode != "binary":
         return special_tokens.listen if listen_forced and not turn_open else None
     elif turn_open:
-        return special_tokens.speak
+        if (
+            sampling.tts_pad_protocol == "legacy"
+            and logits[special_tokens.tts_pad] > logits[special_tokens.speak]
+        ):
+            return special_tokens.tts_pad
+        else:
+            return special_tokens.speak
     elif listen_forced:
         return special_tokens.listen
     else:
@@ -322,19 +422,28 @@ def fc_sample_step(
                 thinker_state,
                 special_tokens,
                 thinker_state.speak_probability,
+                logits=logits,
                 listen_forced=listen_forced,
             )
         else:
             pass
         if decision_token_id is None:
+            forbidden = (
+                spoken_forbidden_index
+                if spoken_forbidden_index is not None
+                else forbidden_index
+            )
+            if sampling.strict_unit:
+                logits = fc_spoken_scores(
+                    logits, thinker_state, special_tokens, forbidden
+                )
+                forbidden = None
+            else:
+                pass
             token_id = fc_draw_token(
                 logits,
                 thinker_state,
-                forbidden_index=(
-                    spoken_forbidden_index
-                    if spoken_forbidden_index is not None
-                    else forbidden_index
-                ),
+                forbidden_index=forbidden,
                 turn_eos=special_tokens.turn_eos,
             )
         else:
@@ -371,7 +480,10 @@ def fc_sample_step(
                     special_tokens.ai_spoken_slot_end,
                     fc.ai_non_spoken_slot_start,
                 ]
-            elif thinker_state.fc_spoken_count >= sampling.max_new_tokens_per_unit:
+            elif (
+                sampling.strict_unit
+                or thinker_state.fc_spoken_count >= sampling.max_new_tokens_per_unit
+            ):
                 thinker_state.fc_close_queue = [
                     special_tokens.chunk_eos,
                     special_tokens.ai_spoken_slot_end,
@@ -403,6 +515,9 @@ def fc_sample_step(
             else sampling.non_spoken_budget_while_listening
         )
         if budget is not None and thinker_state.fc_non_spoken_count >= budget:
+            thinker_state.fc_non_spoken_eos_owed = (
+                thinker_state.fc_non_spoken_closer is None
+            )
             thinker_state.fc_close_queue = [
                 fc.non_spoken_budget_reached,
                 fc.ai_non_spoken_slot_end,
@@ -412,7 +527,9 @@ def fc_sample_step(
             return emit(token_id, "fc_non_spoken_term")
         else:
             pass
-        token_id = fc_draw_token(logits, thinker_state, forbidden_index=forbidden_index)
+        token_id = draw_non_spoken(
+            logits, thinker_state, special_tokens, forbidden_index
+        )
         thinker_state.fc_non_spoken_ids.append(token_id)
         if token_id == fc.ai_non_spoken_slot_end:
             thinker_state.fc_phase = "done"

@@ -171,6 +171,22 @@ def optional_slot_token_id(
     return token_id
 
 
+def fc_prompt_segments(text: str) -> tuple[str, ...]:
+    """Keep the tool block's trailing newline separate from the guidelines.
+
+    Encoding both together can merge two newlines into a single BPE token.
+    Only split a complete, line-delimited definition block.
+    """
+    start = text.find("<tools>\n")
+    end = text.rfind("\n</tools>\n")
+    if start < 0 or end < start or (start and text[start - 1] != "\n"):
+        return (text,)
+    else:
+        pass
+    stop = end + len("\n</tools>\n")
+    return text[:start], text[start:stop], text[stop:]
+
+
 @dataclass(kw_only=True)
 class PreparedImageFeatures:
     pixel_values: list[torch.Tensor]
@@ -294,7 +310,7 @@ class MiniCPMOPerceptionState:
         processor: StreamingAudioProcessor,
         audio_encoder: MiniCPMOAudioEncoder,
         prompt: str,
-        reference_embeds: torch.Tensor,
+        reference_embeds: torch.Tensor | None,
         image_encoder: ImageEncoder,
         max_slice_nums: int,
         stack_frames: int,
@@ -316,6 +332,21 @@ class MiniCPMOPerceptionState:
             downsample_mode=downsample_mode,
             canvas_token_grid=canvas_token_grid,
         )
+        if fc_mode and reference_embeds is None:
+            # The FC system prompt can be text-only even when TTS uses a voice.
+            for segment in (
+                "<|im_start|>system\n",
+                prompt,
+                *fc_prompt_segments(post_audio_prompt or ""),
+                "<|im_end|>",
+            ):
+                state.prefix_token_ids.extend(
+                    tokenizer.encode(segment, add_special_tokens=False)
+                )
+            state.prefix_schema = [("token", len(state.prefix_token_ids))]
+            return state
+        else:
+            pass
         if post_audio_prompt is None:
             prompt_ids = list(
                 tokenizer.encode(
