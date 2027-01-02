@@ -457,6 +457,22 @@ def test_corrections_share_the_prefix_and_wait_for_the_page(tmp_path: Path) -> N
     assert corrections.ORIGINAL not in server.stepped.values()
 
 
+@pytest.mark.parametrize("route", ["other", "progress"])
+def test_checkpoint_keeps_running_after_non_change(tmp_path: Path, route: str) -> None:
+    """A follow-up that leaves the original task in charge used to time out before its first step."""
+    task = "corrections.c01_dynamic"
+    server = ModelServer(
+        {corrections.ORIGINAL: [*corrections.HISTORY, "done ok"]}, follow_up_route=route
+    )
+    (row,), _ = run(
+        server, tmp_path / "rows.jsonl", "--tasks", task, "--time-limit", "10"
+    )
+    assert words(task, 1) in server.routed[-1]
+    assert row["ending"] == "completed" and row["error"] is None
+    assert list(server.stepped.values()) == [corrections.ORIGINAL]
+    assert not row["ok"]
+
+
 def test_early_completion_does_not_send_the_next_change(tmp_path: Path) -> None:
     task = "corrections.c05_dynamic"
     # Two clicks, just as for the correct 9:31 like, but on the wrong message.
