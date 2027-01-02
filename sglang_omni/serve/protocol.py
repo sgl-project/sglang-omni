@@ -230,6 +230,9 @@ class ChatCompletionRequest(BaseModel):
 
     model: str | None = None
     messages: list[ChatMessage]
+    tools: list[dict[str, object]] | None = None
+    tool_choice: str | dict[str, object] | None = None
+    reasoning_effort: str | None = None
 
     # Sampling parameters
     temperature: float | None = None
@@ -379,6 +382,7 @@ class ChatCompletionStreamDelta(BaseModel):
     content: str | None = None
     reasoning_content: str | None = None
     audio: ChatCompletionAudio | None = None
+    tool_calls: list[dict[str, object]] | None = None
 
 
 class ChatCompletionStreamChoice(BaseModel):
