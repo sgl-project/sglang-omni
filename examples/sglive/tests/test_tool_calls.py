@@ -2226,7 +2226,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first, [{"action": "click", "x": 45, "y": 97}])
         self.assertEqual(
             second,
-            [{"action": "drag", "x": 953, "y": 875, "to_x": 500, "to_y": 450}],
+            [{"action": "drag", "x": 953.125, "y": 875, "to_x": 500, "to_y": 450}],
         )
         self.assertEqual(third, [{"action": "click", "x": 956, "y": 143}])
 

@@ -4,12 +4,15 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from sglang.srt import platforms as srt_platforms
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -24,6 +27,8 @@ from sglang_omni.models.yue2.sglang_request_builder import (
     Yue2ResultAdapter,
 )
 from sglang_omni.models.yue2.shared_weights import export_ar_weights
+from sglang_omni.models.yue2.stages import serving_device
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
@@ -64,7 +69,7 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
         register_yue2_config()
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        defaults: GenerationDefaults = {
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
@@ -76,6 +81,12 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             "dtype": dtype,
             "trust_remote_code": False,
         }
+        if current_platform.is_cpu():
+            # The token cap already sizes the pool, and the GPU colocation fraction refuses to start on a half-used NUMA node.
+            defaults.pop("mem_fraction_static")
+        else:
+            pass
+        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if int(overrides.get("tp_size", 1)) != 1:
@@ -106,6 +117,21 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             )
         else:
             pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if (
+            current_platform.is_cpu()
+            and cpu_has_amx_support()
+            and resolved_view(server_args).dtype.lower() in ("float", "float32")
+        ):
+            raise ValueError(
+                "YuE2 on an AMX CPU does not support a float32 backbone because "
+                "SGLang's AMX RMSNorm kernel has no float32 path. Use a bfloat16 "
+                "backbone (set --yue2_ar.engine.dtype bfloat16 or remove the "
+                "dtype override)."
+            )
+        else:
+            super().validate_before_infrastructure(server_args)
 
     def setup_model(
         self,
@@ -169,8 +195,8 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
         )
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[Yue2ARRequestData]:
-        # note (ruiling): the scheduler launches the next decode step before it reads this step's tokens.
-        return {"enable_async_decode": True}
+        # note (ruiling): except on CPU, the scheduler launches the next decode step before it reads this step's tokens.
+        return {"enable_async_decode": not self.uses_cpu()}
 
 
 def create_ar_executor(
@@ -182,8 +208,17 @@ def create_ar_executor(
     shared_weights_dir: str | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Yue2ARRequestData]:
-    if resolve_concrete_device(device, gpu_id).type == "cpu":
-        raise ValueError("YuE2 serving requires an accelerator")
+    resolved = resolve_concrete_device(device, gpu_id)
+    if (
+        serving_device(resolved, shared_weights_dir).type == "cpu"
+        and not srt_platforms.current_platform.is_cpu()
+    ):
+        raise ValueError(
+            "YuE2 on CPU requires both SGLang-Omni and SGLang to select CPU. "
+            "Set SGLANG_USE_CPU_ENGINE=1 before launching, unset SGLANG_PLATFORM "
+            "and SGLANG_OMNI_PLATFORM_SPEC if they select a non-CPU platform, and "
+            "set SGLANG_PLUGINS to exclude any non-CPU platform plugin."
+        )
     else:
         pass
     builder = Yue2EngineBuilder(
