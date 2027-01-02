@@ -68,6 +68,7 @@ class SenseNovaU1Pipeline(ComposedPipelineBase):
                 model=self.get_module("model"),
                 tokenizer=self.get_module("tokenizer"),
                 tp_group=get_tp_group() if server_args.tp_size > 1 else None,
+                enable_breakable_cuda_graph=server_args.enable_breakable_cuda_graph,
             ),
             "sensenova_u1_generation_stage",
         )
