@@ -13,6 +13,7 @@ import pytest
 import torch
 from sglang.srt.hf_transformers import get_config
 
+from sglang_omni.models.voxtral_tts import request_builders
 from sglang_omni.models.voxtral_tts.acoustic_transformer import (
     AudioSpecialTokens,
     FlowMatchingAudioTransformer,
@@ -25,10 +26,7 @@ from sglang_omni.models.voxtral_tts.pipeline.engine_builder import (
     VOXTRAL_CONFIG_PARSER,
     VoxtralTtsEngineBuilder,
 )
-from sglang_omni.models.voxtral_tts.request_builders import (
-    VoxtralSGLangRequestData,
-    build_sglang_voxtral_request,
-)
+from sglang_omni.models.voxtral_tts.request_builders import VoxtralSGLangRequestData
 from sglang_omni.models.voxtral_tts.sglang_model import VoxtralSGLangTTSModel
 from sglang_omni.models.voxtral_tts.vocoder import (
     VoxtralStreamingVocoder,
@@ -117,8 +115,11 @@ def test_voxtral_stage_factories_preserve_generation_placement_and_resolve_vocod
     assert seen_devices == ["npu:4"]
 
 
-def test_voxtral_radix_cache_is_namespaced_by_voice() -> None:
-    """Different voice embeddings must not share a placeholder-token cache prefix."""
+def test_voxtral_radix_cache_is_namespaced_by_voice_embedding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang.srt.mem_cache.radix_cache import RadixKey
+
     model = SimpleNamespace(
         audio_token_id=24,
         voxtral_config=SimpleNamespace(
@@ -127,7 +128,7 @@ def test_voxtral_radix_cache_is_namespaced_by_voice() -> None:
     )
     voice_embeddings = {
         "cheerful_female": torch.ones(4, 8),
-        "neutral_female": torch.ones(4, 8),
+        "neutral_female": torch.zeros(4, 8),
     }
 
     def make_payload(request_id: str, voice: str) -> StagePayload:
@@ -141,20 +142,32 @@ def test_voxtral_radix_cache_is_namespaced_by_voice() -> None:
             data=state.to_dict(),
         )
 
-    cheerful = build_sglang_voxtral_request(
-        make_payload("r1", "cheerful_female"),
-        model=model,
-        voice_embeddings=voice_embeddings,
+    request_builder, _ = request_builders.make_voxtral_scheduler_adapters(
+        model=model, voice_embeddings=voice_embeddings
     )
-    neutral = build_sglang_voxtral_request(
-        make_payload("r2", "neutral_female"),
-        model=model,
-        voice_embeddings=voice_embeddings,
-    )
+    cheerful = request_builder(make_payload("r1", "cheerful_female"))
+
+    def unexpected_hash(model_name: str, embedding: torch.Tensor | None) -> str:
+        pytest.fail("Request admission must reuse the precomputed voice fingerprint")
+
+    monkeypatch.setattr(request_builders, "prompt_cache_key", unexpected_hash)
+    neutral = request_builder(make_payload("r2", "neutral_female"))
 
     assert cheerful.req.origin_input_ids == neutral.req.origin_input_ids
     assert cheerful.req.extra_key != neutral.req.extra_key
-    assert cheerful.req.extra_key.startswith("voxtral_voice:")
+    reused = request_builder(make_payload("r1", "cheerful_female"))
+    unconditioned = request_builder(make_payload("r3", "unknown"))
+    assert unconditioned.voice_embedding is None
+    assert unconditioned.req.extra_key != cheerful.req.extra_key
+    assert cheerful.req.use_private_radix_on_retract
+    assert (
+        cheerful.req._omni_prompt_only_radix
+    )  # noqa: leading-underscore  # Existing request or scheduler interface.
+    assert cheerful.req.extra_key == reused.req.extra_key
+    assert (
+        RadixKey(cheerful.req.origin_input_ids, cheerful.req.extra_key).child_key()
+        == RadixKey(reused.req.origin_input_ids, reused.req.extra_key).child_key()
+    )
     assert cheerful.voice_embedding is voice_embeddings["cheerful_female"]
 
 
@@ -444,8 +457,10 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
         SimpleNamespace(
             request_id="active",
             data=SimpleNamespace(
+                req=SimpleNamespace(is_retracted=False, finished=lambda: False),
                 output_codes=[],
                 pending_feedback_queue=[],
+                generated_input_embeds=[],
                 stream=True,
                 stream_pending_rows=[],
             ),
@@ -453,8 +468,10 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
         SimpleNamespace(
             request_id="eos",
             data=SimpleNamespace(
+                req=SimpleNamespace(is_retracted=False, finished=lambda: False),
                 output_codes=[],
                 pending_feedback_queue=[],
+                generated_input_embeds=[],
                 stream=False,
                 stream_pending_rows=[],
             ),
@@ -482,6 +499,10 @@ def test_voxtral_collect_audio_step_reuses_output_tokens_for_eos_filter() -> Non
     ]
     assert requests[1].data.stream_pending_rows == []
     assert len(requests[0].data.pending_feedback_queue) == 1
+    assert (
+        requests[0].data.pending_feedback_queue[0]
+        is requests[0].data.generated_input_embeds[0]
+    )
     assert requests[1].data.output_codes == []
     assert requests[1].data.pending_feedback_queue == []
 
@@ -552,11 +573,13 @@ def test_voxtral_async_decode_keeps_feedback_and_outputs_in_step_order(
 
     assert [row.item() for row in active.output_codes] == [11, 22, 33]
     assert [row.item() for row in active.stream_pending_rows] == [11, 22, 33]
+    assert [row.item() for row in active.generated_input_embeds] == [11, 22, 33]
     assert [row.item() for row in active.pending_feedback_queue] == [33]
     for skipped in (finished, retracted):
         assert not (
             skipped.output_codes
             or skipped.stream_pending_rows
+            or skipped.generated_input_embeds
             or skipped.pending_feedback_queue
         )
 
@@ -607,6 +630,159 @@ def test_voxtral_decode_empty_batch_keeps_feedback_buffer() -> None:
         runner.model.decode_input_embed_buffer,
         torch.ones(1, 3, dtype=torch.float16),
     )
+
+
+@pytest.mark.parametrize(("start", "end"), [(0, 5), (2, 4), (4, 5)])
+def test_voxtral_reprefill_replays_absolute_rows_and_consumes_queue(
+    start: int, end: int
+) -> None:
+    runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
+    runner.model = SimpleNamespace(
+        get_input_embeddings=lambda: (
+            lambda ids: torch.stack((ids, ids + 100), dim=1).float()
+        ),
+        hidden_size=2,
+        decode_input_embed_buffer=torch.zeros(1, 2),
+    )
+    history = [torch.tensor([10.0, 11.0]), torch.tensor([20.0, 21.0])]
+    data = SimpleNamespace(
+        req=SimpleNamespace(prefix_len=start, extend_len=end - start),
+        input_ids=torch.tensor([1, 24, 3]),
+        voice_embedding=torch.tensor([[700.0, 701.0]]),
+        audio_token_id=24,
+        generated_input_embeds=history,
+        pending_feedback_queue=collections.deque([history[-1]]),
+    )
+    request = SimpleNamespace(data=data)
+    batch = SimpleNamespace(input_ids=torch.tensor([1, 24, 3, 10, 20])[start:end])
+
+    embeds = runner.build_prefill_input_embeds(batch, [request])
+
+    expected = torch.tensor([[1, 101], [700, 701], [3, 103], [10, 11], [20, 21]])
+    assert torch.equal(embeds, expected[start:end].float())
+    assert not data.pending_feedback_queue
+    assert len(data.generated_input_embeds) == 2
+    data.pending_feedback_queue.append(torch.tensor([30.0, 31.0]))
+    runner.before_decode(None, None, [request])
+    assert runner.model.decode_input_embed_buffer.tolist() == [[30.0, 31.0]]
+
+
+def test_voxtral_reprefill_without_generated_feedback_fails_loudly() -> None:
+    runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
+    runner.model = SimpleNamespace(
+        get_input_embeddings=lambda: (lambda ids: ids.float().unsqueeze(1))
+    )
+    data = SimpleNamespace(
+        req=SimpleNamespace(prefix_len=0, extend_len=5),
+        input_ids=torch.tensor([1, 24, 3]),
+        generated_input_embeds=[],
+    )
+    batch = SimpleNamespace(input_ids=torch.tensor([1, 24, 3, 10, 20]))
+
+    with pytest.raises(AssertionError, match="missing generated feedback"):
+        runner.build_prefill_input_embeds(batch, [SimpleNamespace(data=data)])
+
+
+def test_voxtral_middle_prefill_does_not_sample_feedback() -> None:
+    runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
+    req = SimpleNamespace(is_retracted=False, finished=lambda: False)
+    request = SimpleNamespace(data=SimpleNamespace(req=req))
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=torch.ones(1, 2)),
+        next_token_ids=None,
+    )
+    runner.post_prefill(
+        result,
+        None,
+        SimpleNamespace(is_prefill_only=False, chunked_req=req),
+        [request],
+    )
+    assert result.next_token_ids.tolist() == [0]
+    assert runner.pending_audio_codes is runner.pending_audio_embeds is None
+
+
+def test_voxtral_mixed_prefill_samples_only_final_rows_and_keeps_batch_order() -> None:
+    runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
+
+    def sample(hidden: torch.Tensor) -> torch.Tensor:
+        assert hidden.tolist() == [[20.0, 21.0]]
+        return torch.tensor([[11, 12]])
+
+    runner.model = SimpleNamespace(
+        run_acoustic_transformer=sample,
+        audio_token_embedding=lambda codes: codes.float().unsqueeze(-1),
+    )
+    requests = [
+        SimpleNamespace(
+            request_id=str(index),
+            data=SimpleNamespace(
+                req=SimpleNamespace(
+                    is_retracted=False,
+                    finished=lambda: False,
+                ),
+                output_codes=[],
+                generated_input_embeds=[],
+                pending_feedback_queue=collections.deque(),
+                stream=False,
+                stream_pending_rows=[],
+            ),
+        )
+        for index in range(2)
+    ]
+    middle_req = requests[0].data.req
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(
+            hidden_states=torch.tensor([[10.0, 11.0], [20.0, 21.0]])
+        ),
+        next_token_ids=None,
+    )
+    runner.post_prefill(
+        result,
+        None,
+        SimpleNamespace(is_prefill_only=False, chunked_req=middle_req),
+        requests,
+    )
+    assert result.next_token_ids.tolist() == [0, 11]
+    runner.post_process_outputs(
+        result,
+        SimpleNamespace(requests=requests, chunked_request=middle_req),
+        {
+            str(index): RequestOutput(str(index), data=token)
+            for index, token in enumerate([0, 11])
+        },
+    )
+    assert requests[0].data.output_codes == []
+    assert requests[0].data.generated_input_embeds == []
+    assert not requests[0].data.pending_feedback_queue
+    assert requests[1].data.output_codes[0].tolist() == [11, 12]
+    assert requests[1].data.generated_input_embeds[0].tolist() == [23.0]
+
+
+@pytest.mark.parametrize("state", ["middle", "retracted", "finished"])
+def test_voxtral_discarded_outputs_do_not_extend_feedback_history(state: str) -> None:
+    runner = VoxtralTTSModelRunner.__new__(VoxtralTTSModelRunner)
+    runner.pending_audio_codes = torch.tensor([[11, 12]])
+    runner.pending_audio_embeds = torch.ones(1, 1, 2)
+    req = SimpleNamespace(
+        is_retracted=state == "retracted",
+        finished=lambda: state == "finished",
+    )
+    data = SimpleNamespace(
+        req=req,
+        output_codes=[],
+        generated_input_embeds=[],
+        pending_feedback_queue=collections.deque(),
+        stream=False,
+        stream_pending_rows=[],
+    )
+    batch = SimpleNamespace(
+        requests=[SimpleNamespace(request_id="r", data=data)],
+        chunked_request=req if state == "middle" else None,
+    )
+    runner.post_process_outputs(None, batch, {"r": RequestOutput("r", data=11)})
+    assert data.output_codes == data.generated_input_embeds == []
+    assert not data.pending_feedback_queue
+    assert runner.finalize_skip_rids(batch) == {"r"}
 
 
 def test_voxtral_steady_decode_reports_cuda_graph_ready(
@@ -675,7 +851,9 @@ def test_voxtral_steady_decode_reports_cuda_graph_ready(
 
     data = SimpleNamespace(
         pending_feedback_queue=collections.deque([torch.tensor([1.0, 2.0, 3.0])]),
+        req=SimpleNamespace(is_retracted=False, finished=lambda: False),
         output_codes=[],
+        generated_input_embeds=[],
         stream=False,
         generation_steps=0,
         extra_model_outputs={},

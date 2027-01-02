@@ -78,7 +78,12 @@ def build_runner(
         ),
     )
     reqs = [
-        SimpleNamespace(finished_reason=None, finished=finished[i]) for i in range(n)
+        SimpleNamespace(
+            finished_reason=None,
+            is_retracted=False,
+            finished=finished[i],
+        )
+        for i in range(n)
     ]
     datas = [
         SimpleNamespace(
@@ -148,6 +153,23 @@ def run_async(monkeypatch, **kw):
     # already-copied snapshot straight to resolve.
     runner.post_decode_resolve(host_buf, result, fb, None, sched)
     return snapshot(reqs, datas, result)
+
+
+def test_async_resolve_does_not_commit_retracted_codes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, requests, result, batch, reqs, datas = build_runner(
+        async_enabled=True, **MIXED
+    )
+    patch_cpu_host_staging(monkeypatch)
+    snapshot_buf = runner.post_decode_launch(result, batch, requests)
+    reqs[1].is_retracted = True
+
+    runner.post_decode_resolve(snapshot_buf, result, batch, None, requests)
+
+    assert datas[1].output_codes == []
+    assert datas[1].generation_done is False
+    assert result.next_token_ids.tolist() == [0, 0, EOC_ID]
 
 
 def test_async_matches_sync_mixed_batch(monkeypatch):
@@ -294,7 +316,11 @@ def test_async_real_pinned_path_matches_sync():
             ),
         )
         reqs = [
-            SimpleNamespace(finished_reason=None, finished=lambda: False)
+            SimpleNamespace(
+                finished_reason=None,
+                is_retracted=False,
+                finished=lambda: False,
+            )
             for _ in range(n)
         ]
         datas = [

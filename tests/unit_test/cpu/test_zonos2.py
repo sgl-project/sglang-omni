@@ -74,7 +74,13 @@ def test_resolve_reads_cpu_codes_without_a_device_stream() -> None:
     eos_frame_value = torch.tensor([[0], [7]])
     packed = torch.cat((codes, eos_frame_set, eos_frame_value), dim=1)
     requests = [
-        SimpleNamespace(data=SimpleNamespace(output_codes=[], eos_frame=None))
+        SimpleNamespace(
+            data=SimpleNamespace(
+                output_codes=[],
+                eos_frame=None,
+                req=SimpleNamespace(finished=lambda: False, is_retracted=False),
+            )
+        )
         for _ in range(2)
     ]
     next_token_ids = torch.tensor([11, 12])
