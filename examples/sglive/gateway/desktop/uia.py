@@ -7,6 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import comtypes
 import comtypes.client
+from gateway.executor.actions import (
+    DELETE,
+    LEAVES,
+    PLAN,
+    contextual_risk,
+    is_checkout,
+    one_word,
+)
 
 comtypes.client.GetModule("UIAutomationCore.dll")
 from comtypes.gen import UIAutomationClient as UIA  # noqa: E402
@@ -15,6 +23,8 @@ MAX_ELEMENTS = 60
 MAX_NAME = 40
 MAX_HIT_DEPTH = 12
 MAX_HIT_NAME = 100
+MAX_URL_DEPTH = 32
+MAX_NEARBY_SIBLINGS = 24
 PAGE_CONTROL_TYPES = frozenset(
     {
         UIA.UIA_WindowControlTypeId,
@@ -28,6 +38,18 @@ PRESSED_CONTROL_TYPES = frozenset(
         UIA.UIA_SplitButtonControlTypeId,
         UIA.UIA_HyperlinkControlTypeId,
         UIA.UIA_MenuItemControlTypeId,
+    }
+)
+CHECKOUT_BUTTON_TYPES = frozenset(
+    {
+        UIA.UIA_ButtonControlTypeId,
+        UIA.UIA_SplitButtonControlTypeId,
+    }
+)
+LINE_CONTROL_TYPES = frozenset(
+    {
+        UIA.UIA_EditControlTypeId,
+        UIA.UIA_ComboBoxControlTypeId,
     }
 )
 TOGGLE_CONTROL_TYPES = frozenset(
@@ -195,6 +217,174 @@ def _supports_invoke(element) -> bool:
         return False
 
 
+def _is_password(element) -> bool:
+    try:
+        return (
+            element.GetCurrentPropertyValueEx(UIA.UIA_IsPasswordPropertyId, True)
+            is True
+        )
+    except Exception:
+        return False
+
+
+def _is_offscreen(element) -> bool:
+    try:
+        return (
+            element.GetCurrentPropertyValueEx(UIA.UIA_IsOffscreenPropertyId, True)
+            is True
+        )
+    except Exception:
+        return False
+
+
+def _element_value(element) -> str:
+    try:
+        value = element.GetCurrentPropertyValueEx(UIA.UIA_ValueValuePropertyId, True)
+        return value if isinstance(value, str) else ""
+    except Exception:
+        return ""
+
+
+def _page_urls(element, walker) -> tuple[str, ...]:
+    """Read URLs from enclosing browser Document elements (including nested frames)."""
+    urls: list[str] = []
+    current = element
+    for _ in range(MAX_URL_DEPTH):
+        if not current:
+            break
+        try:
+            control_type = current.CurrentControlType
+        except Exception:
+            break
+        if control_type == UIA.UIA_DocumentControlTypeId:
+            url = _element_value(current).strip()
+            if url:
+                urls.append(url)
+            else:
+                pass
+        elif control_type == UIA.UIA_WindowControlTypeId:
+            break
+        else:
+            pass
+        try:
+            current = walker.GetParentElement(current)
+        except Exception:
+            break
+    return tuple(urls)
+
+
+def _enclosing_window_name(element, walker) -> str:
+    current = element
+    for _ in range(MAX_URL_DEPTH):
+        if not current:
+            break
+        try:
+            if current.CurrentControlType == UIA.UIA_WindowControlTypeId:
+                return _normalized_name(current)
+            current = walker.GetParentElement(current)
+        except Exception:
+            break
+    return ""
+
+
+def _nearby_text(control, walker) -> str:
+    """Visible sibling text and window title around a button for contextual risk checks."""
+    texts: list[str] = []
+    get_first = getattr(walker, "GetFirstChildElement", None)
+    get_next = getattr(walker, "GetNextSiblingElement", None)
+    if get_first is not None and get_next is not None:
+        try:
+            parent = walker.GetParentElement(control)
+            child = get_first(parent) if parent else None
+        except Exception:
+            child = None
+        seen = 0
+        while child and seen < MAX_NEARBY_SIBLINGS:
+            seen += 1
+            try:
+                if not _is_offscreen(child) and not _is_password(child):
+                    text = _normalized_name(child)
+                    child_type = child.CurrentControlType
+                    if not text and child_type == UIA.UIA_TextControlTypeId:
+                        text = " ".join(_element_value(child).split())[:MAX_HIT_NAME]
+                    if text:
+                        texts.append(text)
+                    elif child_type == UIA.UIA_GroupControlTypeId:
+                        # Browsers wrap paragraph text (<p>) in an unnamed Group containing Text nodes.
+                        nested = get_first(child)
+                        nested_seen = 0
+                        while nested and nested_seen < 4:
+                            nested_seen += 1
+                            if (
+                                nested.CurrentControlType == UIA.UIA_TextControlTypeId
+                                and not _is_offscreen(nested)
+                                and not _is_password(nested)
+                            ):
+                                nested_text = _normalized_name(nested) or (
+                                    " ".join(_element_value(nested).split())[
+                                        :MAX_HIT_NAME
+                                    ]
+                                )
+                                if nested_text:
+                                    texts.append(nested_text)
+                                else:
+                                    pass
+                            else:
+                                pass
+                            nested = get_next(nested)
+                    else:
+                        pass
+                else:
+                    pass
+                child = get_next(child)
+            except Exception:
+                break
+    else:
+        pass
+    window_name = _enclosing_window_name(control, walker)
+    if window_name:
+        texts.append(window_name)
+    else:
+        pass
+    return "\n".join(texts)
+
+
+def _is_checkout_url(url: str) -> bool:
+    try:
+        return is_checkout(url)
+    except ValueError:
+        return False
+
+
+def _control_risk(control, labels: tuple[str, ...], walker) -> dict[str, bool]:
+    """Add only the risk flags that apply to this Windows UIA button."""
+    has_contextual_risk = False
+    nearby: str | None = None
+    for text in labels:
+        word = one_word(text)
+        if PLAN.match(word) or DELETE.match(word):
+            if nearby is None:
+                nearby = _nearby_text(control, walker)
+            else:
+                pass
+            if contextual_risk(word, nearby):
+                has_contextual_risk = True
+                break
+            else:
+                pass
+        else:
+            pass
+    checkout = not any(LEAVES.search(text) for text in labels) and any(
+        _is_checkout_url(url) for url in _page_urls(control, walker)
+    )
+    flags = {}
+    if checkout:
+        flags["checkout"] = True
+    if has_contextual_risk:
+        flags["contextual_risk"] = True
+    return flags
+
+
 def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
     """Summarize a UIA hit element and its enclosing clickable control for confirmation checks."""
     if not element:
@@ -213,6 +403,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
         _normalized_name(element) if leaf_type in BUTTON_CONTENT_TYPES else ""
     )
     leaf_disabled = _is_disabled(element)
+    custom_button = None
     chain: list[tuple[int, ...]] = []
     pressed: tuple[tuple[int, ...], str, bool] | None = None
     fallback: tuple[tuple[int, ...], str, bool] | None = None
@@ -240,6 +431,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
             # only treat a custom invokable element as a clickable control when it carries its own name.
             invokable_name = _normalized_name(current)
             if invokable_name:
+                custom_button = current
                 fallback = (current_id, invokable_name, _is_disabled(current))
         current = walker.GetParentElement(current)
     if pressed is not None:
@@ -253,6 +445,11 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
             "labels": labels,
             "disabled": control_disabled or leaf_disabled,
             "is_page": False,
+            **(
+                _control_risk(current, labels, walker)
+                if control_type in CHECKOUT_BUTTON_TYPES
+                else {}
+            ),
         }
     if fallback is not None:
         control_id, control_name, control_disabled = fallback
@@ -265,6 +462,11 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
             "labels": labels,
             "disabled": control_disabled or leaf_disabled,
             "is_page": False,
+            **(
+                _control_risk(custom_button, labels, walker)
+                if custom_button is not None
+                else {}
+            ),
         }
     if for_focus and leaf_type in CUSTOM_INVOKABLE_TYPES:
         focus_name = _normalized_name(element)
@@ -275,14 +477,22 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
                 "labels": (focus_name,),
                 "disabled": leaf_disabled,
                 "is_page": False,
+                **_control_risk(element, (focus_name,), walker),
             }
-    return {
+    result: dict[str, object] = {
         "runtime_id": leaf_id,
         "chain": tuple(dict.fromkeys(chain)),
         "labels": (),
         "disabled": False,
         "is_page": False,
     }
+    if (
+        for_focus
+        and leaf_type in LINE_CONTROL_TYPES
+        and any(_is_checkout_url(url) for url in _page_urls(element, walker))
+    ):
+        result["checkout_enter"] = True
+    return result
 
 
 def hit_point(x: int, y: int) -> dict | None:
