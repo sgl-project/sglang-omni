@@ -29,6 +29,7 @@ from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
 from sglang_omni.models.voxcpm_common.payload_types import (
     DEFAULT_V1_PREFIX_PATCHES,
     DEFAULT_V2_PREFIX_PATCHES,
+    ReferenceAudio,
     VoxCPMState,
 )
 from sglang_omni.proto import StagePayload
@@ -45,10 +46,13 @@ from sglang_omni.utils.json import JsonValue
 
 MAX_AUDIO_TEXT_RATIO = 6
 MAX_AUDIO_TEXT_SLACK = 10
+REFERENCE_DECODE_ERROR = "Could not decode VoxCPM reference audio input"
 REFERENCE_LATENT_CACHE_CAPACITY = 64
 XPU_DECODE_BUCKET_FRAMES = 64  # 2.56 s of audio
 
-ReferenceCacheKey = tuple[str, str, str, int, int]
+PaddingMode = Literal["left", "right"]
+ReferenceAudioInput = ReferenceAudio | str | bytes
+ReferenceCacheKey = tuple[str, PaddingMode, str, int, int]
 
 
 class ReferenceLatentCache:
@@ -191,38 +195,119 @@ def audio_source(reference: object) -> str | bytes:
         raise ValueError("VoxCPM reference must be an audio path or encoded bytes")
 
 
+def resolve_reference_source(reference: ReferenceAudioInput) -> str | bytes:
+    """Read a VoxCPM reference input once; only a path that is not a file stays a string."""
+    try:
+        source = audio_source(reference)
+        decoded_audio_bytes = (
+            decode_audio_data_uri(source) if isinstance(source, str) else None
+        )
+    except ValueError as error:
+        raise AudioDecodeError(REFERENCE_DECODE_ERROR) from error
+    if decoded_audio_bytes is not None:
+        return decoded_audio_bytes
+    elif isinstance(source, bytes):
+        return source
+    elif source.startswith(("http://", "https://")):
+        response = httpx.get(
+            source, timeout=audio_request_timeout(), follow_redirects=True
+        )
+        response.raise_for_status()
+        return response.content
+    elif os.path.isfile(source):
+        with open(source, "rb") as audio_file:
+            return audio_file.read()
+    else:
+        return source
+
+
+def decode_reference_samples(
+    source: str | bytes,
+    *,
+    target_sample_rate: int,
+    variant: Literal["voxcpm", "voxcpm2"],
+) -> np.ndarray:
+    if variant == "voxcpm2":
+        decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
+        try:
+            with soundfile.SoundFile(decoder_source) as audio:
+                waveform_samples, sample_rate = librosa.load(audio, sr=None, mono=True)
+        except librosa.util.exceptions.ParameterError as error:
+            raise AudioDecodeError(REFERENCE_DECODE_ERROR) from error
+        except soundfile.LibsndfileError:
+            waveform, sample_rate = load_with_torchaudio(
+                source, source_name="VoxCPM reference"
+            )
+            waveform_samples = waveform.float().numpy().mean(axis=0)
+    else:
+        waveform, sample_rate = load_with_torchaudio(
+            source, source_name="VoxCPM reference"
+        )
+        waveform_samples = waveform.float().mean(dim=0).numpy()
+    if not waveform_samples.size or not np.isfinite(waveform_samples).all():
+        raise AudioDecodeError(REFERENCE_DECODE_ERROR)
+    elif sample_rate != target_sample_rate:
+        if variant == "voxcpm":
+            waveform_samples = torchaudio.functional.resample(
+                torch.from_numpy(waveform_samples), sample_rate, target_sample_rate
+            ).numpy()
+        else:
+            waveform_samples = librosa.resample(
+                waveform_samples, orig_sr=sample_rate, target_sr=target_sample_rate
+            )
+        if not np.isfinite(waveform_samples).all():
+            raise AudioDecodeError(REFERENCE_DECODE_ERROR)
+        else:
+            pass
+    else:
+        pass
+    return waveform_samples
+
+
+def pad_reference_samples(
+    waveform_samples: np.ndarray,
+    *,
+    alignment_samples: int,
+    padding_mode: PaddingMode,
+) -> np.ndarray:
+    """Pad a 1D waveform to alignment_samples without copying when already aligned."""
+    padding_samples = (-len(waveform_samples)) % alignment_samples
+    if padding_samples == 0:
+        return waveform_samples
+    elif padding_mode == "left":
+        return np.pad(waveform_samples, (padding_samples, 0))
+    else:
+        return np.pad(waveform_samples, (0, padding_samples))
+
+
+def encode_padded_waveform(
+    waveform: torch.Tensor,
+    *,
+    vae: AudioVAE | AudioVAEV2,
+    feat_dim: int,
+) -> torch.Tensor:
+    """Encode a padded waveform [1, samples] into flat FP32 reference latents."""
+    with torch.inference_mode():
+        return (
+            vae.encode(waveform, int(vae.sample_rate))
+            .transpose(1, 2)
+            .reshape(-1, feat_dim)
+            .float()
+        )
+
+
 def encode_reference(
-    reference: object,
+    reference: ReferenceAudioInput,
     *,
     vae: AudioVAE | AudioVAEV2,
     device: torch.device,
     patch_size: int,
     feat_dim: int,
     reference_cache: ReferenceLatentCache | None = None,
-    padding_mode: Literal["left", "right"] = "left",
+    padding_mode: PaddingMode = "left",
     variant: Literal["voxcpm", "voxcpm2"] = "voxcpm2",
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    decode_error = "Could not decode VoxCPM reference audio input"
-    try:
-        source = audio_source(reference)
-        decoded = decode_audio_data_uri(source) if isinstance(source, str) else None
-    except ValueError as error:
-        raise AudioDecodeError(decode_error) from error
-    if decoded is not None:
-        source = decoded
-    else:
-        pass
-    if isinstance(source, str) and source.startswith(("http://", "https://")):
-        response = httpx.get(
-            source, timeout=audio_request_timeout(), follow_redirects=True
-        )
-        response.raise_for_status()
-        source = response.content
-    elif isinstance(source, str) and os.path.isfile(source):
-        with open(source, "rb") as audio_file:
-            source = audio_file.read()
-    else:
-        pass
+    source = resolve_reference_source(reference)
     reference_key: ReferenceCacheKey | None = None
     if reference_cache is not None and isinstance(source, bytes):
         digest = hashlib.sha256(source).hexdigest()
@@ -240,56 +325,22 @@ def encode_reference(
             pass
     else:
         pass
-    if variant == "voxcpm2":
-        decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
-        try:
-            with soundfile.SoundFile(decoder_source) as audio:
-                samples, sample_rate = librosa.load(audio, sr=None, mono=True)
-        except librosa.util.exceptions.ParameterError as error:
-            raise AudioDecodeError(decode_error) from error
-        except soundfile.LibsndfileError:
-            waveform, sample_rate = load_with_torchaudio(
-                source, source_name="VoxCPM reference"
-            )
-            samples = waveform.float().numpy().mean(axis=0)
-    else:
-        waveform, sample_rate = load_with_torchaudio(
-            source, source_name="VoxCPM reference"
-        )
-        samples = waveform.float().mean(dim=0).numpy()
-    if not samples.size or not np.isfinite(samples).all():
-        raise AudioDecodeError(decode_error)
-    elif sample_rate != int(vae.sample_rate):
-        if variant == "voxcpm":
-            samples = torchaudio.functional.resample(
-                torch.from_numpy(samples), sample_rate, int(vae.sample_rate)
-            ).numpy()
-        else:
-            samples = librosa.resample(
-                samples, orig_sr=sample_rate, target_sr=int(vae.sample_rate)
-            )
-        if not np.isfinite(samples).all():
-            raise AudioDecodeError(decode_error)
-        else:
-            pass
-    else:
-        pass
-    wav = torch.as_tensor(samples, dtype=torch.float32, device=device).reshape(1, -1)
-    align = int(patch_size) * int(vae.encoder_chunk_size)
-    left_pad = (-int(wav.shape[-1])) % align
-    if left_pad:
-        padding = (left_pad, 0) if padding_mode == "left" else (0, left_pad)
-        wav = torch.nn.functional.pad(wav, padding)
-    else:
-        pass
-    with torch.inference_mode():
-        flat = (
-            vae.encode(wav, int(vae.sample_rate))
-            .transpose(1, 2)
-            .reshape(-1, feat_dim)
-            .float()
-        )
-    encoded_pair = (flat.reshape(-1, patch_size, feat_dim), flat)
+    samples = decode_reference_samples(
+        source, target_sample_rate=int(vae.sample_rate), variant=variant
+    )
+    padded_samples = pad_reference_samples(
+        samples,
+        alignment_samples=int(patch_size) * int(vae.encoder_chunk_size),
+        padding_mode=padding_mode,
+    )
+    waveform = torch.as_tensor(
+        padded_samples, dtype=torch.float32, device=device
+    ).reshape(1, -1)
+    flat_latents = encode_padded_waveform(waveform, vae=vae, feat_dim=feat_dim)
+    encoded_pair = (
+        flat_latents.reshape(-1, patch_size, feat_dim),
+        flat_latents,
+    )
     if reference_cache is not None and reference_key is not None:
         reference_cache.put(reference_key, encoded_pair)
     else:
@@ -448,22 +499,11 @@ def make_voxcpm_scheduler_adapters(
         patch_size = int(model.model.patch_size)
         feat_dim = int(model.model.feat_dim)
         device = next(model.parameters()).device
-        reference_latents = None
-        isolated_latents = None
+        reference_latents = state.reference_latents
+        isolated_latents = state.isolated_latents
+        state.reference_latents = None
+        state.isolated_latents = None
         if state.reference_audio is not None:
-            if state.reference_mode == "ref_continuation":
-                isolated_latents, _ = encode_reference(
-                    state.reference_audio,
-                    reference_cache=reference_cache,
-                    vae=vae,
-                    device=device,
-                    patch_size=patch_size,
-                    feat_dim=feat_dim,
-                    padding_mode="right",
-                    variant=variant,
-                )
-            else:
-                pass
             reference_latents, _ = encode_reference(
                 state.reference_audio,
                 reference_cache=reference_cache,
@@ -471,7 +511,7 @@ def make_voxcpm_scheduler_adapters(
                 device=device,
                 patch_size=patch_size,
                 feat_dim=feat_dim,
-                padding_mode="right" if state.reference_mode == "isolated" else "left",
+                padding_mode="left",
                 variant=variant,
             )
         else:

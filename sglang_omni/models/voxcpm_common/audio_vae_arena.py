@@ -10,6 +10,7 @@ import torch
 
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,13 @@ class AudioVAEGraphRunner:
         dtype = arena.storage.dtype
         device_module = torch.get_device_module(device)
         self.device_module = device_module
-        self.stream = device_module.Stream(device=device)
+        if device.type == "cuda":
+            self.stream = device_module.Stream(
+                device=device,
+                priority=vocoder_decode_stream_priority(device_module),
+            )
+        else:
+            self.stream = device_module.Stream(device=device)
         self.pool = backend.graph_pool_handle()
         self.graphs: dict[int, AudioVAEGraphEntry] = {}
 

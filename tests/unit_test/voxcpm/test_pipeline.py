@@ -85,10 +85,25 @@ def test_registry_resolves_voxcpm_architectures(architecture, expected):
 
 
 @pytest.mark.parametrize(
-    ("config_cls", "variant"),
-    [(VoxCPMPipelineConfig, "voxcpm"), (VoxCPM2PipelineConfig, "voxcpm2")],
+    ("config_cls", "variant", "stage_targets"),
+    [
+        (
+            VoxCPMPipelineConfig,
+            "voxcpm",
+            {"preprocessing": "tts_engine", "tts_engine": None},
+        ),
+        (
+            VoxCPM2PipelineConfig,
+            "voxcpm2",
+            {
+                "preprocessing": ["reference_encode", "tts_engine"],
+                "reference_encode": "tts_engine",
+                "tts_engine": None,
+            },
+        ),
+    ],
 )
-def test_pipeline_wiring(config_cls, variant):
+def test_pipeline_wiring(config_cls, variant, stage_targets):
     config = ConfigManager(config_cls(model_path="checkpoint")).merge_config(
         [
             ("tts_engine.engine.max_running_requests", "4"),
@@ -100,14 +115,10 @@ def test_pipeline_wiring(config_cls, variant):
     ]
     assert overrides["max_running_requests"] == 4
     assert overrides["max_total_tokens"] == 8192
-    assert [stage.name for stage in config.stages] == [
-        "preprocessing",
-        "tts_engine",
-    ]
-    assert config.stages[0].next == "tts_engine"
-    assert config.stages[1].terminal
-    assert config.stages[0].factory.variant == variant
-    assert config.stages[1].factory.variant == variant
+    assert {stage.name: stage.next for stage in config.stages} == stage_targets
+    assert config.stage_named("tts_engine").terminal
+    assert config.stage_named("preprocessing").factory.variant == variant
+    assert config.stage_named("tts_engine").factory.variant == variant
     assert config_cls.mem_fraction_role_to_stage() == {"talker": "tts_engine"}
     assert config_cls.generation_sglang_role_to_stage() == {"generation": "tts_engine"}
 
