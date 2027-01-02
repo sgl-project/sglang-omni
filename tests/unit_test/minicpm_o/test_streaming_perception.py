@@ -157,6 +157,100 @@ def encoded_image(format: str) -> bytes:
     return encoded.getvalue()
 
 
+@pytest.mark.parametrize("canvas", [True, False])
+def test_ready_frames_keep_session_boundaries(
+    state: MiniCPMOPerceptionState, canvas: bool
+) -> None:
+    """Only equal-shaped, single-tile canvas frames share a bounded encoder call."""
+    batches = []
+
+    def encode(*, pixel_values, tgt_sizes):
+        batches.append([int(pixels.flatten()[0]) for pixels in pixel_values])
+        return {
+            "image_embeds": torch.cat(
+                [pixels.flatten()[0].expand(2, 16) for pixels in pixel_values]
+            )
+        }
+
+    image_encoder = Mock(vision_batch_size=2, side_effect=encode)
+    audio_encoder = tiny_audio_encoder(pool_step=5)
+    mel = LogMelFilterBank.from_feature_extractor(
+        WhisperFeatureExtractor(feature_size=80)
+    )
+    hooks = PerceptionHooks(
+        state.tokenizer,
+        state.processor,
+        audio_encoder,
+        reference_audio=b"",
+        image_encoder=image_encoder,
+        mel_filter_bank=mel,
+        reference_cache_capacity=1,
+        canvas_token_grid=canvas,
+    )
+    # Include an EOS that does not enter the mel batch. Each inner tuple
+    # describes one frame and its slices. Slice 2 has a different shape.
+    appends = [
+        SessionAppend(
+            chunk=TimedChunk("audio", 0, 0, 0, b"", eos=True),
+            context=SimpleNamespace(session_identity=SessionIdentity("eos")),
+            payload=StagePayload("end", OmniRequest(None), None),
+        )
+    ]
+    inputs = [[(1,)], [], [(2,)], [(3,)], [(4,), (5,)], [(6,)], [(7, 8)]]
+    for index, frames in enumerate(inputs):
+        identity = SessionIdentity(str(index))
+        session = copy.deepcopy(state)
+        session.audio_encoder = audio_encoder
+        session.mel_filter_bank = mel
+        session.image_encoder = image_encoder
+        session.canvas_token_grid = canvas
+        session.prepare_image = Mock(
+            side_effect=[
+                PreparedImageFeatures(
+                    pixel_values=[
+                        torch.full((3, 2, 8 if value == 2 else 4), float(value))
+                        for value in slices
+                    ],
+                    tgt_sizes=torch.tensor(
+                        [[value, 2] for value in slices], dtype=torch.int32
+                    ),
+                    slice_tokens=(2,) * len(slices),
+                )
+                for slices in frames
+            ]
+        )
+        hooks.states[identity] = session
+        media = {
+            "pcm": bytes(2 * UNIT_SAMPLES),
+            "images": [encoded_image("JPEG") for _ in frames],
+        }
+        appends.append(
+            SessionAppend(
+                chunk=TimedChunk("audio", 0, UNIT_MS, 0, media),
+                context=SimpleNamespace(session_identity=identity),
+                payload=StagePayload("unit", OmniRequest(None), None),
+            )
+        )
+
+    end, *payloads = hooks.append_batch(appends)
+    assert end.data is None
+    for payload, frames in zip(payloads, inputs, strict=True):
+        plan = payload.data
+        slice_ids = [value for slices in frames for value in slices]
+        if slice_ids:
+            assert plan["image_tgt_sizes"].tolist() == [
+                [value, 2] for value in slice_ids
+            ]
+            assert plan["image_bounds"].shape[0] == len(slice_ids)
+            assert plan["input_embeds"][: 2 * len(slice_ids), 0].tolist() == [
+                value for value in slice_ids for _ in range(2)
+            ]
+        else:
+            assert plan["image_bounds"].numel() == 0
+    expected = [[1, 3], [2], [4, 5], [6]] if canvas else [[1], [2], [3], [4, 5], [6]]
+    assert sorted(batches) == [*expected, [7, 8]]
+
+
 def test_prepare_images_and_batch_encoder_preserve_frame_order(
     state: MiniCPMOPerceptionState,
 ) -> None:
