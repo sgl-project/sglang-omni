@@ -23,6 +23,7 @@ def test_the_bar_is_as_dark_as_the_box_under_it(
         desktop.event(CONNECTED)
         desktop.event(MIC)
         desktop.ask("整理前两份报告")
+        desktop.speak("打开网站")
         desktop.tick()
         glass = desktop.input_box.box.panel.contentView().subviews()[0]
         box = glass.subviews()[0]

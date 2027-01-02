@@ -16,7 +16,7 @@ import AppKit
 import objc
 import Quartz
 from gateway.bar.box import APPEARANCE, BarGrip, RequestBox, TaskBox, is_draggable
-from gateway.bar.colors import COLORS, components, mix
+from gateway.bar.colors import COLORS, components
 from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.fonts import BAR_SCALE, bar_font, bar_points
 from gateway.bar.input import LINE_POINTS, TextInput
@@ -643,9 +643,8 @@ def main() -> None:
             else:
                 pass
         frost.setAlphaValue_(0 if opaque else 1)
-        color = mix(COLORS.accent, CAPSULE_TINT, 0.12) if speaking else CAPSULE_TINT
         tint.layer().setBackgroundColor_(
-            layer_color(color, 1 if opaque else GLASS_OPACITY)
+            layer_color(CAPSULE_TINT, 1 if opaque else GLASS_OPACITY)
         )
         bar_outline.layer().setBorderWidth_(1 if contrast else 0.5)
         bar_outline.layer().setBorderColor_(
