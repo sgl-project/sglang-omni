@@ -186,6 +186,39 @@ def test_the_start_is_on_the_page_before_the_reply_ends(
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
 
 
+def test_a_streamed_second_row_starts_in_the_next_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A split before the line break put the second row in the last cell of the first."""
+    html = """<table role="grid"><tr><td><input><td><input>
+    <tr><td><input id="next"><td><input></table>
+    <script>document.querySelector("input").focus();
+    document.onkeydown=e=>{if(e.key==="Enter")document.getElementById("next").focus()}</script>"""
+    pieces = [
+        r'type_json "Introduction to Astronomy\tNorth Campus Hall\n文',
+        '学\\t东楼"\n',
+    ]
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        values = await page.eval_on_selector_all(
+            "input", "fields=>fields.map(e=>e.value)"
+        )
+        assert values == [
+            "Introduction to Astronomy",
+            "North Campus Hall",
+            "文学",
+            "东楼",
+        ]
+        assert not any(event.get("status") == "skipped" for event in events)
+
+    run_typing(monkeypatch, [pieces, ["done"]], AsyncMock(), check, html)
+
+
 @pytest.mark.parametrize("drops", ["false", "true"])
 @pytest.mark.parametrize("text", [LINES, FIRST + "\n- bring the notes"])
 def test_a_rich_editor_never_shows_a_wrong_text(
