@@ -76,8 +76,8 @@ func TestMeetingsInReleaseBuild(t *testing.T) {
 	if !has(tt, "No meetings yet") {
 		t.Fatalf("the Meetings page: %q", firstTexts(tt))
 	}
-	if settings := slices.Contains(tt.AccessLabels(), "Meeting settings"); settings {
-		t.Fatal("the empty page has more than Start meeting")
+	if !slices.Contains(tt.AccessLabels(), "Meeting settings") {
+		t.Fatal("the empty page has no Meeting settings button")
 	}
 }
 
