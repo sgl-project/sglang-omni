@@ -15,6 +15,7 @@ from common_tasks.core import Env, Task
 # Families counted apart from the standard 72 tasks; they run only when named.
 RECALL = "recall"
 CLARIFY = "clarify"
+REALTIME = "realtime"
 
 
 class Job(NamedTuple):

@@ -37,6 +37,7 @@ from common_tasks.core import (  # noqa: E402
 )
 from common_tasks.session import (  # noqa: E402
     CLARIFY,
+    REALTIME,
     RECALL,
     Gateways,
     Job,
@@ -739,7 +740,9 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         "PYTHONIOENCODING": "utf-8",
     }
     if not (args.family or args.tasks):
-        tasks = [task for task in tasks if task.family not in (RECALL, CLARIFY)]
+        tasks = [
+            task for task in tasks if task.family not in (RECALL, CLARIFY, REALTIME)
+        ]
     elif args.session and any(task.family == RECALL for task in tasks):
         raise SystemExit(f"--session is not for {RECALL}: its sessions are given")
     else:

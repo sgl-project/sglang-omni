@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>实时靶场</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; }
+  header { padding: 12px 24px; border-bottom: 1px solid #ddd; }
+  #field { position: relative; width: 900px; height: 480px; margin: 16px auto; border: 1px solid #ccc; }
+  #target { position: absolute; width: 110px; height: 70px; border: 0; border-radius: 12px; background: #d33; color: #fff; font-size: 20px; }
+  #code { font-size: 40px; height: 56px; text-align: center; }
+  form { display: flex; gap: 10px; justify-content: center; }
+  input, form button, #show { font: inherit; padding: 8px 14px; }
+</style>
+</head>
+<body>
+<header><b id="title"></b> <span id="status" role="status"></span></header>
+<div id="field"><button id="target">点我</button></div>
+<div id="notice" hidden>
+  <p style="text-align:center"><button id="show">显示取件码</button></p>
+  <div id="code"></div>
+  <form id="send"><input id="entry" autocomplete="off" aria-label="取件码"><button>提交</button></form>
+</div>
+<script>
+// ?every=MS moves the target, 0 keeps it still; ?notice=MS shows a code for that long after a button.
+const query = new URLSearchParams(location.search);
+const every = Number(query.get("every") || 0), shown = Number(query.get("notice") || 0);
+// ?window=MS shows the target for that long once every 3 s, in a new place each time.
+const open = Number(query.get("window") || 0);
+const state = { hits: 0, clicks: [], code: "", entered: "" };
+const $ = id => document.getElementById(id);
+let step = 0, was = null;
+const spots = [[40, 40], [640, 300], [330, 60], [80, 330], [700, 50], [400, 220], [560, 380], [200, 180]];
+function place() {
+  const [x, y] = spots[step++ % spots.length];
+  was = $("target").getBoundingClientRect();
+  $("target").style.left = x + "px";
+  $("target").style.top = y + "px";
+}
+$("field").addEventListener("pointerdown", e => {
+  if (state.hits >= 3) return;
+  const hit = e.target === $("target"), box = was;
+  // "old" is a miss that landed where the target stood before it last moved: a right decision that came too late.
+  const old = !hit && !!box && e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+  state.clicks.push({ hit, old });
+  state.hits += hit;
+  $("status").textContent = state.hits >= 3 ? "完成" : `已点中 ${state.hits} 次`;
+  if (hit && every) place();
+  if (hit && open) $("target").style.visibility = "hidden";
+});
+$("show").addEventListener("click", () => {
+  state.code = "4827";
+  $("code").textContent = state.code;
+  setTimeout(() => ($("code").textContent = ""), shown);
+});
+$("send").addEventListener("submit", e => {
+  e.preventDefault();
+  state.entered = $("entry").value.trim();
+  $("status").textContent = "已提交";
+});
+function appState() { return state; }
+if (shown) { $("field").hidden = true; $("notice").hidden = false; $("title").textContent = "取件"; }
+else {
+  $("title").textContent = "点中红色按钮 3 次";
+  $("target").style.left = "400px"; $("target").style.top = "200px";
+  if (every) { place(); setInterval(place, every); }
+  if (open) {
+    const show = () => { place(); $("target").style.visibility = ""; setTimeout(() => { was = $("target").getBoundingClientRect(); $("target").style.visibility = "hidden"; }, open); };
+    show(); setInterval(show, 3000);
+  }
+}
+</script>
+</body>
+</html>
