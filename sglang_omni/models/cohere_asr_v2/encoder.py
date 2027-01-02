@@ -358,8 +358,11 @@ class CohereAsrV2Encoder(nn.Module):
         return use_rotary_kernel
 
     def forward(
-        self, input_features: torch.Tensor, mel_lengths: torch.Tensor
-    ) -> torch.Tensor:
+        self,
+        input_features: torch.Tensor,
+        mel_lengths: torch.Tensor,
+        return_hidden_states: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
         """Encode [batch, mel_frames, mel_bins] features with valid mel_lengths per row.
 
         The feature extractor's attention mask counts one frame fewer than it returns,
@@ -388,6 +391,7 @@ class CohereAsrV2Encoder(nn.Module):
             invalid_frames = None
             key_mask = valid_frames[:, None, None, :]
 
+        layer_states = [hidden_states] if return_hidden_states else None
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states,
@@ -396,4 +400,13 @@ class CohereAsrV2Encoder(nn.Module):
                 key_mask,
                 ~valid_frames if invalid_frames is None else invalid_frames,
             )
-        return self.final_norm(hidden_states)
+            if layer_states is not None:
+                layer_states.append(hidden_states)
+            else:
+                pass
+        final_states = self.final_norm(hidden_states)
+        if layer_states is not None:
+            return final_states, tuple(layer_states)
+        else:
+            pass
+        return final_states

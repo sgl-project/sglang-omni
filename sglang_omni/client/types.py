@@ -246,6 +246,7 @@ class GenerateChunk:
     diarization: DiarizationResult | None = None
     image: str | None = None  # base64-encoded PNG from the terminal result
     n_best: list[TranscriptHypothesis] | None = None
+    words: list[TranscriptWord] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
 
@@ -277,6 +278,7 @@ class GenerateChunk:
             "media": self.media,
             "sample_rate": self.sample_rate,
             "image": self.image,
+            "words": self.words,
         }
 
 
@@ -404,6 +406,7 @@ class CompletionResult:
     diarization: DiarizationResult | None = None
     image: str | None = None  # base64-encoded PNG
     n_best: list[TranscriptHypothesis] | None = None
+    words: list[TranscriptWord] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
 

@@ -123,6 +123,12 @@ class CohereAsrV2Config(PretrainedConfig):
         encoder_config: CohereAsrV2EncoderConfig | dict[str, object] | None = None,
         decoder_config: CohereAsrV2DecoderConfig | dict[str, object] | None = None,
         alignment_head_config: dict[str, object] | None = None,
+        word_timestamp_layer: int | None = None,
+        word_timestamp_vocab_size: int | None = None,
+        word_boundary_layer: int | None = None,
+        word_boundary_hidden_size: int | None = None,
+        word_boundary_kernel_size: int | None = None,
+        word_boundary_dilations: list[int] | None = None,
         vocab_size: int = 16384,
         tie_word_embeddings: bool = True,
         is_encoder_decoder: bool = True,
@@ -155,6 +161,19 @@ class CohereAsrV2Config(PretrainedConfig):
         self.decoder_config = decoder_config
         # note (0xjeffro): the word timestamp heads are not served yet; their
         # settings are kept so the checkpoint config round-trips unchanged.
+        # note (zhujiale): the vLLM export flattens the nested alignment settings.
+        if alignment_head_config is None and word_timestamp_layer is not None:
+            alignment_head_config = {
+                "model_type": "cohere_asr_v2_alignment_head",
+                "word_timestamp_layer": word_timestamp_layer,
+                "vocab_size": word_timestamp_vocab_size,
+                "word_boundary_layer": word_boundary_layer,
+                "hidden_size": word_boundary_hidden_size,
+                "kernel_size": word_boundary_kernel_size,
+                "word_boundary_dilations": word_boundary_dilations,
+            }
+        else:
+            pass
         self.alignment_head_config = dict(alignment_head_config or {})
         self.vocab_size = vocab_size
         super().__init__(
