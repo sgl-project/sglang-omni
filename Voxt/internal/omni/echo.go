@@ -235,6 +235,120 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	}
 }
 
+// echoHead finds dictionary terms echoed at the beginning of a request's
+// text. It returns where the leading echo ends, its terms, and whether the
+// terms are certainly an echo: at least two terms, in the context's order.
+func echoHead(text string, terms []string) (cut int, found []string, certain bool) {
+	originalRunes := []rune(text)
+	canonicalText, sourceEnds := lang.CanonicalChineseWithOffsets(text)
+	rs := []rune(canonicalText)
+	folded := make([]rune, len(rs))
+	for i, r := range rs {
+		folded[i] = foldRune(r)
+	}
+	keys := make([][]rune, len(terms))
+	for i, t := range terms {
+		for _, r := range lang.CanonicalChinese(t) {
+			if !unicode.IsSpace(r) {
+				keys[i] = append(keys[i], foldRune(r))
+			}
+		}
+	}
+	pos := 0
+	for _, key := range keys {
+		pos = skipForwardSeparators(folded, pos)
+		end, ok := matchForward(folded, pos, key)
+		if !ok {
+			break
+		}
+		found = append(found, terms[len(found)])
+		pos = end
+	}
+	if len(found) < 2 {
+		return -1, nil, false
+	}
+	originalEnd := len(originalRunes)
+	if pos-1 < len(sourceEnds) {
+		originalEnd = sourceEnds[pos-1]
+	}
+	return len(string(originalRunes[:originalEnd])), found, true
+}
+
+func skipForwardSeparators(folded []rune, i int) int {
+	for i < len(folded) && strings.ContainsRune(listMarks+sentenceEnds+" \t　", folded[i]) {
+		i++
+	}
+	return i
+}
+
+// matchForward is where key ends when it starts at folded[start], spaces in
+// the text skipped. A key that starts or ends with a letter or digit must not
+// be part of a longer word.
+func matchForward(folded []rune, start int, key []rune) (int, bool) {
+	if len(key) == 0 {
+		return 0, false
+	}
+	i := start
+	for k := 0; k < len(key); k++ {
+		if k > 0 {
+			for i < len(folded) && unicode.IsSpace(folded[i]) {
+				i++
+			}
+		} else {
+			for i < len(folded) && unicode.IsSpace(folded[i]) {
+				i++
+			}
+		}
+		if i >= len(folded) || folded[i] != key[k] {
+			return 0, false
+		}
+		i++
+	}
+	if i < len(folded) && latinWord(key[len(key)-1]) && latinWord(folded[i]) {
+		return 0, false
+	}
+	return i, true
+}
+
+// trimEchoHead is trimEcho for a request whose dictionary echo is at the
+// beginning, before the real words. The same plain recognition decides whether
+// the terms were actually spoken, so real speech is kept verbatim.
+func (a *ASR) trimEchoHead(ctx context.Context, l *lease, req finalRequest, text string, terms []string) string {
+	cut, found, certain := echoHead(text, terms)
+	if cut < 0 {
+		return text
+	}
+	kept := strings.TrimSpace(text[cut:])
+	if kept == "" {
+		// A plain recognition already decided a trailing echo. With no words
+		// after the leading terms, there is nothing new to check here.
+		return text
+	}
+	plainReq := req
+	plainReq.context = ""
+	plainReq.known.guessAutoLanguage = false
+	plain, err := transcribe(ctx, l, plainReq, a.rt.cfg.StallTimeout)
+	drop := certain
+	heard := err == nil && heardAgain(plain.text, kept, found)
+	switch {
+	case err != nil:
+	case heard:
+		drop = false
+	case !certain:
+		said := 0
+		for _, f := range found {
+			said += spokenTokens(f)
+		}
+		silent := a.noSpeech(ctx, req.pcm)
+		drop = 2*spokenTokens(plain.text) < 2*spokenTokens(kept)+said || silent
+	}
+	if drop {
+		a.rt.logf("info", "%s: dropped %d dictionary terms the model echoed before the speech", a.spec.ID, len(found))
+		return kept
+	}
+	return text
+}
+
 // nextSentence returns the byte offset after the sentence that starts at
 // or after from (len(text) when none follows).
 func nextSentence(text string, from int) int {

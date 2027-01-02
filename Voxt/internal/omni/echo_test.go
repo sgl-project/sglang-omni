@@ -218,3 +218,34 @@ func TestLivePiecesEcho(t *testing.T) {
 		t.Fatalf("final %+v", last)
 	}
 }
+
+// TestLeadingEcho: a dictionary echo at the beginning is dropped, while real
+// speech that follows it is kept verbatim and genuinely spoken terms stay.
+func TestLeadingEcho(t *testing.T) {
+	transcribeWith := func(o omnitest.Opts, hints ...string) (string, []omnitest.Record) {
+		f := newFake(t, o, nil)
+		res, err := f.asr(t, ASRFast).Transcribe(context.Background(), asr.FileRequest{Audio: tone(2*time.Second, 0.3), Format: "pcm", Lang: "zh", Hints: hints})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Text, f.records("final")
+	}
+	if text, finals := transcribeWith(
+		omnitest.Opts{Text: "SGLang, SGLive, vLLM, docs.google.com 试一下", NoPromptText: "试一下"},
+		"SGLang", "SGLive", "vLLM", "docs.google.com",
+	); text != "试一下" || len(finals) != 2 {
+		t.Errorf("leading echo: %q, finals %+v", text, finals)
+	}
+	if text, finals := transcribeWith(
+		omnitest.Opts{Text: "SGLang, SGLive, vLLM, docs.google.com 试一下", NoPromptText: "SGLang, SGLive, vLLM, docs.google.com 试一下"},
+		"SGLang", "SGLive", "vLLM", "docs.google.com",
+	); text != "SGLang, SGLive, vLLM, docs.google.com 试一下" || len(finals) != 2 {
+		t.Errorf("spoken leading terms: %q, finals %+v", text, finals)
+	}
+	if text, finals := transcribeWith(
+		omnitest.Opts{Text: "SGLang, SGLive, vLLM, docs.google.com", NoPromptText: "SGLang, SGLive, vLLM, docs.google.com"},
+		"SGLang", "SGLive", "vLLM", "docs.google.com",
+	); text != "SGLang, SGLive, vLLM, docs.google.com" || len(finals) != 2 {
+		t.Errorf("spoken terms only: %q, finals %+v", text, finals)
+	}
+}
