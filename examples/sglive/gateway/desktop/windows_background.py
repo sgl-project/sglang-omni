@@ -1,119 +1,108 @@
-"""Background window capture and Win32 PostMessage delivery for Windows desktop mode."""
+"""Pinned window group capture and UIA COM error classification for Windows background mode."""
 
 from __future__ import annotations
 
 import ctypes
+import sys
 from ctypes import wintypes
 from dataclasses import dataclass
-import sys
-import time
 from types import SimpleNamespace
 from typing import Literal
 
-from gateway.executor.actions import split_shortcut
 import numpy as np
 from PIL import Image
 
 LPARAM = ctypes.c_ssize_t
-WPARAM = ctypes.c_size_t
 if sys.platform == "win32":
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-    ENUM_CHILD_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, LPARAM)
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi")
+    except OSError:
+        dwmapi = None
+    ENUM_WINDOWS_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, LPARAM)
 else:
     user32 = SimpleNamespace()
     gdi32 = SimpleNamespace()
-    ENUM_CHILD_CALLBACK = ctypes.CFUNCTYPE(wintypes.BOOL, wintypes.HWND, LPARAM)
+    dwmapi = None
+    ENUM_WINDOWS_CALLBACK = ctypes.CFUNCTYPE(wintypes.BOOL, wintypes.HWND, LPARAM)
 
-WM_KEYDOWN = 0x0100
-WM_KEYUP = 0x0101
-WM_CHAR = 0x0102
-WM_MOUSEMOVE = 0x0200
-WM_LBUTTONDOWN = 0x0201
-WM_LBUTTONUP = 0x0202
-WM_LBUTTONDBLCLK = 0x0203
-WM_MOUSEWHEEL = 0x020A
-
-MK_LBUTTON = 0x0001
-WHEEL_DELTA = 120
-SCROLL_PIXELS_PER_NOTCH = 100.0
 PW_RENDERFULLCONTENT = 0x00000002
-CWP_SKIPINVISIBLE = 0x0001
-CWP_SKIPDISABLED = 0x0002
-CWP_SKIPTRANSPARENT = 0x0004
 BI_RGB = 0
 DIB_RGB_COLORS = 0
-MAX_CHILD_DEPTH = 16
-POST_CLICK_HOLD_SECONDS = 0.02
-POST_DOUBLE_CLICK_GAP_SECONDS = 0.03
-POST_CHAR_GAP_SECONDS = 0.005
+GW_OWNER = 4
+GA_ROOT = 2
+GWL_STYLE = -16
+WS_POPUP = 0x80000000
+WS_CAPTION = 0x00C00000
+DWMWA_CLOAKED = 14
+MAX_OWNER_DEPTH = 8
 
-DispatchLayer = Literal["uia", "post_message", "send_input"]
-ActionVerification = Literal["confirmed", "unchanged", "unsupported", "unanswered"]
-# E_NOTIMPL, E_NOINTERFACE, COR_E_INVALIDOPERATION (Win11 Notepad Scroll), UIA_E_NOTSUPPORTED.
-UIA_UNSUPPORTED_HRESULTS = frozenset(
-    {-2147467263, -2147467262, -2146233079, -2147220991}
+# Top-level popup menu and dropdown classes that may have GW_OWNER == 0 while belonging to the task thread.
+POPUP_MENU_CLASSES = frozenset(
+    {
+        "#32768",
+        "ComboLBox",
+        "Xaml_WindowedPopupClass",
+        "DropDown",
+        "SysShadow",
+    }
 )
-UIA_DISAPPEARED_HRESULTS = frozenset({-2147220992})
+
+
+def signed_hresult(code: int) -> int:
+    """Convert an unsigned 32-bit HRESULT hex constant to Python's signed COMError.hresult."""
+    return code - 0x100000000 if code >= 0x80000000 else code
+
+
+# Exact HRESULT values from Windows UIAutomationCoreApi.h and WinError.h.
+E_NOTIMPL = signed_hresult(0x80004001)
+E_NOINTERFACE = signed_hresult(0x80004002)
+COR_E_INVALIDOPERATION = signed_hresult(0x80131509)
+UIA_E_ELEMENTNOTENABLED = signed_hresult(0x80040200)
+UIA_E_ELEMENTNOTAVAILABLE = signed_hresult(0x80040201)
+UIA_E_NOCLICKABLEPOINT = signed_hresult(0x80040202)
+UIA_E_PROXYASSEMBLYNOTLOADED = signed_hresult(0x80040203)
+UIA_E_NOTSUPPORTED = signed_hresult(0x80040204)
+UIA_E_TIMEOUT = signed_hresult(0x80131505)
+
+UIA_UNSUPPORTED_HRESULTS = frozenset(
+    {E_NOTIMPL, E_NOINTERFACE, COR_E_INVALIDOPERATION, UIA_E_NOTSUPPORTED}
+)
+UIA_DISABLED_HRESULTS = frozenset({UIA_E_ELEMENTNOTENABLED})
+UIA_DISAPPEARED_HRESULTS = frozenset({UIA_E_ELEMENTNOTAVAILABLE})
+
+ActionStatus = Literal[
+    "confirmed",
+    "unsupported",
+    "disabled",
+    "password",
+    "unavailable",
+    "unanswered",
+]
 
 
 @dataclass(frozen=True, kw_only=True)
 class UiaActionResult:
-    status: ActionVerification
+    status: ActionStatus
     pattern: str
     detail: str
     desktop_point: tuple[int, int] | None = None
 
 
-def classify_com_hresult(hresult: int) -> Literal["unsupported", "unanswered"]:
-    """Separate explicit unsupported COM HRESULTs from ambiguous timeout or disconnect failures."""
+def classify_com_hresult(
+    hresult: int, *, after_invoke: bool = False
+) -> Literal["unsupported", "disabled", "unavailable", "unanswered"]:
+    """Classify UIA COM HRESULTs accurately per UIAutomationCoreApi.h."""
     if hresult in UIA_UNSUPPORTED_HRESULTS:
         return "unsupported"
+    elif hresult in UIA_DISABLED_HRESULTS:
+        return "disabled"
+    elif hresult in UIA_DISAPPEARED_HRESULTS:
+        # A control that vanishes during Invoke/Toggle/Select likely closed because the action ran.
+        return "unanswered" if after_invoke else "unavailable"
     else:
         return "unanswered"
-
-# note (Yifan Zhang): Measured on Windows 11 Build 26300; UWP CoreWindow and WinUI 3 XAML bridge drop PostMessage input.
-POST_MESSAGE_BLOCKED_CLASSES = frozenset(
-    {
-        "ApplicationFrameWindow",
-        "ApplicationFrameInputSinkWindow",
-        "Windows.UI.Core.CoreWindow",
-        "Microsoft.UI.Content.DesktopChildSiteBridge",
-        "InputSiteWindowClass",
-        "Windows.UI.Input.InputSite.WindowClass",
-    }
-)
-CHROMIUM_HOST_CLASSES = frozenset({"Chrome_WidgetWin_1", "Chrome_WidgetWin_0"})
-CHROMIUM_RENDER_CLASS = "Chrome_RenderWidgetHostHWND"
-
-SYSTEM_SHORTCUT_MODIFIERS = frozenset({"meta", "super", "win", "command", "cmd"})
-ALT_SYSTEM_KEYS = frozenset({"tab", "escape", "esc", "f4", "space"})
-CTRL_ALT_SYSTEM_KEYS = frozenset({"delete", "del"})
-CTRL_SHIFT_SYSTEM_KEYS = frozenset({"escape", "esc"})
-STANDALONE_SYSTEM_KEYS = frozenset({"win", "meta", "super", "printscreen"})
-
-POST_KEY_CODES: dict[str, int] = {
-    "enter": 0x0D,
-    "return": 0x0D,
-    "tab": 0x09,
-    "escape": 0x1B,
-    "esc": 0x1B,
-    "backspace": 0x08,
-    "delete": 0x2E,
-    "space": 0x20,
-    "left": 0x25,
-    "arrowleft": 0x25,
-    "up": 0x26,
-    "arrowup": 0x26,
-    "right": 0x27,
-    "arrowright": 0x27,
-    "down": 0x28,
-    "arrowdown": 0x28,
-    "home": 0x24,
-    "end": 0x23,
-    "pageup": 0x21,
-    "pagedown": 0x22,
-}
 
 
 class BitmapInfoHeader(ctypes.Structure):
@@ -136,6 +125,20 @@ class BitmapInfo(ctypes.Structure):
     _fields_ = [("bmiHeader", BitmapInfoHeader), ("bmiColors", wintypes.DWORD * 3)]
 
 
+class GuiThreadInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
 if sys.platform == "win32":
     user32.IsWindow.argtypes = [wintypes.HWND]
     user32.IsWindow.restype = wintypes.BOOL
@@ -147,18 +150,21 @@ if sys.platform == "win32":
     user32.GetWindowRect.restype = wintypes.BOOL
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetClassNameW.restype = ctypes.c_int
-    user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-    user32.ScreenToClient.restype = wintypes.BOOL
-    user32.ChildWindowFromPointEx.argtypes = [
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [
         wintypes.HWND,
-        wintypes.POINT,
-        wintypes.UINT,
+        ctypes.POINTER(wintypes.DWORD),
     ]
-    user32.ChildWindowFromPointEx.restype = wintypes.HWND
-    user32.EnumChildWindows.argtypes = [wintypes.HWND, ENUM_CHILD_CALLBACK, LPARAM]
-    user32.EnumChildWindows.restype = wintypes.BOOL
-    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM, LPARAM]
-    user32.PostMessageW.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GuiThreadInfo)]
+    user32.GetGUIThreadInfo.restype = wintypes.BOOL
+    user32.EnumWindows.argtypes = [ENUM_WINDOWS_CALLBACK, LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
     user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
     user32.PrintWindow.restype = wintypes.BOOL
     user32.GetDC.argtypes = [wintypes.HWND]
@@ -185,6 +191,16 @@ if sys.platform == "win32":
         wintypes.UINT,
     ]
     gdi32.GetDIBits.restype = ctypes.c_int
+    if dwmapi is not None:
+        dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    else:
+        pass
 else:
     pass
 
@@ -193,19 +209,6 @@ else:
 class CapturedWindow:
     image: Image.Image
     window_bounds: tuple[int, int, int, int]
-
-
-@dataclass(frozen=True, kw_only=True)
-class PostTarget:
-    window_handle: int
-    client_x: int
-    client_y: int
-    class_name: str
-    is_chromium: bool
-
-
-def pack_word_pair(low: int, high: int) -> int:
-    return ((high & 0xFFFF) << 16) | (low & 0xFFFF)
 
 
 def read_window_class(window_handle: int) -> str:
@@ -225,6 +228,23 @@ def read_window_bounds(window_handle: int) -> tuple[int, int, int, int] | None:
         return None
 
 
+def read_window_thread_and_pid(window_handle: int) -> tuple[int, int]:
+    pid = wintypes.DWORD(0)
+    thread_id = int(user32.GetWindowThreadProcessId(window_handle, ctypes.byref(pid)))
+    return thread_id, int(pid.value)
+
+
+def is_window_cloaked(window_handle: int) -> bool:
+    if dwmapi is None:
+        return False
+    else:
+        cloaked = wintypes.DWORD(0)
+        status = dwmapi.DwmGetWindowAttribute(
+            window_handle, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        return status == 0 and bool(cloaked.value)
+
+
 def is_window_usable(window_handle: int) -> bool:
     if not window_handle:
         return False
@@ -234,31 +254,135 @@ def is_window_usable(window_handle: int) -> bool:
         )
 
 
-def is_system_shortcut(combo: str) -> bool:
-    """Return whether a shortcut is handled by Windows globally rather than a background app."""
-    modifiers, key_name = split_shortcut(combo)
-    normalized_modifiers = {modifier.lower() for modifier in modifiers}
-    normalized_key = key_name.lower()
-    if normalized_modifiers & SYSTEM_SHORTCUT_MODIFIERS:
-        return True
-    elif not normalized_modifiers and normalized_key in STANDALONE_SYSTEM_KEYS:
-        return True
-    elif "alt" in normalized_modifiers and normalized_key in ALT_SYSTEM_KEYS:
-        return True
-    elif (
-        {"control", "ctrl"} & normalized_modifiers
-        and "alt" in normalized_modifiers
-        and normalized_key in CTRL_ALT_SYSTEM_KEYS
-    ):
-        return True
-    elif (
-        {"control", "ctrl"} & normalized_modifiers
-        and "shift" in normalized_modifiers
-        and normalized_key in CTRL_SHIFT_SYSTEM_KEYS
-    ):
+def is_owned_by_window(candidate: int, root_handle: int) -> bool:
+    """Return whether candidate belongs to root_handle's GW_OWNER chain."""
+    current = candidate
+    for _ in range(MAX_OWNER_DEPTH):
+        owner = int(user32.GetWindow(current, GW_OWNER) or 0)
+        if not owner or owner == current:
+            return False
+        elif owner == root_handle:
+            return True
+        else:
+            current = owner
+    return False
+
+
+def is_window_popup_or_menu(
+    candidate: int, task_thread: int, candidate_thread: int
+) -> bool:
+    """Return whether an unowned same-process window is a transient menu or popup for the task thread."""
+    class_name = read_window_class(candidate)
+    if class_name in POPUP_MENU_CLASSES:
         return True
     else:
-        return False
+        style = int(user32.GetWindowLongW(candidate, GWL_STYLE))
+    is_captionless_popup = bool(style & WS_POPUP) and not bool(style & WS_CAPTION)
+    return candidate_thread == task_thread and is_captionless_popup
+
+
+def collect_pinned_windows(task_window: int) -> tuple[int, ...]:
+    """Return task_window and its own visible dialogs and menus in front-to-back Z-order."""
+    if not is_window_usable(task_window):
+        return ()
+    else:
+        task_thread, task_pid = read_window_thread_and_pid(task_window)
+        ordered: list[int] = []
+
+    @ENUM_WINDOWS_CALLBACK
+    def visit(candidate: int, _unused: int) -> bool:
+        handle = int(candidate)
+        if not is_window_usable(handle) or user32.IsIconic(handle) or is_window_cloaked(handle):
+            return True
+        else:
+            bounds = read_window_bounds(handle)
+        if bounds is None or bounds[2] - bounds[0] <= 1 or bounds[3] - bounds[1] <= 1:
+            return True
+        elif handle == task_window:
+            ordered.append(handle)
+            return True
+        else:
+            candidate_thread, candidate_pid = read_window_thread_and_pid(handle)
+        if candidate_pid != task_pid:
+            return True
+        elif is_owned_by_window(handle, task_window) or is_window_popup_or_menu(
+            handle, task_thread, candidate_thread
+        ):
+            ordered.append(handle)
+        else:
+            pass
+        return True
+
+    user32.EnumWindows(visit, 0)
+    if not ordered and not user32.IsIconic(task_window):
+        return (task_window,)
+    else:
+        return tuple(ordered)
+
+
+def find_task_process_window(task_pid: int) -> int | None:
+    """Find a visible main window still belonging to task_pid when its previous window closes."""
+    if not task_pid:
+        return None
+    else:
+        candidates: list[int] = []
+
+    @ENUM_WINDOWS_CALLBACK
+    def visit(candidate: int, _unused: int) -> bool:
+        handle = int(candidate)
+        if not is_window_usable(handle) or user32.IsIconic(handle) or is_window_cloaked(handle):
+            return True
+        else:
+            _thread_id, candidate_pid = read_window_thread_and_pid(handle)
+        if candidate_pid != task_pid:
+            return True
+        else:
+            bounds = read_window_bounds(handle)
+        if bounds is None or bounds[2] - bounds[0] <= 1 or bounds[3] - bounds[1] <= 1:
+            return True
+        else:
+            owner = int(user32.GetWindow(handle, GW_OWNER) or 0)
+            class_name = read_window_class(handle)
+            if owner == 0 and class_name not in POPUP_MENU_CLASSES:
+                candidates.append(handle)
+                return False
+            else:
+                return True
+
+    user32.EnumWindows(visit, 0)
+    if candidates:
+        return candidates[0]
+    else:
+        return None
+
+
+def root_window_handle(window_handle: int) -> int:
+    if not window_handle:
+        return 0
+    else:
+        return int(user32.GetAncestor(window_handle, GA_ROOT) or window_handle)
+
+
+def focused_child_hwnd(window_handle: int) -> int | None:
+    """Read a background window's thread-local focused child HWND via GetGUIThreadInfo."""
+    if not is_window_usable(window_handle):
+        return None
+    else:
+        thread_id, _pid = read_window_thread_and_pid(window_handle)
+    if not thread_id:
+        return None
+    else:
+        info = GuiThreadInfo()
+        info.cbSize = ctypes.sizeof(GuiThreadInfo)
+    if not user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
+        return None
+    else:
+        focused = int(info.hwndFocus or 0)
+    if not focused or focused == window_handle:
+        return None
+    else:
+        root = int(user32.GetAncestor(focused, GA_ROOT) or focused)
+        return focused if root == window_handle else None
 
 
 def capture_window_surface(window_handle: int) -> CapturedWindow | None:
@@ -337,234 +461,49 @@ def capture_window_surface(window_handle: int) -> CapturedWindow | None:
         user32.ReleaseDC(window_handle, window_dc)
 
 
-def composite_window_capture(
-    captured: CapturedWindow, screen_size: tuple[int, int]
+def composite_window_captures(
+    captures: list[CapturedWindow], screen_size: tuple[int, int]
 ) -> Image.Image:
-    """Place a captured window onto a display-sized canvas so screen coordinates remain unchanged."""
+    """Composite captured windows back-to-front onto a display-sized canvas."""
     screen_width, screen_height = screen_size
     canvas = Image.new("RGB", (screen_width, screen_height), (0, 0, 0))
-    left, top, right, bottom = captured.window_bounds
-    clip_left = max(0, left)
-    clip_top = max(0, top)
-    clip_right = min(screen_width, right)
-    clip_bottom = min(screen_height, bottom)
-    if clip_right <= clip_left or clip_bottom <= clip_top:
-        return canvas
-    else:
-        crop = captured.image.crop(
-            (
-                clip_left - left,
-                clip_top - top,
-                clip_right - left,
-                clip_bottom - top,
-            )
-        )
-        canvas.paste(crop, (clip_left, clip_top))
-        return canvas
-
-
-def find_chromium_render_child(root_handle: int) -> int:
-    """Locate Chrome_RenderWidgetHostHWND under a Chromium top-level window."""
-    found: list[int] = []
-
-    @ENUM_CHILD_CALLBACK
-    def collect(child_handle: int, _unused: int) -> bool:
-        if read_window_class(child_handle) == CHROMIUM_RENDER_CLASS:
-            found.append(int(child_handle))
-            return False
+    for captured in captures:
+        left, top, right, bottom = captured.window_bounds
+        clip_left = max(0, left)
+        clip_top = max(0, top)
+        clip_right = min(screen_width, right)
+        clip_bottom = min(screen_height, bottom)
+        if clip_right <= clip_left or clip_bottom <= clip_top:
+            continue
         else:
-            return True
-
-    user32.EnumChildWindows(root_handle, collect, 0)
-    if found:
-        return found[0]
-    else:
-        return 0
-
-
-def resolve_post_target(
-    root_handle: int, screen_x: int, screen_y: int
-) -> PostTarget | None:
-    """Resolve the deepest eligible child HWND for PostMessage delivery, or None for blocked frameworks."""
-    if not is_window_usable(root_handle):
-        return None
-    else:
-        root_class = read_window_class(root_handle)
-    if root_class in POST_MESSAGE_BLOCKED_CLASSES:
-        return None
-    else:
-        is_chromium = root_class in CHROMIUM_HOST_CLASSES
-    if is_chromium:
-        render_child = find_chromium_render_child(root_handle)
-        target_handle = render_child if render_child else root_handle
-        client_point = wintypes.POINT(screen_x, screen_y)
-        if not user32.ScreenToClient(target_handle, ctypes.byref(client_point)):
-            return None
-        else:
-            return PostTarget(
-                window_handle=target_handle,
-                client_x=client_point.x,
-                client_y=client_point.y,
-                class_name=read_window_class(target_handle),
-                is_chromium=True,
-            )
-    else:
-        current_handle = root_handle
-        client_point = wintypes.POINT(screen_x, screen_y)
-        for _ in range(MAX_CHILD_DEPTH):
-            client_point = wintypes.POINT(screen_x, screen_y)
-            if not user32.ScreenToClient(current_handle, ctypes.byref(client_point)):
-                return None
-            else:
-                child_handle = user32.ChildWindowFromPointEx(
-                    current_handle,
-                    client_point,
-                    CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT,
+            crop = captured.image.crop(
+                (
+                    clip_left - left,
+                    clip_top - top,
+                    clip_right - left,
+                    clip_bottom - top,
                 )
-            if not child_handle or child_handle == current_handle:
-                break
-            else:
-                current_handle = int(child_handle)
-        target_class = read_window_class(current_handle)
-        if target_class in POST_MESSAGE_BLOCKED_CLASSES:
-            return None
-        else:
-            return PostTarget(
-                window_handle=current_handle,
-                client_x=client_point.x,
-                client_y=client_point.y,
-                class_name=target_class,
-                is_chromium=target_class == CHROMIUM_RENDER_CLASS,
             )
+            canvas.paste(crop, (clip_left, clip_top))
+    return canvas
 
 
-def post_click(
-    root_handle: int,
-    screen_x: int,
-    screen_y: int,
-    *,
-    double_click: bool = False,
-) -> tuple[bool, str]:
-    """Post a background mouse click without activating the window or moving the physical pointer."""
-    target = resolve_post_target(root_handle, screen_x, screen_y)
-    if target is None:
-        return False, "window class does not accept PostMessage click"
+def capture_window_group(
+    window_handles: tuple[int, ...], screen_size: tuple[int, int]
+) -> Image.Image | None:
+    """Capture a front-to-back pinned window group (task window plus dialogs and menus) onto a screen canvas."""
+    if not window_handles:
+        return None
     else:
-        lparam = pack_word_pair(target.client_x, target.client_y)
-    # note (Yifan Zhang): Omitting WM_ACTIVATE keeps foreground unchanged and avoids dropped characters in Chromium.
-    posted = bool(user32.PostMessageW(target.window_handle, WM_MOUSEMOVE, 0, lparam))
-    posted = posted and bool(
-        user32.PostMessageW(target.window_handle, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-    )
-    time.sleep(POST_CLICK_HOLD_SECONDS)
-    posted = posted and bool(
-        user32.PostMessageW(target.window_handle, WM_LBUTTONUP, 0, lparam)
-    )
-    if double_click and posted:
-        time.sleep(POST_DOUBLE_CLICK_GAP_SECONDS)
-        posted = bool(
-            user32.PostMessageW(
-                target.window_handle, WM_LBUTTONDBLCLK, MK_LBUTTON, lparam
-            )
-        )
-        time.sleep(POST_CLICK_HOLD_SECONDS)
-        posted = posted and bool(
-            user32.PostMessageW(target.window_handle, WM_LBUTTONUP, 0, lparam)
-        )
-    else:
-        pass
-    return posted, f"post_message click to {target.class_name}"
-
-
-def post_scroll(
-    root_handle: int,
-    screen_x: int,
-    screen_y: int,
-    delta_pixels: float,
-) -> tuple[bool, str]:
-    """Post a background vertical wheel message for classic Win32 scrollable child windows."""
-    target = resolve_post_target(root_handle, screen_x, screen_y)
-    if target is None:
-        return False, "window class does not accept PostMessage scroll"
-    elif target.is_chromium:
-        # note (Yifan Zhang): Measured on Windows 11 Build 26300; occluded Chromium ignores WM_MOUSEWHEEL PostMessage.
-        return False, "Chromium ignores background PostMessage wheel"
-    elif delta_pixels == 0:
-        return True, f"zero scroll on {target.class_name}"
-    else:
-        notches = max(1, int(abs(delta_pixels) / SCROLL_PIXELS_PER_NOTCH))
-        signed_delta = -WHEEL_DELTA * notches if delta_pixels > 0 else WHEEL_DELTA * notches
-        wparam = pack_word_pair(0, signed_delta)
-        lparam = pack_word_pair(screen_x, screen_y)
-        posted = bool(
-            user32.PostMessageW(target.window_handle, WM_MOUSEWHEEL, wparam, lparam)
-        )
-        return posted, f"post_message scroll to {target.class_name}"
-
-
-def post_text(
-    root_handle: int,
-    screen_x: int | None,
-    screen_y: int | None,
-    text: str,
-) -> tuple[bool, str]:
-    """Post single-line Unicode text as UTF-16 WM_CHAR messages to an eligible child HWND."""
-    if "\n" in text or "\r" in text:
-        return False, "multiline text requires foreground paste or UIA"
-    elif screen_x is None or screen_y is None:
-        return False, "no target point for PostMessage text"
-    else:
-        target = resolve_post_target(root_handle, screen_x, screen_y)
-    if target is None:
-        return False, "window class does not accept PostMessage text"
-    else:
-        lparam = pack_word_pair(target.client_x, target.client_y)
-    posted = bool(
-        user32.PostMessageW(target.window_handle, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-    )
-    posted = posted and bool(
-        user32.PostMessageW(target.window_handle, WM_LBUTTONUP, 0, lparam)
-    )
-    if not posted:
-        return False, f"failed to click {target.class_name} before text"
-    else:
-        time.sleep(POST_CLICK_HOLD_SECONDS)
-    encoded = text.encode("utf-16-le")
-    for offset in range(0, len(encoded), 2):
-        code_unit = int.from_bytes(encoded[offset : offset + 2], "little")
-        if not user32.PostMessageW(target.window_handle, WM_CHAR, code_unit, 1):
-            return False, f"WM_CHAR failed on {target.class_name}"
+        captures: list[CapturedWindow] = []
+    # Composite back-to-front so dialogs and menus paint over the pinned window.
+    for handle in reversed(window_handles):
+        captured = capture_window_surface(handle)
+        if captured is not None:
+            captures.append(captured)
         else:
-            time.sleep(POST_CHAR_GAP_SECONDS)
-    return True, f"post_message text to {target.class_name}"
-
-
-def post_key(
-    root_handle: int,
-    screen_x: int | None,
-    screen_y: int | None,
-    combo: str,
-) -> tuple[bool, str]:
-    """Post a single non-modifier key via WM_KEYDOWN and WM_KEYUP to an eligible child HWND."""
-    modifiers, key_name = split_shortcut(combo)
-    if modifiers:
-        return False, "modifier shortcuts cannot run via PostMessage"
-    elif screen_x is None or screen_y is None:
-        return False, "no target point for PostMessage key"
+            pass
+    if not captures:
+        return None
     else:
-        virtual_key = POST_KEY_CODES.get(key_name.lower())
-    if virtual_key is None:
-        return False, f"unsupported PostMessage key {key_name}"
-    else:
-        target = resolve_post_target(root_handle, screen_x, screen_y)
-    if target is None:
-        return False, "window class does not accept PostMessage key"
-    else:
-        posted = bool(
-            user32.PostMessageW(target.window_handle, WM_KEYDOWN, virtual_key, 1)
-        )
-        time.sleep(POST_CLICK_HOLD_SECONDS)
-        posted = posted and bool(
-            user32.PostMessageW(target.window_handle, WM_KEYUP, virtual_key, 0xC0000001)
-        )
-        return posted, f"post_message key {key_name} to {target.class_name}"
+        return composite_window_captures(captures, screen_size)

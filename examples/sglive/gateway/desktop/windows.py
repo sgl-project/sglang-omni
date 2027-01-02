@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
-from typing import Literal
 
 import comtypes
 from gateway.bar.state import BarProcess
@@ -23,14 +22,12 @@ from gateway.desktop.system_prompts import (
     windows_system_asks,
 )
 from gateway.desktop.windows_background import (
-    capture_window_surface,
-    composite_window_capture,
-    is_system_shortcut,
+    UiaActionResult,
+    capture_window_group,
+    collect_pinned_windows,
+    find_task_process_window,
     is_window_usable,
-    post_click,
-    post_key,
-    post_scroll,
-    post_text,
+    read_window_bounds,
 )
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import presses_focused, risky_control, split_shortcut
@@ -50,8 +47,6 @@ PASTE_GRACE_S = 0.5
 USER_SWITCH_SECONDS = 1.0
 # Window after an action during which a newly focused app without user input counts as opened by SGLive.
 APP_OPEN_WINDOW_SECONDS = 3.0
-# Coordinate tolerance when the model retries the same location after a silent Layer 1 readback.
-RETRY_ESCALATION_RADIUS_PIXELS = 24
 USER_ELSEWHERE_MESSAGE = (
     "The user is working in another app, and this cannot be done behind it, so nothing was done. "
     "Do it another way, or ask the user to bring this app to the front"
@@ -59,6 +54,9 @@ USER_ELSEWHERE_MESSAGE = (
 MINIMIZED_WINDOW_MESSAGE = (
     "The task window is minimized and cannot be captured or operated in the background. "
     "Ask the user to restore it or bring it to the front"
+)
+CLOSED_WINDOW_MESSAGE = (
+    "The task window closed and is no longer available; ask the user or open the app again"
 )
 VK_OEM_PLUS = 0xBB
 MODIFIERS = {
@@ -1260,14 +1258,6 @@ class Window(int):
         return window
 
 
-@dataclass(frozen=True, kw_only=True)
-class UnchangedUiaAttempt:
-    kind: Literal["click", "type", "scroll"]
-    window_handle: int
-    point: tuple[int, int] | None
-    text: str = ""
-
-
 class DesktopPage:
     url = "desktop://windows"
     monitor: InputListeners | None = None
@@ -1275,10 +1265,10 @@ class DesktopPage:
     target: Window | None = None
     background_window: bool = False
     task_window: int | None = None
+    task_process_id: int | None = None
+    task_window_closed: bool = False
     front_window_handle: int | None = None
     acting_since: float = 0.0
-    last_point: tuple[int, int] | None = None
-    last_unchanged_uia: UnchangedUiaAttempt | None = None
 
     def __init__(self, *, background_window: bool = False) -> None:
         # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
@@ -1297,14 +1287,22 @@ class DesktopPage:
         """Whether a task is running. The gateway sets it."""
         return False
 
+    def pinned_windows(self) -> tuple[int, ...]:
+        """Return the pinned task window plus its own visible dialogs and menus in front-to-back order."""
+        if self.task_window is None:
+            return ()
+        else:
+            return collect_pinned_windows(self.task_window)
+
     @property
     def is_behind(self) -> bool:
         """Whether the user works in another window while background mode follows the task window."""
-        return (
-            self.background_window
-            and self.task_window is not None
-            and self.front_window_handle != self.task_window
-        )
+        if not self.background_window or self.task_window is None:
+            return False
+        elif self.front_window_handle == self.task_window:
+            return False
+        else:
+            return self.front_window_handle not in self.pinned_windows()
 
     def followed_window(self, front: int) -> int:
         """Return the foreground window, or the pinned task window when background mode is active."""
@@ -1324,25 +1322,43 @@ class DesktopPage:
             and acted_at is not None
             and acted_at < self.acting_since - USER_SWITCH_SECONDS
         )
-        previous_task = self.task_window
         if not self.has_task():
             self.task_window = None
-        elif (
-            self.task_window is None
-            or is_opened
-            or not is_window_usable(self.task_window)
-        ):
+            self.task_process_id = None
+            self.task_window_closed = False
+        elif self.task_window is None and not self.task_window_closed:
             self.task_window = front or None
+            self.task_process_id = (
+                window_process_id(self.task_window) if self.task_window else None
+            )
+        elif is_opened and front:
+            self.task_window = front
+            self.task_process_id = window_process_id(front)
+            self.task_window_closed = False
+        elif self.task_window is not None and not is_window_usable(self.task_window):
+            # Never fall back to front (the user's window) when the pinned task window closes.
+            replacement = (
+                find_task_process_window(self.task_process_id)
+                if self.task_process_id
+                else None
+            )
+            if replacement is not None:
+                self.task_window = replacement
+                self.task_window_closed = False
+            else:
+                self.task_window = None
+                self.task_window_closed = True
         else:
             pass
-        if self.task_window != previous_task:
-            self.last_unchanged_uia = None
+        if self.task_window_closed:
+            followed = 0
+        elif self.task_window is None:
+            followed = front
         else:
-            pass
-        followed = front if self.task_window is None else self.task_window
+            followed = self.task_window
         if self.monitor is not None:
             self.monitor.task_process_id = (
-                window_process_id(followed) if followed and followed != front else None
+                self.task_process_id if self.is_behind else None
             )
         else:
             pass
@@ -1428,20 +1444,24 @@ class DesktopPage:
     ) -> bytes:
         self.leave_system_prompts()
         self.followed_window(user32.GetForegroundWindow() or 0)
-        behind_window = self.task_window if self.is_behind else None
+        if self.background_window and self.task_window_closed:
+            raise PlaywrightError(CLOSED_WINDOW_MESSAGE)
+        else:
+            behind_window = self.task_window if self.is_behind else None
+            behind_handles = self.pinned_windows() if behind_window is not None else ()
 
         def grab() -> tuple[bytes, tuple[int, int]]:
             if behind_window is not None:
                 if user32.IsIconic(behind_window):
                     raise PlaywrightError(MINIMIZED_WINDOW_MESSAGE)
                 else:
-                    captured = capture_window_surface(behind_window)
-                if captured is None:
+                    screen = capture_window_group(behind_handles, self.mouse.size)
+                if screen is None:
                     raise PlaywrightError(
                         "Background window capture failed; bring the task window to the front"
                     )
                 else:
-                    screen = composite_window_capture(captured, self.mouse.size)
+                    pass
             else:
                 try:
                     screen = ImageGrab.grab()
@@ -1478,9 +1498,29 @@ class DesktopPage:
         from gateway.desktop import uia
 
         window = self.foreground()
-        loop = asyncio.get_running_loop()
-        found = []
-        if window and window not in self.no_controls:
+        if self.background_window and self.task_window_closed:
+            return []
+        else:
+            loop = asyncio.get_running_loop()
+            found = []
+        if self.is_behind or (
+            self.background_window and self.task_window is not None
+        ):
+            handles = self.pinned_windows()
+            if handles:
+                try:
+                    found = await loop.run_in_executor(
+                        uia.THREAD, uia.read_windows, handles
+                    )
+                except (comtypes.COMError, OSError):
+                    found = []
+            else:
+                pass
+            if self.is_behind:
+                return found
+            else:
+                pass
+        elif window and window not in self.no_controls:
             try:
                 found = await loop.run_in_executor(uia.THREAD, uia.read, window)
             except (comtypes.COMError, OSError):
@@ -1490,10 +1530,6 @@ class DesktopPage:
                     self.no_controls.add(window)
                 else:
                     pass
-        else:
-            pass
-        if self.is_behind:
-            return found
         else:
             pass
         taskbar = user32.FindWindowW("Shell_TrayWnd", None)
@@ -1523,10 +1559,20 @@ class DesktopPage:
         """The name of the focused control, for judging whether Enter or Space would send something."""
         from gateway.desktop import uia
 
+        self.followed_window(user32.GetForegroundWindow() or 0)
+        if self.background_window and self.task_window_closed:
+            return ""
+        else:
+            pass
         try:
-            return await asyncio.get_running_loop().run_in_executor(
-                uia.THREAD, uia.focused
-            )
+            if self.is_behind:
+                return await asyncio.get_running_loop().run_in_executor(
+                    uia.THREAD, uia.focused_label_in_windows, self.pinned_windows()
+                )
+            else:
+                return await asyncio.get_running_loop().run_in_executor(
+                    uia.THREAD, uia.focused
+                )
         except Exception:
             return ""
 
@@ -1544,11 +1590,15 @@ class DesktopPage:
             return None
         from gateway.desktop import uia
 
-        px, py = self.screen_point(x, y)
+        self.followed_window(user32.GetForegroundWindow() or 0)
+        if self.background_window and self.task_window_closed:
+            return None
+        else:
+            px, py = self.screen_point(x, y)
         try:
-            if self.is_behind and self.task_window:
+            if self.is_behind:
                 info = await asyncio.get_running_loop().run_in_executor(
-                    uia.THREAD, uia.hit_window_point, self.task_window, px, py
+                    uia.THREAD, uia.hit_windows_point, self.pinned_windows(), px, py
                 )
             else:
                 info = await asyncio.get_running_loop().run_in_executor(
@@ -1561,10 +1611,20 @@ class DesktopPage:
     async def hit_focused(self) -> tuple[WindowsHit, str] | None:
         from gateway.desktop import uia
 
+        self.followed_window(user32.GetForegroundWindow() or 0)
+        if self.background_window and self.task_window_closed:
+            return None
+        else:
+            pass
         try:
-            info = await asyncio.get_running_loop().run_in_executor(
-                uia.THREAD, uia.hit_focused
-            )
+            if self.is_behind:
+                info = await asyncio.get_running_loop().run_in_executor(
+                    uia.THREAD, uia.hit_focused_in_windows, self.pinned_windows()
+                )
+            else:
+                info = await asyncio.get_running_loop().run_in_executor(
+                    uia.THREAD, uia.hit_focused
+                )
         except (comtypes.COMError, OSError):
             return None
         return hit_entry(info)
@@ -1642,13 +1702,11 @@ class DesktopPage:
     async def click_taskbar_button(
         self, entry: dict, foreground: Window, can_click: Callable[[], bool]
     ) -> tuple[int, int]:
-        from gateway.desktop import uia
-
         self.leave_system_prompts()
         if self.is_behind:
-            return found
+            raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
         else:
-            pass
+            from gateway.desktop import uia
         taskbar = user32.FindWindowW("Shell_TrayWnd", None)
         point = control_center(entry["rect"])
         if not taskbar or not taskbar_owns_point(taskbar, point):
@@ -1781,45 +1839,35 @@ class DesktopPage:
                 await self.keyboard.press("enter")
         raise PlaywrightError(f"{name} did not come to the front")
 
-    def viewport_point(self, action: dict[str, object]) -> tuple[float, float]:
-        x_value = float(action["x"])
-        y_value = float(action["y"])
-        return x_value / 1000 * VIEWPORT["width"], y_value / 1000 * VIEWPORT["height"]
-
-    def require_foreground_send_input(self, target_handle: int) -> None:
-        """Guard Layer 3 SendInput so it never steals focus or types into another user app."""
-        if self.is_behind:
-            raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
-        else:
-            actual_front = user32.GetForegroundWindow() or 0
-        if target_handle and actual_front and actual_front != target_handle:
-            raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
-        else:
-            pass
-
-    def consume_uia_retry_escalation(
+    def finish_uia_result(
         self,
-        kind: Literal["click", "type", "scroll"],
-        target_handle: int,
-        point: tuple[int, int] | None,
-        text: str = "",
-    ) -> bool:
-        """Consume previous unchanged Layer 1 record and return True when the model retries the same target."""
-        previous = self.last_unchanged_uia
-        self.last_unchanged_uia = None
-        if previous is None or previous.kind != kind or previous.window_handle != target_handle:
-            return False
-        elif kind == "type" and previous.text != text:
-            return False
-        elif previous.point is not None and point is not None:
-            return (
-                abs(previous.point[0] - point[0]) <= RETRY_ESCALATION_RADIUS_PIXELS
-                and abs(previous.point[1] - point[1]) <= RETRY_ESCALATION_RADIUS_PIXELS
-            )
-        elif kind == "type":
-            return True
+        result: UiaActionResult,
+        *,
+        fallback_point: tuple[int, int] | None = None,
+    ) -> dict[str, object]:
+        """Translate a UIA result into an executor observation or explicit error without re-pressing."""
+        if result.status == "confirmed":
+            observation: dict[str, object] = {
+                "execution_method": f"uia:{result.pattern}",
+            }
+            point = result.desktop_point or fallback_point
+            if point is not None:
+                observation["desktop_point"] = point
+            else:
+                pass
+            return observation
+        elif result.status == "unanswered":
+            raise Unanswered(result.detail)
         else:
-            return False
+            raise PlaywrightError(result.detail)
+
+    def window_center_point(self, target_handle: int) -> tuple[int, int]:
+        bounds = read_window_bounds(target_handle)
+        if bounds is not None and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+            return (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
+        else:
+            width, height = self.mouse.size
+            return width // 2, height // 2
 
     async def act(
         self,
@@ -1827,259 +1875,78 @@ class DesktopPage:
         action: dict[str, object],
         entry: dict[str, object] | None = None,
     ) -> dict[str, object]:
-        """Run a Windows action using Layer 1 UIA, Layer 2 PostMessage, then Layer 3 SendInput."""
+        """Run a Windows background-mode action via UI Automation only; report unsupported actions to the model."""
         from gateway.desktop import uia
 
         self.leave_system_prompts()
         current = self.foreground()
-        if int(current) != int(fence):
+        if self.task_window_closed:
+            raise PlaywrightError(CLOSED_WINDOW_MESSAGE)
+        elif int(current) != int(fence):
             raise PlaywrightError("Foreground window changed; action cancelled")
         else:
             target_handle = int(current)
             kind = str(action["action"])
             self.acting_since = time.monotonic()
-        if kind == "open_app":
-            self.last_unchanged_uia = None
-            if self.is_behind:
-                raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
-            else:
-                await self.open_app(str(action["name"]))
-                if self.task_window is not None:
-                    self.task_window = user32.GetForegroundWindow() or self.task_window
-                else:
-                    pass
-                return {"execution_method": "open_app"}
-        elif kind in ("click", "double_click"):
+            handles = self.pinned_windows() or (target_handle,)
+            behind = self.is_behind
+        if kind == "click" and not action.get("modifiers"):
             pixel_x, pixel_y = self.screen_point(action["x"], action["y"])
-            modifiers = str(action.get("modifiers") or "")
             expected_name = str(entry.get("name") or "") if entry is not None else ""
-            skip_uia = self.consume_uia_retry_escalation(
-                "click", target_handle, (pixel_x, pixel_y)
-            )
-            if kind == "click" and not modifiers and not skip_uia:
-                uia_result = await asyncio.get_running_loop().run_in_executor(
-                    uia.THREAD,
-                    lambda: uia.execute_click_at(
-                        target_handle, pixel_x, pixel_y, expected_name=expected_name
-                    ),
-                )
-                if uia_result.status == "confirmed":
-                    self.last_point = uia_result.desktop_point or (pixel_x, pixel_y)
-                    return {
-                        "execution_method": f"uia:{uia_result.pattern}",
-                        "desktop_point": self.last_point,
-                    }
-                elif uia_result.status == "unchanged":
-                    self.last_point = uia_result.desktop_point or (pixel_x, pixel_y)
-                    self.last_unchanged_uia = UnchangedUiaAttempt(
-                        kind="click",
-                        window_handle=target_handle,
-                        point=(pixel_x, pixel_y),
-                    )
-                    raise Unanswered(
-                        f"{uia_result.detail}; repeating this click will escalate to the next input layer"
-                    )
-                elif uia_result.status == "unanswered":
-                    self.last_point = uia_result.desktop_point or (pixel_x, pixel_y)
-                    raise Unanswered(uia_result.detail)
-                else:
-                    pass
-            else:
-                pass
-            if not modifiers:
-                posted, detail = await asyncio.to_thread(
-                    post_click,
-                    target_handle,
+            uia_result = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD,
+                lambda: uia.execute_click_at(
+                    handles,
                     pixel_x,
                     pixel_y,
-                    double_click=kind == "double_click",
-                )
-                if posted:
-                    self.last_point = (pixel_x, pixel_y)
-                    dump(f"  {detail} at {(pixel_x, pixel_y)}")
-                    return {
-                        "execution_method": "post_message",
-                        "desktop_point": self.last_point,
-                    }
-                else:
-                    pass
-            else:
-                pass
-            self.require_foreground_send_input(target_handle)
-            vp_x, vp_y = self.viewport_point(action)
-            with self.acting_on(fence):
-                if modifiers:
-                    held_keys = [resolve_key(name) for name in modifiers.split("+")]
-                    pressed = []
-                    try:
-                        for key in held_keys:
-                            self.keyboard.controller.press(key)
-                            pressed.append(key)
-                        await self.mouse.click(vp_x, vp_y)
-                    finally:
-                        for key in reversed(pressed):
-                            self.keyboard.controller.release(key)
-                elif kind == "double_click":
-                    await self.mouse.dblclick(vp_x, vp_y)
-                else:
-                    await self.mouse.click(vp_x, vp_y)
-            self.last_point = (pixel_x, pixel_y)
-            return {"execution_method": "send_input", "desktop_point": self.last_point}
+                    expected_name=expected_name,
+                    is_behind=behind,
+                ),
+            )
+            return self.finish_uia_result(
+                uia_result, fallback_point=(pixel_x, pixel_y)
+            )
         elif kind in ("type", "append"):
             text = str(action["text"])
-            point_x = self.last_point[0] if self.last_point is not None else None
-            point_y = self.last_point[1] if self.last_point is not None else None
-            skip_uia = self.consume_uia_retry_escalation(
-                "type", target_handle, self.last_point, text=text
-            )
-            if kind == "type" and "\n" not in text and "\r" not in text and not skip_uia:
-                uia_result = await asyncio.get_running_loop().run_in_executor(
-                    uia.THREAD,
-                    uia.execute_set_value_at,
-                    target_handle,
-                    point_x,
-                    point_y,
+            uia_result = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD,
+                lambda: uia.execute_type_in_windows(
+                    handles,
                     text,
-                )
-                if uia_result.status == "confirmed":
-                    return {"execution_method": "uia:value"}
-                elif uia_result.status == "unchanged":
-                    self.last_unchanged_uia = UnchangedUiaAttempt(
-                        kind="type",
-                        window_handle=target_handle,
-                        point=self.last_point,
-                        text=text,
-                    )
-                    raise Unanswered(
-                        f"{uia_result.detail}; repeating this type will escalate to the next input layer"
-                    )
-                elif uia_result.status == "unanswered":
-                    raise Unanswered(uia_result.detail)
-                else:
-                    pass
-            else:
-                pass
-            posted, detail = await asyncio.to_thread(
-                post_text, target_handle, point_x, point_y, text
+                    append=kind == "append",
+                    is_behind=behind,
+                ),
             )
-            if posted:
-                dump(f"  {detail}")
-                return {"execution_method": "post_message"}
-            else:
-                pass
-            self.require_foreground_send_input(target_handle)
-            with self.acting_on(fence):
-                await self.keyboard.type(text)
-            return {"execution_method": "send_input"}
+            return self.finish_uia_result(uia_result)
         elif kind == "scroll":
             delta_y = float(action.get("dy", 0))
             if "x" in action and "y" in action:
                 pixel_x, pixel_y = self.screen_point(action["x"], action["y"])
-            elif self.last_point is not None:
-                pixel_x, pixel_y = self.last_point
             else:
-                width, height = self.mouse.size
-                pixel_x, pixel_y = width // 2, height // 2
-            skip_uia = self.consume_uia_retry_escalation(
-                "scroll", target_handle, (pixel_x, pixel_y)
-            )
-            if not skip_uia:
-                uia_result = await asyncio.get_running_loop().run_in_executor(
-                    uia.THREAD,
-                    uia.execute_scroll_at,
-                    target_handle,
+                pixel_x, pixel_y = self.window_center_point(target_handle)
+            uia_result = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD,
+                lambda: uia.execute_scroll_at(
+                    handles,
                     pixel_x,
                     pixel_y,
                     delta_y,
-                )
-                if uia_result.status == "confirmed":
-                    self.last_point = (pixel_x, pixel_y)
-                    return {
-                        "execution_method": "uia:scroll",
-                        "desktop_point": self.last_point,
-                    }
-                elif uia_result.status == "unchanged":
-                    self.last_point = (pixel_x, pixel_y)
-                    self.last_unchanged_uia = UnchangedUiaAttempt(
-                        kind="scroll",
-                        window_handle=target_handle,
-                        point=(pixel_x, pixel_y),
-                    )
-                    raise Unanswered(
-                        f"{uia_result.detail}; repeating this scroll will escalate to the next input layer"
-                    )
-                elif uia_result.status == "unanswered":
-                    self.last_point = (pixel_x, pixel_y)
-                    raise Unanswered(uia_result.detail)
-                else:
-                    pass
-            else:
-                pass
-            posted, detail = await asyncio.to_thread(
-                post_scroll, target_handle, pixel_x, pixel_y, delta_y
+                    is_behind=behind,
+                ),
             )
-            if posted:
-                self.last_point = (pixel_x, pixel_y)
-                dump(f"  {detail} at {(pixel_x, pixel_y)}")
-                return {
-                    "execution_method": "post_message",
-                    "desktop_point": self.last_point,
-                }
-            else:
-                pass
-            self.require_foreground_send_input(target_handle)
-            with self.acting_on(fence):
-                if "x" in action and "y" in action:
-                    self.mouse.move(*self.viewport_point(action))
-                else:
-                    pass
-                await self.mouse.wheel(float(action.get("dx", 0)), delta_y)
-            self.last_point = (pixel_x, pixel_y)
-            return {"execution_method": "send_input", "desktop_point": self.last_point}
-        elif kind == "drag":
-            self.last_unchanged_uia = None
-            self.require_foreground_send_input(target_handle)
-            start_x = float(action["x"]) / 1000 * VIEWPORT["width"]
-            start_y = float(action["y"]) / 1000 * VIEWPORT["height"]
-            end_x = float(action["to_x"]) / 1000 * VIEWPORT["width"]
-            end_y = float(action["to_y"]) / 1000 * VIEWPORT["height"]
-            with self.acting_on(fence):
-                await self.mouse.drag(start_x, start_y, end_x, end_y)
-            self.last_point = self.screen_point(action["to_x"], action["to_y"])
-            return {"execution_method": "send_input", "desktop_point": self.last_point}
-        elif kind in ("key", "press_key", "enter", "backspace", "escape", "tab"):
-            self.last_unchanged_uia = None
-            combo = str(action["key"]) if kind in ("key", "press_key") else kind
-            if is_system_shortcut(combo) and self.is_behind:
-                raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
-            else:
-                pass
-            if self.is_behind:
-                point_x = self.last_point[0] if self.last_point is not None else None
-                point_y = self.last_point[1] if self.last_point is not None else None
-                posted, detail = await asyncio.to_thread(
-                    post_key, target_handle, point_x, point_y, combo
-                )
-                if posted:
-                    dump(f"  {detail}")
-                    return {"execution_method": "post_message"}
-                else:
-                    raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
-            else:
-                self.require_foreground_send_input(target_handle)
-                with self.acting_on(fence):
-                    await self.keyboard.press(combo)
-                return {"execution_method": "send_input"}
-        elif kind == "hold":
-            self.last_unchanged_uia = None
-            self.require_foreground_send_input(target_handle)
-            with self.acting_on(fence):
-                keys = [str(item) for item in action.get("keys", ())]
-                await self.keyboard.hold(keys, int(action["ms"]))
-            return {"execution_method": "send_input"}
+            return self.finish_uia_result(
+                uia_result, fallback_point=(pixel_x, pixel_y)
+            )
+        elif behind:
+            raise PlaywrightError(
+                f"{kind} cannot be performed via Windows UI Automation while the user is in another app. "
+                "Do it another way, or ask the user to bring this app to the front"
+            )
         else:
-            self.last_unchanged_uia = None
-            raise PlaywrightError(f"Unsupported Windows background action: {kind}")
+            raise PlaywrightError(
+                f"{kind} is not supported via Windows UI Automation in background window mode; "
+                "use a UIA-supported click, type, or scroll action, or ask the user"
+            )
 
     async def bring_to_front(self) -> None:
         pass

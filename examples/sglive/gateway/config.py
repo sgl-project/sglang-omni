@@ -207,7 +207,7 @@ class Settings(BaseModel):
     background_window: bool = option(
         False,
         "screen",
-        "work in a Windows task window behind other apps with UIA, PostMessage, and SendInput fallback",
+        "capture a pinned Windows task window with its dialogs and menus, and act through UI Automation",
     )
     annotate: bool = option(
         False,

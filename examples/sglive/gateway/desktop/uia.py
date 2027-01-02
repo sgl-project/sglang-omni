@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import ctypes
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-import time
 from typing import Literal
 
 import comtypes
 import comtypes.client
 from gateway.desktop.windows_background import (
-    UIA_DISAPPEARED_HRESULTS,
     UiaActionResult,
     classify_com_hresult,
+    focused_child_hwnd,
+    read_window_bounds,
+    root_window_handle,
 )
 
 comtypes.client.GetModule("UIAutomationCore.dll")
@@ -23,8 +23,6 @@ MAX_ELEMENTS = 60
 MAX_NAME = 40
 MAX_HIT_DEPTH = 12
 MAX_HIT_NAME = 100
-READBACK_SETTLE_SECONDS = 0.05
-MAX_SIBLING_TEXTS = 3
 MAX_WINDOW_CANDIDATES = 250
 PAGE_CONTROL_TYPES = frozenset(
     {
@@ -473,112 +471,88 @@ def taskbar_button_matches(
     return False
 
 
-@dataclass(frozen=True, kw_only=True)
-class ControlSnapshot:
-    name: str
-    value: str | None
-    toggle_state: int | None
-    is_selected: bool | None
-    expand_state: int | None
-    is_offscreen: bool | None
-    sibling_texts: tuple[str, ...]
+def classify_com_error(
+    error: comtypes.COMError, *, after_invoke: bool = False
+) -> Literal["unsupported", "disabled", "unavailable", "unanswered"]:
+    """Classify UIA COM errors accurately per UIAutomationCoreApi.h."""
+    return classify_com_hresult(error.hresult, after_invoke=after_invoke)
 
 
-def classify_com_error(error: comtypes.COMError) -> Literal["unsupported", "unanswered"]:
-    """Separate explicit unsupported COM errors from ambiguous timeout or disconnect failures."""
-    return classify_com_hresult(error.hresult)
-
-
-def read_sibling_texts(element: UIA.IUIAutomationElement) -> tuple[str, ...]:
-    """Read up to MAX_SIBLING_TEXTS adjacent static text labels for readback verification."""
-    walker = STATE["automation"].ControlViewWalker
-    texts: list[str] = []
-    for direction in ("next", "previous"):
-        sibling = element
-        while len(texts) < MAX_SIBLING_TEXTS:
-            try:
-                sibling = (
-                    walker.GetNextSiblingElement(sibling)
-                    if direction == "next"
-                    else walker.GetPreviousSiblingElement(sibling)
-                )
-            except comtypes.COMError:
-                break
-            if not sibling:
-                break
-            else:
-                pass
-            try:
-                if sibling.CurrentControlType == UIA.UIA_TextControlTypeId:
-                    label = " ".join((sibling.CurrentName or "").split())[:MAX_HIT_NAME]
-                    if label:
-                        texts.append(label)
-                    else:
-                        pass
-                else:
-                    pass
-            except comtypes.COMError:
-                break
-    return tuple(texts)
-
-
-def read_control_text(element: UIA.IUIAutomationElement) -> str | None:
-    """Read current text from ValuePattern or TextPattern when available."""
-    try:
-        raw_pattern = element.GetCurrentPattern(UIA.UIA_ValuePatternId)
-        if raw_pattern:
-            value_pattern = raw_pattern.QueryInterface(UIA.IUIAutomationValuePattern)
-            return str(value_pattern.CurrentValue or "")
+def window_at_point(
+    window_handles: tuple[int, ...], screen_x: int, screen_y: int
+) -> int | None:
+    """Return the frontmost window in window_handles whose bounds contain (screen_x, screen_y)."""
+    for handle in window_handles:
+        bounds = read_window_bounds(handle)
+        if (
+            bounds is not None
+            and bounds[0] <= screen_x <= bounds[2]
+            and bounds[1] <= screen_y <= bounds[3]
+        ):
+            return handle
         else:
             pass
-    except comtypes.COMError:
-        pass
-    try:
-        raw_text = element.GetCurrentPattern(UIA.UIA_TextPatternId)
-        if raw_text:
-            text_pattern = raw_text.QueryInterface(UIA.IUIAutomationTextPattern)
-            return str(text_pattern.DocumentRange.GetText(-1) or "")
-        else:
-            pass
-    except comtypes.COMError:
-        pass
     return None
 
 
-def snapshot_control(element: UIA.IUIAutomationElement) -> ControlSnapshot | None:
-    """Capture a lightweight property and neighbor snapshot before or after a UIA action."""
-    try:
-        name = " ".join((element.CurrentName or "").split())[:MAX_HIT_NAME]
-        is_offscreen_raw = element.GetCurrentPropertyValueEx(
-            UIA.UIA_IsOffscreenPropertyId, True
-        )
-        is_offscreen = is_offscreen_raw if isinstance(is_offscreen_raw, bool) else None
-        toggle_raw = element.GetCurrentPropertyValueEx(
-            UIA.UIA_ToggleToggleStatePropertyId, True
-        )
-        toggle_state = toggle_raw if isinstance(toggle_raw, int) else None
-        selected_raw = element.GetCurrentPropertyValueEx(
-            UIA.UIA_SelectionItemIsSelectedPropertyId, True
-        )
-        is_selected = selected_raw if isinstance(selected_raw, bool) else None
-        expand_raw = element.GetCurrentPropertyValueEx(
-            UIA.UIA_ExpandCollapseExpandCollapseStatePropertyId, True
-        )
-        expand_state = expand_raw if isinstance(expand_raw, int) else None
-    except comtypes.COMError as error:
-        if error.hresult in UIA_DISAPPEARED_HRESULTS:
-            return None
+def read_windows(window_handles: tuple[int, ...]) -> list[dict]:
+    """Read controls across a front-to-back pinned window group, hiding controls covered by higher dialogs or menus."""
+    if not STATE:
+        setup()
+    else:
+        pass
+    higher_bounds: list[tuple[int, int, int, int]] = []
+    controls: list[dict] = []
+    for handle in window_handles:
+        try:
+            window_controls = read(handle)
+        except (comtypes.COMError, OSError):
+            window_controls = []
+        for control in window_controls:
+            left, top, right, bottom = control["rect"]
+            center_x = (left + right) // 2
+            center_y = (top + bottom) // 2
+            covered = any(
+                box[0] <= center_x <= box[2] and box[1] <= center_y <= box[3]
+                for box in higher_bounds
+            )
+            if not covered:
+                controls.append(control)
+                if len(controls) >= MAX_ELEMENTS:
+                    return controls
+                else:
+                    pass
+            else:
+                pass
+        bounds = read_window_bounds(handle)
+        if bounds is not None:
+            higher_bounds.append(bounds)
         else:
-            raise
-    return ControlSnapshot(
-        name=name,
-        value=read_control_text(element),
-        toggle_state=toggle_state,
-        is_selected=is_selected,
-        expand_state=expand_state,
-        is_offscreen=is_offscreen,
-        sibling_texts=read_sibling_texts(element),
-    )
+            pass
+    return controls
+
+
+def element_root_handle(element: UIA.IUIAutomationElement) -> int:
+    """Walk up UIA ancestors to find the native top-level HWND owning element."""
+    walker = STATE["automation"].RawViewWalker
+    current = element
+    for _ in range(MAX_HIT_DEPTH * 2):
+        if not current:
+            return 0
+        else:
+            pass
+        try:
+            handle = int(current.CurrentNativeWindowHandle or 0)
+        except comtypes.COMError:
+            return 0
+        if handle:
+            return root_window_handle(handle)
+        else:
+            try:
+                current = walker.GetParentElement(current)
+            except comtypes.COMError:
+                return 0
+    return 0
 
 
 def find_window_element_at(
@@ -623,7 +597,9 @@ def find_window_element_at(
         else:
             pass
         rect = candidate.CachedBoundingRectangle
-        if not (rect.left <= screen_x <= rect.right and rect.top <= screen_y <= rect.bottom):
+        if not (
+            rect.left <= screen_x <= rect.right and rect.top <= screen_y <= rect.bottom
+        ):
             continue
         else:
             area = max(1, (rect.right - rect.left) * (rect.bottom - rect.top))
@@ -640,13 +616,120 @@ def find_window_element_at(
     return best_element
 
 
-def hit_window_point(window_handle: int, x: int, y: int) -> dict[str, object] | None:
-    """Read the control at (x, y) inside a possibly occluded window. Runs on THREAD."""
-    element = find_window_element_at(window_handle, x, y)
+def find_element_in_windows(
+    window_handles: tuple[int, ...],
+    screen_x: int,
+    screen_y: int,
+    *,
+    expected_name: str = "",
+    control_types: frozenset[int] | None = None,
+) -> UIA.IUIAutomationElement | None:
+    """Resolve the target element inside the frontmost window of window_handles covering (screen_x, screen_y)."""
+    top_handle = window_at_point(window_handles, screen_x, screen_y)
+    if top_handle is None:
+        return None
+    else:
+        return find_window_element_at(
+            top_handle,
+            screen_x,
+            screen_y,
+            expected_name=expected_name,
+            control_types=control_types,
+        )
+
+
+def hit_windows_point(
+    window_handles: tuple[int, ...], x: int, y: int
+) -> dict[str, object] | None:
+    """Read the control at (x, y) in the frontmost window of a pinned group. Runs on THREAD."""
+    element = find_element_in_windows(window_handles, x, y)
     if element is None:
         return None
     else:
         return describe_hit(element, STATE["automation"].RawViewWalker)
+
+
+def focused_element_in_windows(
+    window_handles: tuple[int, ...], *, is_behind: bool
+) -> UIA.IUIAutomationElement | None:
+    """Find the focused control without reading focus from another app when behind."""
+    if not STATE:
+        setup()
+    else:
+        pass
+    automation = STATE["automation"]
+    if not is_behind:
+        try:
+            return automation.GetFocusedElement()
+        except comtypes.COMError:
+            return None
+    else:
+        pass
+    if not window_handles:
+        return None
+    else:
+        handle_set = set(window_handles)
+    try:
+        global_focus = automation.GetFocusedElement()
+    except comtypes.COMError:
+        global_focus = None
+    if global_focus and element_root_handle(global_focus) in handle_set:
+        return global_focus
+    else:
+        pass
+    focus_condition = automation.CreatePropertyCondition(
+        UIA.UIA_HasKeyboardFocusPropertyId, True
+    )
+    for handle in window_handles:
+        child = focused_child_hwnd(handle)
+        if child is not None:
+            try:
+                child_element = automation.ElementFromHandle(child)
+            except comtypes.COMError:
+                child_element = None
+            if child_element:
+                return child_element
+            else:
+                pass
+        else:
+            pass
+        try:
+            root = automation.ElementFromHandle(handle)
+            focused_child = (
+                root.FindFirst(UIA.TreeScope_Descendants, focus_condition)
+                if root
+                else None
+            )
+        except comtypes.COMError:
+            focused_child = None
+        if focused_child:
+            return focused_child
+        else:
+            pass
+    return None
+
+
+def focused_label_in_windows(window_handles: tuple[int, ...]) -> str:
+    """Read the focused control label strictly inside window_handles. Runs on THREAD."""
+    element = focused_element_in_windows(window_handles, is_behind=True)
+    if not element:
+        return ""
+    else:
+        try:
+            return " ".join((element.CurrentName or "").split())
+        except comtypes.COMError:
+            return ""
+
+
+def hit_focused_in_windows(
+    window_handles: tuple[int, ...],
+) -> dict[str, object] | None:
+    """Describe the focused control strictly inside window_handles for safety checks. Runs on THREAD."""
+    element = focused_element_in_windows(window_handles, is_behind=True)
+    if not element:
+        return None
+    else:
+        return describe_hit(element, STATE["automation"].RawViewWalker, for_focus=True)
 
 
 def element_center(element: UIA.IUIAutomationElement) -> tuple[int, int] | None:
@@ -660,44 +743,105 @@ def element_center(element: UIA.IUIAutomationElement) -> tuple[int, int] | None:
         return None
 
 
+def resolve_clickable_element(
+    element: UIA.IUIAutomationElement, walker
+) -> UIA.IUIAutomationElement:
+    """Walk up from a child text or icon node to the nearest clickable UIA control."""
+    current = element
+    for _ in range(MAX_HIT_DEPTH):
+        if not current:
+            break
+        else:
+            pass
+        try:
+            control_type = current.CurrentControlType
+        except comtypes.COMError:
+            break
+        if control_type in PAGE_CONTROL_TYPES:
+            break
+        elif control_type in ROLES or _supports_invoke(current):
+            return current
+        else:
+            try:
+                current = walker.GetParentElement(current)
+            except comtypes.COMError:
+                break
+    return element
+
+
+def read_element_target_metadata(
+    element: UIA.IUIAutomationElement,
+) -> dict[str, object]:
+    """Read editability and password metadata for a live UIA element."""
+
+    def read_bool(prop_id: int) -> bool | None:
+        value = element.GetCurrentPropertyValueEx(prop_id, True)
+        return value if isinstance(value, bool) else None
+
+    return {
+        "control_type": element.CurrentControlType,
+        "enabled": read_bool(UIA.UIA_IsEnabledPropertyId),
+        "password": read_bool(UIA.UIA_IsPasswordPropertyId) is True,
+        "has_value": read_bool(UIA.UIA_IsValuePatternAvailablePropertyId) is True,
+        "read_only": read_bool(UIA.UIA_ValueIsReadOnlyPropertyId),
+        "has_text_edit": read_bool(UIA.UIA_IsTextEditPatternAvailablePropertyId)
+        is True,
+    }
+
+
 def execute_click_at(
-    window_handle: int,
+    window_handles: tuple[int, ...],
     screen_x: int,
     screen_y: int,
     *,
     expected_name: str = "",
+    is_behind: bool = True,
 ) -> UiaActionResult:
-    """Execute a Layer 1 UIA click pattern inside window_handle with post-action readback."""
-    element = find_window_element_at(
-        window_handle, screen_x, screen_y, expected_name=expected_name
-    )
+    """Execute a UIA click pattern without re-pressing after a successful invocation."""
+    if not STATE:
+        setup()
+    else:
+        pass
+    automation = STATE["automation"]
+    if is_behind:
+        element = find_element_in_windows(
+            window_handles, screen_x, screen_y, expected_name=expected_name
+        )
+    else:
+        try:
+            hit = automation.ElementFromPoint(UIA.tagPOINT(int(screen_x), int(screen_y)))
+        except comtypes.COMError:
+            hit = None
+        element = (
+            resolve_clickable_element(hit, automation.RawViewWalker) if hit else None
+        )
     if element is None:
         return UiaActionResult(
             status="unsupported",
             pattern="",
-            detail="no UIA control at target point",
+            detail="No clickable UIA control at target point",
         )
     else:
         point = element_center(element) or (screen_x, screen_y)
-    try:
-        before = snapshot_control(element)
-    except comtypes.COMError as error:
+    if _is_disabled(element):
         return UiaActionResult(
-            status=classify_com_error(error),
+            status="disabled",
             pattern="",
-            detail=f"UIA readback failed before action: {error}",
-            desktop_point=point,
-        )
-    if before is None:
-        return UiaActionResult(
-            status="unsupported",
-            pattern="",
-            detail="target UIA control is no longer available",
+            detail="Target UIA control is disabled",
             desktop_point=point,
         )
     else:
         pass
-    control_type = element.CurrentControlType
+    try:
+        control_type = element.CurrentControlType
+    except comtypes.COMError as error:
+        status = classify_com_error(error, after_invoke=False)
+        return UiaActionResult(
+            status=status,
+            pattern="",
+            detail=f"Target UIA control could not be read (COM error {error.hresult})",
+            desktop_point=point,
+        )
     pattern_name = ""
     try:
         if control_type == UIA.UIA_CheckBoxControlTypeId:
@@ -726,7 +870,10 @@ def execute_click_at(
                 expand_pattern = raw.QueryInterface(
                     UIA.IUIAutomationExpandCollapsePattern
                 )
-                if expand_pattern.CurrentExpandCollapseState == UIA.ExpandCollapseState_Expanded:
+                if (
+                    expand_pattern.CurrentExpandCollapseState
+                    == UIA.ExpandCollapseState_Expanded
+                ):
                     expand_pattern.Collapse()
                 else:
                     expand_pattern.Expand()
@@ -743,151 +890,119 @@ def execute_click_at(
                 return UiaActionResult(
                     status="unsupported",
                     pattern="",
-                    detail="control exposes no supported UIA click pattern",
+                    detail="Control exposes no supported UIA click pattern",
                     desktop_point=point,
                 )
         else:
             pass
     except comtypes.COMError as error:
-        status = classify_com_error(error)
+        status = classify_com_error(error, after_invoke=bool(pattern_name))
         return UiaActionResult(
             status=status,
             pattern=pattern_name,
-            detail=f"UIA {pattern_name or 'action'} raised COM error {error.hresult}",
+            detail=f"UIA {pattern_name or 'click'} failed with COM error {error.hresult}",
             desktop_point=point,
         )
-    time.sleep(READBACK_SETTLE_SECONDS)
-    try:
-        after = snapshot_control(element)
-    except comtypes.COMError:
-        return UiaActionResult(
-            status="unanswered",
-            pattern=pattern_name,
-            detail=f"UIA {pattern_name} ran but readback could not confirm state; inspect the next screenshot",
-            desktop_point=point,
-        )
-    if after is None or after != before:
-        return UiaActionResult(
-            status="confirmed",
-            pattern=pattern_name,
-            detail=f"UIA {pattern_name} confirmed by control state change",
-            desktop_point=point,
-        )
-    else:
-        return UiaActionResult(
-            status="unchanged",
-            pattern=pattern_name,
-            detail=f"UIA {pattern_name} returned without local control change; inspect the screenshot before retrying",
-            desktop_point=point,
-        )
+    return UiaActionResult(
+        status="confirmed",
+        pattern=pattern_name,
+        detail=f"UIA {pattern_name} succeeded",
+        desktop_point=point,
+    )
 
 
-def execute_set_value_at(
-    window_handle: int,
-    screen_x: int | None,
-    screen_y: int | None,
+def execute_type_in_windows(
+    window_handles: tuple[int, ...],
     text: str,
+    *,
+    append: bool = False,
+    is_behind: bool = True,
 ) -> UiaActionResult:
-    """Execute Layer 1 UIA ValuePattern.SetValue on an editable control inside window_handle."""
-    if not STATE:
-        setup()
-    else:
-        pass
-    element = None
-    if screen_x is not None and screen_y is not None:
-        element = find_window_element_at(
-            window_handle,
-            screen_x,
-            screen_y,
-            control_types=TEXT_CONTROL_TYPES,
-        )
-    else:
-        root = STATE["automation"].ElementFromHandle(window_handle)
-        if root:
-            for control_type in (
-                UIA.UIA_EditControlTypeId,
-                UIA.UIA_DocumentControlTypeId,
-            ):
-                condition = STATE["automation"].CreatePropertyCondition(
-                    UIA.UIA_ControlTypePropertyId, control_type
-                )
-                element = root.FindFirst(UIA.TreeScope_Descendants, condition)
-                if element:
-                    break
-                else:
-                    pass
-        else:
-            pass
+    """Set or append text on the focused editable UIA control without falling back to unrelated fields."""
+    element = focused_element_in_windows(window_handles, is_behind=is_behind)
     if element is None:
         return UiaActionResult(
             status="unsupported",
             pattern="",
-            detail="no editable UIA control found",
+            detail="No focused editable UIA field found in the task window",
         )
     else:
         point = element_center(element)
     try:
-        if element.GetCurrentPropertyValueEx(UIA.UIA_IsPasswordPropertyId, True) is True:
-            return UiaActionResult(
-                status="unanswered",
-                pattern="value",
-                detail="Secure input is active; take over manually",
-                desktop_point=point,
-            )
-        elif (
-            element.GetCurrentPropertyValueEx(UIA.UIA_ValueIsReadOnlyPropertyId, True)
-            is True
-        ):
+        metadata = read_element_target_metadata(element)
+    except comtypes.COMError as error:
+        return UiaActionResult(
+            status=classify_com_error(error, after_invoke=False),
+            pattern="value",
+            detail=f"Could not inspect focused UIA field (COM error {error.hresult})",
+            desktop_point=point,
+        )
+    if metadata["password"]:
+        return UiaActionResult(
+            status="password",
+            pattern="value",
+            detail="Secure input is active; take over manually",
+            desktop_point=point,
+        )
+    elif metadata["enabled"] is False:
+        return UiaActionResult(
+            status="disabled",
+            pattern="value",
+            detail="Focused UIA field is disabled",
+            desktop_point=point,
+        )
+    elif not accepts_text(metadata):
+        return UiaActionResult(
+            status="unsupported",
+            pattern="value",
+            detail="Focused UIA control is not an editable text field",
+            desktop_point=point,
+        )
+    else:
+        pass
+    try:
+        raw = element.GetCurrentPattern(UIA.UIA_ValuePatternId)
+        if not raw:
             return UiaActionResult(
                 status="unsupported",
-                pattern="value",
-                detail="control value is read-only",
+                pattern="",
+                detail="Focused UIA field does not expose ValuePattern",
                 desktop_point=point,
             )
         else:
-            raw = element.GetCurrentPattern(UIA.UIA_ValuePatternId)
-            if not raw:
-                return UiaActionResult(
-                    status="unsupported",
-                    pattern="",
-                    detail="control does not expose ValuePattern",
-                    desktop_point=point,
-                )
-            else:
-                value_pattern = raw.QueryInterface(UIA.IUIAutomationValuePattern)
-                value_pattern.SetValue(text)
+            value_pattern = raw.QueryInterface(UIA.IUIAutomationValuePattern)
+            new_value = (
+                f"{value_pattern.CurrentValue or ''}{text}" if append else text
+            )
+            value_pattern.SetValue(new_value)
     except comtypes.COMError as error:
         return UiaActionResult(
-            status=classify_com_error(error),
+            status=classify_com_error(error, after_invoke=True),
             pattern="value",
             detail=f"UIA ValuePattern.SetValue failed with COM error {error.hresult}",
             desktop_point=point,
         )
-    time.sleep(READBACK_SETTLE_SECONDS)
-    after_text = read_control_text(element)
-    if after_text is not None and text in after_text:
-        return UiaActionResult(
-            status="confirmed",
-            pattern="value",
-            detail="UIA ValuePattern.SetValue confirmed by readback",
-            desktop_point=point,
-        )
-    else:
-        return UiaActionResult(
-            status="unchanged",
-            pattern="value",
-            detail="UIA ValuePattern.SetValue returned without matching readback; inspect the screenshot",
-            desktop_point=point,
-        )
+    return UiaActionResult(
+        status="confirmed",
+        pattern="value",
+        detail="UIA ValuePattern.SetValue succeeded",
+        desktop_point=point,
+    )
 
 
 def execute_scroll_at(
-    window_handle: int,
+    window_handles: tuple[int, ...],
     screen_x: int,
     screen_y: int,
     delta_pixels: float,
+    *,
+    is_behind: bool = True,
 ) -> UiaActionResult:
-    """Execute Layer 1 UIA ScrollPattern on the nearest scrollable control containing (screen_x, screen_y)."""
+    """Execute UIA ScrollPattern on the nearest scrollable control containing (screen_x, screen_y)."""
+    if not STATE:
+        setup()
+    else:
+        pass
     scrollable_types = frozenset(
         {
             UIA.UIA_ListControlTypeId,
@@ -898,17 +1013,25 @@ def execute_scroll_at(
             UIA.UIA_DataGridControlTypeId,
         }
     )
-    element = find_window_element_at(
-        window_handle,
-        screen_x,
-        screen_y,
-        control_types=scrollable_types,
-    )
+    if is_behind:
+        element = find_element_in_windows(
+            window_handles,
+            screen_x,
+            screen_y,
+            control_types=scrollable_types,
+        )
+    else:
+        try:
+            element = STATE["automation"].ElementFromPoint(
+                UIA.tagPOINT(int(screen_x), int(screen_y))
+            )
+        except comtypes.COMError:
+            element = None
     if element is None:
         return UiaActionResult(
             status="unsupported",
             pattern="",
-            detail="no scrollable UIA control at target point",
+            detail="No scrollable UIA control at target point",
         )
     else:
         point = (screen_x, screen_y)
@@ -934,50 +1057,40 @@ def execute_scroll_at(
         return UiaActionResult(
             status="unsupported",
             pattern="",
-            detail="control does not expose ScrollPattern",
+            detail="Control does not expose ScrollPattern",
             desktop_point=point,
         )
     else:
         pass
     try:
-        before_percent = scroll_pattern.CurrentVerticalScrollPercent
-        direction = (
-            UIA.ScrollAmount_LargeIncrement
-            if delta_pixels >= 0
-            else UIA.ScrollAmount_LargeDecrement
-        )
-        scroll_pattern.Scroll(UIA.ScrollAmount_NoAmount, direction)
+        scrollable = getattr(scroll_pattern, "CurrentVerticallyScrollable", True)
+        if scrollable is False:
+            return UiaActionResult(
+                status="unsupported",
+                pattern="scroll",
+                detail="Control is not vertically scrollable via UIA",
+                desktop_point=point,
+            )
+        else:
+            direction = (
+                UIA.ScrollAmount_LargeIncrement
+                if delta_pixels >= 0
+                else UIA.ScrollAmount_LargeDecrement
+            )
+            scroll_pattern.Scroll(UIA.ScrollAmount_NoAmount, direction)
     except comtypes.COMError as error:
         return UiaActionResult(
-            status=classify_com_error(error),
+            status=classify_com_error(error, after_invoke=True),
             pattern="scroll",
             detail=f"UIA ScrollPattern failed with COM error {error.hresult}",
             desktop_point=point,
         )
-    time.sleep(READBACK_SETTLE_SECONDS)
-    try:
-        after_percent = scroll_pattern.CurrentVerticalScrollPercent
-    except comtypes.COMError:
-        return UiaActionResult(
-            status="unanswered",
-            pattern="scroll",
-            detail="UIA scroll ran but position readback failed; inspect the screenshot",
-            desktop_point=point,
-        )
-    if after_percent != before_percent:
-        return UiaActionResult(
-            status="confirmed",
-            pattern="scroll",
-            detail=f"UIA scroll moved {before_percent}->{after_percent}",
-            desktop_point=point,
-        )
-    else:
-        return UiaActionResult(
-            status="unchanged",
-            pattern="scroll",
-            detail="UIA scroll returned without scroll position change; inspect the screenshot",
-            desktop_point=point,
-        )
+    return UiaActionResult(
+        status="confirmed",
+        pattern="scroll",
+        detail="UIA ScrollPattern succeeded",
+        desktop_point=point,
+    )
 
 
 if __name__ == "__main__":

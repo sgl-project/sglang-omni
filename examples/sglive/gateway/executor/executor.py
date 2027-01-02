@@ -3430,14 +3430,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             message = str(exc)
                             history.append(f"{line}   UNSURE: {message}")
                             results.append(history[-1])
-                        except Unanswered as exc:
+                        except Unanswered:
                             status = "uncertain"
-                            detail = str(exc).strip()
-                            message = detail or "The app did not answer in time."
+                            message = "The app did not answer in time."
                             history.append(
-                                f"{line}   UNSURE: {detail}"
-                                if detail
-                                else f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
+                                f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
                                 "check this screenshot before doing it again"
                             )
                             results.append(history[-1])
@@ -3460,13 +3457,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             status == "succeeded"
                             and sends
                             and (
-                                execution_method
-                                in (
-                                    "accessibility",
-                                    "pointer",
-                                    "post_message",
-                                    "send_input",
-                                )
+                                execution_method in ("accessibility", "pointer")
                                 or (
                                     isinstance(execution_method, str)
                                     and execution_method.startswith("uia:")
