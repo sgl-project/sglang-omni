@@ -48,6 +48,14 @@ struct SpeechPrompt {
   bool text_up_front = true;
 };
 
+// A speaker and language the talker has read, ready for a reply's text.
+struct StreamingVoice {
+  std::vector<omni_common::KVCache> caches;
+  mlx::core::array codec_start; // [1, 1, hidden], added to the first token
+  mlx::core::array tts_eos;     // [1, 1, hidden], read once the text ends
+  mlx::core::array tts_pad;     // [1, 1, hidden], read after that
+};
+
 class Qwen3TtsModel {
 public:
   explicit Qwen3TtsModel(const std::filesystem::path &model_directory);
@@ -63,6 +71,7 @@ public:
     return language_ids_;
   }
 
+  std::vector<int> EncodeText(const std::string &text) const;
   // The prompt for text in a preset speaker's voice; speaker and language are
   // case-insensitive, and empty instructions add none. Throws
   // std::invalid_argument for an unknown speaker or language.
@@ -82,10 +91,55 @@ public:
            int max_frames, const std::atomic<bool> &cancel,
            const std::function<void(const mlx::core::array &)> &on_frame) const;
 
+  // Has the talker read what comes before a reply's text. Throws as
+  // BuildPrompt does.
+  StreamingVoice PrepareVoice(const std::string &speaker,
+                              const std::string &language) const;
+  // As Generate, for text that is still being written: takes one token from
+  // next_token per frame, which blocks for it and returns nothing once the
+  // text has ended or cancel is set. All GPU work runs inside run_on_gpu.
+  omni_common::FinishReason GenerateStreaming(
+      const StreamingVoice &voice, const SamplingConfig &sampling,
+      int max_frames, const std::atomic<bool> &cancel,
+      const std::function<std::optional<int>()> &next_token,
+      const std::function<void(const mlx::core::array &)> &on_frame,
+      const std::function<void(const std::function<void()> &)> &run_on_gpu)
+      const;
+
 private:
   Qwen3TtsModel(const std::filesystem::path &model_directory,
                 const nlohmann::json &config);
 
+  // The talker's input before the text, and the rows that go with it.
+  struct PromptPrefix {
+    mlx::core::array embeddings; // [1, length, hidden]
+    mlx::core::array codec_start;
+    mlx::core::array tts_eos;
+    mlx::core::array tts_pad;
+  };
+  // What a speech carries from one frame to the next.
+  struct SpeechState {
+    std::vector<omni_common::KVCache> caches;
+    mlx::core::random::KeySequence keys;
+    // First codes [1, frames] inside the repetition window.
+    std::optional<mlx::core::array> recent_codes;
+  };
+  struct QueuedFrame {
+    mlx::core::array first_code; // [1, 1]
+    mlx::core::array codes;      // [1, codebooks]
+  };
+
+  // A prompt without text.
+  SpeechPrompt VoicePrompt(const std::string &speaker,
+                           const std::string &language,
+                           const std::string &instructions) const;
+  // role is the embedded role tokens.
+  PromptPrefix EmbedPrefix(const SpeechPrompt &prompt,
+                           const mlx::core::array &role) const;
+  // Steps the talker over embeddings and samples the next frame.
+  QueuedFrame QueueFrame(const mlx::core::array &embeddings,
+                         const SamplingConfig &sampling,
+                         SpeechState &state) const;
   // Text token ids [1, length] to talker embeddings [1, length, hidden].
   mlx::core::array EmbedText(const std::vector<int> &ids) const;
   mlx::core::array EmbedCodec(const std::vector<int> &ids) const;

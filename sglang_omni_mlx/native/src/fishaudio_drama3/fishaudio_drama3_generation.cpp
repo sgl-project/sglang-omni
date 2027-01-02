@@ -18,6 +18,9 @@ namespace fishaudio_drama3 {
 
 namespace mx = mlx::core;
 
+using omni_common::SliceAxis;
+using omni_common::SliceLast;
+
 namespace {
 
 // Repetition-aware sampling from the training recipe: a semantic main token
@@ -111,9 +114,9 @@ mx::array Drama3Model::Prefill(const mx::array &frames, ModelCaches &caches,
     }
     std::vector<mx::array> state = {*hidden};
     for (const LayerCache &cache : caches.backbone) {
-      if (cache.recurrent_state.has_value()) {
-        state.push_back(*cache.recurrent_state);
-        state.push_back(*cache.convolution_state);
+      if (cache.gated_delta.has_value()) {
+        state.push_back(cache.gated_delta->recurrent);
+        state.push_back(cache.gated_delta->convolution);
       } else {
       }
       for (const mx::array &array : cache.attention.Arrays())

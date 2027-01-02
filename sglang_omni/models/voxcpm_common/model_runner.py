@@ -216,17 +216,29 @@ class VoxCPMModelRunner(ModelRunner):
     def on_request_retracted(self, request_id: str) -> None:
         self.flush_audio_queue()
         runtime = self.request_states.get(request_id)
-        if (
-            runtime is not None
-            and runtime.request_data is not None
-            and runtime.request_data.generated_pcm16
-        ):
-            graphs = self.model.model.audio_vae_graphs
-            with graphs.device_module.stream(graphs.stream):
-                runtime.request_data.decoder_history = [
-                    table[runtime.row].to(device="cpu", copy=True)
-                    for table in graphs.arena.layer_tables
-                ]
+        if runtime is not None and runtime.request_data is not None:
+            request_data = runtime.request_data
+            if request_data.generated_pcm16:
+                graphs = self.model.model.audio_vae_graphs
+                with graphs.device_module.stream(graphs.stream):
+                    request_data.decoder_history = [
+                        table[runtime.row].to(device="cpu", copy=True)
+                        for table in graphs.arena.layer_tables
+                    ]
+            else:
+                pass
+            request_data.pending_vae_latents = [
+                latent.clone() for latent in runtime.pending_vae_latents
+            ]
+            request_data.is_decoder_initialized = (
+                runtime.decoder_initialized
+                or request_id in self.streaming_decoder.initialized_stream_ids
+            )
+            window_history = self.streaming_decoder.window_history.get(request_id)
+            if window_history is not None:
+                request_data.streaming_window_history = window_history.clone()
+            else:
+                request_data.streaming_window_history = None
         else:
             pass
         self.reset_request(request_id)
@@ -251,9 +263,28 @@ class VoxCPMModelRunner(ModelRunner):
                 row = int(self.model.acquire_row(sched_req.request_id))
                 self.request_states[sched_req.request_id] = RequestRuntime(
                     row=row,
+                    pending_vae_latents=[
+                        latent.clone() for latent in sched_req.data.pending_vae_latents
+                    ],
+                    decoder_initialized=sched_req.data.is_decoder_initialized,
                     request_data=sched_req.data,
                     launched_steps=sched_req.data.step_count_done,
                 )
+                sched_req.data.pending_vae_latents.clear()
+                if sched_req.data.is_decoder_initialized:
+                    self.streaming_decoder.initialized_stream_ids.add(
+                        sched_req.request_id
+                    )
+                    sched_req.data.is_decoder_initialized = False
+                else:
+                    pass
+                if sched_req.data.streaming_window_history is not None:
+                    self.streaming_decoder.window_history[sched_req.request_id] = (
+                        sched_req.data.streaming_window_history.clone()
+                    )
+                    sched_req.data.streaming_window_history = None
+                else:
+                    pass
                 if sched_req.data.decoder_history:
                     graphs = self.model.model.audio_vae_graphs
                     with graphs.device_module.stream(graphs.stream):
