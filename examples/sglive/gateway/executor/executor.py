@@ -125,7 +125,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 MAX_STEPS = settings.max_steps or sys.maxsize  # 0: no limit
-# What stays bounded with no step limit: the times the user may be in the way, and a click total asked for.
+# The most clicks that can be asked for at once, also with no step limit.
 MOST_REPEATS = min(MAX_STEPS, 300)
 WAIT_ACTION_RADIUS_PX = 48
 KEY_SETTLE_S = 0.12
@@ -540,9 +540,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             return self.page.acting_on(target)
 
     async def waited_for_user(self, action: dict) -> bool:
-        """Lets the user finish what both cannot do at once. False once they were in the way MOST_REPEATS times."""
+        """Lets the user finish what both cannot do at once. False once they were in the way once for each step allowed, at most 300 times."""
         self.user_waits += 1
-        if self.user_waits > MOST_REPEATS:
+        if self.user_waits > min(MAX_STEPS, 300):
             return False
         else:
             # Note (Jiaxin Deng): a user who clicks beside a task helps with it, and the task goes on without a pause.
