@@ -53,7 +53,7 @@ func TestTaskReadsASlowSelection(t *testing.T) {
 	if end := h.rec.wait(t); end.State != Done || end.Selection != long {
 		t.Errorf("end %s, %d characters of %d", end.State, len(end.Selection), len(long))
 	}
-	if p := sel.params(); len(p) != 1 || p[0].CopyTimeoutMS != rewriteCopyMS {
+	if p := sel.params(); len(p) != 1 || p[0].TerminalCopy != "" || p[0].CopyTimeoutMS != rewriteCopyMS {
 		t.Errorf("selection params %+v", p)
 	}
 }

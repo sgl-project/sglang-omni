@@ -61,7 +61,8 @@ package helpertest
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
 //	                 (a TEXT of only whitespace or U+FFFC is not read, as in the helper)
-//	copy-selection=TEXT  textio.selection reads TEXT only with allowCopy (via copy)
+//	copy-selection=TEXT  textio.selection reads TEXT when copy is allowed
+//	terminal=app|xterm   only a matching terminal fallback sees the selection
 //	selection-file=PATH  textio.selection reads PATH's text at each call ("" or no
 //	                 file: nothing selected; only whitespace or U+FFFC: on to the
 //	                 copy, as selection=): the user selects something else

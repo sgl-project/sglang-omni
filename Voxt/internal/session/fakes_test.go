@@ -599,6 +599,7 @@ var errHelperForTest = core.ErrHelper
 type fakeSelector struct {
 	text      string
 	copyText  string
+	terminal  string // app or xterm: only the terminal fallback sees the selection
 	copyImage []byte
 	steps     []string
 	err       error
@@ -633,8 +634,10 @@ func (f *fakeSelector) Selection(ctx context.Context, p proto.SelectionParams) (
 	switch {
 	case f.text != "":
 		return proto.SelectionResult{Text: f.text, Via: proto.ViaAX, MS: 2}, nil
-	case f.copyText != "" && p.AllowCopy:
-		return proto.SelectionResult{Text: f.copyText, Image: f.copyImage, Via: proto.ViaCopy, MS: 40}, nil
+	case f.terminal != "" && f.terminal != p.TerminalCopy:
+		return proto.SelectionResult{Via: proto.ViaNone, Steps: []string{"caret-only"}}, nil
+	case f.copyText != "" && (p.AllowCopy || f.terminal == "xterm"):
+		return proto.SelectionResult{Text: f.copyText, Image: f.copyImage, Via: proto.ViaCopy, TerminalOutput: f.terminal != "", MS: 40}, nil
 	}
 	return proto.SelectionResult{Via: proto.ViaNone, MS: 1, Steps: f.steps}, nil
 }

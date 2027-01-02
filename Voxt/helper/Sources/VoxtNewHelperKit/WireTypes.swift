@@ -416,6 +416,7 @@ public struct FocusResult: Codable, Sendable {
 public struct SelectionParams: Codable, Sendable {
     public var bindTaskField: Bool?
     public var allowCopy: Bool?
+    public var terminalCopy: String?
     public var copyTimeoutMs: Int?
     /// A caret-only reading waits out a settle for a selection made with
     /// ⌘A in the shortcut's motion (#4467), a reading every caretPollMs.
@@ -437,6 +438,8 @@ public enum SelectionVia {
 
 public struct SelectionResult: Codable, Sendable {
     public var taskField: String?
+    /// Selected output is read-only whether Accessibility or Copy supplied it.
+    public var terminalOutput: Bool?
     public var text: String?
     /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
     public var image: Data?

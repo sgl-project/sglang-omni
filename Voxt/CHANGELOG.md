@@ -123,6 +123,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
 - **Tasks can read a page that redirects.** The task is told the final address and asks to read that one. An address that no longer matches the page is refused before you are asked, so it no longer costs an approval each time.
 - **The Models card on Home keeps its text readable**: a long button, such as Download the recommended model, goes under the model’s name when there is no room beside it. It used to cover the names of both models in a narrow window.
+- Translate can read selected output in standalone and embedded Mac terminals that expose a selection or terminal control, including when switching from dictation. The result card offers Copy so the translation stays out of the shell prompt.
 - **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
@@ -302,6 +303,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
 - **任务可以读会跳转的网页了**。任务会得知跳转后的网址，并就那个网址请求读取。网址和页面对不上时会直接退回，不再每次都让你白点一次允许。
 - **首页“模型”卡片的文字不再被按钮挤掉**：“下载推荐模型”这样的长按钮在旁边放不下时，会移到模型名称下面。以前窗口较窄时，它会盖住两个模型的名称。
+- 在能识别选区或终端控件的 Mac 独立终端和内嵌终端里，直接翻译或从听写切换到翻译都能读取选中的输出。译文卡片提供“复制”，避免把译文粘贴到命令行。
 - **SGLive** 连续更改设置后立即打开悬浮条，先前的设置保存完毕时不再关闭悬浮条。屏幕共享授权只对你选定的模型生效。
 - 即使等待授权时再次按下快捷键，SGLive 也会在你授权或关闭悬浮条后撤下权限提示。
 - **转录预览可以回看前文**：打开时就为第一行留好位置，之后平滑展开，默认最多八行。停止录音后，“转录中”和“翻译中”在预览上方居中。文字超出时，移入正文即可看到并拖动滚动条。向上翻看时，新文字不会把你带回底部。
