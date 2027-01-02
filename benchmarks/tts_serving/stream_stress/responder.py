@@ -367,21 +367,21 @@ class StreamRecorder:
             len(network_bytes), len(audio_payload), observed_at, kind=kind
         )
 
-    def add_sse_audio(self, encoded: str, frame_bytes: int, observed_at: float) -> None:
+    def add_sse_audio(
+        self, encoded: object, frame_bytes: int, observed_at: float
+    ) -> None:
         """Decode one base64 audio delta and strip a leading WAV header."""
+        audio_payload = b""
         if self.sse_done is not None:
             # Note (Jiaxin Deng): the done event ends the stream a listener plays, so audio after it is counted as a broken stream and kept out of the saved WAV that score_wer reads.
             self.health_failures.add("audio_after_done")
-            self.raw_bytes_total += frame_bytes
-            self.append_chunk(frame_bytes, 0, observed_at, kind="sse_delta")
-            return
-        else:
-            pass
-        try:
-            audio_payload = base64.b64decode(encoded, validate=False)
-        except ValueError:
+        elif not isinstance(encoded, str):
             self.health_failures.add("invalid_base64_audio")
-            audio_payload = b""
+        else:
+            try:
+                audio_payload = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                self.health_failures.add("invalid_base64_audio")
         if self.expect_wav_header and audio_payload.startswith(b"RIFF"):
             audio_payload = audio_payload[WAV_HEADER_BYTES:]
             self.expect_wav_header = False

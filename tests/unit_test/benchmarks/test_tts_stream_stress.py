@@ -1045,6 +1045,61 @@ class TestSavedAudio:
         with wave.open(recorder.finalize(load_start=0.0).wav_path, "rb") as wav_file:
             assert wav_file.readframes(wav_file.getnframes()) == speech
 
+    @pytest.mark.parametrize(
+        "audio_field, expected_success",
+        [
+            pytest.param({"audio": "Ag!!M="}, False, id="invalid-character"),
+            pytest.param({"audio": "AgM=BAU="}, False, id="data-after-padding"),
+            pytest.param({"audio": 12345678}, False, id="integer"),
+            pytest.param({"audio": None}, False, id="null"),
+            pytest.param({}, False, id="missing"),
+            pytest.param({"audio": ""}, True, id="empty-delta"),
+        ],
+    )
+    def test_sse_audio_delta_validation_for_saved_speech(
+        self,
+        tmp_path: Path,
+        audio_field: dict[str, str | int | None],
+        expected_success: bool,
+    ) -> None:
+        """A valid first delta let corrupt audio pass the probe and enter WER scoring."""
+        web = pytest.importorskip("aiohttp.web")
+        speech = pcm(0.1)
+        audio_dir = tmp_path / "audio"
+
+        async def speak(request: web.Request) -> web.Response:
+            events = [
+                {
+                    "type": "speech.audio.delta",
+                    "audio": base64.b64encode(speech).decode(),
+                },
+                {"type": "speech.audio.delta", **audio_field},
+                {"type": "speech.audio.done", "finish_reason": "stop"},
+            ]
+            return web.Response(
+                text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+                content_type="text/event-stream",
+            )
+
+        _, responder = run_against_local_server(
+            tmp_path,
+            speak,
+            "--stream-format",
+            "sse",
+            "--response-format",
+            "pcm",
+            "--total-requests",
+            "1",
+            "--save-audio-dir",
+            str(audio_dir),
+        )
+        (record,) = responder.records
+        (entry,) = json.loads((audio_dir / "generated.json").read_text("utf-8"))
+        assert record.is_success == entry["is_success"] == expected_success
+        assert entry["error"] == (None if expected_success else "invalid_base64_audio")
+        with wave.open(entry["wav_path"], "rb") as wav_file:
+            assert wav_file.readframes(wav_file.getnframes()) == speech
+
     def test_audio_after_the_done_event_breaks_the_stream_and_is_not_saved(
         self, tmp_path: Path
     ) -> None:
