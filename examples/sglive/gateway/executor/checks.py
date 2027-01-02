@@ -217,6 +217,28 @@ def is_bar_field(field: object | None, read: Callable[[object, str], object]) ->
     return False
 
 
+def is_open_edit(focus: object | None, read: Callable[[object, str], object]) -> bool:
+    """Whether the focus of a macOS app is in a pop-up or in a text field of one line, outside of a web page. The
+    search field and the address bar do not count, as they have nothing to save. read is that of is_bar_field.
+    """
+    element = focus
+    for _ in range(BAR_DEPTH):
+        role = read(element, "AXRole") if element is not None else None
+        if role == "AXPopover":
+            return True
+        elif role == "AXWebArea":
+            return False
+        elif element is None:
+            return (
+                focus is not None
+                and read(focus, "AXRole") == "AXTextField"
+                and not is_bar_field(focus, read)
+            )
+        else:
+            element = read(element, "AXParent")
+    return False
+
+
 class PageChecks:
     """The part of the executor that looks before it acts."""
 

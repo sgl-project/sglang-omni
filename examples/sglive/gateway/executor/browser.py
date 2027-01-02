@@ -10,7 +10,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from decimal import Decimal
 from os.path import commonprefix
@@ -730,6 +730,8 @@ class WaitCapture:
         self.capture_revision = -1
         self.started_at = 0.0
         self.browser_zoom = 1.0
+        self.guard: Callable[[], bool] | None = None
+        self.guard_revision = self.revision
 
     @contextmanager
     def track(self):
@@ -744,6 +746,12 @@ class WaitCapture:
             self.page.remove_listener("framenavigated", navigated)
 
     async def capture(self, deadline: float) -> ScreenSample | None:
+        if self.guard is not None:
+            if not self.guard():
+                return None
+            if self.guard_revision != self.revision:
+                self.guard_revision = self.revision
+                return None
         revision = self.revision
         remaining_ms = (deadline - time.monotonic()) * 1000
         if remaining_ms <= 0:
@@ -759,18 +767,23 @@ class WaitCapture:
             jpeg, self.browser_zoom = await capture_viewport(self.page, remaining_ms)
         except PlaywrightError:
             return None
-        if self.revision != revision:
+        if self.revision != revision or (self.guard is not None and not self.guard()):
             return None
         self.started_at, self.capture_revision = started_at, revision
         return ScreenSample(jpeg)
 
-    def reusable(self, page: Page, tab_generation: int, permission: int) -> bool:
+    def matches_surface(self, page: Page, tab_generation: int, permission: int) -> bool:
         return (
             page is self.page
             and not page.is_closed()
             and self.tab_generation == tab_generation
             and self.permission == permission
             and self.revision == self.capture_revision
+        )
+
+    def reusable(self, page: Page, tab_generation: int, permission: int) -> bool:
+        return (
+            self.matches_surface(page, tab_generation, permission)
             and 0 <= time.monotonic() - self.started_at <= 0.1
         )
 

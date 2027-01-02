@@ -2097,7 +2097,7 @@ def test_an_answer_after_a_look_waits_for_words_being_spoken(
                 Executor, "run", AsyncMock(return_value=routing.IGNORED)
             )
 
-            async def ask(*args: object) -> str:
+            async def ask(*args: object, **options: object) -> str:
                 # The user speaks again while the answer is on its way.
                 gateway.hold()
                 gateway.speech = [LOUD]
@@ -2133,7 +2133,9 @@ def test_new_words_replace_an_answer_that_is_not_ready(
             route.return_value = {"action": "ignore"}
             asked = asyncio.Event()
 
-            async def ask(http, base_url, model, text, log, reasoning) -> str | None:
+            async def ask(
+                http, base_url, model, text, log, reasoning, **options: object
+            ) -> str | None:
                 if text == "你好":
                     asked.set()
                     await asyncio.sleep(60)

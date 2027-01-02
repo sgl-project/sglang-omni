@@ -185,6 +185,15 @@ UNSEEN_DONE = (
     "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
     "do it now. If this screenshot shows them all done, write done again"
 )
+# note (Yanchuan Tang): the event of Calendar and the tag of Finder are saved only when their pop-up closes, and the
+# screenshot shows them as if they were saved.
+UNSAVED_DONE = (
+    "done   NOT CONFIRMED YET: a text field or a pop-up is still open in the front window, and many apps save it only "
+    "when it closes. If the request needs it saved, close it with the button that saves it or, without one, with a click "
+    "on an empty row, hour or day inside that window. A click outside the window brings another app to the front and "
+    "saves nothing, and Escape can throw the edit away. Never send, submit or publish what the user did not ask you to. "
+    "If it is to stay open or unsaved, or you are not sure, write done again with the answer and say what is still open"
+)
 # Told only to check again, the model repeats its done, right or wrong; writing down what the screen shows makes it look.
 CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
 - WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER

@@ -222,7 +222,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             await agent.may_act.wait()
             screen_actions.append(task)
 
-        async def route(http, url, model, text, *context) -> dict:
+        async def route(http, url, model, text, *context, **options) -> dict:
             await planning.wait()
             if text == "Open sound settings.":
                 return {"action": "look"}
@@ -2414,6 +2414,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
+        page.has_open_edit = MagicMock(return_value=False)
         page.windows_on_screen = MagicMock(return_value="")
         page.buttons_within = MagicMock(return_value=[])
         page.security_switch = MagicMock(return_value=None)

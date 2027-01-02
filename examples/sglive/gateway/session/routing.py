@@ -594,6 +594,8 @@ class Routing:
                 end = len(self.task_words) - len(speech.pending_typed_requests)
                 start = end - sum(typed for _, typed in speech.shown_requests)
                 accepted = set(event["accepted"])
+                for words in event["accepted"]:
+                    self.memory.add_instruction(words)
                 self.task_words[start:end] = [
                     words
                     for words, typed in speech.shown_requests
@@ -650,7 +652,10 @@ class Routing:
             )
             and not settings.front_ws
         ):
-            speech = executor.may_act.speech = TaskSpeech(pause_seconds=VAD_EARLY_S)
+            # Taken before this request is recorded, so these are the ones before it.
+            speech = executor.may_act.speech = TaskSpeech(
+                pause_seconds=VAD_EARLY_S, earlier=list(self.memory.instructions)
+            )
         else:
             speech = None
 
@@ -780,7 +785,13 @@ class Routing:
 
     async def answer_when_spoken_to(self, text: str, log: list[str]) -> str | None:
         return await answer_when_spoken_to(
-            self.http, EXECUTOR_URL, EXECUTOR_MODEL, text, log, EXECUTOR_REASONING
+            self.http,
+            EXECUTOR_URL,
+            EXECUTOR_MODEL,
+            text,
+            log,
+            EXECUTOR_REASONING,
+            **self.requests_said(),
         )
 
     async def may_end(self, executor: Executor) -> None:
@@ -1251,6 +1262,7 @@ class Routing:
                     **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"asked": asked} if asked else {}),
                     **({"to_agent": True} if to_agent else {}),
+                    **self.requests_said(),
                 )
         except Exception as exc:
             # Note (Jiaxin Deng): whatever went wrong, the caller gets no verdict and then stops or keeps its question
@@ -1391,6 +1403,7 @@ class Routing:
                     DECISION_REASONING,
                     **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"resume_question": True} if resume_question else {}),
+                    **self.requests_said(),
                     **(
                         {"talk_before": talk_before}
                         if talk_before and words is readings[-1]
@@ -1487,6 +1500,7 @@ class Routing:
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     self.is_typed_window(),
+                    **self.requests_said(),
                 )
                 if not self.is_same_conversation():
                     return {"action": "other"}
@@ -2008,9 +2022,12 @@ class Routing:
                 pass
             recent = self.memory.recent_lines()
             # note (XXXXRT666): The dictation prompt does not ask whether to leave out earlier requests.
-            may_stand_alone = self.may_stand_alone() and not (
+            # The router reads the whole session when the task is over; with Listen Ahead the request still
+            # has the earlier ones, as a draft may be planned before the router answers.
+            reads_session = self.is_over() and not (
                 is_same_window and is_dictating(recent)
             )
+            may_stand_alone = reads_session and self.may_stand_alone()
             executor = run = None
             first_step = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -2080,12 +2097,13 @@ class Routing:
                         EXECUTOR_URL,
                         EXECUTOR_MODEL,
                         text,
-                        self.memory.lines() if may_stand_alone else recent,
+                        self.memory.lines() if reads_session else recent,
                         await self.screen_for_router(),
                         VOCABULARY,
                         EXECUTOR_REASONING,
                         is_same_window,
                         **({"allow_stop": True} if is_busy else {}),
+                        **self.requests_said(),
                     )
                 draft = None
                 try:
@@ -2157,6 +2175,7 @@ class Routing:
                             VOCABULARY,
                             EXECUTOR_REASONING,
                             is_same_window,
+                            **self.requests_said(),
                         )
                         if route["action"] != "type_text":
                             route = {"action": "look"}
@@ -2766,14 +2785,12 @@ class Routing:
 
     def may_stand_alone(self) -> bool:
         """Whether the router's word counts on whether the next request needs the earlier ones; otherwise it is given them."""
+        return self.listen_ahead is None and self.is_over()
+
+    def is_over(self) -> bool:
+        """Whether no task or held change goes on, so that the session so far is settled."""
         is_busy = self.task is not None and not self.task.done()
-        # LISTEN_AHEAD can start a request before the router has answered.
-        return (
-            self.memory.is_settled
-            and not is_busy
-            and self.held_change is None
-            and self.listen_ahead is None
-        )
+        return self.memory.is_settled and not is_busy and self.held_change is None
 
     @staticmethod
     def record_cut_off(memory: SessionMemory, old: Executor | None) -> None:

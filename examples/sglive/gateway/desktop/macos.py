@@ -80,7 +80,7 @@ from gateway.executor.browser import (
     UserActed,
     check_hold_time,
 )
-from gateway.executor.checks import Unanswered, is_bar_field, listed_at
+from gateway.executor.checks import Unanswered, is_bar_field, is_open_edit, listed_at
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
@@ -1156,6 +1156,9 @@ class DesktopPage:
 
     def is_bar_field(self, element: AX.AXUIElementRef | None) -> bool:
         return is_bar_field(element, ax.attribute)
+
+    def has_open_edit(self, target: Target) -> bool:
+        return is_open_edit(ax.focus(target.pid), ax.attribute)
 
     @staticmethod
     def pointer_location() -> tuple[float, float] | None:

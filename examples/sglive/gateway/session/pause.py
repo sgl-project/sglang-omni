@@ -76,6 +76,7 @@ class UserPause:
             speech = self.executor.may_act.speech
             if from_text:
                 self.task_words.append(text)
+                self.memory.add_instruction(text)
                 speech.pending_typed_requests.add(len(speech.pending))
             else:
                 pass

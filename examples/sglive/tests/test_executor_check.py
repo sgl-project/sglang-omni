@@ -4,7 +4,7 @@ import json
 
 import httpx
 import pytest
-from gateway.executor import executor, model
+from gateway.executor import browser, executor, model
 from gateway.executor.prompts import FRESH_VERIFIER_PROMPT, NO_ACTION_NOTE
 from gateway.executor.requests import start_turn
 from test_executor_lines import run_script
@@ -165,7 +165,9 @@ def test_a_rejected_done_leads_to_no_second_confirmation(
         assert told in events[-1]["answer"]
         assert not any(event["type"] == "declined" for event in events)
 
-    run_script(monkeypatch, replies, check, PAGE, events=events)
+    run_script(
+        monkeypatch, replies, check, PAGE, events=events, settle_s=browser.SETTLE_S
+    )
 
 
 @pytest.mark.parametrize(("first", "questions"), [(CONFIRMED_SEND, 1), ((CLICK,), 0)])
