@@ -9,12 +9,15 @@ Every conv returns its output and, when it could compute it in the same kernel, 
 from __future__ import annotations
 
 import torch
-import torch.nn.functional as F
 import triton
 import triton.language as tl
 from triton.runtime.errors import OutOfResources
 
-from sglang_omni.models.haru.codec import CausalConv1d, CausalConvTranspose1d
+from sglang_omni.models.haru.codec import (
+    CausalConv1d,
+    CausalConvTranspose1d,
+    sessionwise_linear,
+)
 from sglang_omni.models.haru.codec_triton.kernel_helpers import (
     Params,
     depthwise_taps,
@@ -278,7 +281,7 @@ def conv(
     if c_in >= CUBLAS_MIN_CHANNELS:
         xp = torch.cat([state, x], dim=1)
         windows = xp.as_strided((B, t_out, K * c_in), (xp.shape[1] * c_in, S * c_in, 1))
-        return F.linear(windows, p["w"], p["b"]), None
+        return sessionwise_linear(windows, p["w"], p["b"], B), None
     else:
         pass
     if c_out == 1:
@@ -368,7 +371,10 @@ def conv_transpose(
     if c_in >= CUBLAS_MIN_CHANNELS:
         xp = torch.cat([state, x], dim=1)
         windows = xp.as_strided((B, T, 2 * c_in), (xp.shape[1] * c_in, c_in, 1))
-        return F.linear(windows, p["w"], p["b"]).view(B, T * S, c_out), None
+        return (
+            sessionwise_linear(windows, p["w"], p["b"], B).view(B, T * S, c_out),
+            None,
+        )
     else:
         pass
     fuse = next_norm is not None and c_out <= NORM_MAX_CHANNELS

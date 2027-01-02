@@ -14,6 +14,22 @@ from sglang_omni.models.haru.model_config import CodecConfig
 State = list[torch.Tensor]
 
 
+def sessionwise_linear(
+    x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None, batch_size: int
+) -> torch.Tensor:
+    """Keep each codec session's linear operand shape and strides unchanged."""
+    if batch_size == 1:
+        return F.linear(x, weight, bias)
+    else:
+        return torch.cat(
+            [
+                F.linear(session, weight, bias)
+                for session in x.split(x.shape[0] // batch_size, dim=0)
+            ],
+            dim=0,
+        )
+
+
 def rms_norm(x: torch.Tensor, eps: float) -> torch.Tensor:
     """RMS norm over the last dimension, computed in float32."""
     return F.rms_norm(x.float(), (x.shape[-1],), eps=eps).to(x.dtype)

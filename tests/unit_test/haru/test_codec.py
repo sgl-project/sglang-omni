@@ -1,13 +1,141 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test that the Haru codec gives a live conversation what it gives a whole clip."""
 
+import pytest
 import torch
+import torch.nn.functional as F
 
-from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.codec import VibeVoiceCodec, sessionwise_linear
 from sglang_omni.models.haru.codec_stream import open_stream
+from sglang_omni.models.haru.dynamic_codec import DynamicCodecDirection
 from sglang_omni.models.haru.model_config import CodecConfig
 
 FRAMES = 4
+
+
+class FrameGraphStub:
+    def __init__(self, width: int) -> None:
+        self.input = torch.zeros(width, 2)
+        self.states = [
+            [torch.zeros(width, 2), torch.zeros(width, 1, 2)] for _ in range(2)
+        ]
+        self.live_state_index = 0
+
+    def step(self, frames: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        self.input.copy_(frames)
+        source = self.states[self.live_state_index]
+        target = self.states[1 - self.live_state_index]
+        target[0].copy_(source[0] + self.input)
+        target[1].copy_(source[1] + self.input[:, None] * 2)
+        self.live_state_index = 1 - self.live_state_index
+        return target[0].to(dtype, copy=True)
+
+
+def test_dynamic_state_follows_selected_slots_across_graph_swaps_and_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capacity = 35
+    graphs = {width: FrameGraphStub(width) for width in (1, 2, 4, 8, 10, 16, 32)}
+    direction = DynamicCodecDirection(graphs, capacity, torch.float32)
+    reference = [torch.zeros(capacity, 2), torch.zeros(capacity, 1, 2)]
+    foreach_copy = torch._foreach_copy_  # noqa: leading-underscore
+    copies = []
+
+    def record_copy(destinations, sources):
+        copies.append(1)
+        return foreach_copy(destinations, sources)
+
+    monkeypatch.setattr(torch, "_foreach_copy_", record_copy)
+
+    def step(slots: list[int]) -> torch.Tensor:
+        frames = torch.arange(1, 2 * len(slots) + 1, dtype=torch.float32).view(-1, 2)
+        expected = []
+        for slot, frame in zip(slots, frames, strict=True):
+            reference[0][slot] += frame
+            reference[1][slot] += frame[None] * 2
+            expected.append(reference[0][slot].clone())
+        output = direction.step(slots, frames)
+        assert torch.equal(output, torch.stack(expected))
+        for actual, expected_state in zip(direction.state, reference, strict=True):
+            assert torch.equal(actual, expected_state)
+        return output
+
+    first = step([4])
+    first_copy = first.clone()
+    assert graphs[1].live_state_index == 1
+    step([7])
+    assert graphs[1].live_state_index == 0
+    step([4])
+    assert graphs[1].live_state_index == 1
+    assert torch.equal(first, first_copy)
+    assert len(copies) == 6
+
+    step([4, 1, 7, 2])
+    assert graphs[4].live_state_index == 1
+    step([7, 4, 2])
+    assert graphs[4].live_state_index == 0
+    assert torch.count_nonzero(graphs[4].input[3:]) == 0
+    for layer in graphs[4].states[graphs[4].live_state_index]:
+        assert torch.count_nonzero(layer[3:]) == 0
+    direction.reset(4)
+    for layer in reference:
+        layer[4].zero_()
+    step([4])
+    step([4, 1])
+    singleton_index = graphs[1].live_state_index
+    step(list(reversed(range(33))))
+    assert graphs[1].live_state_index == 1 - singleton_index
+    assert len(copies) == 10
+    step(list(reversed(range(capacity))))
+    assert len(copies) == 10
+
+
+@pytest.mark.parametrize("layout", ["rows", "windows"])
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_sessionwise_linear_preserves_each_operand(
+    layout: str, batch_size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generator = torch.Generator().manual_seed(17)
+    frames, channels, kernel, stride = 4, 5, 3, 2
+    if layout == "rows":
+        x = torch.randn(batch_size * frames, channels, generator=generator)
+        rows_per_session = frames
+    else:
+        source = torch.randn(
+            batch_size, (frames - 1) * stride + kernel, channels, generator=generator
+        )
+        x = source.as_strided(
+            (batch_size, frames, kernel * channels),
+            (source.stride(0), stride * channels, 1),
+        )
+        rows_per_session = 1
+    weight = torch.randn(7, x.shape[-1], generator=generator)
+    bias = torch.randn(7, generator=generator)
+    sessions = x.split(rows_per_session, dim=0)
+    linear = F.linear
+    expected = torch.cat([linear(session, weight, bias) for session in sessions], dim=0)
+    operands = []
+
+    def record_linear(session, actual_weight, actual_bias):
+        operands.append((session, actual_weight, actual_bias))
+        return linear(session, actual_weight, actual_bias)
+
+    monkeypatch.setattr(F, "linear", record_linear)
+    actual = sessionwise_linear(x, weight, bias, batch_size)
+
+    assert torch.equal(actual, expected)
+    assert len(operands) == batch_size
+    for (session, actual_weight, actual_bias), original in zip(
+        operands, sessions, strict=True
+    ):
+        assert session.shape == original.shape
+        assert session.stride() == original.stride()
+        assert actual_weight is weight
+        assert actual_bias is bias
+    if batch_size == 1:
+        assert operands[0][0] is x
+    else:
+        pass
 
 
 def test_frames_continue_the_clip_and_a_reset_starts_it_over() -> None:

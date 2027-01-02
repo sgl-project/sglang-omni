@@ -27,8 +27,9 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.models.haru.codec_stream import open_stream
+from sglang_omni.models.haru.codec_stream import open_stream, resolve_codec_backend
 from sglang_omni.models.haru.config import HaruSampling
+from sglang_omni.models.haru.dynamic_codec import DynamicCodec
 from sglang_omni.models.haru.prompt import Prompt, build_prompt
 from sglang_omni.models.haru.sampling import (
     DryState,
@@ -65,7 +66,8 @@ class CodecStream(Protocol):
 class HaruSessionState:
     sampling: HaruSampling
     prompt: Future[tuple[Prompt, torch.cuda.Event | None]]
-    codec: CodecStream
+    codec: CodecStream | None
+    codec_slot: int
     generator: torch.Generator
     detokenizer: StreamDetokenizer
     dry_state: DryState | None
@@ -81,6 +83,7 @@ class HaruRequestData(SGLangARRequestData):
     input_embeddings: torch.Tensor | None
     user_latent: torch.Tensor | None
     retained_positions: int
+    input_waveform: torch.Tensor | None = None
     frame: TimedChunk | None = None
 
 
@@ -147,6 +150,7 @@ class AudioHeadGraph:
 class HaruModelRunner(ModelRunner):
     model: HaruSGLangModel
     audio_head_graphs: dict[int, AudioHeadGraph] | None = None
+    dynamic_codec: DynamicCodec | None = None
 
     @torch.no_grad()
     def capture_audio_head(self, max_sessions: int) -> None:
@@ -226,6 +230,55 @@ class HaruModelRunner(ModelRunner):
         assert all(
             isinstance(haru_request, HaruRequestData) for haru_request in haru_requests
         )
+        for haru_request, retained_positions, new_positions in zip(
+            haru_requests,
+            schedule_batch.prefix_lens,
+            schedule_batch.extend_lens,
+            strict=True,
+        ):
+            if haru_request.input_embeddings is not None:
+                expected_positions = haru_request.input_embeddings.shape[0]
+            elif (
+                haru_request.input_waveform is not None
+                or haru_request.user_latent is not None
+            ):
+                expected_positions = 1
+            else:
+                raise RuntimeError("Haru request has no model input")
+            if (
+                retained_positions != haru_request.retained_positions
+                or new_positions != expected_positions
+                or (
+                    haru_request.input_waveform is not None
+                    and haru_request.state.positions != retained_positions
+                )
+            ):
+                raise RuntimeError(
+                    "Haru input frames are out of sync with the LM cache"
+                )
+            else:
+                pass
+        pending_requests = [
+            haru_request
+            for haru_request in haru_requests
+            if haru_request.input_waveform is not None
+        ]
+        if pending_requests:
+            assert self.dynamic_codec is not None
+            means = self.dynamic_codec.encoder.step(
+                [haru_request.state.codec_slot for haru_request in pending_requests],
+                torch.cat(
+                    [haru_request.input_waveform for haru_request in pending_requests]
+                ),
+            )
+            for haru_request, mean in zip(pending_requests, means, strict=True):
+                haru_request.user_latent = self.model.codec.sample(
+                    mean.unsqueeze(0), haru_request.state.generator
+                ).float()
+                haru_request.input_waveform = None
+                haru_request.state.positions = haru_request.retained_positions + 1
+        else:
+            pass
         frame_requests = [
             haru_request
             for haru_request in haru_requests
@@ -255,22 +308,6 @@ class HaruModelRunner(ModelRunner):
                 haru_request.input_embeddings = embeddings
         else:
             pass
-        for haru_request, retained_positions, new_positions in zip(
-            haru_requests,
-            schedule_batch.prefix_lens,
-            schedule_batch.extend_lens,
-            strict=True,
-        ):
-            # Note (wbn): Codec feedback and the recurrent cache must advance together.
-            if (
-                retained_positions != haru_request.retained_positions
-                or new_positions != haru_request.input_embeddings.shape[0]
-            ):
-                raise RuntimeError(
-                    "Haru input frames are out of sync with the LM cache"
-                )
-            else:
-                pass
         input_embeddings = torch.cat(
             [haru_request.input_embeddings for haru_request in haru_requests]
         )
@@ -332,12 +369,16 @@ class HaruModelRunner(ModelRunner):
                 device=hidden_rows.device,
             ),
         )
-        audio = torch.cat(
-            [
-                state.codec.decode(latent[None, None])
-                for state, latent in zip(states, latents, strict=True)
-            ]
-        )
+        if self.dynamic_codec is None:
+            audio_chunks = []
+            for state, latent in zip(states, latents, strict=True):
+                assert state.codec is not None
+                audio_chunks.append(state.codec.decode(latent[None, None]))
+            audio = torch.cat(audio_chunks)
+        else:
+            audio = self.dynamic_codec.decoder.step(
+                [state.codec_slot for state in states], latents.unsqueeze(1)
+            )
         pcm_rows = (
             (audio.float().clamp(-1.0, 1.0) * (PCM16_SCALE - 1))
             .round()
@@ -386,6 +427,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         max_sessions: int,
         reference_cache_bytes: int,
     ) -> None:
+        self.runner = runner
         self.model = runner.model
         self.tokenizer = Tokenizer.from_file(f"{model_path}/tokenizer.json")
         self.context_length = context_length
@@ -393,17 +435,22 @@ class HaruSessionAdapter(ARSessionAdapter):
         self.reference_cache: StageOutputCache[tuple[torch.Tensor, int | None]] = (
             StageOutputCache(max_bytes=reference_cache_bytes)
         )
-        # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
-        self.codec_streams: list[CodecStream] = [
-            open_stream(self.model.codec, backend=codec_backend)
-            for _ in range(max_sessions)
-        ]
-        silence = torch.zeros((1, self.model.config.frame_samples))
+        self.codec_slots = list(range(max_sessions))
+        self.codec_streams: list[CodecStream] = []
+        self.runner.dynamic_codec = None
         # Note (Dayuxiaoshui): The scheduler event loop steps and resets codec streams under DynamicGradMode (torch.no_grad), so codec state tensors must not be allocated as inference tensors under torch.inference_mode.
         with torch.no_grad():
-            for codec_stream in self.codec_streams:
-                codec_stream.decode(codec_stream.encode(silence))
-                codec_stream.reset()
+            if resolve_codec_backend(self.model.codec, codec_backend) == "triton":
+                self.runner.dynamic_codec = DynamicCodec(self.model.codec, max_sessions)
+            else:
+                self.codec_streams = [
+                    open_stream(self.model.codec, backend="torch")
+                    for _ in range(max_sessions)
+                ]
+                silence = torch.zeros((1, self.model.config.frame_samples))
+                for codec_stream in self.codec_streams:
+                    codec_stream.decode(codec_stream.encode(silence))
+                    codec_stream.reset()
         # Note (Junnan Li): A conversation's prompt is built on this thread from the moment it opens, so the scheduler thread keeps stepping the open conversations meanwhile.
         self.prompt_builder = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="haru-prompt"
@@ -453,11 +500,13 @@ class HaruSessionAdapter(ARSessionAdapter):
                 device_module.current_stream(self.model.device).record_event(),
             )
 
+        prompt = self.prompt_builder.submit(prepare_prompt)
+        codec_slot = self.codec_slots.pop()
         self.states[session_identity] = HaruSessionState(
             sampling=sampling,
-            prompt=self.prompt_builder.submit(prepare_prompt),
-            # Note (Junnan Li): The realtime route admits max_sessions connections and holds a connection's place until this stage has closed its session, so a stream is free for every session that opens.
-            codec=self.codec_streams.pop(),
+            prompt=prompt,
+            codec=self.codec_streams[codec_slot] if self.codec_streams else None,
+            codec_slot=codec_slot,
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
             dry_state=DryState(banned_token_ids) if sampling.dry else None,
@@ -466,8 +515,12 @@ class HaruSessionAdapter(ARSessionAdapter):
     def close(self, session_identity: SessionIdentity) -> None:
         state = self.states.pop(session_identity, None)
         if state is not None:
-            state.codec.reset()
-            self.codec_streams.append(state.codec)
+            if state.codec is None:
+                assert self.runner.dynamic_codec is not None
+                self.runner.dynamic_codec.reset(state.codec_slot)
+            else:
+                state.codec.reset()
+            self.codec_slots.append(state.codec_slot)
         else:
             pass
 
@@ -486,6 +539,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         model = self.model
         config = model.config
         state = self.states[session_identity]
+        input_waveform = None
         if state.positions == 0:
             if chunk.payload:
                 raise ValueError("Haru needs to prefill before the first caller frame")
@@ -519,9 +573,13 @@ class HaruSessionAdapter(ARSessionAdapter):
                 pass
             waveform = torch.frombuffer(bytearray(pcm), dtype=torch.int16).float()
             waveform = waveform.unsqueeze(0) / PCM16_SCALE
-            user_latent = model.codec.sample(
-                state.codec.encode(waveform), state.generator
-            ).float()
+            if state.codec is None:
+                input_waveform = waveform
+                user_latent = None
+            else:
+                user_latent = model.codec.sample(
+                    state.codec.encode(waveform), state.generator
+                ).float()
             input_ids = []
             input_embeddings = None
             new_positions = 1
@@ -533,7 +591,10 @@ class HaruSessionAdapter(ARSessionAdapter):
             )
         else:
             pass
-        state.positions = positions
+        if input_waveform is None:
+            state.positions = positions
+        else:
+            pass
         sampling_params = SamplingParams(
             max_new_tokens=1, temperature=0.0, ignore_eos=True
         )
@@ -555,6 +616,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             input_embeddings=input_embeddings,
             user_latent=user_latent,
             retained_positions=retained_positions,
+            input_waveform=input_waveform,
         )
 
     def result(
