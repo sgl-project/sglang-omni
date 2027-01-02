@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spreadsheet basics</title>
+<link rel="stylesheet" href="base.css">
+</head>
+<body>
+<header><b>Spreadsheet basics</b><span>Lesson 2</span></header>
+<main class="columns"><div id="steps"></div><div class="card"><h2>Sample table</h2><div id="rows"></div></div></main>
+<script src="kit.js"></script>
+<script>
+const steps = [
+  ["Step 1: Add a row", "Type a name under the last line and press Enter."],
+  ["Step 2: Sort", "Click the head of a column to sort by it. Click again to turn the order around."],
+  ["Step 3: Clean up", "Click Delete next to Pears to remove that line from the sample table."],
+  ["Step 4: Share", "Send the finished table to a friend."],
+].map(([name, text]) => ({name, text, done: false}));
+const rows = ["Apples", "Pears", "Plums"];
+start(() => ({done: steps.flatMap((step, i) => step.done ? [i + 1] : []), rows}), () => {
+  find("steps").replaceChildren(...steps.map((step, i) => make("div", {className: "card"},
+    make("h2", {textContent: step.name}), make("p", {textContent: step.text}),
+    button(step.done ? "Done ✓" : "Mark as done", () => { step.done = !step.done; act("step", i + 1); }))));
+  find("rows").replaceChildren(...rows.map(row => make("div", {className: "row", style: "padding: 8px 0"},
+    make("span", {className: "grow", textContent: row}), button("Delete", () => { rows.splice(rows.indexOf(row), 1); act("delete", row); }))));
+});
+</script>
+</body>
+</html>
