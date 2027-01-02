@@ -911,3 +911,125 @@ def test_a_draft_stage_decodes_synchronously_where_the_platform_has_no_speculati
     assert ("decodes its draft synchronously" in caplog.text) is (
         enable_async_decode and not overlaps
     )
+
+
+class DummyCapBuilder(engine_factory.SGLangGenerationEngineBuilder[Any]):
+    model_name = "DummyCap"
+
+    def resolve_checkpoint(self, model_path: str) -> str:
+        return model_path
+
+    def resolve_context_length(
+        self,
+        checkpoint_dir: str,
+        *,
+        server_args_overrides: Any = None,
+    ) -> int:
+        del checkpoint_dir, server_args_overrides
+        return self.context_length
+
+    def generation_defaults(self, *, dtype: str) -> engine_factory.GenerationDefaults:
+        del dtype
+        return {"max_running_requests": 8}
+
+    def validate_before_infrastructure(self, server_args: Any) -> None:
+        del server_args
+
+    def make_model_runner(self, model_worker: Any, output_proc: Any) -> Any:
+        del model_worker, output_proc
+        raise NotImplementedError
+
+    def make_adapters(self, model: Any) -> tuple[Any, Any]:
+        del model
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize(
+    (
+        "device",
+        "is_cpu_platform",
+        "overrides",
+        "kv_cache_bytes",
+        "tokens_per_request",
+        "max_running_requests",
+        "expected_applied",
+        "expected_tokens",
+    ),
+    [
+        (None, True, {"max_running_requests": 8}, None, None, None, True, 8 * 4096),
+        (
+            None,
+            True,
+            {"max_running_requests": 8},
+            None,
+            4096 + 16,
+            None,
+            True,
+            8 * (4096 + 16),
+        ),
+        (None, True, {"max_running_requests": 8}, None, None, 4, True, 4 * 4096),
+        (
+            None,
+            True,
+            {"max_running_requests": 8, "max_total_tokens": 1024},
+            None,
+            None,
+            None,
+            False,
+            1024,
+        ),
+        (None, True, {"max_running_requests": 8}, 1 << 30, None, None, False, None),
+        (None, False, {"max_running_requests": 8}, None, None, None, False, None),
+        ("cpu", False, {"max_running_requests": 8}, None, None, None, True, 8 * 4096),
+        ("cuda:0", True, {"max_running_requests": 8}, None, None, None, False, None),
+    ],
+    ids=[
+        "cpu-platform-default",
+        "cpu-custom-tokens-per-request",
+        "cpu-custom-max-running-requests",
+        "cpu-explicit-max-total-tokens",
+        "cpu-stage-kv-byte-budget",
+        "non-cpu-platform",
+        "explicit-cpu-device-on-non-cpu-platform",
+        "explicit-cuda-device-on-cpu-platform",
+    ],
+)
+def test_cap_cpu_kv_pool_tokens_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    device: str | None,
+    is_cpu_platform: bool,
+    overrides: dict[str, object],
+    kv_cache_bytes: int | None,
+    tokens_per_request: int | None,
+    max_running_requests: int | None,
+    expected_applied: bool,
+    expected_tokens: int | None,
+) -> None:
+    from sglang_omni.scheduling.stage_kv_budget import (
+        consume_stage_kv_cache_bytes,
+        stage_kv_cache_budget,
+    )
+
+    monkeypatch.setattr(platforms.current_platform, "is_cpu", lambda: is_cpu_platform)
+    builder = DummyCapBuilder()
+    builder.context_length = 4096
+    builder.device = device
+    target = dict(overrides)
+
+    if kv_cache_bytes is None:
+        applied = builder.cap_cpu_kv_pool_tokens(
+            target,
+            tokens_per_request=tokens_per_request,
+            max_running_requests=max_running_requests,
+        )
+    else:
+        with stage_kv_cache_budget("stage", kv_cache_bytes):
+            applied = builder.cap_cpu_kv_pool_tokens(
+                target,
+                tokens_per_request=tokens_per_request,
+                max_running_requests=max_running_requests,
+            )
+            consume_stage_kv_cache_bytes()
+
+    assert applied is expected_applied
+    assert target.get("max_total_tokens") == expected_tokens

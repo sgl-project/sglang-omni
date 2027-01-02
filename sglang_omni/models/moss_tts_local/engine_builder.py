@@ -30,7 +30,6 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -149,15 +148,7 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if current_platform.is_cpu():
-            if (
-                overrides.get("max_total_tokens") is None
-                and peek_stage_kv_cache_bytes() is None
-            ):
-                overrides["max_total_tokens"] = (
-                    overrides["max_running_requests"] * self.context_length
-                )
-            else:
-                pass
+            self.cap_kv_pool_tokens(overrides)
             return
         else:
             pass

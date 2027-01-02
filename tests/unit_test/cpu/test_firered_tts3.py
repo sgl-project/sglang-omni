@@ -16,7 +16,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from sglang_omni.models.firered_tts3 import engine_builder as engine_builder_module
+from sglang_omni import platforms
 from sglang_omni.models.firered_tts3 import stages as stages_module
 from sglang_omni.models.firered_tts3.config import (
     DEFAULT_MAX_RUNNING_REQUESTS,
@@ -32,6 +32,7 @@ from sglang_omni.models.firered_tts3.weights import (
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling import stage_kv_budget
 from sglang_omni.scheduling.message import IncomingMessage
 from tests.unit_test.fixtures.firered_tts3 import (
     N_TIMESTEPS,
@@ -204,9 +205,9 @@ def test_cpu_overrides_cap_the_host_ram_kv_pool(
     kv_cache_bytes: int | None,
     expected_max_total_tokens: int | None,
 ) -> None:
-    monkeypatch.setattr(engine_builder_module, "current_platform", platform)
+    monkeypatch.setattr(platforms, "current_platform", platform)
     monkeypatch.setattr(
-        engine_builder_module, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
     )
     builder = talker_builder(DEFAULT_MAX_RUNNING_REQUESTS)
 

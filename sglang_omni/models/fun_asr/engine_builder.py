@@ -38,6 +38,7 @@ from sglang_omni.models.fun_asr.tool_funcs.audio_lengths import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.cuda import is_sm120_device
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling import stage_kv_budget
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -49,7 +50,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 
 if TYPE_CHECKING:
@@ -187,15 +187,15 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
 
     def cap_kv_pool(self, overrides: dict[str, object], page_size: int) -> None:
         """Size the KV pool for the running requests at full context instead of a share of free memory."""
-        # Pin the page size so the resolved size can be checked before allocation.
-        overrides["page_size"] = page_size
-        self.kv_pool_page_size = page_size
         pages_per_request = -(-self.context_length // page_size)
         # note (anupa): two extra pages cover the admission page and reserve for each request.
         tokens_per_request = (pages_per_request + 2) * page_size
-        overrides["max_total_tokens"] = (
-            overrides["max_running_requests"] * tokens_per_request
-        )
+        if self.cap_kv_pool_tokens(overrides, tokens_per_request=tokens_per_request):
+            # Pin the page size so the resolved size can be checked before allocation.
+            overrides["page_size"] = page_size
+            self.kv_pool_page_size = page_size
+        else:
+            pass
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         self.resolve_encoder_compile()
@@ -225,14 +225,8 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
-            if (
-                overrides.get("max_total_tokens") is None
-                and peek_stage_kv_cache_bytes() is None
-            ):
-                # The CPU KV pool would otherwise be sized from free host RAM.
-                self.cap_kv_pool(overrides, page_size)
-            else:
-                pass
+            # The CPU KV pool would otherwise be sized from free host RAM.
+            self.cap_kv_pool(overrides, page_size)
         else:
             pass
 
@@ -285,7 +279,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             self.captures_compiled_encoder()
             and overrides.get("max_total_tokens") is None
             and overrides.get("mem_fraction_static") is None
-            and peek_stage_kv_cache_bytes() is None
+            and stage_kv_budget.peek_stage_kv_cache_bytes() is None
             and get_available_gpu_memory(
                 "cuda", self.gpu_id or 0, distributed=False, empty_cache=False
             )

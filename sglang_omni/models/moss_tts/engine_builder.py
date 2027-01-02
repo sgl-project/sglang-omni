@@ -14,7 +14,6 @@ from sglang_omni.models.moss_tts.hf_loading import (
     resolve_moss_tts_context_length,
 )
 from sglang_omni.models.moss_tts.request_builders import MossTTSSGLangRequestData
-from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
@@ -22,7 +21,6 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
     TtsEngineBuilder,
 )
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -95,16 +93,7 @@ class MossTtsEngineBuilder(TtsEngineBuilder[MossTTSSGLangRequestData]):
         }
 
     def adjust_overrides(self, overrides: dict[str, Any]) -> None:
-        if (
-            current_platform.is_cpu()
-            and overrides.get("max_total_tokens") is None
-            and peek_stage_kv_cache_bytes() is None
-        ):
-            overrides["max_total_tokens"] = (
-                overrides["max_running_requests"] * self.context_length
-            )
-        else:
-            pass
+        self.cap_cpu_kv_pool_tokens(overrides)
 
     def setup_model(
         self,

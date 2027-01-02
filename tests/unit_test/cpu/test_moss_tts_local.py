@@ -11,6 +11,7 @@ from sglang_omni.models.moss_tts_local import engine_builder
 from sglang_omni.models.moss_tts_local.engine_builder import MossTtsLocalEngineBuilder
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.scheduling import stage_kv_budget
 
 CONTEXT_LENGTH = 32768
 
@@ -52,7 +53,7 @@ def test_moss_tts_local_cpu_kv_pool_cap(
 ) -> None:
     monkeypatch.setattr(engine_builder, "current_platform", platform)
     monkeypatch.setattr(
-        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
     )
     builder = make_builder(None)
 
@@ -65,7 +66,7 @@ def test_moss_tts_local_cpu_skips_colocated_gpu_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine_builder, "current_platform", CPUOmniPlatform())
-    monkeypatch.setattr(engine_builder, "peek_stage_kv_cache_bytes", lambda: None)
+    monkeypatch.setattr(stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: None)
     builder = make_builder(0.67)
     overrides = {"max_running_requests": 16}
 
