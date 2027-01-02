@@ -89,6 +89,13 @@ public struct ModelCatalog: Sendable {
         return catalog
     }
 
+    /// Filters this catalog to ONLY the requested model parts (e.g. `["qasr06am"]`, `["coreai-08b"]`, or `["coreml-4b-am", "q4b.gguf"]`).
+    public func filtering(parts: Set<String>) -> ModelCatalog {
+        var catalog = self
+        catalog.files.removeAll { !parts.contains($0.part) }
+        return catalog
+    }
+
     /// A relative path of plain components (no hidden ones, as pack_beta.py); manifest.json is the local manifest's own name.
     static func isSafe(_ path: String) -> Bool {
         let components = path.split(separator: "/", omittingEmptySubsequences: false)

@@ -9,11 +9,11 @@ struct VoxtRecordControlWidget: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind) {
-            ControlWidgetButton(action: StartVoxtRecordingIntent()) {
+            ControlWidgetButton(action: StartVoxtRecordingIntent(toggleIfRecording: true)) {
                 Label("Record", systemImage: "waveform.circle.fill")
             }
         }
         .displayName("Record with Voxt")
-        .description("Start a background Voxt recording from Control Center, the Lock Screen, or the Action Button.")
+        .description("Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button.")
     }
 }

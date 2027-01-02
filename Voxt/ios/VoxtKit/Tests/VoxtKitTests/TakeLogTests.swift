@@ -28,13 +28,14 @@ extension LocalEnginesTests {
         await session.start()
         session.cancel()
         await session.settled()
+        log.flush()
 
         let text = try String(contentsOf: file, encoding: .utf8)
         #expect(!text.contains("private"))
         let lines = try text.split(separator: "\n").map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         #expect(lines.count == 3)
         let take = lines[0]
-        for (key, value) in ["asr": "Qwen3-ASR 1.7B", "asrFramework": "Core AI", "cleanup": "Qwen3-4B", "cleanupFramework": "Core ML",
+        for (key, value) in ["asr": "Qwen3-ASR 1.7B", "asrFramework": "Core ML encoder + Core AI decoder", "cleanup": "Qwen3-4B", "cleanupFramework": "Core ML",
                              "memoryMode": "turns", "result": "done", "commit": "abc"] {
             #expect(take[key] as? String == value, "\(key)")
         }
@@ -60,11 +61,13 @@ extension LocalEnginesTests {
         log.enter("record") { [:] }
         log.status("timer")
         log.end(["result": "done"])
+        log.flush()
         let first = try lines(file)
         #expect(first.count == 2 && first[0]["why"] as? String == "timer" && first[0]["taking"] as? Bool == true && first[1]["result"] as? String == "done")
         for key in ["battery", "cpuMs", "gpuMs", "energyMJ", "footprintMB", "pid"] { #expect(first[0][key] is Int, "\(key)") }
         #expect(first[0]["thermal"] is String && first[0]["power"] is String && first[0]["background"] is Bool)
         for _ in 0..<40 { log.status("timer") }
+        log.flush()
         #expect(try lines(old).count > 1)
         for url in [file, old] where FileManager.default.fileExists(atPath: url.path) {
             #expect(try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize) < 3_000)
@@ -80,7 +83,7 @@ extension LocalEnginesTests {
         var speech = AppSettings().speech
         speech.engine = .local
         let choices: [(LocalRecognitionChoice, LocalCleanupChoice, String, String)] = [
-            (.qwen3_06B, .qwen35_08B, "Core ML", "Core AI"), (.qwen3_17B, .qwen3_4B, "Core AI", "Core ML"),
+            (.qwen3_06B, .qwen35_08B, "Core ML", "Core AI"), (.qwen3_17B, .qwen3_4B, "Core ML encoder + Core AI decoder", "Core ML"),
         ]
         for (recognition, cleanup, _, _) in choices {
             (speech.localRecognition, speech.localCleanup, speech.localCleanupModel, speech.localMemory) = (recognition, true, cleanup, .together)
@@ -89,6 +92,7 @@ extension LocalEnginesTests {
                 log.moved(to: state, speech: speech, feature: .transcribe, seconds: 4.26, outcome: state == .done ? outcome : nil)
             }
         }
+        log.flush()
         let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
             .map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         #expect(lines.count == choices.count)
@@ -115,5 +119,25 @@ extension LocalEnginesTests {
                 #expect(TakeLog.models(speech, feature: .transcribe)["asrEncoderUnits"] as? String == name)
             }
         }
+    }
+
+    @Test func takeLogRecordsOnDemandMemoryModeAccurately() {
+        var speech = AppSettings().speech
+        speech.engine = .local
+        speech.localCleanup = true
+        speech.localCleanupModel = .qwen35_08B
+
+        speech.localMemory = .onDemand
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "on_demand")
+
+        speech.localMemory = .turns
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "turns")
+
+        speech.localMemory = .together
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "together")
+
+        speech.localCleanup = false
+        speech.localMemory = .onDemand
+        #expect(TakeLog.models(speech, feature: .transcribe)["memoryMode"] as? String == "recognition only")
     }
 }

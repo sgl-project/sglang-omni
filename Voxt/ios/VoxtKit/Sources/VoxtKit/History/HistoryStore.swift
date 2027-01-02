@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 import KotoSessionKit
 
 public extension KotoMeetingSummary {
@@ -132,12 +133,14 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
     public var llmMs: Int?
     public var speechEngine: String?
     public var llmProvider: String?
+    public var llmModel: String?
     public var path: String?
     public var headStart: String?
     public var tokPerSec: Double?
     public var rtf: Double?
     public var ttftMs: Int?
     public var chunks: Int?
+    public var breakdown: PerformanceStageBreakdown?
 
     public init(
         totalMs: Int,
@@ -146,12 +149,14 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
         llmMs: Int? = nil,
         speechEngine: String? = nil,
         llmProvider: String? = nil,
+        llmModel: String? = nil,
         path: String? = nil,
         headStart: String? = nil,
         tokPerSec: Double? = nil,
         rtf: Double? = nil,
         ttftMs: Int? = nil,
-        chunks: Int? = nil
+        chunks: Int? = nil,
+        breakdown: PerformanceStageBreakdown? = nil
     ) {
         self.totalMs = max(0, totalMs)
         self.dspMs = dspMs.map { max(0, $0) }
@@ -159,12 +164,14 @@ public struct HistoryPerformanceMetrics: Codable, Equatable, Sendable {
         self.llmMs = llmMs.map { max(0, $0) }
         self.speechEngine = speechEngine
         self.llmProvider = llmProvider
+        self.llmModel = llmModel
         self.path = path
         self.headStart = headStart
         self.tokPerSec = tokPerSec
         self.rtf = rtf
         self.ttftMs = ttftMs.map { max(0, $0) }
         self.chunks = chunks.map { max(0, $0) }
+        self.breakdown = breakdown
     }
 }
 

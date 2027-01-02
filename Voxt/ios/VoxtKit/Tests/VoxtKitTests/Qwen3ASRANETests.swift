@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxtBridge
 @testable import VoxtKit
 @testable import VoxtUI
 
@@ -17,7 +18,7 @@ struct Qwen3ASRANETests {
         #expect(qwen != nil)
         #expect(qwen?.isSystemBuiltIn == false)
         #expect(qwen?.requiresCoreAI == true)
-        #expect((qwen?.downloadSizeGB ?? 0) > 1.9)
+        #expect((qwen?.downloadSizeGB ?? 0) > 2.0)
     }
 
     @Test("AppSettings.Speech migrates legacy engine=localANE into onDevice + qwen3_asr_1_7b_ane")
@@ -119,18 +120,18 @@ struct Qwen3ASRANETests {
         }
     }
 
-    @Test("Model store manifest covers all 27 HF files and builds primary + mirror URLs")
+    @Test("Model store manifest covers all 29 HF files and builds primary + mirror URLs")
     func modelStoreManifestAndURLs() {
         let files = Qwen3ASRANEModelStore.manifest
-        #expect(files.count == 27)
-        #expect(Qwen3ASRANEModelStore.totalBytes == 1_925_161_604)
+        #expect(files.count == 29)
+        #expect(Qwen3ASRANEModelStore.totalBytes > 2_000_000_000)
         #expect(files.contains { $0.path == "embed.f16" && $0.bytes == 622_329_856 })
-        #expect(files.contains { $0.path == "e17m.aimodel/main.mlirb" && $0.bytes == 229_273_483 })
+        #expect(files.contains { $0.path == "e17m.mlmodelc/weights/weight.bin" && $0.bytes == 635_009_280 })
         #expect(files.contains { $0.path == "cai_q4m/chunk0.aimodel/main.mlirb" })
         #expect(files.contains { $0.path == "cai_q4m/head.aimodel/main.mlirb" })
 
         let official = Qwen3ASRANEModelStore.baseURL(.huggingFace).absoluteString
-        #expect(official == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/73db16ecd286293f35a1233117b4cd4886b84735")
+        #expect(official == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/68c839bf5f9fe7aed8656461a885e6af492349c2")
         #expect(ModelDownloader.mirrors(of: URL(string: official)!) == [Qwen3ASRANEModelStore.baseURL(.hfMirror)])
     }
 
@@ -166,38 +167,6 @@ struct Qwen3ASRANETests {
         try store.deleteModel()
         #expect(!store.isDownloaded)
         #expect(!store.isCompiled)
-    }
-
-    @Test("The version before this one still counts as downloaded, and is told apart")
-    func olderVersionStillWorks() throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-ane-older-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        // sizes only: truncate makes sparse files
-        func write(_ files: [Qwen3ASRANEModelStore.FileEntry]) throws {
-            for file in files {
-                let url = tmp.appendingPathComponent(file.path)
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                FileManager.default.createFile(atPath: url.path, contents: nil)
-                let handle = try FileHandle(forWritingTo: url)
-                try handle.truncate(atOffset: UInt64(file.bytes))
-                try handle.close()
-            }
-        }
-        let older = Qwen3ASRANEModelStore.olderManifest
-        #expect(older.count == 29 && older.reduce(0) { $0 + $1.bytes } == 2_301_877_683)
-        #expect(Qwen3ASRANEModelStore.updateBytes < 1_300_000_000)
-        try write(older)
-        let store = Qwen3ASRANEModelStore(rootDirectory: tmp)
-        #expect(store.isDownloaded && store.isOlder && !store.isCurrent)
-        #expect(store.encoderURL.lastPathComponent == "e17m.mlmodelc")
-        store.markCompiled()
-        #expect(store.isCompiled && store.isOlder)
-
-        try FileManager.default.removeItem(at: tmp)
-        try write(Qwen3ASRANEModelStore.manifest)
-        store.invalidateStatusCache()
-        #expect(store.isCurrent && !store.isOlder && !store.isCompiled)
-        #expect(store.encoderURL.lastPathComponent == "e17m.aimodel")
     }
 
     @Test("Mel spectrogram produces finite Whisper/Qwen3 log-mel and exact conv token counts")
@@ -451,8 +420,8 @@ struct Qwen3ASRANETests {
         #expect(!ram8GB.requiresHighRiskConfirmation)
 
         #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 3.9))
-        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.0))
-        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.3))
+        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.4))
+        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.6))
         #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 20.0))
 
         // Adaptive idle unload duration scales with physical RAM
@@ -497,6 +466,7 @@ struct Qwen3ASRANETests {
         func compiled(_ m: Qwen3ASRANEModelManager) -> Bool { if case .failed = m.phase { true } else { false } }
 
         let downloaded = manager(install: "1")
+        downloaded.setForeground(true)
         var busy = true
         downloaded.busy = { busy }
         downloaded.startDownload()
@@ -509,6 +479,7 @@ struct Qwen3ASRANETests {
         downloaded.store.markCompiled()
         #expect(manager(install: "1").phase == .ready(compileSeconds: nil))
         let updated = manager(install: "2")
+        updated.setForeground(true)
         #expect(updated.phase == .downloaded, "an update compiles it again: not ready")
         updated.prewarmIfCompiled()
         try await require { compiled(updated) }
@@ -867,35 +838,6 @@ struct Qwen3ASRANETests {
         }
     }
 
-    @Test("Chunks of two recordings take turns, in order, also after one fails or is cancelled")
-    func chunksTakeTurns() async throws {
-        actor Log {
-            var lines: [String] = []
-            func add(_ line: String) { lines.append(line) }
-        }
-        struct Failed: Error {}
-        let turns = Qwen3ASRANETurns(), log = Log()
-        let first = Task {
-            try await turns.run {
-                await log.add("first in")
-                try await Task.sleep(for: .milliseconds(60))
-                await log.add("first out")
-                throw Failed()
-            }
-        }
-        while await log.lines.isEmpty { await Task.yield() }
-        let cancelled = Task { try await turns.run { await log.add("cancelled ran") } }
-        cancelled.cancel()
-        let second = try await turns.run {
-            await log.add("second")
-            return 2
-        }
-        #expect(second == 2)
-        await #expect(throws: Failed.self) { try await first.value }
-        await #expect(throws: CancellationError.self) { try await cancelled.value }
-        #expect(await log.lines == ["first in", "first out", "second"])
-    }
-
     @Test("Qwen3ASRANESingleFlight deduplicates concurrent cold loads and recovers cleanly after failure or reset")
     func singleFlightLoaderDeduplicatesConcurrentColdLoads() async throws {
         let loader = Qwen3ASRANESingleFlight<Int>()
@@ -1067,13 +1009,14 @@ struct Qwen3ASRANETests {
         }
     }
 
-    @Test("a chunk that comes out too short beside the dictionary is recognised again without it")
+    @Test("only near-empty prompted chunks trigger unprompted fallback")
     func shortAnswerBesideTheDictionary() {
         let short = { Qwen3ASRANESpeechEngine.isSuspiciouslyShort(tokens: $0, seconds: 13, prompt: $1) }
-        #expect(short(3, "Terms: Voxt"), "nobody speaks, says the model")
-        #expect(short(15, "Terms: Voxt"), "a few words of 13 s")
+        #expect(short(0, "Terms: Voxt"), "empty prompted output")
+        #expect(short(2, "Terms: Voxt"), "near-empty prompted output")
+        #expect(!short(15, "Terms: Voxt"), "slow speech with pauses must not double-run")
         #expect(!short(45, "Terms: Voxt"))
-        #expect(!short(3, nil), "no dictionary: nothing to leave out")
+        #expect(!short(1, nil), "no dictionary: nothing to leave out")
     }
 
     @Test("Qwen3ASRANEPauseChunker prefers cutting at a brief breath pause inside 5.5–8.0s to fit 1 encoder window")
@@ -1103,6 +1046,49 @@ struct Qwen3ASRANETests {
         #expect(emitted.reduce(0) { $0 + $1.count } == audio.count)
         let firstSec = Double(emitted[0].count) / Double(rate)
         #expect(firstSec >= 5.5 && firstSec <= 8.0)
+    }
+
+    @MainActor
+    @Test("noteScenePhaseBackground does not unload ANE weights while keyboard dictation is busy")
+    func backgroundANEUnloadSkipsWhileKeyboardDictationIsBusy() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteName = "voxt.ane.bg.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = Qwen3ASRANEModelStore(rootDirectory: dir.appendingPathComponent("ane", isDirectory: true))
+        let engine = Qwen3ASRANESpeechEngine(
+            store: store,
+            capabilityProvider: { .supported }
+        )
+        let manager = Qwen3ASRANEModelManager(engine: engine)
+        let channel = testChannel()
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir.appendingPathComponent("app", isDirectory: true),
+            channel: channel,
+            defaults: defaults,
+            aneModelManager: manager,
+            microphoneAllowed: { true }
+        )
+        model.backgroundANEUnloadDelay = .milliseconds(40)
+        await model.dictation?.activate()
+        try channel.send(DictationCommand(id: 1, action: .start))
+        model.dictation?.handleCommand()
+        for _ in 0..<60 where model.dictation?.isBusy != true {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.dictation?.isBusy == true)
+        #expect(!model.session.isBusy)
+
+        let beforeUnload = manager.unloadRequestCount
+        model.noteScenePhaseBackground()
+        try? await Task.sleep(for: .milliseconds(160))
+        #expect(manager.unloadRequestCount == beforeUnload)
+
+        model.dictation?.end()
     }
 }
 

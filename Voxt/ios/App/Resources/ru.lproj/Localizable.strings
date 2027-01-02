@@ -162,3 +162,6 @@
 "Wait for Transcript" = "Дождаться расшифровки";
 "What would you like to ask?" = "Что вы хотите спросить?";
 "You do not have any Voxt recordings yet." = "У вас пока нет записей Voxt.";
+"Toggle if Recording" = "Остановить при записи";
+"Send Latest Note" = "Отправить последнюю заметку";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "Начните или остановите фоновую запись Voxt из Пункта управления, с экрана блокировки или кнопкой действия.";

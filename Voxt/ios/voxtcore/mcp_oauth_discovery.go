@@ -90,6 +90,39 @@ func discoverMCPOAuth(ctx context.Context, client *http.Client, endpoint string)
 		}
 	}
 
+	// OpenAI-compatible AI provider gateways often reject POST /v1 and emit RFC 9728
+	// WWW-Authenticate challenges on GET /v1/models instead.
+	if len(prmCandidates) == 0 && scopeFromHeader == "" {
+		modelsProbeURL := strings.TrimSuffix(endpoint, "/") + "/models"
+		if validateMCPDiscoveredURL(modelsProbeURL, allowLoopback) == nil {
+			if req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, modelsProbeURL, nil); reqErr == nil {
+				req.Header.Set("Accept", "application/json")
+				if resp, respErr := client.Do(req); respErr == nil {
+					wwwAuth := resp.Header.Get("WWW-Authenticate")
+					status := resp.StatusCode
+					_ = resp.Body.Close()
+					if status == http.StatusUnauthorized && wwwAuth != "" {
+						for _, m := range mcpWWWAuthRE.FindAllStringSubmatch(wwwAuth, -1) {
+							if len(m) == 3 {
+								switch strings.ToLower(m[1]) {
+								case "resource_metadata":
+									if v := strings.TrimSpace(m[2]); v != "" {
+										if err := validateMCPDiscoveredURL(v, allowLoopback); err != nil {
+											return discoveredMCPOAuth{}, fmt.Errorf("unsafe OAuth resource_metadata URL: %w", err)
+										}
+										prmCandidates = append(prmCandidates, v)
+									}
+								case "scope":
+									scopeFromHeader = strings.TrimSpace(m[2])
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	cleanPath := strings.TrimSuffix(u.Path, "/")
 	if cleanPath != "" {
 		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+cleanPath)

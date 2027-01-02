@@ -20,10 +20,16 @@ func existingDB(ctx context.Context, path string, write bool) (*sqlite.DB, error
 	if !info.Mode().IsRegular() || info.Size() < 100 {
 		return nil, errors.New("expected a regular SQLite database")
 	}
-	// A read-only connection to a WAL-mode file needs its -wal and -shm. The SQLite of iOS cannot
-	// create them (code 14), so a file without them opens read-write, with writes refused below.
+	// A read-only connection to a standalone WAL-mode file without side files needs to
+	// create -shm, which iOS's system libsqlite3 refuses with code 14 (SQLITE_CANTOPEN).
+	// Open read-write when no -wal exists (falling back to ReadOnly if the path is not writable),
+	// and enforce PRAGMA query_only=ON for all read-only callers so readers can never mutate.
 	_, walErr := os.Lstat(path + "-wal")
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: !write && walErr == nil})
+	readOnly := !write && walErr == nil
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: readOnly})
+	if err != nil && !write && !readOnly {
+		db, err = sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: true})
+	}
 	if err != nil {
 		return nil, err
 	}

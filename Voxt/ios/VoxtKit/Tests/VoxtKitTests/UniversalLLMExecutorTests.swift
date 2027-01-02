@@ -315,4 +315,474 @@ struct UniversalLLMExecutorTests {
         #expect(seenPairs[1].0 == "Bearer at_personal" && seenPairs[1].1 == "acct_personal")
         #expect(seenPairs[2].0 == "Bearer at_work" && seenPairs[2].1 == "acct_work")
     }
+
+    @Test func defaultReasoningEffortMatchesModelFamily() {
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.4-mini") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.4") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.4-nano") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.1") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "openai/gpt-5.4-mini") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5") == "minimal")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-mini") == "minimal")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-nano") == "minimal")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "o1") == "low")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "o3-mini") == "low")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "o4-mini") == "low")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5-pro") == nil)
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-pro") == nil)
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-codex") == nil)
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-6-luna") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-6") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "opencode-go/gpt-6-luna") == "none")
+        #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-6-pro") == nil)
+    }
+
+    @Test func responsesBareBodyAndNonBareBodySetReasoningNoneAndRetryOn400() async throws {
+        // 1. bareBody: true (Codex OAuth) with gpt-6-luna sends reasoning.effort = "none" and omits temperature/max_output_tokens.
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let barePlan = ResolvedLLMPlan(
+            preset: "codex",
+            model: "gpt-6-luna",
+            wireAPI: "responses",
+            endpoint: "https://example.test/backend/responses",
+            auth: LLMAuthPlan(kind: "bearer"),
+            bareBody: true
+        )
+        var captured: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            captured.append(body)
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        let bareOut = try await executor.execute(plan: barePlan, secret: "tok", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(bareOut == "OK")
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "none")
+        #expect(captured[0]["temperature"] == nil)
+        #expect(captured[0]["max_output_tokens"] == nil)
+
+        // 2. bareBody: false with gpt-5.4-mini sets reasoning.effort = "none" unless overridden in extraBodyJSON.
+        captured.removeAll()
+        let stdPlan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-5.4-mini",
+            wireAPI: "responses",
+            endpoint: "https://example.test/v1/responses",
+            auth: LLMAuthPlan(kind: "bearer"),
+            bareBody: false
+        )
+        _ = try await executor.execute(plan: stdPlan, secret: "sk", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "none")
+
+        captured.removeAll()
+        let overridePlan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-5.4-mini",
+            wireAPI: "responses",
+            endpoint: "https://example.test/v1/responses",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"reasoning":{"effort":"low"}}"#,
+            bareBody: false
+        )
+        _ = try await executor.execute(plan: overridePlan, secret: "sk", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "low")
+
+        // 3. HTTP 400 rejecting reasoning.effort retries once without reasoning and succeeds.
+        captured.removeAll()
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            captured.append(body)
+            if captured.count == 1 {
+                let err = #"{"error":{"message":"Unsupported parameter: 'reasoning.effort' is not supported for this model."}}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(err.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Retried\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        let retriedOut = try await executor.execute(plan: barePlan, secret: "tok", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(retriedOut == "Retried")
+        #expect(captured.count == 2)
+        #expect((captured[0]["reasoning"] as? [String: Any])?["effort"] as? String == "none")
+        #expect(captured[1]["reasoning"] == nil)
+    }
+
+    @Test func reasoningEffort400RetriesOnceWithoutReasoningEffortAndSucceeds() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-5.4-mini",
+            wireAPI: "chat_completions",
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            maxTokensField: "max_completion_tokens"
+        )
+        var capturedBodies: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            capturedBodies.append(body)
+            if capturedBodies.count == 1 {
+                let errJSON = #"{"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'minimal' with this model.","type":"invalid_request_error","param":"reasoning_effort"}}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(errJSON.utf8))
+            }
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>Recovered cleanly</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+
+        let output = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(output == "<output>Recovered cleanly</output>")
+        #expect(capturedBodies.count == 2)
+        #expect(capturedBodies[0]["reasoning_effort"] as? String == "none")
+        #expect(capturedBodies[1]["reasoning_effort"] == nil)
+    }
+
+    @Test func httpErrorExtractsFullCleanMessageFromPrettyPrintedJSON() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "demo-chat",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer")
+        )
+        let fullMessage = "Unsupported value: 'reasoning_effort' does not support 'minimal' with this model. Please use 'none', 'low', 'medium', 'high', or omit the parameter entirely when calling this endpoint."
+        let prettyJSON = """
+        {
+          "error": {
+            "message": "\(fullMessage)",
+            "type": "invalid_request_error",
+            "param": "reasoning_effort",
+            "code": "unsupported_value"
+          }
+        }
+        """
+        MockLLMURLProtocol.handler = { req in
+            return (HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(prettyJSON.utf8))
+        }
+
+        do {
+            _ = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+            Issue.record("Expected HTTP 400 error")
+        } catch let err as UniversalLLMError {
+            let text = err.localizedDescription
+            #expect(text.contains(fullMessage))
+            #expect(!text.contains("{\n"))
+            #expect(!text.contains("\"error\""))
+        }
+    }
+
+    @Test func extractHTTPErrorDetailParsesOpenAI401Cleanly() {
+        let raw = """
+        {
+          "error": {
+            "message": "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).",
+            "type": "invalid_request_error",
+            "param": null,
+            "code": null
+          }
+        }
+        """
+        let clean = UniversalLLMExecutor.extractHTTPErrorDetail(from: raw)
+        #expect(clean == "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).")
+    }
+
+    @Test func unknownWireAPIAndAuthKindFailExplicitly() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+
+        let badWire = ResolvedLLMPlan(
+            preset: "test",
+            model: "m",
+            wireAPI: "bogus_wire",
+            endpoint: "https://example.test/v1/bogus",
+            auth: LLMAuthPlan(kind: "bearer")
+        )
+        do {
+            _ = try await executor.execute(plan: badWire, secret: "sk", system: "s", user: "u", session: session)
+            Issue.record("Expected unsupportedWireAPI error")
+        } catch let err as UniversalLLMError {
+            guard case .unsupportedWireAPI(let got) = err else {
+                Issue.record("Wrong error: \(err)")
+                return
+            }
+            #expect(got == "bogus_wire")
+        }
+
+        let badAuth = ResolvedLLMPlan(
+            preset: "test",
+            model: "m",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "magic_auth")
+        )
+        do {
+            _ = try await executor.execute(plan: badAuth, secret: "sk", system: "s", user: "u", session: session)
+            Issue.record("Expected unsupportedAuthKind error")
+        } catch let err as UniversalLLMError {
+            guard case .unsupportedAuthKind(let got) = err else {
+                Issue.record("Wrong error: \(err)")
+                return
+            }
+            #expect(got == "magic_auth")
+        }
+    }
+
+    @Test func chatCompletionsOmitsHardcoded2048CapMatchingUpstreamGo() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let models = ["kimi-k3-2-flash", "gpt-4o-mini", "custom-chat", "gpt-5.4-mini"]
+        for model in models {
+            var capturedBody: [String: Any] = [:]
+            let plan = ResolvedLLMPlan(
+                preset: "custom",
+                model: model,
+                wireAPI: "chat_completions",
+                endpoint: "https://example.test/v1/chat/completions",
+                auth: LLMAuthPlan(kind: "bearer")
+            )
+            MockLLMURLProtocol.handler = { req in
+                capturedBody = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+                let reply = Data(#"{"choices":[{"message":{"content":"<output>ok</output>"}}]}"#.utf8)
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+            }
+            let out = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+            #expect(out == "<output>ok</output>")
+            #expect(capturedBody["max_tokens"] == nil, "model \(model) must not get hardcoded max_tokens: 2048")
+            #expect(capturedBody["max_completion_tokens"] == nil, "model \(model) must not get hardcoded max_completion_tokens: 2048")
+        }
+
+        // Explicit extraBodyJSON cap is honored on first attempt.
+        var explicitBody: [String: Any] = [:]
+        let cappedPlan = ResolvedLLMPlan(
+            preset: "custom",
+            model: "custom-chat",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"max_tokens":1024}"#
+        )
+        MockLLMURLProtocol.handler = { req in
+            explicitBody = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>ok</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+        _ = try await executor.execute(plan: cappedPlan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(explicitBody["max_tokens"] as? Int == 1024)
+    }
+
+    @Test func chatCompletionsEmptyContentWithLengthOrReasoningRetriesOnceWithoutCap() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "custom",
+            model: "custom-thinker",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"max_tokens":2048}"#
+        )
+        // 1. Non-streaming retry strips explicit cap on finish_reason == length + reasoning_content
+        var nonStreamBodies: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            nonStreamBodies.append(body)
+            if nonStreamBodies.count == 1 {
+                let emptyLength = Data(#"{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"still thinking..."}}]}"#.utf8)
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, emptyLength)
+            }
+            let reply = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"<output>recovered after uncapped retry</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+        let nonStreamOut = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(nonStreamOut == "<output>recovered after uncapped retry</output>")
+        #expect(nonStreamBodies.count == 2)
+        #expect(nonStreamBodies[0]["max_tokens"] as? Int == 2048)
+        #expect(nonStreamBodies[1]["max_tokens"] == nil)
+
+        // 2. Streaming retry strips explicit cap on empty content + reasoning delta + finish_reason == length
+        var streamBodies: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            streamBodies.append(body)
+            if streamBodies.count == 1 {
+                let sse = """
+                data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+
+                data: [DONE]
+
+                """
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+            }
+            let sse = """
+            data: {"choices":[{"delta":{"content":"<output>stream recovered</output>"},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+            """
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        let streamOut = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(streamOut == "<output>stream recovered</output>")
+        #expect(streamBodies.count == 2)
+        #expect(streamBodies[0]["max_tokens"] as? Int == 2048)
+        #expect(streamBodies[1]["max_tokens"] == nil)
+    }
+
+    @Test func llmOutputSanitizerMatchesUpstreamGoStripThinking() {
+        let zip2Leak = #"<|open|>tools<|sep|><|open|>call tool="Bash" index="1"<|sep|>true<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>"#
+        #expect(LLMOutputSanitizer.cleanFinalOutput(zip2Leak) == "")
+        #expect(LLMOutputSanitizer.cleanFinalOutput("  <think>hidden thought</think>\n你好") == "你好")
+        #expect(LLMOutputSanitizer.cleanFinalOutput("<|channel>thought\nplan<channel|>  你好") == "你好")
+        // Mid-sentence literal tokens are preserved untouched (strict 1:1 Go StripThinking behavior).
+        #expect(LLMOutputSanitizer.cleanFinalOutput("prefix <|sep|> middle") == "prefix <|sep|> middle")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<thi") == "")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<think>reasoning") == "")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<think>done</think>你好") == "你好")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<|open|>tools<|sep|>call") == "")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("literal <|sep|> text") == "literal <|sep|> text")
+    }
+
+    @Test func asrTranscriptSanitizerStripsDiarizationAndDropsNonSpeechTags() {
+        #expect(ASRTranscriptSanitizer.clean("<|speaker:0|> [music]") == "")
+        #expect(ASRTranscriptSanitizer.clean("[silence]") == "")
+        #expect(ASRTranscriptSanitizer.clean("(music)") == "")
+        #expect(ASRTranscriptSanitizer.clean("♪ ♪") == "")
+        #expect(ASRTranscriptSanitizer.clean("[blank_audio]") == "")
+        #expect(ASRTranscriptSanitizer.clean("<|speaker:0|> 你好世界") == "你好世界")
+        #expect(ASRTranscriptSanitizer.clean("<|zh|><|speaker:1|> 明天见 [laughter]") == "明天见")
+    }
+
+    private final class MockOAuthAccessTokenStore: OAuthAccessTokenStore, @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String: CachedOAuthAccessToken] = [:]
+        func load(cacheKey: String) -> CachedOAuthAccessToken? { lock.withLock { items[cacheKey] } }
+        func save(_ token: CachedOAuthAccessToken, cacheKey: String) { lock.withLock { items[cacheKey] = token } }
+        func delete(cacheKey: String) { lock.withLock { items.removeValue(forKey: cacheKey) } }
+    }
+
+    @Test func oauthAccessTokenCachePersistsAcrossProcessesAndInvalidatesOnBlobChangeOrForceRefresh() async throws {
+        let store = MockOAuthAccessTokenStore()
+        let session = makeMockSession()
+        let oauth = LLMOAuthRefreshPlan(tokenEndpoint: "https://example.test/oauth/token", clientID: "cid", contentType: "application/x-www-form-urlencoded", refreshField: "r", accountField: "a", emailField: "e")
+        let plan = ResolvedLLMPlan(preset: "codex", model: "gpt-6-luna", wireAPI: "responses", endpoint: "https://example.test/v1/responses", auth: LLMAuthPlan(kind: "oauth_refresh", oauth: oauth), bareBody: true, streamRequired: true)
+
+        func encodeBlob(_ dict: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: dict)
+            return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+
+        let blob1 = encodeBlob(["r": "rt_1", "a": "acct_1", "e": "u@example.test"])
+        let blob2 = encodeBlob(["r": "rt_2_new_login", "a": "acct_1", "e": "u@example.test"])
+        var refreshCalls = 0
+        MockLLMURLProtocol.handler = { req in
+            if req.url?.path == "/oauth/token" {
+                refreshCalls += 1
+                let token = "at_\(refreshCalls)"
+                let body = #"{"access_token":"\#(token)","expires_in":3600}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+
+        // Process A prewarms OAuth into shared persistent store.
+        let execA = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: store))
+        await execA.prewarmOAuth(plan: plan, secret: blob1, session: session)
+        #expect(refreshCalls == 1)
+
+        // Fresh Process B hits persistent cache with 0 refresh calls.
+        let execB = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: store))
+        _ = try await execB.execute(plan: plan, secret: blob1, system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(refreshCalls == 1)
+
+        // Changed blob (re-login) mismatches blobHash -> refreshes.
+        _ = try await execB.execute(plan: plan, secret: blob2, system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(refreshCalls == 2)
+
+        // Force refresh bypasses persistent cache and invalidation clears it.
+        let cred = try await execB.tokenCache.resolve(cacheKey: "k_test", storedBlob: blob2, oauthPlan: oauth, forceRefresh: true, session: session, onRotatedSecret: nil)
+        #expect(cred.accessToken == "at_3")
+        #expect(store.load(cacheKey: "k_test") != nil)
+        await execB.tokenCache.invalidate(cacheKey: "k_test")
+        #expect(store.load(cacheKey: "k_test") == nil)
+    }
+
+    @Test func chatCompletionsPredictionStripsExplicitTokenCapsMatchingGo() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-4.1-mini",
+            wireAPI: "chat_completions",
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"max_tokens":512,"max_completion_tokens":512}"#,
+            maxTokensField: "max_completion_tokens",
+            supportsPredictedOutputs: true
+        )
+        var captured: [String: Any] = [:]
+        MockLLMURLProtocol.handler = { req in
+            captured = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>ok</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+        _ = try await executor.execute(plan: plan, secret: "sk", system: "sys", user: "usr", prediction: "draft text here", session: session)
+        #expect(captured["prediction"] != nil)
+        #expect(captured["max_tokens"] == nil)
+        #expect(captured["max_completion_tokens"] == nil)
+    }
+
+    @Test func prewarmOAuthUsesBoundedShortTimeoutAndClearsInFlightOnOfflineFailure() async throws {
+        let store = MockOAuthAccessTokenStore()
+        let session = makeMockSession()
+        let oauth = LLMOAuthRefreshPlan(tokenEndpoint: "https://example.test/oauth/token", clientID: "cid", contentType: "application/x-www-form-urlencoded", refreshField: "r", accountField: "a", emailField: "e")
+        let plan = ResolvedLLMPlan(preset: "codex", model: "gpt-6-luna", wireAPI: "responses", endpoint: "https://example.test/v1/responses", auth: LLMAuthPlan(kind: "oauth_refresh", oauth: oauth), bareBody: true, streamRequired: true)
+
+        func encodeBlob(_ dict: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: dict)
+            return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+
+        let blob = encodeBlob(["r": "rt_offline", "a": "acct_1", "e": "u@example.test"])
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: store))
+
+        let lock = NSLock()
+        var tokenTimeouts: [TimeInterval] = []
+        var tokenAttempts = 0
+
+        MockLLMURLProtocol.handler = { req in
+            if req.url?.path == "/oauth/token" {
+                let attempt = lock.withLock { () -> Int in
+                    tokenTimeouts.append(req.timeoutInterval)
+                    tokenAttempts += 1
+                    return tokenAttempts
+                }
+                if attempt == 1 {
+                    throw URLError(.notConnectedToInternet)
+                }
+                let body = #"{"access_token":"fresh-after-offline","expires_in":3600}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+
+        // Step 1: prewarm runs during Airplane Mode -> fails quietly, clears inFlight.
+        await executor.prewarmOAuth(plan: plan, secret: blob, session: session)
+
+        // Step 2: network returns -> foreground execute succeeds with fresh token.
+        let result = try await executor.execute(plan: plan, secret: blob, system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(result == "recovered")
+
+        let recordedTimeouts = lock.withLock { tokenTimeouts }
+        #expect(recordedTimeouts.count == 2)
+        #expect(recordedTimeouts[0] <= 5.0)
+        #expect(recordedTimeouts[0] == 4.0)
+        #expect(recordedTimeouts[1] == 10.0)
+    }
 }

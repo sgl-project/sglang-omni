@@ -271,6 +271,60 @@ import Testing
         #expect(model.unsent.isEmpty)
     }
 
+    @Test func pendingKeyboardHistoryPreservesSpeechAndLLMModelsWithLegacyFallback() async throws {
+        // Legacy JSON omitting speechModel / llmModel must decode cleanly as nil.
+        let legacyJSON = """
+        {
+          "id": "33333333-3333-3333-3333-333333333333",
+          "date": 0,
+          "feature": "transcribe",
+          "speech": "hi",
+          "result": "Hi",
+          "warning": "",
+          "seconds": 1.2
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(PendingKeyboardHistoryItem.self, from: legacyJSON)
+        #expect(decodedLegacy.speechModel == nil)
+        #expect(decodedLegacy.llmModel == nil)
+
+        let dir = scratchDirectory()
+        let sharedDir = scratchDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: sharedDir)
+        }
+        let channel = DictationChannel(directory: sharedDir, name: "test.kb.models.\(UUID().uuidString)")
+        let queued = PendingKeyboardHistoryItem(
+            date: Date(timeIntervalSince1970: 1_797_180_200),
+            feature: .transcribe,
+            speech: "hello world",
+            result: "Hello world",
+            seconds: 2.0,
+            totalMs: 1400,
+            asrMs: 900,
+            llmMs: 500,
+            speechProvider: "openai",
+            llmProvider: "openai",
+            speechModel: "gpt-4o-mini-transcribe",
+            llmModel: "gpt-5.4-mini"
+        )
+        channel.appendPendingHistory(queued)
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: channel,
+            microphoneAllowed: { true }
+        )
+        let imported = try #require(model.history.first)
+        #expect(imported.metrics?.speechEngine == "gpt-4o-mini-transcribe")
+        #expect(imported.metrics?.llmModel == "gpt-5.4-mini")
+        #expect(imported.metrics?.path == "keyboard_direct")
+    }
+
     @Test func batchRetranscribeSelectionProcessesSelectedUnsentTakesIntoHistory() async throws {
         let dir = scratchDirectory()
         let channel = DictationChannel(
@@ -359,6 +413,31 @@ import Testing
         #expect(HistoryPerformanceFormatter.formatDuration(ms: 1_120) == "1.1s")
         #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, totalPrefix: "Total") == "Total 3.7s  ASR 1.1s  LLM 2.5s")
         #expect(HistoryPerformanceFormatter.inlinePill(for: metrics, totalPrefix: "总耗时") == "总耗时 3.7s  ASR 1.1s  LLM 2.5s")
+    }
+
+    @Test func historyStorePersistsLLMModelAndDecodesLegacyJSONWithoutIt() throws {
+        let dir = scratchDirectory()
+        let store = HistoryStore(directory: dir)
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: 10_000,
+            dspMs: 518,
+            asrMs: 553,
+            llmMs: 8_929,
+            speechEngine: "Qwen3-ASR 0.6B",
+            llmProvider: "openai",
+            llmModel: "gpt-5.4-mini",
+            path: "stream"
+        )
+        let entry = HistoryEntry(feature: .transcribe, speech: "raw", result: "clean", seconds: 12.0, metrics: metrics)
+        try store.add(entry)
+        let reopened = HistoryStore(directory: dir)
+        let loaded = try #require(reopened.entries().first)
+        #expect(loaded.metrics?.llmModel == "gpt-5.4-mini")
+
+        let legacy = #"{"totalMs":1200,"asrMs":400,"llmMs":800,"speechEngine":"Qwen3-ASR 0.6B","llmProvider":"openai"}"#
+        let decoded = try JSONDecoder().decode(HistoryPerformanceMetrics.self, from: Data(legacy.utf8))
+        #expect(decoded.llmProvider == "openai")
+        #expect(decoded.llmModel == nil)
     }
 
     @Test @MainActor func singleAndMultipleAlreadySummarizedRecordingsCreateNewOverlappingSummaries() async throws {

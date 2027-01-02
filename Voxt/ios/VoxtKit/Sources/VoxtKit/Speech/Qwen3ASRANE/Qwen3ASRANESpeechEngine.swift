@@ -13,13 +13,34 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
     public let tokPerSec: Double?
     public let rtf: Double?
     public let ttftMs: Int?
+    public let loadMs: Int?
+    public let wasColdLoad: Bool
+    public let encodeMs: Int?
+    public let prefillMs: Int?
+    public let decodeMs: Int?
 
-    public init(path: String, chunks: Int, tokPerSec: Double?, rtf: Double?, ttftMs: Int?) {
+    public init(
+        path: String,
+        chunks: Int,
+        tokPerSec: Double?,
+        rtf: Double?,
+        ttftMs: Int?,
+        loadMs: Int? = nil,
+        wasColdLoad: Bool = false,
+        encodeMs: Int? = nil,
+        prefillMs: Int? = nil,
+        decodeMs: Int? = nil
+    ) {
         self.path = path
         self.chunks = chunks
         self.tokPerSec = tokPerSec
         self.rtf = rtf
         self.ttftMs = ttftMs
+        self.loadMs = loadMs
+        self.wasColdLoad = wasColdLoad
+        self.encodeMs = encodeMs
+        self.prefillMs = prefillMs
+        self.decodeMs = decodeMs
     }
 }
 
@@ -35,7 +56,7 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
 public struct Qwen3ASRANEPauseChunker: Sendable {
     public static let defaultSampleRate: Int = 16_000
     public static let defaultMinChunkSeconds: Double = 5.5
-    /// Preferred single-window ceiling matching Qwen3-ASR's fixed 8.0 s encoder window.
+    /// Preferred single-window ceiling matching Qwen3-ASR's fixed 8.0 s Core ML encoder window.
     /// Chunker prefers cutting at a natural breath pause inside `5.5–8.0 s` so ~90% of chunks fit
     /// in a single encoder pass instead of triggering a wasted 2nd 8 s encoder pass.
     public static let defaultPreferredWindowSeconds: Double = 8.0
@@ -123,7 +144,7 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
                 scannedOffset += frameSize
 
                 // Record brief natural breath pauses inside 5.5–8.0 s so we can fit cleanly
-                // inside a single 8 s encoder window.
+                // inside a single 8 s Core ML encoder window.
                 if scannedOffset >= minChunkSamples
                     && scannedOffset <= preferredWindowSamples
                     && quietFrameStreak >= shortPauseQuietFrames {
@@ -448,6 +469,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         self.memoryPressureSource = source
         source.setEventHandler { [weak self] in
             if LocalEngines.keepsBoth { return }
+            if LocalEngines.dictating != nil { return } // AppModel handles memory warning safely when not dictating.
             Task { [weak self] in
                 await self?.unloadMemory()
             }
@@ -539,7 +561,12 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                     chunks: chunks,
                     tokPerSec: tokPerSec,
                     rtf: rtf,
-                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
+                    loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
+                    wasColdLoad: anyColdLoad,
+                    encodeMs: totalEncMs > 0 ? Int(totalEncMs.rounded()) : nil,
+                    prefillMs: totalPrefillMs > 0 ? Int(totalPrefillMs.rounded()) : nil,
+                    decodeMs: totalDecodeMs > 0 ? Int(totalDecodeMs.rounded()) : nil
                 ))
                 Task { @MainActor in
                     let batteryAfter = Self.sampleBatteryState()
@@ -729,7 +756,12 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
             chunks: ranChunks,
             tokPerSec: batchTokPerSec,
             rtf: batchRTF,
-            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
+            loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
+            wasColdLoad: anyColdLoad,
+            encodeMs: totalEncMs > 0 ? Int(totalEncMs.rounded()) : nil,
+            prefillMs: totalPrefillMs > 0 ? Int(totalPrefillMs.rounded()) : nil,
+            decodeMs: totalDecodeMs > 0 ? Int(totalDecodeMs.rounded()) : nil
         ))
         store.markCompiled()
         guard !joined.isEmpty else {
@@ -759,10 +791,10 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         return segments.joined(separator: "\n")
     }
 
-    /// With the dictionary in its prompt the 1.7B sometimes answers that nobody speaks, or stops after a few words.
-    /// Below 2 tokens per second the chunk is recognised again without it, and the longer transcript is used.
+    /// With the dictionary in its prompt the 1.7B can rarely stall after 0–2 tokens on >2 s audio.
+    /// Avoid doubling latency on normal slow speech with pauses.
     static func isSuspiciouslyShort(tokens: Int, seconds: Double, prompt: String?) -> Bool {
-        prompt != nil && Double(tokens) < 2 * seconds
+        prompt != nil && seconds > 2.0 && tokens <= 2
     }
 
     public func canPrewarmCompiledModel() -> Bool {
@@ -799,23 +831,73 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
               let runtime = runtimeBox as? Qwen3ASRANERuntime else {
             throw SpeechError.unavailable("Qwen3-ASR ANE requires iOS 27 / macOS 27.")
         }
-        let elapsed = try await runtime.prepareAndCompile(store: store)
-        store.markCompiled()
-        let battery = await Self.sampleBatteryState()
-        var fields: [String: String] = [
-            "memPeakMB": String(format: "%.0f", Qwen3ASRANEMemory.residentFootprintMB()),
-            "thermal": Qwen3ASRANEMemory.thermalStateLabel(),
-            "batteryState": battery.state,
-            "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled() ? "true" : "false",
-        ]
-        if let avail = Qwen3ASRANEMemory.availableMemoryMB() {
-            fields["availMemMB"] = String(format: "%.0f", avail)
+        let batBefore = await Self.sampleBatteryState()
+        let energyBefore = TelemetryAnalytics.currentEnergyMJ()
+        let startWall = CFAbsoluteTimeGetCurrent()
+        do {
+            let elapsed = try await runtime.prepareAndCompile(store: store)
+            store.markCompiled()
+            let battery = await Self.sampleBatteryState()
+            let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
+            let thermal = Qwen3ASRANEMemory.thermalStateLabel()
+            var fields: [String: String] = [
+                "memPeakMB": String(format: "%.0f", footprintMB),
+                "thermal": thermal,
+                "batteryState": battery.state,
+                "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled() ? "true" : "false",
+            ]
+            if let avail = Qwen3ASRANEMemory.availableMemoryMB() {
+                fields["availMemMB"] = String(format: "%.0f", avail)
+            }
+            if let pct = battery.percent {
+                fields["batteryPct"] = "\(pct)%"
+            }
+            DiagnosticsLog.shared.record(.asr, "asr.ane.compile", durationMs: Int((elapsed * 1000.0).rounded()), fields: fields)
+            let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            let batDelta: Double? = {
+                guard !charging, let b = batBefore.percent, let a = battery.percent else { return nil }
+                return Double(max(0, b - a))
+            }()
+            let energyDelta = TelemetryAnalytics.energyDeltaMJ(start: energyBefore, end: TelemetryAnalytics.currentEnergyMJ())
+            DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "ane_compile",
+                speechProvider: "Qwen3-ASR 1.7B (ANE)",
+                totalMs: Int((elapsed * 1000.0).rounded()),
+                success: true,
+                batteryBeforePct: batBefore.percent,
+                batteryAfterPct: battery.percent,
+                batteryDeltaPct: batDelta,
+                batteryCharging: charging,
+                residentMB: footprintMB,
+                peakResidentMB: footprintMB,
+                thermalState: thermal,
+                energyMJ: energyDelta
+            ))
+            return elapsed
+        } catch {
+            let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - startWall) * 1000.0).rounded())
+            let battery = await Self.sampleBatteryState()
+            let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
+            let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            let energyDelta = TelemetryAnalytics.energyDeltaMJ(start: energyBefore, end: TelemetryAnalytics.currentEnergyMJ())
+            DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "ane_compile",
+                speechProvider: "Qwen3-ASR 1.7B (ANE)",
+                totalMs: elapsedMs,
+                success: false,
+                errorCategory: "ane_compile",
+                batteryBeforePct: batBefore.percent,
+                batteryAfterPct: battery.percent,
+                batteryCharging: charging,
+                residentMB: footprintMB,
+                peakResidentMB: footprintMB,
+                thermalState: Qwen3ASRANEMemory.thermalStateLabel(),
+                energyMJ: energyDelta
+            ))
+            throw error
         }
-        if let pct = battery.percent {
-            fields["batteryPct"] = "\(pct)%"
-        }
-        DiagnosticsLog.shared.record(.asr, "asr.ane.compile", durationMs: Int((elapsed * 1000.0).rounded()), fields: fields)
-        return elapsed
         #else
         throw SpeechError.unavailable("This build does not include Apple Core AI.")
         #endif
@@ -958,8 +1040,14 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         case failed(String)
     }
 
+    private static let mirrorDefaultsKey = "voxt.local.downloadMirror"
     @Published public internal(set) var phase: Phase = .notDownloaded
-    @Published public var mirror: Qwen3ASRANEMirror = .huggingFace
+    @Published public var mirror: Qwen3ASRANEMirror = .huggingFace {
+        didSet {
+            UserDefaults.standard.set(mirror.rawValue, forKey: Self.mirrorDefaultsKey)
+            downloader?.selectSource(index: mirror == .huggingFace ? 0 : 1)
+        }
+    }
     @Published public private(set) var lastTelemetry: Qwen3ASRANETelemetry?
     @Published public private(set) var isLoadedInMemory: Bool = false
     @Published public private(set) var selfTestMessage: String?
@@ -983,8 +1071,12 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
                 downloader: @escaping (Qwen3ASRANEModelStore) -> ModelDownloader = Qwen3ASRANEModelStore.downloader) {
         self.engine = engine
         makeDownloader = downloader
+        if let raw = UserDefaults.standard.string(forKey: Self.mirrorDefaultsKey),
+           let saved = Qwen3ASRANEMirror(rawValue: raw) {
+            self.mirror = saved
+        }
         refreshStatus()
-        if !store.isCurrent, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
+        if !store.isDownloaded, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
     }
 
     /// The app came to the front or is leaving it (ModelDownloader.setForeground).
@@ -996,6 +1088,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
     private func follow() -> ModelDownloader {
         if let downloader { return downloader }
         let made = makeDownloader(store)
+        made.selectSource(index: mirror == .huggingFace ? 0 : 1)
         made.setForeground(inForeground == true)
         downloader = made
         downloads = made.$state.sink { state in MainActor.assumeIsolated { [weak self] in self?.show(state, from: made.readyFolder) } }
@@ -1011,25 +1104,15 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         case .paused:
             if case .downloading = phase { phase = .notDownloaded }
             refreshStatus()
-        case .ready where store.isOlder:
-            // the older version serves until no dictation uses it and the new one can compile
-            whenIdle { manager in
-                await manager.engine.unloadMemory()
-                if !Task.isCancelled { manager.install(from: ready) }
-            }
-        case .ready where !store.isCurrent:
-            install(from: ready)
+        case .ready where !store.isDownloaded:
+            do {
+                try store.install(from: ready)
+                phase = .downloaded
+                compileWhenIdle()
+            } catch { phase = .downloadFailed(.storage(error.localizedDescription)) }
         case .ready, .idle:
             break
         }
-    }
-
-    private func install(from ready: URL) {
-        do {
-            try store.install(from: ready)
-            phase = .downloaded
-            compileWhenIdle()
-        } catch { phase = .downloadFailed(.storage(error.localizedDescription)) }
     }
 
     public func refreshStatus() {
@@ -1061,11 +1144,11 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public func startDownload() {
         activeTask?.cancel()
-        guard !store.isCurrent else {
+        guard !store.isDownloaded else {
             phase = .downloaded
             return compileWhenIdle()
         }
-        if !store.isDownloaded { try? store.deleteModel() }  // files an older version left half done
+        try? store.deleteModel()  // files an older version left half done
         follow().restart(from: mirror == .huggingFace ? 0 : 1)
     }
 
@@ -1075,6 +1158,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         compileTimerTask?.cancel()
         compileTimerTask = nil
         if case .downloading = phase { downloader?.pause() }  // what is there is kept for the next try
+        if case .compiling = phase { phase = store.isCompiled ? .ready(compileSeconds: nil) : .downloaded }
         refreshStatus()
     }
 
@@ -1112,33 +1196,30 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
             } catch is CancellationError {
                 self.refreshStatus()
             } catch {
-                self.store.restoreOlder()
                 self.phase = .failed(error.localizedDescription)
             }
         }
     }
 
-    /// Compiles a downloaded model without a tap, so that the first dictation does not wait for it.
+    /// Compiles a downloaded model only while genuinely in the foreground (`inForeground == true`).
     private func compileWhenIdle() {
-        whenIdle { if $0.phase == .downloaded { $0.precompile() } }
-    }
-
-    private func whenIdle(_ work: @escaping @MainActor (Qwen3ASRANEModelManager) async -> Void) {
+        guard inForeground == true else { return }
         activeTask?.cancel()
         activeTask = Task { [weak self] in
-            while self?.busy() == true || self?.inForeground == false, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
-            guard !Task.isCancelled, let self else { return }
-            await work(self)
+            while self?.busy() == true, self?.inForeground == true, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard !Task.isCancelled, let self, self.inForeground == true, self.phase == .downloaded else { return }
+            self.precompile()
         }
     }
 
     /// Warm-loads an already compiled ANE model in the foreground (typically ~0.36 s) so the
-    /// first dictation from the keyboard or main app never stalls cold-loading in the background. One that an app or
-    /// system update left uncompiled compiles again, and says so.
+    /// first dictation from the keyboard or main app never stalls cold-loading in the background.
     public func prewarmIfCompiled() {
         guard engine.canPrewarmCompiledModel() else {
             refreshStatus()
-            if phase == .downloaded { compileWhenIdle() }
+            if inForeground == true, phase == .downloaded { compileWhenIdle() }
             return
         }
         prewarmRequestCount += 1
@@ -1155,7 +1236,6 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public func deleteDownloadedModel() {
         cancelActiveOperation()
-        downloader?.discard()
         Task {
             await engine.unloadMemory()
             try? store.deleteModel()

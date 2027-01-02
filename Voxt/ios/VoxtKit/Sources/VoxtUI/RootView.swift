@@ -20,6 +20,8 @@ public struct RootView: View {
         case appUpdate(AppUpdateChannelRelease)
         case featureOnboarding([FeatureSpotlightID])
         case libraryImport(Library, String?)
+        case reselectSpeech
+        case reselectLanguage
 
         var id: String {
             switch self {
@@ -29,6 +31,10 @@ public struct RootView: View {
                 return "onboarding-\(items.map(\.rawValue).joined(separator: ","))"
             case .libraryImport(_, let filename):
                 return "library-\(filename ?? "import")"
+            case .reselectSpeech:
+                return "reselect-speech"
+            case .reselectLanguage:
+                return "reselect-language"
             }
         }
     }
@@ -49,12 +55,19 @@ public struct RootView: View {
         if DictationChannel.isRecording(url) { return 0 }
         if DictationChannel.isHistory(url) { return 1 }
         if DictationChannel.isKeyboardMicSettings(url) { return 2 }
+        if DictationChannel.isLocalModelsSettings(url) { return 2 }
         return nil
     }
 
     private var activeRootSheet: RootModalSheet? {
+        if model.isAppUpdateMandatory, let release = model.availableAppUpdate {
+            return .appUpdate(release)
+        }
         if let library = model.pendingLibrary {
             return .libraryImport(library, model.pendingLibraryFilename)
+        }
+        if let target = model.pendingModelReselection {
+            return target == .speech ? .reselectSpeech : .reselectLanguage
         }
         if model.showAppUpdateSheet, let release = model.availableAppUpdate {
             return .appUpdate(release)
@@ -74,9 +87,13 @@ public struct RootView: View {
                 case .libraryImport:
                     model.cancelLibrary()
                 case .appUpdate:
-                    model.showAppUpdateSheet = false
+                    if !model.isAppUpdateMandatory {
+                        model.showAppUpdateSheet = false
+                    }
                 case .featureOnboarding:
                     model.dismissFeatureOnboarding(markShownAsSeen: true)
+                case .reselectSpeech, .reselectLanguage:
+                    model.pendingModelReselection = nil
                 case nil:
                     break
                 }
@@ -166,7 +183,7 @@ public struct RootView: View {
                 }
             }
         }
-        .voxtThemed()
+        .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
         .environment(\.locale, model.uiLocale)
         .background(
             Color.clear
@@ -186,17 +203,29 @@ public struct RootView: View {
             switch sheet {
             case .appUpdate(let release):
                 AppUpdateDetailsSheet(model: model, release: release)
-                    .voxtThemed()
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             case .featureOnboarding(let items):
                 FeatureOnboardingSheet(model: model, items: items)
-                    .voxtThemed()
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             case .libraryImport(let library, let filename):
                 LibraryImportSheet(
                     model: model,
                     library: library,
                     filename: filename
                 )
-                .voxtThemed()
+                .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
+            case .reselectSpeech:
+                ActiveSpeechPickerSheet(
+                    model: model,
+                    headerNotice: L("Select a configured speech model before recording, or switch to Apple Speech.")
+                )
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
+            case .reselectLanguage:
+                ActiveLanguagePickerSheet(
+                    model: model,
+                    headerNotice: L("Select a configured language model before recording, or turn off cleanup.")
+                )
+                    .voxtThemed(foundationV2: model.uiLab.designFoundationV2)
             }
         }
         .onChange(of: model.requestedRootTab) { _, next in
@@ -218,6 +247,15 @@ public struct RootView: View {
             Button(L("OK"), role: .cancel) { model.libraryMessage = nil }
         } message: {
             Text(model.libraryMessage ?? "")
+        }
+        .alert(L("Apply configuration?"), isPresented: Binding(
+            get: { model.pendingProvisioningProfile != nil },
+            set: { if !$0 { model.cancelPendingProvisioningProfile() } }
+        )) {
+            Button(L("Apply")) { model.confirmPendingProvisioningProfile() }
+            Button(L("Cancel"), role: .cancel) { model.cancelPendingProvisioningProfile() }
+        } message: {
+            Text((model.pendingProvisioningProfile?.summaryLines ?? []).joined(separator: "\n"))
         }
         .task {
             AppModel.removeExports()

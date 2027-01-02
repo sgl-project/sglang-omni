@@ -40,9 +40,11 @@ public struct VoxtLabeledField: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(theme.colors.textMuted.color)
+                            .frame(minWidth: 36, minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHidden(true)
+                    .accessibilityLabel("Clear")
                 }
             }
         }
@@ -121,11 +123,11 @@ public struct VoxtSecretField: View {
                         Image(systemName: revealed ? "eye.slash" : "eye")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(theme.colors.textSecondary.color)
-                            .frame(width: 28, height: 28)
+                            .frame(minWidth: 36, minHeight: 36)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHidden(true)
+                    .accessibilityLabel(revealed ? "Hide" : "Show")
                 }
             }
         }
@@ -193,9 +195,11 @@ public struct VoxtSearchField: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 15))
                         .foregroundStyle(theme.colors.textMuted.color)
+                        .frame(minWidth: 36, minHeight: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHidden(true)
+                .accessibilityLabel("Clear")
             }
         }
         .padding(.horizontal, VoxtSpacing.sp3)

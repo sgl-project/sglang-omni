@@ -31,10 +31,6 @@ import Testing
         #expect(aneRepo?.url == "https://github.com/luokelabs/qwen3-asr-ane")
         #expect(aneRepo?.licenseName == "Apache-2.0")
         #expect(aneRepo?.licenseText.contains("https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE") == true)
-
-        let cleanup = licenses.first { $0.name == "Qwen3.5-0.8B-Base-CoreAI-ANE" }
-        #expect(cleanup?.url == "https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE")
-        #expect(cleanup?.licenseText.contains("Copyright 2026 Alibaba Cloud") == true)
     }
 
     @Test func everyBundledLicenseHasCompleteMetadataAndValidURL() {
@@ -99,7 +95,7 @@ import Testing
             "openai", "chatgpt", "notion", "feishu", "lark", "linear",
             "confluence", "jira", "asana", "google", "gemini", "anthropic",
             "deepseek", "xai", "alibaba", "qwen", "volcengine", "doubao",
-            "zhipu", "minimax", "stepfun", "xiaomi", "mimo", "soniox", "muse",
+            "zhipu", "minimax", "stepfun", "xiaomi", "mimo", "soniox",
             "moss", "siliconflow", "moonshot", "kimi", "openrouter",
             "ollama", "omlx", "lm studio", "apple", "siri"
         ] {

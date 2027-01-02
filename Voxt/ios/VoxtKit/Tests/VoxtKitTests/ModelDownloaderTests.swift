@@ -109,11 +109,12 @@ let sampleModels: [String: Data] = [
 ]
 
 func makeDownloader(_ fixture: ModelsFixture, root: URL, concurrency: Int = 3, backoff: ManualBackoff = ManualBackoff(),
-                    reuseFolders: [URL] = [], mirrors: [URL] = [],
+                    reuseFolders: [URL] = [], mirrors: [URL] = [], autoFailoverMirrors: Bool = false,
                     freeBytes: @escaping @Sendable (URL) -> Int64 = { _ in .max }) -> ModelDownloader {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChunkServer.self]
-    return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, mirrors: mirrors, root: root, configuration: configuration,
+    return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, mirrors: mirrors,
+                           autoFailoverMirrors: autoFailoverMirrors, root: root, configuration: configuration,
                            maximumConcurrentChunks: concurrency, reserveBytes: 0, reuseFolders: reuseFolders,
                            freeBytes: freeBytes, after: { delay, work in backoff.schedule(delay, work) })
 }
@@ -370,7 +371,7 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(backoff.delays.count == 2)
     }
 
-    /// The official host cannot be reached but the mirror can: after one failure the download finishes from the mirror.
+    /// Opt-in failover: when `autoFailoverMirrors` is enabled, an unreachable host falls back to its mirror.
     @Test func anUnreachableHostFallsBackToItsMirror() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -379,7 +380,7 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
         let backoff = ManualBackoff()
         let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
-                                        mirrors: [mirrorBase])
+                                        mirrors: [mirrorBase], autoFailoverMirrors: true)
         downloader.start()
         await waitFor(downloader) { $0.phase == .waitingForNetwork && backoff.delays.count == 1 }
         backoff.fire()
@@ -388,7 +389,7 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
     }
 
-    /// Two transfers that fail together move on to the mirror once, not there and back.
+    /// Two transfers that fail together move on to the mirror once when `autoFailoverMirrors` is enabled.
     @Test func transfersThatFailTogetherMoveOnOnce() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -397,7 +398,7 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
         let backoff = ManualBackoff()
         let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 2, backoff: backoff,
-                                        mirrors: [mirrorBase])
+                                        mirrors: [mirrorBase], autoFailoverMirrors: true)
         downloader.start()
         await waitFor(downloader) { _ in fixture.site.requests.count == 2 && downloader.queue.sync { downloader.inflight.isEmpty } }
         backoff.fire()
@@ -406,8 +407,7 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
     }
 
-    /// A background session never reports a host it cannot reach. Without new bytes the download moves to the mirror, and
-    /// the next launch starts there.
+    /// With opt-in failover, a background stall moves to the mirror and the next launch resumes there.
     @Test func aHostThatNeverAnswersFallsBackToItsMirror() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -416,7 +416,7 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
         mirror.lock.withLock { mirror.held = all }
         let root = dir.appendingPathComponent("staging")
-        let first = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase])
+        let first = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase], autoFailoverMirrors: true)
         first.start()
         await waitFor(first) { _ in fixture.site.requests.count == 1 }
         for _ in 0..<3 { first.queue.sync { first.checkStall() } }
@@ -426,10 +426,85 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         first.invalidate()
 
         mirror.lock.withLock { mirror.held = [] }
-        let second = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase])
+        let second = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase], autoFailoverMirrors: true)
         second.start()
         await waitFor(second) { $0.phase == .ready }
         #expect(fixture.site.requests.count == 1)
+    }
+
+    /// Default behavior: never silently redirect to a mirror on failure or stall.
+    @Test func defaultDownloaderNeverAutoSwitchesToMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
+                                        mirrors: [mirrorBase])
+        #expect(downloader.autoFailoverMirrors == false)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .waitingForNetwork && backoff.delays.count == 1 }
+        backoff.fire()
+        await waitFor(downloader) { _ in fixture.site.requests.count == 2 }
+        #expect(mirror.requests.isEmpty, "Default downloader must never silently switch to mirror")
+    }
+
+    /// Per-model downloads must fetch ONLY the requested model, preserve previously installed parts in manifest.json,
+    /// and delete ONLY the specified parts.
+    @Test func downloadPartsFetchesOnlyRequestedModelAndPreservesPreviousParts() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var files = sampleModels
+        files["coreai-08b/model.bin"] = Data("08bweight".utf8)
+        let fixture = try makeModelsFixture(dir, files: files)
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+
+        let state06 = downloader.downloadParts(["qasr06am"])
+        #expect(state06?.activeParts == ["qasr06am"])
+        #expect(state06?.phase == .downloading)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.isPartReadyOnDisk("qasr06am"))
+        #expect(!downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(!downloader.isPartReadyOnDisk("coreml-4b-am"))
+        #expect(downloader.snapshot.activeParts == ["qasr06am"])
+
+        let state08 = downloader.downloadParts(["coreai-08b"])
+        #expect(state08?.activeParts == ["coreai-08b"])
+        #expect(state08?.phase == .downloading)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.isPartReadyOnDisk("qasr06am"), "Previously installed 0.6B must be preserved")
+        #expect(downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(!downloader.isPartReadyOnDisk("coreml-4b-am"))
+        let manifestBoth = try #require(ModelCatalog.listed(downloader.readyFolder))
+        #expect(manifestBoth.keys.contains { $0.hasPrefix("qasr06am/") })
+        #expect(manifestBoth.keys.contains { $0.hasPrefix("coreai-08b/") })
+        #expect(!manifestBoth.keys.contains { $0.hasPrefix("coreml-4b-am/") })
+
+        downloader.deleteParts(["coreai-08b"])
+        #expect(!downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(downloader.isPartReadyOnDisk("qasr06am"), "Deleting 0.8B must leave 0.6B intact")
+        let manifestAfterDelete = try #require(ModelCatalog.listed(downloader.readyFolder))
+        #expect(manifestAfterDelete.keys.contains { $0.hasPrefix("qasr06am/") })
+        #expect(!manifestAfterDelete.keys.contains { $0.hasPrefix("coreai-08b/") })
+    }
+
+    /// Explicit manual selection switches cleanly to the chosen mirror and completes.
+    @Test func manualSelectSourceSwitchesToMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
+                                        mirrors: [mirrorBase])
+        downloader.selectSource(index: 1)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(fixture.site.requests.isEmpty)
+        #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
     }
 
     /// A build that downloads from Hugging Face gets hf-mirror.com as its mirror, same path; any other host gets none.

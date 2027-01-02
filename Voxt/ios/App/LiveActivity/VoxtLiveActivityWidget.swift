@@ -344,12 +344,12 @@ private func finishingProgressBar(progress: Double, isDark: Bool) -> some View {
 }
 
 private func liveActivityLocalized(_ key: String) -> String {
-    let languageTag = DictationChannel.shared()?.language() ?? ""
+    let languageTag = DictationChannel.shared()?.resolvedLanguage() ?? ""
     return AppLocalization.string(key, in: .main, language: languageTag)
 }
 
 private func liveActivityLocalized(_ key: String, _ args: CVarArg...) -> String {
-    let languageTag = DictationChannel.shared()?.language() ?? ""
+    let languageTag = DictationChannel.shared()?.resolvedLanguage() ?? ""
     let template = AppLocalization.string(key, in: .main, language: languageTag)
     return String(format: template, locale: AppLocalization.locale(for: languageTag), arguments: args)
 }

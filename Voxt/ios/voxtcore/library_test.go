@@ -331,3 +331,51 @@ func TestLibraryRoundTripsTranscribeFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestLibraryPreservesBasicCleanupAndNotesOff(t *testing.T) {
+	ctx := context.Background()
+	mac := t.TempDir()
+	st, err := sqlitestore.Open(ctx, mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, _ := settings.Open(ctx, st.Documents(), nil)
+	set.Update(ctx, func(s *settings.Settings) {
+		s.Features.Transcribe.Enhance = true
+		s.Features.Transcribe.Cleanup = false
+		s.Features.Transcribe.Structure = true
+		s.Features.Transcribe.Prompt = "keep verbatim"
+		s.Dictionary.Notes = "personal rules"
+		s.Dictionary.NotesOff = true
+	})
+	st.Close()
+	file := filepath.Join(t.TempDir(), "mac-rules-off.voxtlibrary")
+	if err := datadir.ExportLibrary(ctx, mac, file, nil); err != nil {
+		t.Fatal(err)
+	}
+	rr := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file})
+	if rr.Error != nil {
+		t.Fatal(rr.Error)
+	}
+	l := rr.Result
+	if l.Transcribe.BasicCleanup == nil || *l.Transcribe.BasicCleanup {
+		t.Fatalf("expected Transcribe.BasicCleanup=false, got %v", l.Transcribe.BasicCleanup)
+	}
+	if !l.Dictionary.NotesOff {
+		t.Fatalf("expected Dictionary.NotesOff=true, got false")
+	}
+	outFile := filepath.Join(t.TempDir(), "phone-roundtrip.voxtlibrary")
+	if wr := call[struct{}](t, &Calls{}, "", MethodLibraryWrite, LibraryWrite{Path: outFile, Library: l}); wr.Error != nil {
+		t.Fatal(wr.Error)
+	}
+	rtLib, err := datadir.ReadPortable(ctx, outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rtLib.Settings.Transcribe.Cleanup {
+		t.Fatalf("round-trip overwrote Mac Transcribe.Cleanup=false back to true")
+	}
+	if !rtLib.Settings.Dictionary.NotesOff {
+		t.Fatalf("round-trip dropped Dictionary.NotesOff=true")
+	}
+}

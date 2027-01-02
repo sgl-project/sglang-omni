@@ -220,7 +220,7 @@ struct Harness {
 extension VoiceSession {
     /// Waits for the session to leave its busy states.
     func settled() async {
-        await waitUntil { !isBusy }
+        await waitUntil(seconds: 2) { !isBusy }
     }
 }
 

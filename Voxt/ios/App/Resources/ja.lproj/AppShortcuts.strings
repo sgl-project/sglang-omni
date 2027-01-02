@@ -11,3 +11,4 @@
 "Summarize today's recordings in ${applicationName}" = "${applicationName} の今日の録音を要約";
 "Toggle recording in ${applicationName}" = "${applicationName} の録音を切り替え";
 "Use ${applicationName} to start recording" = "${applicationName} を使って録音を開始";
+"Send my latest note with ${applicationName}" = "${applicationName} の最新メモを送信";

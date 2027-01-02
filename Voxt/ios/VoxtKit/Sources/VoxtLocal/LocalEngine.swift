@@ -28,6 +28,8 @@ public final class LocalModels: @unchecked Sendable {
     /// LocalMemoryMode.turns: the recognition and the 4B never share the memory. The 4B loads for a take's
     /// final clean-up and goes when the recognition is asked for again, so nothing is cleaned while recording.
     let takesTurns: Bool
+    /// LocalMemoryMode.onDemand: do not reload recognition after cleanup finishes; let takeEnded() unload all models.
+    let unloadsAfterUse: Bool
     /// Taking turns: the 4B's folder once `prepare` ran it, nil before. Under cleanLock.
     private var turnFolder: URL?
     /// Taking turns: why the 4B's last load in a take failed, and the free storage then. Under cleanLock.
@@ -41,6 +43,8 @@ public final class LocalModels: @unchecked Sendable {
     var cleans: Bool { cleanLock.withLock { _clean != nil || turnFolder != nil } }
     /// Taking turns: holds LocalInstall's load mark while the 4B is in memory, for a launch after iOS ended the app.
     private let mark: URL?
+    /// True after `turn(_:)` successfully attached a cleanup model whose load mark has not yet been cleared. Guarded by `cleanLock`.
+    private var hasActiveTurnMark = false
     /// On the queue: the stream that records now.
     fileprivate weak var open: LocalStream?
 
@@ -68,15 +72,15 @@ public final class LocalModels: @unchecked Sendable {
     private var kept: [String: LlamaClean.Result] = [:]
     /// asr: the Core ML ASR folder; clean: the Core ML 4B folder; vocab: the 4B's GGUF (its tokenizer and template).
     /// takesTurns, mark: see there.
-    public init(asr: URL, clean: URL?, vocab: String, takesTurns: Bool = false, mark: URL? = nil) throws {
-        (asrFolder, outside, self.vocab, self.takesTurns, self.mark) = (asr, nil, vocab, takesTurns, mark)
+    public init(asr: URL, clean: URL?, vocab: String, takesTurns: Bool = false, unloadsAfterUse: Bool = false, mark: URL? = nil) throws {
+        (asrFolder, outside, self.vocab, self.takesTurns, self.unloadsAfterUse, self.mark) = (asr, nil, vocab, takesTurns, unloadsAfterUse, mark)
         self.asr = try Self.recognizer(asr)
         if let clean { _clean = try Self.cleanup(clean, vocab: vocab) }
     }
 
     /// With the recognition in another engine, loaded before this returns.
-    public init(outside: OutsideRecognition, vocab: String, takesTurns: Bool = false, mark: URL? = nil) throws {
-        (asrFolder, self.outside, self.vocab, self.takesTurns, self.mark) = (nil, outside, vocab, takesTurns, mark)
+    public init(outside: OutsideRecognition, vocab: String, takesTurns: Bool = false, unloadsAfterUse: Bool = false, mark: URL? = nil) throws {
+        (asrFolder, self.outside, self.vocab, self.takesTurns, self.unloadsAfterUse, self.mark) = (nil, outside, vocab, takesTurns, unloadsAfterUse, mark)
         try queue.sync { try recognition() }
     }
 
@@ -94,7 +98,7 @@ public final class LocalModels: @unchecked Sendable {
     func recognition() throws {
         guard let outside else { _ = try recognizer(); return }
         guard !outsideIn, !cleanLock.withLock({ gone }) else { return }
-        if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
+        if clean != nil { LocalEngines.release { drop4B() } } else { clearCompletedTurnMark() }
         let started = Date()
         try OutsideRecognition.wait { try await outside.load() }
         outsideIn = true
@@ -132,7 +136,7 @@ public final class LocalModels: @unchecked Sendable {
         if let asr { return asr }
         if let asrFull { throw asrFull.error }
         guard let asrFolder else { throw LocalEngineError.unavailable("another engine recognises") }
-        if clean != nil { LocalEngines.release { drop4B() } } else { drop4B() }
+        if clean != nil { LocalEngines.release { drop4B() } } else { clearCompletedTurnMark() }
         do {
             let started = Date()
             let back = try Self.recognizer(asrFolder)
@@ -147,8 +151,35 @@ public final class LocalModels: @unchecked Sendable {
     }
 
     private func drop4B() {
-        cleanLock.withLock { _clean = nil }
+        cleanLock.withLock {
+            _clean = nil
+            hasActiveTurnMark = false
+        }
         if let mark { try? FileManager.default.removeItem(at: mark) }
+    }
+
+    /// Clears the on-disk load mark only if this `LocalModels` instance actually attached a cleanup model in a turn.
+    /// Pre-existing crash marks from prior processes are preserved when no turn completed.
+    @discardableResult
+    func clearCompletedTurnMark() -> Bool {
+        let shouldClear = cleanLock.withLock { () -> Bool in
+            guard hasActiveTurnMark || _clean != nil else { return false }
+            hasActiveTurnMark = false
+            return true
+        }
+        if shouldClear, let mark {
+            try? FileManager.default.removeItem(at: mark)
+        }
+        return shouldClear
+    }
+
+    /// Marks an already-compiled cleanup model folder as ready for on-demand turn switching without swapping ASR out.
+    func armTurnFolder(_ folder: URL) {
+        cleanLock.withLock { (turnFolder, _turnFailure) = (folder, nil) }
+    }
+
+    func recordTurnCleanupAttachedForTesting() {
+        cleanLock.withLock { hasActiveTurnMark = (mark != nil) }
     }
 
     /// On the queue: the 4B, taking its turn when it is prepared.
@@ -172,7 +203,10 @@ public final class LocalModels: @unchecked Sendable {
         let released = Date(), after = Qwen3ASRANEMemory.residentFootprintMB()
         if let mark { try? "\(LocalInstall.unfinishedLoads(mark: mark) + 1)".write(to: mark, atomically: true, encoding: .utf8) }
         let c = try Self.cleanup(folder, vocab: vocab)
-        cleanLock.withLock { _clean = c }
+        cleanLock.withLock {
+            _clean = c
+            hasActiveTurnMark = (mark != nil)
+        }
         TakeLog.shared?.event("cleanup.turn", ["releaseMs": Int(released.timeIntervalSince(started) * 1000), "loadMs": Int(Date().timeIntervalSince(released) * 1000),
                                                "beforeReleaseMB": Int(before), "afterReleaseMB": Int(after)])
         return c
@@ -202,9 +236,16 @@ public final class LocalModels: @unchecked Sendable {
         return false
     }
 
-    /// Taking turns: a take's processing ended, so the recognition is back before the next press.
+    /// Taking turns: a take's processing ended, so the recognition is back before the next press
+    /// unless `unloadsAfterUse` (`.onDemand`) is active, in which case models stay unloaded until needed.
     func takeEnded() {
         guard takesTurns else { return }
+        if unloadsAfterUse {
+            if clearCompletedTurnMark() {
+                queue.async { [self] in drop4B() }
+            }
+            return
+        }
         queue.async { [self] in try? recognition() }
     }
 
@@ -280,33 +321,51 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
         let models = self.models
-        let prompt = Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: input.terms)
+        let prompt = Qwen3ASRANESpeechEngine.buildSystemPrompt(context: input.prompt, terms: input.terms)
         let r = try await models.run { try models.recognizer().transcribeLong(input.recording.samples, prompt: prompt) }
         guard r.hitEOS else { throw LocalSpeechError.cutBeforeEnd }
         return r.text
     }
 
     public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
-        LocalStream(models: models, cleanup: cleanup, prompt: Qwen3ASRANESpeechEngine.buildSystemPrompt(context: nil, terms: terms))
+        try await startStreaming(language: language, languageHints: nil, terms: terms, prompt: nil)
+    }
+
+    public func startStreaming(language: String?, languageHints: [String]?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
+        LocalStream(models: models, cleanup: cleanup, prompt: Qwen3ASRANESpeechEngine.buildSystemPrompt(context: prompt, terms: terms))
     }
 }
 
 /// One recording. append hands its samples to the model queue and returns
 /// at once; an early transcript of the newest whole 4 s runs there when
 /// due, at most one waiting at a time (only the newest snapshot matters,
-/// no audio is dropped). No partial text is shown: a partial must never
-/// stand in for the transcript (shortcut: no live text in the keyboard,
-/// add it once partials are marked incomplete end to end).
+/// no audio is dropped), and forwards display-only preview partials via
+/// `setPartialHandler` without ever replacing `finish()`.
 final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
+    private static let dspBatchSamples = 32_000  // 2.0 s @ 16 kHz for Go adaptive DSP
     let models: LocalModels
     /// The take may use the clean-up: off, no early draft or part clean-up runs.
     let cleanup: Bool
     let live: LiveASRSession
     private let lock = NSLock()
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
+    private var onPartial: (@Sendable (String) -> Void)?
+    private var lastPartial = ""
+    private var audioReport: AudioCleanReport?
+    private var totalDSPProcessMs: Double = 0
+    private var dspPending: [Float] = []
+    private var dspChain: Task<Void, Never>?
     /// A chunk the live session refused (out of order, or after the end): the take's transcript is not whole.
     private var lost: Error?
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
+
+    var latestAudioReport: AudioCleanReport? {
+        lock.withLock { audioReport }
+    }
+
+    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
+        lock.withLock { self.onPartial = onPartial }
+    }
 
     init(models: LocalModels, cleanup: Bool, prompt: String? = nil) {
         self.models = models
@@ -372,14 +431,14 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
         }
     }
 
-    func append(_ samples: ArraySlice<Float>) async throws {
-        let chunk = Array(samples)
+    private func enqueueForASR(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
         let early = lock.withLock { () -> Bool in
             // queued under the lock, so the queue gets the chunks in seq order
             let s = seq
             seq += 1
             models.queue.async { [self] in
-                do { try live.append(chunk, seq: s) } catch { lock.withLock { lost = lost ?? error } }
+                do { try live.append(samples, seq: s) } catch { lock.withLock { lost = lost ?? error } }
             }
             defer { earlyQueued = true }
             return !earlyQueued
@@ -391,13 +450,71 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
             if let r = try? live.earlyIfDue(cancelled: { self.isCancelled }) {
                 let upto = live.lastEarly  // ENG-015: how far recognition has got against what has arrived
                 CoreMLDecoder.trace?("stream asr upto=\(upto)")
+                let trimmed = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    let handler = lock.withLock { () -> (@Sendable (String) -> Void)? in
+                        guard !cancelled, !finishing, trimmed != lastPartial else { return nil }
+                        lastPartial = trimmed
+                        return onPartial
+                    }
+                    handler?(trimmed)
+                }
                 relay(r.text, upto: upto)
             }
         }
     }
 
+    private func enqueueCleaned(_ raw: [Float], flush: Bool) {
+        guard let cleaner = LocalEngines.currentChunkCleaner() else {
+            if !raw.isEmpty { enqueueForASR(raw) }
+            return
+        }
+        var batches: [[Float]] = []
+        lock.withLock {
+            if !raw.isEmpty { dspPending.append(contentsOf: raw) }
+            while dspPending.count >= Self.dspBatchSamples {
+                batches.append(Array(dspPending.prefix(Self.dspBatchSamples)))
+                dspPending.removeFirst(Self.dspBatchSamples)
+            }
+            if flush && !dspPending.isEmpty {
+                batches.append(dspPending)
+                dspPending.removeAll(keepingCapacity: false)
+            }
+        }
+        guard !batches.isEmpty else { return }
+        lock.withLock {
+            let previous = dspChain
+            let task = Task<Void, Never>(priority: .userInitiated) { [weak self] in
+                if let previous { await previous.value }
+                guard let self, !self.isCancelled else { return }
+                for batch in batches {
+                    guard !self.isCancelled else { return }
+                    let (cleaned, rep) = await cleaner(batch)
+                    if let rep {
+                        self.lock.withLock {
+                            self.totalDSPProcessMs += rep.processMs ?? 0
+                            var merged = rep
+                            merged.processMs = self.totalDSPProcessMs
+                            self.audioReport = merged
+                        }
+                    }
+                    guard !self.isCancelled else { return }
+                    self.enqueueForASR(cleaned.isEmpty ? batch : cleaned)
+                }
+            }
+            dspChain = task
+        }
+    }
+
+    func append(_ samples: ArraySlice<Float>) async throws {
+        enqueueCleaned(Array(samples), flush: false)
+    }
+
     func finish() async throws -> String {
         lock.withLock { finishing = true }
+        enqueueCleaned([], flush: true)
+        let chain = lock.withLock { dspChain }
+        await chain?.value
         let live = self.live
         let r = try await models.run { [self] in
             defer { models.close(self) }
@@ -409,7 +526,13 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     }
 
     func cancel() async {
-        lock.withLock { cancelled = true }
+        let chain = lock.withLock { () -> Task<Void, Never>? in
+            cancelled = true
+            dspPending.removeAll(keepingCapacity: false)
+            defer { dspChain = nil }
+            return dspChain
+        }
+        chain?.cancel()
         models.queue.async { [self] in live.cancel(); models.close(self); models.drop(id) }
     }
 }

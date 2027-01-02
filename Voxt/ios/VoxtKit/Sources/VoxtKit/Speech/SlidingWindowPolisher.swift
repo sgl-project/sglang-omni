@@ -63,6 +63,7 @@ public struct PolishBlockSnapshot: Sendable, Equatable {
     public let rawText: String
     public let polishedText: String?
     public let failed: Bool
+    public let failureReason: String?
     public let beforeContextChars: Int
 }
 
@@ -105,6 +106,11 @@ public actor SlidingWindowPolisher {
         var isFailed: Bool {
             if case .failed = state { return true }
             return false
+        }
+
+        var failureReason: String? {
+            if case .failed(let reason) = state { return reason }
+            return nil
         }
 
         var polishedText: String? {
@@ -162,6 +168,7 @@ public actor SlidingWindowPolisher {
                 rawText: $0.rawText,
                 polishedText: $0.polishedText,
                 failed: $0.isFailed,
+                failureReason: $0.failureReason,
                 beforeContextChars: $0.beforeContextChars
             )
         }

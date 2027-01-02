@@ -113,4 +113,23 @@ import Testing
         #expect(VoxtMotion.resolved(VoxtMotion.snappy, reduceMotion: true) == nil)
         #expect(VoxtMotion.resolved(VoxtMotion.snappy, reduceMotion: false) != nil)
     }
+
+    @Test func dangerTokenMeetsWCAGAAAcrossThemes() {
+        let palettes: [(String, VoxtPalette)] = [
+            ("light", VoxtPalette.make(dark: false, highContrast: false)),
+            ("light-hc", VoxtPalette.make(dark: false, highContrast: true)),
+            ("dark", VoxtPalette.make(dark: true, highContrast: false)),
+            ("dark-hc", VoxtPalette.make(dark: true, highContrast: true)),
+        ]
+        for (name, p) in palettes {
+            #expect(p.danger.contrastRatio(against: p.canvas) >= 4.5, "\(name) danger/canvas")
+            #expect(p.onDanger.contrastRatio(against: p.danger) >= 4.5, "\(name) onDanger/danger")
+        }
+        let v2Light = VoxtTheme(colorScheme: .light, foundationV2: true)
+        #expect(v2Light.foundationV2)
+        #expect(v2Light.colors.danger.hexString == "#c62828")
+        let v2Dark = VoxtTheme(colorScheme: .dark, foundationV2: true)
+        #expect(v2Dark.foundationV2)
+        #expect(v2Dark.colors.danger.hexString == "#ff6b6b")
+    }
 }

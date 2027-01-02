@@ -45,7 +45,7 @@ final class ScreenAwakeCoordinator {
 
 private final class CodexRotationBridge: @unchecked Sendable {
     private let lock = NSLock()
-    private var activePreset: String = "codex"
+    private var activePreset: String?
     private weak var modelRef: AppModel?
 
     func bind(model: AppModel, preset: String) {
@@ -65,14 +65,15 @@ private final class CodexRotationBridge: @unchecked Sendable {
         let trimmed = rotated.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let (slot, model) = lock.withLock { (activePreset, modelRef) }
+        guard let slot else { return }
         try? keys.setKey(trimmed, for: KeyAccount.languageModel(slot))
         Task { @MainActor in
             model?.persistRotatedLanguageModelKey(trimmed, preset: slot)
         }
     }
 
-    private static func resolvedCodexSlot(for preset: String) -> String {
-        SavedProviderProfile.canonicalPreset(for: preset) == "codex" ? preset : "codex"
+    private static func resolvedCodexSlot(for preset: String) -> String? {
+        SavedProviderProfile.canonicalPreset(for: preset) == "codex" ? preset : nil
     }
 }
 
@@ -81,6 +82,29 @@ private final class CodexRotationBridge: @unchecked Sendable {
 /// session.
 @MainActor
 public final class AppModel: ObservableObject {
+    /// True strictly in private UI Lab testing builds (`VoxtUILabEnabled = true` in Info.plist)
+    /// so public testers never see unreleased experiment toggles.
+    public static var isUILabPinnedInInfoPlist: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "VoxtUILabEnabled") as? Bool == true
+    }
+
+    public static var isUILabAvailable: Bool {
+        #if DEBUG
+        return true
+        #else
+        return isUILabPinnedInInfoPlist
+        #endif
+    }
+
+    private var isLoadingUILab = false
+
+    @Published public var uiLab: UILabConfig = .classic {
+        didSet {
+            guard !isLoadingUILab, uiLab != oldValue else { return }
+            try? channel?.setUILabConfig(uiLab)
+        }
+    }
+
     @Published public var settings: AppSettings {
         willSet {
             if newValue.general.language != settings.general.language {
@@ -91,17 +115,15 @@ public final class AppModel: ObservableObject {
             guard settings != oldValue else { return }
             snapshot.current = settings
             if settings.speech.engine != oldValue.speech.engine {
-                wantsLocal = false  // an engine chosen, or the switch made: nothing waits to switch any more
-                if settings.speech.engine != .local, downloader?.wasStarted == true, !modelsInstalled {
+                if settings.speech.engine != .local, downloader?.wasStarted == true, downloader?.hasExplicitParts != true, !modelsInstalled {
                     // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
                     downloader?.pause()
                 }
             }
-            if settings.speech.localCleanupModel != oldValue.speech.localCleanupModel
-                || settings.speech.localCleanup != oldValue.speech.localCleanup { cleanupModelChanged() }
+            if settings.speech.localCleanupModel != oldValue.speech.localCleanupModel { cleanupModelChanged() }
             if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
-                try? channel?.setLanguage(settings.general.language)
+                try? channel?.setLanguage(settings.general.language, resolved: AppLocalization.resolve(settings.general.language))
                 let chinese = showsChinese
                 languages.sort { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
             }
@@ -113,6 +135,10 @@ public final class AppModel: ObservableObject {
                 || settings.developer.experimentalInKeyboardMic != oldValue.developer.experimentalInKeyboardMic
                 || settings.speech != oldValue.speech {
                 reconcileBackgroundDictationHost()
+            }
+            if settings.keyboard.idleTimeout != oldValue.keyboard.idleTimeout {
+                dictation?.idleTimeout = settings.keyboard.idleTimeout.duration
+                dictation?.refreshCompileNeeded()
             }
             if settings.dictionary != oldValue.dictionary {
                 syncKnownDictionaryTerms()
@@ -139,15 +165,21 @@ public final class AppModel: ObservableObject {
                     Self.saveTombstones(deletedSnippetTombstones, to: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
                 }
             }
-            let wasANE = oldValue.speech.engine == .localANE
-                || (oldValue.speech.engine == .onDevice && oldValue.speech.effectiveLocalModel == .qwen3ASR17BANE)
-            let isANE = settings.speech.engine == .localANE
-                || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            let wasLocal = oldValue.speech.engine == .local
+            let isLocal = settings.speech.engine == .local
+            let wasUses17B = oldValue.speech.uses17B
+            let isUses17B = settings.speech.uses17B
             LocalEngines.keepsBoth = settings.speech.keepsBothModels
-            if wasANE && !settings.speech.uses17B {
+            if wasLocal && !isLocal {
+                LocalEngines.makeRoom()
+            }
+            if wasUses17B && !isUses17B {
                 aneModelManager.unloadWeightsNow()
-            } else if !wasANE && isANE {
+            } else if !wasUses17B && isUses17B && !isLocal {
                 aneModelManager.prewarmIfCompiled()
+            }
+            if settings.speech != oldValue.speech {
+                dictation?.refreshCompileNeeded()
             }
             if settings.languageModel.preset != oldValue.languageModel.preset {
                 codexRotationBridge.setActivePreset(settings.languageModel.preset)
@@ -155,18 +187,36 @@ public final class AppModel: ObservableObject {
             if settings.speech != oldValue.speech
                 || settings.languageModel != oldValue.languageModel
                 || settings.general != oldValue.general
-                || settings.transcribe != oldValue.transcribe
-                || settings.translate != oldValue.translate
-                || settings.dictionary != oldValue.dictionary
+                || settings.transcribe.cleanup != oldValue.transcribe.cleanup
+                || settings.transcribe.structure != oldValue.transcribe.structure
+                || settings.transcribe.omitTrailingPeriod != oldValue.transcribe.omitTrailingPeriod
+                || settings.transcribe.chineseSpacing != oldValue.transcribe.chineseSpacing
+                || settings.translate.targetLanguage != oldValue.translate.targetLanguage
+                || settings.translate.cleanup != oldValue.translate.cleanup
                 || settings.diagnostics != oldValue.diagnostics
                 || settings.developer.experimentalInKeyboardMic != oldValue.developer.experimentalInKeyboardMic
                 || settings.developer.liveStreamingEnabled != oldValue.developer.liveStreamingEnabled
                 || settings.developer.speculativeHeadStartEnabled != oldValue.developer.speculativeHeadStartEnabled
-                || settings.developer.predictedOutputsEnabled != oldValue.developer.predictedOutputsEnabled
-                || settings.developer.transcribeSystemPromptOverride != oldValue.developer.transcribeSystemPromptOverride
-                || settings.developer.translateSystemPromptOverride != oldValue.developer.translateSystemPromptOverride {
+                || settings.developer.predictedOutputsEnabled != oldValue.developer.predictedOutputsEnabled {
                 syncExperimentalKeyboardMicConfig()
             }
+            if settings.providerAccounts != oldValue.providerAccounts
+                || settings.savedSpeechServices != oldValue.savedSpeechServices
+                || settings.savedLanguageModels != oldValue.savedLanguageModels
+                || settings.speech != oldValue.speech
+                || settings.languageModel != oldValue.languageModel
+                || settings.activeSpeechServiceID != oldValue.activeSpeechServiceID
+                || settings.activeLanguageModelID != oldValue.activeLanguageModelID
+                || settings.transcribe.cleanup != oldValue.transcribe.cleanup
+                || settings.recentSpeechModels != oldValue.recentSpeechModels
+                || settings.recentLanguageModels != oldValue.recentLanguageModels
+                || settings.pinnedSpeechModels != oldValue.pinnedSpeechModels
+                || settings.pinnedLanguageModels != oldValue.pinnedLanguageModels
+                || settings.speechLongOverride != oldValue.speechLongOverride
+                || settings.summaryLLMOverride != oldValue.summaryLLMOverride {
+                syncProviderStore()
+            }
+            settingsDirty = true
             scheduleSave()
         }
     }
@@ -179,6 +229,7 @@ public final class AppModel: ObservableObject {
     var pendingCodexSession: CodexAuthStartResult?
     var pendingProviderAuthSession: ProviderAuthStartResult?
     var pendingMCPSessions: [String: MCPOAuthStartResult] = [:]
+    var pendingCustomProviderOAuth: MCPOAuthStartResult?
     var mcpRefreshTasks: [String: Task<MCPOAuthTokenBundle?, Never>] = [:]
 
     /// Persistent device-local RFC 4122 host identifier sent as `ext_agent_host_id`
@@ -208,6 +259,15 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var iCloudLastSyncedAt: Date?
     /// True when settings or an API key were restored automatically from iCloud on launch.
     @Published public private(set) var restoredFromICloud = false
+    /// Staged provisioning profile received from a `voxt://setup?data=...` link awaiting user confirmation.
+    @Published public var pendingProvisioningProfile: VoxtProvisioningProfile?
+    /// Active organization name when configured via MDM Managed App Configuration or a setup profile.
+    @Published public private(set) var activeManagedOrganization: String?
+    /// Active MDM mutability lock policy (`.unmanaged` on personal devices).
+    @Published public private(set) var activeManagedPolicy: ManagedPolicy = .unmanaged
+    private var applyingManagedConfiguration = false
+    private var lastAppliedManagedProfile: VoxtProvisioningProfile?
+    private var managedDefaultsObserver: NSObjectProtocol?
     /// Pending `.voxtlibrary` file waiting for user confirmation in `LibraryImportSheet`.
     @Published public var pendingLibrary: Library?
     /// Filename of the pending `.voxtlibrary` file (e.g., `Voxt-Mac-settings.voxtlibrary`).
@@ -216,6 +276,26 @@ public final class AppModel: ObservableObject {
     @Published public var choosingLibrary = false
     /// Result or error message shown after opening/importing a `.voxtlibrary` file.
     @Published public var libraryMessage: String?
+
+    public enum ModelReselectionTarget: String, Identifiable, Sendable {
+        case speech
+        case language
+        public var id: String { rawValue }
+    }
+
+    /// Fine-grained iOS 17+ `@Observable` unidirectional store for providers, models, and picker shortcuts.
+    public let providerStore = ProviderModelStore()
+    var isSyncingProviderStore = false
+
+    /// Prompts the user to explicitly pick a replacement model instead of silently falling back.
+    public var pendingModelReselection: ModelReselectionTarget? {
+        get { providerStore.pendingReselection }
+        set {
+            guard providerStore.pendingReselection != newValue else { return }
+            providerStore.send(.requestReselection(newValue))
+            objectWillChange.send()
+        }
+    }
     /// Live state for a background history batch operation (combine, re-transcribe, re-process).
     public struct HistoryBatchJobState: Identifiable, Equatable, Sendable {
         public enum Kind: String, Equatable, Sendable {
@@ -263,6 +343,8 @@ public final class AppModel: ObservableObject {
     @Published public var keyboardWakeError: String?
     /// True when a `voxt://settings/mic` deep link asks Settings to push `KeyboardSettings`.
     @Published public var openKeyboardSettingsRequested = false
+    /// True when a `voxt://settings/local-models` deep link asks Settings to push `LocalANEModelsView`.
+    @Published public var openLocalModelsRequested = false
     /// Programmatic navigation triggers from skippable feature onboarding into Settings sub-screens.
     @Published public var openConnectorsRequested = false
     @Published public var openSystemShortcutsRequested = false
@@ -289,6 +371,54 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var featureOnboarding: FeatureOnboardingState
     /// Highlights currently presented in the skippable feature onboarding sheet, if visible.
     @Published public var activeFeatureOnboarding: [FeatureSpotlightID]? = nil
+    /// Incremented whenever live `/models` discovery updates the local cache so open model catalogs refresh.
+    @Published public internal(set) var modelDiscoveryRevision: Int = 0
+
+    /// Per-account memoized derived model catalogs (`useMemo`-style) invalidated strictly by key changes.
+    struct AccountCatalogCacheKey: Hashable {
+        let accountID: String
+        let providerID: String
+        let supportsSpeech: Bool
+        let supportsLanguage: Bool
+        let llmBaseURL: String
+        let speechEndpoint: String
+        let customModelIDs: [String]
+        let enabledModels: [String]
+        let savedSpeechModel: String
+        let savedLanguageModel: String
+        let discoveryCacheRevision: Int
+        let defaultsID: ObjectIdentifier
+        let presetSpeechDefault: String
+        let presetSpeechModelsCount: Int
+        let presetLanguageDefault: String
+        let presetLanguageModelsCount: Int
+    }
+
+    struct AccountCatalogSnapshot {
+        let speechModels: [String]
+        let languageModels: [String]
+        let unclassifiedModels: [String]
+        let enabledSpeechModels: [String]
+        let enabledLanguageModels: [String]
+        let enabledIDSet: Set<String>
+        let enabledCount: Int
+        let totalCatalogCount: Int
+        let totalVisibleCatalogCount: Int
+    }
+
+    var accountCatalogCache: [String: (key: AccountCatalogCacheKey, value: AccountCatalogSnapshot)] = [:]
+
+    /// Single source of truth for whether the Main App session actively holds or requests the microphone.
+    /// Excludes `.recognizing` and `.composing` so finishing cloud/LLM work never blocks the keyboard.
+    nonisolated static func isMainAppActivelyRecording(_ state: SessionState) -> Bool {
+        switch state {
+        case .starting, .recording, .paused:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Number of history entries fetched per SQLite page in `HistoryView`.
     public static let historyPageSize = 40
 
@@ -338,6 +468,7 @@ public final class AppModel: ObservableObject {
     private var liveActivityCancellables: Set<AnyCancellable> = []
     private var didCleanupLiveActivityOrphans = false
     private var backgroundANEUnloadTask: Task<Void, Never>?
+    var backgroundANEUnloadDelay: Duration = .seconds(12)
     let screenAwakeCoordinator = ScreenAwakeCoordinator()
     var keepsScreenAwake: Bool { screenAwakeCoordinator.isAwake }
     private let codexRotationBridge = CodexRotationBridge()
@@ -347,36 +478,32 @@ public final class AppModel: ObservableObject {
     private var readingLibraryTask: Task<Void, Never>?
     private let settingsStore: SettingsStore
     let historyStore: HistoryStore
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let updateChecker: AppUpdateChecker
     private let updateHintStore: AppUpdateHintStore?
     let takes: TakeStore
     /// The session that retries takes from History.
     let retrying: VoiceSession
     private var pendingSave: Task<Void, Never>?
+    private var spotlightRefreshTask: Task<Void, Never>?
+    private var settingsDirty = false
     private let saveDelay: Duration
 
     /// What the local models can do now, as their loader last said (LocalEngines.readiness).
     @Published public private(set) var localReadiness = LocalEngines.readiness
+
+    func syncLocalReadiness(_ readiness: LocalReadiness) {
+        localReadiness = readiness
+    }
     /// P0 UI: the in-app download of the local models, as its downloader last said; nil when this build has none.
     @Published public internal(set) var download: DownloadState?
     var downloader: ModelDownloader?
     /// The download's version is in Models already: listed, and each file there with its size (read at launch and on a retry).
     var modelsInstalled = false
     var models: URL?
-    /// The user asked for the local models and chose no other engine since: the engine they use stays until the local
-    /// ASR is ready, then becomes .local (switchWhenReady). Saved with the download's settings: a relaunch goes on
-    /// waiting only for this choice, never because an earlier download is on disk.
-    /// The user tapped Done on the card's ready state (this run only).
-    @Published var setupAcknowledged = false
-    @Published var wantsLocal = false {
-        didSet { if wantsLocal != oldValue { downloader?.switchWhenReady(wantsLocal) } }
-    }
-    /// The speech settings the local models load for: the user's, with engine .local while they wait for them.
+    /// The speech settings the local models load for (single source of truth on `AppSettings`).
     var preparedSpeech: AppSettings.Speech {
-        var s = settings.speech
-        if wantsLocal { s.engine = .local }
-        return s
+        settings.effectiveLocalSpeech
     }
     /// The settings for LocalSwitchCore, which answers off the main actor.
     private let snapshot: SettingsSnapshot
@@ -409,10 +536,20 @@ public final class AppModel: ObservableObject {
         self.syncProvider = syncProvider
         self.defaults = defaults
         let persistedCheckedAt = defaults.object(forKey: AppUpdateChecker.lastCheckedDefaultsKey) as? Date
-        self.updateChecker = updateChecker ?? AppUpdateChecker(lastCheckedAt: persistedCheckedAt)
+        let persistedFailures = defaults.integer(forKey: AppUpdateChecker.failureCountDefaultsKey)
+        let persistedNextRetry = defaults.object(forKey: AppUpdateChecker.nextAutoRetryDefaultsKey) as? Date
+        self.updateChecker = updateChecker ?? AppUpdateChecker(
+            lastCheckedAt: persistedCheckedAt,
+            consecutiveFailures: persistedFailures,
+            nextAllowedAutoAttemptAt: persistedNextRetry
+        )
         self.updateHintStore = channel.map(AppUpdateHintStore.forChannel) ?? AppUpdateHintStore.shared()
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
-        let syncOn = defaults.object(forKey: ICloudSettingsSync.enabledDefaultsKey) as? Bool ?? true
+        let mdmProfile = VoxtProvisioningProfile.fromManagedDefaults(defaults)
+        let mdmLocksICloud = mdmProfile?.resolvedManagedPolicy().isLocked(.iCloudSync) == true
+        let syncOn = (mdmProfile?.disableICloudSync == true || mdmLocksICloud)
+            ? false
+            : (defaults.object(forKey: ICloudSettingsSync.enabledDefaultsKey) as? Bool ?? true)
         self.iCloudSyncEnabled = syncOn
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
@@ -451,7 +588,15 @@ public final class AppModel: ObservableObject {
         }
         DiagnosticsLog.shared.setConfig(loaded.diagnostics)
         try? channel?.setDiagnosticsEnabled(loaded.diagnostics.enabled)
-        try? channel?.setLanguage(loaded.general.language)
+        if let killedBG = VoxtCrashRecorder.shared.consumeInterruptedBackgroundResidency() {
+            TelemetryAnalytics.recordInterruptedBackgroundRun(killedBG)
+        }
+        try? channel?.setLanguage(loaded.general.language, resolved: AppLocalization.resolve(loaded.general.language))
+        if let channel {
+            isLoadingUILab = true
+            uiLab = channel.uiLabConfig()
+            isLoadingUILab = false
+        }
         // Fall back to Apple Speech if a restored backup selected Qwen3-ASR ANE on an unsupported device.
         if loaded.speech.engine == .onDevice,
            loaded.speech.effectiveLocalModel == .qwen3ASR17BANE,
@@ -460,6 +605,9 @@ public final class AppModel: ObservableObject {
             _ = try? settingsStore.save(loaded)
         }
         loaded.speech.dropUnsupportedLocalModels()
+        if loaded.repairCorruptedAliyunSpeechSelection() {
+            _ = try? settingsStore.save(loaded)
+        }
         settings = loaded
         LocalEngines.keepsBoth = loaded.speech.keepsBothModels
         let snapshot = SettingsSnapshot(loaded)
@@ -501,7 +649,9 @@ public final class AppModel: ObservableObject {
         unsent = takes.takes()
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
-        let keyboard = VoiceSession(environment: env, settings: { loaded })
+        var keyboardEnv = env
+        keyboardEnv.telemetrySource = "keyboard_host"
+        let keyboard = VoiceSession(environment: keyboardEnv, settings: { loaded })
         let mainSession = session
         dictation = channel.map {
             DictationHost(
@@ -510,9 +660,12 @@ public final class AppModel: ObservableObject {
                 microphone: recorder,
                 microphoneAllowed: microphoneAllowed,
                 describe: { $0.message },
-                isExternalRecordingActive: { [weak mainSession] in mainSession?.isBusy ?? false }
+                isExternalRecordingActive: { [weak mainSession] in
+                    mainSession.map { Self.isMainAppActivelyRecording($0.state) } ?? false
+                }
             )
         }
+        dictation?.idleTimeout = loaded.keyboard.idleTimeout.duration
         refreshHistoryState(resetPagination: true)
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
@@ -524,6 +677,19 @@ public final class AppModel: ObservableObject {
             }
         }
         keyboard.onHistoryChange = session.onHistoryChange
+        session.resolvePreferredAudioInput = { [weak channel] inputs in
+            channel?.resolvedPreferredAudioInput(for: inputs)
+        }
+        keyboard.resolvePreferredAudioInput = session.resolvePreferredAudioInput
+        session.onPreferredAudioInputChanged = { [weak channel] pref, inputs in
+            try? channel?.setPreferredAudioInput(pref, for: inputs)
+        }
+        keyboard.onPreferredAudioInputChanged = session.onPreferredAudioInputChanged
+        if let savedInput = channel?.resolvedPreferredAudioInput(for: recorder.availableAudioInputs), let uid = savedInput.uid {
+            Task { [weak recorder] in
+                _ = try? await recorder?.switchInput(to: uid)
+            }
+        }
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)
@@ -553,33 +719,49 @@ public final class AppModel: ObservableObject {
                 awakeCoordinator?.setANEBusy(busy)
             }
             .store(in: &liveActivityCancellables)
+        self.aneModelManager.$phase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.dictation?.refreshCompileNeeded()
+                self?.objectWillChange.send()
+            }
+            .store(in: &liveActivityCancellables)
+        self.aneModelManager.$isLoadedInMemory
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.dictation?.localReadinessChanged()
+                self?.objectWillChange.send()
+            }
+            .store(in: &liveActivityCancellables)
+        self.retrying.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &liveActivityCancellables)
         self.session.$state
             .sink { [weak self] state in
                 guard let self else { return }
-                let recordingActive: Bool
-                switch state {
-                case .starting, .recording, .paused:
-                    recordingActive = true
-                default:
-                    recordingActive = false
+                let recordingActive = Self.isMainAppActivelyRecording(state)
+                if let dictation = self.dictation {
+                    dictation.setMainAppRecording(recordingActive)
+                } else {
+                    self.channel?.setMainAppRecording(recordingActive)
                 }
-                self.dictation?.setMainAppRecording(recordingActive)
-                self.channel?.setMainAppRecording(recordingActive)
             }
             .store(in: &liveActivityCancellables)
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
         dictation?.waitingMessage = { [weak self] in
-            self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.settings.speech) } ?? ""
+            self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.preparedSpeech, is17BLoadedInMemory: $0.aneModelManager.isLoadedInMemory) } ?? ""
         }
         dictation?.onIdleEnd = { [weak self] in self?.releaseModelsBeforeSuspension() }
         dictation?.onKeyboardAppeared = { [weak self] in self?.keyboardAppeared() }
+        dictation?.compileNeededModelProvider = { [weak self] in self?.activeUncompiledLocalModelName }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
                 self?.screenAwakeCoordinator.setPreparingModels(LocalEngines.readiness.preparing)
                 self?.dictation?.localReadinessChanged()
-                self?.switchWhenReady()
+                self?.dictation?.refreshCompileNeeded()
             }
         }
         dictation?.onLearnedTerms = { [weak self] items in
@@ -628,8 +810,11 @@ public final class AppModel: ObservableObject {
         ) { [weak self] _ in
             DiagnosticsLog.shared.record(.app, "app.memory_warning")
             Task { @MainActor [weak self] in
-                if !LocalEngines.keepsBoth { self?.aneModelManager.unloadWeightsNow() }
-                self?.memoryWarning()
+                guard let self else { return }
+                if !self.dictating && !LocalEngines.keepsBoth {
+                    self.aneModelManager.unloadWeightsNow()
+                }
+                self.memoryWarning()
             }
         }
         #endif
@@ -637,7 +822,18 @@ public final class AppModel: ObservableObject {
         ingestPendingLearnedTerms()
         ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
+        syncProviderStore()
         syncExperimentalKeyboardMicConfig()
+        applyManagedConfigurationIfPresent()
+        managedDefaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleManagedDefaultsDidChange()
+            }
+        }
         if cloudSync != nil {
             iCloudObserver = NotificationCenter.default.addObserver(
                 forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
@@ -653,6 +849,9 @@ public final class AppModel: ObservableObject {
 
     deinit {
         backgroundANEUnloadTask?.cancel()
+        if let managedDefaultsObserver {
+            NotificationCenter.default.removeObserver(managedDefaultsObserver)
+        }
         if let iCloudObserver {
             NotificationCenter.default.removeObserver(iCloudObserver)
         }
@@ -692,6 +891,7 @@ public final class AppModel: ObservableObject {
         VoxtProcessLifecycle.shared.isBackground = false
         backgroundANEUnloadTask?.cancel()
         backgroundANEUnloadTask = nil
+        VoxtCrashRecorder.shared.clearBackgroundResidency()
         VoxtCrashRecorder.shared.markActive()
         DiagnosticsLog.shared.record(.app, "app.foreground")
         if !didCleanupLiveActivityOrphans && !session.isBusy {
@@ -701,16 +901,54 @@ public final class AppModel: ObservableObject {
         _ = ensureLiveActivityStartedForActiveSession()
     }
 
+    private var isAnyVoiceSessionBusy: Bool {
+        session.isBusy || (dictation?.isBusy ?? false)
+    }
+
     public func noteScenePhaseBackground() {
         VoxtProcessLifecycle.shared.isBackground = true
         VoxtCrashRecorder.shared.markCleanBackground()
+        let loadedModels: [String] = [
+            LocalEngines.readiness.asr == .ready ? (LocalEngines.readiness.loadedASR?.name ?? "local_asr") : nil,
+            LocalEngines.readiness.cleanup == .ready ? (LocalEngines.readiness.loadedCleanup?.name ?? "local_cleanup") : nil,
+            aneModelManager.isLoadedInMemory ? "Qwen3-ASR 1.7B (ANE)" : nil,
+        ].compactMap { $0 }
+        let memMode: String = {
+            if settings.speech.engine == .local {
+                if settings.speech.memoryMode == .onDemand { return "on_demand" }
+                if !settings.speech.localCleanup { return "single_asr" }
+                return settings.speech.memoryMode == .turns ? "turns" : "together"
+            }
+            if settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE {
+                return settings.speech.memoryMode == .onDemand ? "on_demand" : "single_asr"
+            }
+            return "remote"
+        }()
+        let idleSec: Int? = (settings.speech.engine == .local || settings.speech.uses17B)
+            ? Int(Qwen3ASRANEDeviceCapability.recommendedIdleUnloadSeconds(physicalMemoryGB: Qwen3ASRANEModelStore.physicalMemoryGB()).rounded())
+            : nil
+        TelemetryAnalytics.captureBackgroundResidency(
+            dictationActive: dictation?.active == true || settings.keyboard.ready,
+            loadedModels: loadedModels,
+            memoryMode: memMode,
+            idleUnloadSec: idleSec
+        )
         DiagnosticsLog.shared.record(.app, "app.background")
         backgroundANEUnloadTask?.cancel()
-        if !session.isBusy {
+        if !isAnyVoiceSessionBusy && dictation?.active != true {
+            let delay = backgroundANEUnloadDelay
             backgroundANEUnloadTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(12))
-                guard !Task.isCancelled, let self, !self.session.isBusy else { return }
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, !self.isAnyVoiceSessionBusy, self.dictation?.active != true else { return }
+                let had17B = self.aneModelManager.isLoadedInMemory
                 self.aneModelManager.unloadWeightsNow()
+                if had17B {
+                    LocalEngines.recordModelUnload(reason: "background", provider: "Qwen3-ASR 1.7B (ANE)")
+                }
+                if LocalEngines.readiness.asr == .ready || LocalEngines.readiness.cleanup == .ready {
+                    LocalEngines.makeRoom()
+                    LocalEngines.recordModelUnload(reason: "background")
+                }
             }
         }
     }
@@ -897,12 +1135,32 @@ public final class AppModel: ObservableObject {
             }
             return
         }
+        if VoxtProvisioningProfile.isSetupURL(url) {
+            guard !isScopeLocked(.importExport) && !(activeManagedPolicy.isManaged && !activeManagedPolicy.lockedScopes.isEmpty) else {
+                return
+            }
+            pendingProvisioningProfile = VoxtProvisioningProfile.parseSetupURL(url)
+            return
+        }
         if DictationChannel.isKeyboardMicSettings(url) {
             showAppUpdateSheet = false
             activeFeatureOnboarding = nil
             openKeyboardSettingsRequested = true
             keyboardMicFocusNonce &+= 1
             requestedRootTab = 2
+            return
+        }
+        if DictationChannel.isLocalModelsSettings(url) {
+            showAppUpdateSheet = false
+            activeFeatureOnboarding = nil
+            requestedRootTab = 2
+            openLocalModelsRequested = true
+            let shouldCompile = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .contains(where: { $0.name == "compile" && $0.value == "1" }) == true
+            if shouldCompile {
+                compileActiveUncompiledLocalModelIfNeeded()
+            }
             return
         }
         if DictationChannel.isStart(url) {
@@ -928,6 +1186,251 @@ public final class AppModel: ObservableObject {
         if url.isFileURL {
             openLibrary(url)
         }
+    }
+
+    // MARK: - Zero-Server MDM & Setup Link Provisioning
+
+    /// Returns true when the given scope is currently locked by an active MDM policy.
+    public func isScopeLocked(_ scope: ManagedPolicyScope) -> Bool {
+        !applyingManagedConfiguration && activeManagedPolicy.isLocked(scope)
+    }
+
+    /// Standard native footer text naming the managing organization, or `nil` on unmanaged devices.
+    public var managedOrganizationNotice: String? {
+        guard activeManagedPolicy.isManaged else { return nil }
+        if let org = activeManagedPolicy.organization, !org.isEmpty {
+            return L("Managed by %@", org)
+        }
+        return L("Managed by your organization")
+    }
+
+    private func handleManagedDefaultsDidChange() {
+        let current = VoxtProvisioningProfile.fromManagedDefaults(defaults)
+        if current == lastAppliedManagedProfile { return }
+        applyManagedConfigurationIfPresent()
+    }
+
+    /// Applies Apple MDM Managed App Configuration (`com.apple.configuration.managed`)
+    /// idempotently if present in `defaults`, including credentials, policy locks, and
+    /// onboarding skip for setup-free deployments. Resets locks if MDM removes the payload.
+    public func applyManagedConfigurationIfPresent() {
+        guard let profile = VoxtProvisioningProfile.fromManagedDefaults(defaults) else {
+            if activeManagedPolicy.isManaged || lastAppliedManagedProfile != nil {
+                activeManagedPolicy = .unmanaged
+                activeManagedOrganization = nil
+                lastAppliedManagedProfile = nil
+            }
+            return
+        }
+        applyingManagedConfiguration = true
+        defer { applyingManagedConfiguration = false }
+        activeManagedPolicy = profile.resolvedManagedPolicy()
+        applyProvisioningProfile(profile, source: "mdm")
+        if profile.isSetupFreeReady, !onboarding.isDone {
+            onboarding.finish()
+            onboarding.save(to: defaults)
+        }
+        lastAppliedManagedProfile = profile
+    }
+
+    /// Confirms and applies the staged `voxt://setup` provisioning profile.
+    public func confirmPendingProvisioningProfile() {
+        guard let profile = pendingProvisioningProfile else { return }
+        pendingProvisioningProfile = nil
+        applyProvisioningProfile(profile, source: "setup_url")
+    }
+
+    /// Dismisses the staged `voxt://setup` provisioning profile without changing settings.
+    public func cancelPendingProvisioningProfile() {
+        pendingProvisioningProfile = nil
+    }
+
+    /// Idempotently applies a validated provisioning profile. Secrets, policy locks, and
+    /// non-OAuth MCP tokens are accepted ONLY when `source == "mdm"`.
+    public func applyProvisioningProfile(_ profile: VoxtProvisioningProfile, source: String) {
+        let isMDM = source == "mdm"
+        if !isMDM && (isScopeLocked(.importExport) || (activeManagedPolicy.isManaged && !activeManagedPolicy.lockedScopes.isEmpty)) {
+            DiagnosticsLog.shared.record(.app, "provisioning.blocked_by_mdm", fields: ["source": source])
+            return
+        }
+        guard let valid = profile.validated(allowSecretsAndPolicy: isMDM) else { return }
+        if isMDM {
+            activeManagedPolicy = valid.resolvedManagedPolicy()
+        }
+        let wasApplying = applyingManagedConfiguration
+        if isMDM { applyingManagedConfiguration = true }
+        defer { applyingManagedConfiguration = wasApplying }
+
+        if let org = valid.organization {
+            activeManagedOrganization = org
+        }
+
+        if let baseURL = valid.llmBaseURL {
+            let label = valid.llmProviderName ?? valid.organization ?? "Gateway"
+            let keyToSave = isMDM ? valid.llmAPIKey : nil
+            if var existing = settings.providerAccounts.first(where: { $0.llmBaseURL == baseURL }) {
+                if existing.label.isEmpty { existing.label = label }
+                _ = saveProviderAccount(existing, apiKey: keyToSave)
+                if let modelID = valid.llmModel, !modelID.isEmpty {
+                    setCustomPrimaryModelID(modelID, for: existing.id)
+                }
+                activateLanguageModel(account: existing, model: valid.llmModel ?? settings.languageModel.model)
+            } else {
+                let created = createCustomOpenAICompatibleAccount(
+                    label: label,
+                    llmBaseURL: baseURL,
+                    apiKey: keyToSave ?? "",
+                    supportsSpeech: false,
+                    supportsLanguage: true
+                ).account
+                if let modelID = valid.llmModel, !modelID.isEmpty {
+                    setCustomPrimaryModelID(modelID, for: created.id)
+                }
+                activateLanguageModel(account: created, model: valid.llmModel ?? "")
+            }
+        } else if let presetID = valid.llmPreset {
+            settings.languageModel.preset = presetID
+            if let modelID = valid.llmModel {
+                settings.languageModel.model = modelID
+            }
+            if isMDM, let key = valid.llmAPIKey, !key.isEmpty {
+                if let entry = AIProviderCatalog.entry(id: presetID) {
+                    if let existing = settings.providerAccounts.first(where: { $0.providerID == presetID }) {
+                        _ = saveProviderAccount(existing, apiKey: key)
+                    } else {
+                        _ = createProviderAccount(for: entry, label: valid.llmProviderName ?? "", apiKey: key)
+                    }
+                } else {
+                    _ = saveKey(key, for: KeyAccount.languageModel(presetID))
+                }
+            }
+            settings.transcribe.cleanup = true
+        } else if let modelID = valid.llmModel {
+            settings.languageModel.model = modelID
+        }
+
+        if valid.enforceLocalSpeech == true {
+            settings.speech.engine = (valid.speechEngine == "local") ? .local : .onDevice
+        } else {
+            if let sPreset = valid.speechPreset, !sPreset.isEmpty {
+                settings.speech.engine = .remote
+                settings.speech.preset = sPreset
+                if let sURL = valid.speechBaseURL {
+                    settings.speech.endpoint = sURL
+                }
+                if let sModel = valid.speechModel {
+                    settings.speech.model = sModel
+                }
+                settings.upsertSavedSpeechService(
+                    SavedProviderProfile(
+                        id: sPreset,
+                        endpoint: valid.speechBaseURL ?? settings.speech.endpoint,
+                        model: valid.speechModel ?? settings.speech.model
+                    ),
+                    activate: true
+                )
+                if isMDM, let sKey = valid.speechAPIKey, !sKey.isEmpty {
+                    _ = saveKey(sKey, for: KeyAccount.speech(sPreset))
+                }
+            } else {
+                if let sEngine = valid.speechEngine {
+                    switch sEngine {
+                    case "onDevice": settings.speech.engine = .onDevice
+                    case "local": settings.speech.engine = .local
+                    case "remote": settings.speech.engine = .remote
+                    default: break
+                    }
+                }
+                if let sURL = valid.speechBaseURL {
+                    settings.speech.endpoint = sURL
+                }
+                if let sModel = valid.speechModel {
+                    settings.speech.model = sModel
+                }
+            }
+        }
+
+        if let lang = valid.mainLanguage, !lang.isEmpty {
+            settings.general.mainLanguage = lang
+        }
+        if let prompt = valid.transcribeSystemPrompt {
+            settings.developer.transcribeSystemPromptOverride = prompt
+        }
+        if let prompt = valid.translateSystemPrompt {
+            settings.developer.translateSystemPromptOverride = prompt
+        }
+
+        if valid.disableICloudSync == true || (isMDM && activeManagedPolicy.isLocked(.iCloudSync)) {
+            defaults.set(false, forKey: ICloudSettingsSync.enabledDefaultsKey)
+            setICloudSyncEnabled(false)
+        }
+
+        if let terms = valid.dictionaryTerms, !terms.isEmpty {
+            var existingKeys = Set(settings.dictionary.terms.map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            for raw in terms {
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty, existingKeys.insert(t.lowercased()).inserted else { continue }
+                settings.dictionary.terms.append(Term(term: t))
+            }
+        }
+
+        if let servers = valid.mcpServers, !servers.isEmpty {
+            for srv in servers {
+                let resolvedAuthMode: KotoMCPAuthMode = {
+                    guard isMDM else { return .oauth }
+                    switch srv.authMode {
+                    case "bearerToken": return .bearerToken
+                    case "customHeader": return .customHeader
+                    case "none": return .none
+                    default: return .oauth
+                    }
+                }()
+                let headerName = srv.authHeaderName ?? "Authorization"
+                let token = isMDM ? (srv.authToken ?? "") : ""
+                let readyWithoutLogin = isMDM && (resolvedAuthMode == .none || (!token.isEmpty && (resolvedAuthMode == .bearerToken || resolvedAuthMode == .customHeader)))
+
+                if var existing = settings.connectors.first(where: {
+                    $0.endpoint.caseInsensitiveCompare(srv.url) == .orderedSame
+                }) {
+                    if isMDM {
+                        existing.name = srv.name
+                        existing.authMode = resolvedAuthMode
+                        existing.customHeaderName = headerName
+                        if !token.isEmpty {
+                            saveManagedConnectorToken(token, for: existing.id)
+                        }
+                        if readyWithoutLogin {
+                            existing.connected = true
+                            existing.needsReconnect = false
+                        }
+                        upsertConnector(existing)
+                    }
+                    continue
+                }
+
+                let slug = srv.name
+                    .lowercased()
+                    .filter { $0.isLetter || $0.isNumber || $0 == "-" }
+                let id = "mcp-\(slug.isEmpty ? "server" : slug)-\(UUID().uuidString.prefix(6).lowercased())"
+                let config = KotoMCPServerConfig(
+                    id: id,
+                    kind: "custom",
+                    name: srv.name,
+                    endpoint: srv.url,
+                    authMode: resolvedAuthMode,
+                    customHeaderName: headerName,
+                    connected: readyWithoutLogin
+                )
+                if !token.isEmpty {
+                    saveManagedConnectorToken(token, for: id)
+                }
+                upsertConnector(config)
+            }
+        }
+
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        DiagnosticsLog.shared.record(.app, "provisioning.applied", fields: ["source": source])
     }
 
     /// Activates the background keyboard dictation session now and remembers
@@ -1013,7 +1516,7 @@ public final class AppModel: ObservableObject {
     /// onboarding highlights for workflows they have already adopted.
     public func runtimeUsedFeatures() -> Set<FeatureSpotlightID> {
         var used = Set<FeatureSpotlightID>()
-        if settings.connectors.contains(where: \.connected) || !settings.autoSendConnectorIDs.isEmpty {
+        if !settings.autoSendConnectorIDs.isEmpty {
             used.insert(.connectorsAutoSave)
         }
         let recentArtifacts = historyStore.artifactPage(kind: .summary, limit: 30, offset: 0).artifacts
@@ -1073,6 +1576,7 @@ public final class AppModel: ObservableObject {
 
     /// Toggles iCloud sync for API keys (iCloud Keychain) and non-secret settings (iCloud KVS).
     public func setICloudSyncEnabled(_ enabled: Bool) {
+        guard !isScopeLocked(.iCloudSync) else { return }
         guard iCloudSyncEnabled != enabled else { return }
         iCloudSyncEnabled = enabled
         defaults.set(enabled, forKey: ICloudSettingsSync.enabledDefaultsKey)
@@ -1107,7 +1611,7 @@ public final class AppModel: ObservableObject {
 
     /// Pulls and merges the latest remote iCloud KVS payload into local settings.
     public func pullFromICloud() {
-        guard iCloudSyncEnabled, let remote = cloudSync?.readRemote() else { return }
+        guard iCloudSyncEnabled, !isScopeLocked(.iCloudSync), let remote = cloudSync?.readRemote() else { return }
         let localTS = (defaults.object(forKey: ICloudSettingsSync.localTimestampDefaultsKey) as? Date) ?? .distantPast
         let result = ICloudSettingsSync.mergeWithTombstones(
             local: settings,
@@ -1132,20 +1636,26 @@ public final class AppModel: ObservableObject {
     /// Turns the keyboard's session off and disables auto-ready on future
     /// foreground launches until the user enables it again.
     public func turnOffKeyboard() {
+        keyboardWokenForNoiseCancel = false
         settings.keyboard.ready = false
         dictation?.end()
     }
 
     /// Writes the settings now (the app leaving the screen) instead of
-    /// when typing pauses.
+    /// when typing pauses. Always persists even if callers updated Keychain or
+    /// want an immediate sync flush.
     public func saveNow() {
         pendingSave?.cancel()
         pendingSave = nil
+        settingsDirty = false
+        syncKnownDictionaryTerms()
+        syncProviderStore()
+        syncExperimentalKeyboardMicConfig()
         _ = try? settingsStore.save(settings) // kept in memory when the disk refuses; saved again on the next change
         guard !isApplyingCloudUpdate else { return }
         let now = Date()
         defaults.set(now, forKey: ICloudSettingsSync.localTimestampDefaultsKey)
-        if iCloudSyncEnabled {
+        if iCloudSyncEnabled && !isScopeLocked(.iCloudSync) {
             cloudSync?.push(
                 settings,
                 updatedAt: now,
@@ -1178,6 +1688,13 @@ public final class AppModel: ObservableObject {
     /// is written once typing pauses (saveDelay), and at once when the app
     /// leaves the screen (VoxtApp). A change in the last moment before the
     /// process is killed outright can be lost.
+    /// Saves only when settings were mutated since the last write (avoids redundant
+    /// disk & iCloud pushes on `.inactive`/`.background` transitions).
+    public func saveIfDirty() {
+        guard settingsDirty else { return }
+        saveNow()
+    }
+
     private func scheduleSave() {
         pendingSave?.cancel()
         let delay = saveDelay
@@ -1214,9 +1731,19 @@ public final class AppModel: ObservableObject {
         await refreshCodexAuthStatus()
     }
 
+    private func scheduleSpotlightRefresh() {
+        spotlightRefreshTask?.cancel()
+        spotlightRefreshTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            VoxtSystemIntentBridge.shared.onSpotlightIndexUpdated?()
+        }
+    }
+
     func reloadHistory() {
         refreshHistoryState(resetPagination: false)
         unsent = takes.takes()
+        scheduleSpotlightRefresh()
     }
 
     func reloadHistory(feature: Feature?, search: String) {
@@ -1286,6 +1813,7 @@ public final class AppModel: ObservableObject {
 
     public func reloadSummaries() {
         refreshSummaryState(resetPagination: false)
+        scheduleSpotlightRefresh()
     }
 
     private func refreshSummaryState(resetPagination: Bool) {
@@ -1380,14 +1908,31 @@ public final class AppModel: ObservableObject {
         refreshSummaryState(resetPagination: resetPagination)
     }
 
-    /// Runs a saved take again and reloads History.
-    func retry(_ take: Take) async {
-        guard retryingID == nil else { return }
+    /// Runs a saved take again, reloads History, and returns the created entry when successful.
+    @discardableResult
+    func retry(_ take: Take) async -> HistoryEntry? {
+        guard retryingID == nil else { return nil }
         dictation?.forget(take.id)
+        let beforeIDs = Set(historyStore.entries().map(\.id))
         retryingID = take.id
+        if settings.speech.engine == .local, LocalEngines.prepare?(preparedSpeech) == true {
+            for _ in 0..<1200 {
+                if case .installing = localReadiness.asr {
+                    try? await Task.sleep(for: .milliseconds(100))
+                } else {
+                    break
+                }
+            }
+        }
         await retrying.retry(take.id)
         retryingID = nil
         reloadHistory()
+        guard !unsent.contains(where: { $0.id == take.id }) else {
+            return nil
+        }
+        let entries = historyStore.entries()
+        return entries.first(where: { $0.audioID == take.id })
+            ?? entries.first(where: { !beforeIDs.contains($0.id) })
     }
 
     /// Deletes saved takes and reloads History.
@@ -1435,6 +1980,7 @@ public final class AppModel: ObservableObject {
     /// diagnostic logs, AND lifetime cumulative `voiceInsights` milestones.
     /// Keeps model settings, dictionary, and API keys intact.
     public func resetAllData() {
+        guard !isScopeLocked(.resetData) else { return }
         let unsentIDs = Set(unsent.map(\.id))
         _ = try? historyStore.clear()
         try? historyStore.resetLifetimeStats()
@@ -1533,6 +2079,20 @@ public final class AppModel: ObservableObject {
             anonymize: anonymize,
             compactPrompts: compactPrompts
         )
+    }
+
+    func telemetrySummary(for window: TelemetryTimeWindow) -> TelemetrySummary {
+        let runs = telemetryRuns(for: window)
+        return TelemetryAnalytics.summarize(runs: runs, window: window)
+    }
+
+    func telemetryRuns(for window: TelemetryTimeWindow) -> [DiagnosticsStore.TelemetryRun] {
+        DiagnosticsLog.shared.queryTelemetryRuns(since: window.cutoffDate(), limit: 5000)
+    }
+
+    func clearTelemetryRuns() {
+        DiagnosticsLog.shared.clearTelemetryRuns()
+        objectWillChange.send()
     }
 
     func exportDiagnosticBundle(
@@ -1696,7 +2256,7 @@ public final class AppModel: ObservableObject {
     }
 
     var totalDiagnosticEventCount: Int {
-        DiagnosticsLog.shared.count + (channel?.keyboardDiagnostics().count ?? 0)
+        DiagnosticsLog.shared.count + (channel?.keyboardDiagnosticCount() ?? 0)
     }
 
     /// Re-runs speech recognition + language model processing on a history entry's saved audio
@@ -1719,6 +2279,9 @@ public final class AppModel: ObservableObject {
             switch speechOverride {
             case .local(let localEngine):
                 snapshot.speech.engine = localEngine
+                if localEngine == .onDevice {
+                    snapshot.speech.localModel = .appleSpeech
+                }
             case .remote(let accountID, let modelID):
                 if let account = configuredSpeechAccounts.first(where: { $0.id == accountID }),
                    let speechSlot = speechSlotID(for: account) {
@@ -1778,6 +2341,8 @@ public final class AppModel: ObservableObject {
                         model: modelID
                     )
                     snapshot.transcribe.cleanup = true
+                    snapshot.speech.localCleanup = false
+                    snapshot.speech.useCloudCleanupWithLocalASR = true
                     snapshot.upsertSavedLanguageModel(profile, activate: true)
                 }
             }
@@ -1833,8 +2398,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let wireNotes = existingNotes.map(CoreSessionNote.init(from:))
         let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1930,8 +2497,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let totalSeconds = surviving.reduce(0.0) { $0 + max(0, $1.seconds) }
         let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2023,7 +2592,9 @@ public final class AppModel: ObservableObject {
         question: String,
         history: [MeetingFollowUpMessage] = []
     ) async throws -> MeetingFollowUpResult {
-        let resolved = settings.resolvedLLMForSummary(keys: keys)
+        guard let resolved = settings.resolvedLLMForSummary(keys: keys) else {
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
+        }
         let surviving = artifact.sourceRecordingIDs.compactMap { historyStore.entry(id: $0) }
         let single = surviving.count == 1 ? surviving[0] : nil
         let segments = single?.meeting?.segments ?? []
@@ -2058,7 +2629,9 @@ public final class AppModel: ObservableObject {
         question: String,
         history: [MeetingFollowUpMessage] = []
     ) async throws -> MeetingFollowUpResult {
-        let resolved = settings.resolvedLLMForSummary(keys: keys)
+        guard let resolved = settings.resolvedLLMForSummary(keys: keys) else {
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
+        }
         let segments = entry.meeting?.segments ?? []
         let fallback = entry.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? entry.speech
@@ -2106,8 +2679,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let totalSeconds = chronological.reduce(0.0) { $0 + max(0, $1.seconds) }
         let cleanTemplate = options.templateID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2214,8 +2789,10 @@ public final class AppModel: ObservableObject {
                keys: keys
            ) {
             resolved = custom
+        } else if let fallback = settings.resolvedLLMForSummary(keys: keys) {
+            resolved = fallback
         } else {
-            resolved = settings.resolvedLLMForSummary(keys: keys)
+            throw CoreError(code: CoreError.config, message: L("No language model is configured."))
         }
         let hasOverlap: Bool = {
             var seen = Set<UUID>()
@@ -2641,8 +3218,9 @@ public final class AppModel: ObservableObject {
         let llmStart = ContinuousClock.now
         let answer = try await core.process(request)
         persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
-        let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
-                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        let retryLLMRan = (targetFeature != .transcribe || snapshot.transcribe.cleanup)
+        let llmMs: Int? = retryLLMRan ? Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000) : nil
         let speechLabel: String = {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
@@ -2658,12 +3236,18 @@ public final class AppModel: ObservableObject {
         let aneRun = (snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
             ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
             : nil
+        let retryLLMModel: String? = {
+            guard retryLLMRan else { return nil }
+            let configured = snapshot.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return configured.isEmpty ? llmLabel : configured
+        }()
         let metrics = HistoryPerformanceMetrics(
-            totalMs: asrMs + llmMs,
+            totalMs: asrMs + (llmMs ?? 0),
             asrMs: asrMs,
             llmMs: llmMs,
             speechEngine: speechLabel,
-            llmProvider: llmLabel,
+            llmProvider: retryLLMRan ? llmLabel : "",
+            llmModel: retryLLMModel,
             path: "retry",
             tokPerSec: aneRun?.tokPerSec,
             rtf: aneRun?.rtf,
@@ -2898,10 +3482,13 @@ public final class AppModel: ObservableObject {
             keys: keys
         )
         let llmStart = ContinuousClock.now
-        let answer = try await core.process(request)
+        let answer = try await LocalSwitchCore.$speech.withValue(snapshot.speech) {
+            try await core.process(request)
+        }
         persistRotatedLanguageModelKey(answer.rotatedKey, preset: snapshot.languageModel.preset)
-        let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
-                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+        let rerunLLMRan = (feature != .transcribe || snapshot.transcribe.cleanup)
+        let llmMs: Int? = rerunLLMRan ? Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                        + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000) : nil
         let speechLabel: String = {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
@@ -2917,12 +3504,18 @@ public final class AppModel: ObservableObject {
         let aneRun = (asrMs != nil && snapshot.speech.engine == .onDevice && snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE)
             ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
             : nil
+        let rerunLLMModel: String? = {
+            guard rerunLLMRan else { return nil }
+            let configured = snapshot.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return configured.isEmpty ? llmLabel : configured
+        }()
         let metrics = HistoryPerformanceMetrics(
-            totalMs: (asrMs ?? 0) + llmMs,
+            totalMs: (asrMs ?? 0) + (llmMs ?? 0),
             asrMs: asrMs,
             llmMs: llmMs,
             speechEngine: asrMs != nil ? speechLabel : entry.metrics?.speechEngine,
-            llmProvider: llmLabel,
+            llmProvider: rerunLLMRan ? llmLabel : "",
+            llmModel: rerunLLMModel,
             path: asrMs != nil ? "rerun" : "llm_rerun",
             tokPerSec: aneRun?.tokPerSec,
             rtf: aneRun?.rtf,
@@ -3245,6 +3838,7 @@ public final class AppModel: ObservableObject {
                 latestKeyboardPCM = pcm
             }
             if let failedErr = entry.item.failedError, !failedErr.isEmpty {
+                TelemetryAnalytics.recordPendingKeyboardRun(entry.item, failedError: failedErr)
                 if let pcm = entry.pcm16, !pcm.isEmpty {
                     _ = try? takes.savePCM16(
                         pcm,
@@ -3256,6 +3850,30 @@ public final class AppModel: ObservableObject {
                     addedFailed = true
                 }
                 continue
+            }
+            TelemetryAnalytics.recordPendingKeyboardRun(entry.item)
+            let entryMetrics: HistoryPerformanceMetrics? = entry.item.totalMs.map { totalMs in
+                let speechLabel: String = {
+                    if let model = entry.item.speechModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+                        return model
+                    }
+                    return entry.item.speechProvider ?? ""
+                }()
+                let llmModel: String? = {
+                    let trimmed = entry.item.llmModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return trimmed.isEmpty ? nil : trimmed
+                }()
+                return HistoryPerformanceMetrics(
+                    totalMs: totalMs,
+                    dspMs: entry.item.dspMs,
+                    asrMs: entry.item.asrMs,
+                    llmMs: entry.item.llmMs,
+                    speechEngine: speechLabel,
+                    llmProvider: entry.item.llmProvider ?? "",
+                    llmModel: llmModel,
+                    path: "keyboard_direct",
+                    breakdown: entry.item.breakdown
+                )
             }
             var audioID: UUID?
             if let pcm = entry.pcm16, !pcm.isEmpty {
@@ -3271,7 +3889,8 @@ public final class AppModel: ObservableObject {
                 seconds: entry.item.seconds,
                 audioID: audioID,
                 noiseFloorDB: entry.item.noiseFloorDB,
-                speechLevelDB: entry.item.speechLevelDB
+                speechLevelDB: entry.item.speechLevelDB,
+                metrics: entryMetrics
             ))
         }
         if let latestKeyboardPCM {
@@ -3321,16 +3940,17 @@ public final class AppModel: ObservableObject {
     /// and causes CoreAudio/WebKit hardware contention on iOS.
     var shouldHoldBackgroundDictationHost: Bool {
         guard settings.keyboard.ready else { return false }
+        if keyboardWokenForNoiseCancel { return true }
         return !experimentalMicSupportsStandaloneCapture
     }
 
     /// True when the active remote speech service supports standalone in-keyboard recording
     /// (independent of whether the user has turned the experimental toggle on yet).
     public var canSupportInKeyboardMic: Bool {
-        guard settings.speech.engine == .remote else { return false }
+        guard settings.speech.engine == .remote, isActiveSpeechModelConfigured else { return false }
         let sp = speechPreset
         let resolvedEndpoint = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
+            ? (sp?.endpoint ?? "")
             : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let probe = ExperimentalKeyboardMicConfig(
             enabled: true,
@@ -3339,6 +3959,19 @@ public final class AppModel: ObservableObject {
             speechEndpoint: resolvedEndpoint
         )
         return probe.supportsStandaloneCapture
+    }
+
+    /// Actionable explanation shown in an alert when a user taps "Record right in the keyboard"
+    /// while using a speech engine that cannot run directly inside the iOS keyboard extension.
+    public var inKeyboardMicUnavailableMessage: String {
+        switch settings.speech.engine {
+        case .local, .localANE:
+            return L("You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard.", speechDisplayName)
+        case .onDevice:
+            return L("You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on.")
+        case .remote:
+            return L("Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on.", speechDisplayName)
+        }
     }
 
     /// True when the user should see the one-time lightweight prompt offering experimental
@@ -3376,35 +4009,63 @@ public final class AppModel: ObservableObject {
         appUpdateState.availability?.channel
     }
 
+    /// True when the remote update feed requires updating past `minSupportedBuild`.
+    public var isAppUpdateMandatory: Bool {
+        appUpdateState.availability?.isMandatory == true
+    }
+
     /// True when the non-intrusive Voice home update card should be shown.
     /// Never interrupts active recording or transcribing.
     public var shouldShowUpdateBanner: Bool {
         session.state == .idle && (appUpdateState.availability?.shouldShowBanner == true)
     }
 
+    private func persistUpdateBackoff() async {
+        let snapshot = await updateChecker.backoffSnapshot()
+        if snapshot.consecutiveFailures > 0 {
+            defaults.set(snapshot.consecutiveFailures, forKey: AppUpdateChecker.failureCountDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: AppUpdateChecker.failureCountDefaultsKey)
+        }
+        if let nextRetry = snapshot.nextAllowedAutoAttemptAt {
+            defaults.set(nextRetry, forKey: AppUpdateChecker.nextAutoRetryDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: AppUpdateChecker.nextAutoRetryDefaultsKey)
+        }
+    }
+
     /// Throttled silent update check triggered when the Main App enters foreground.
-    /// Offline or transient network failures are ignored silently.
+    /// Offline or transient network failures are ignored silently with exponential backoff.
     public func checkForAppUpdatesIfNeeded(now: Date = Date()) async {
+        guard AppReleasePolicy.allowsExternalUpdateFeed, session.state == .idle else { return }
         let dismissed = defaults.object(forKey: AppUpdateChecker.dismissedBuildDefaultsKey) as? Int
         let result = await updateChecker.check(manual: false, now: now, dismissedBuild: dismissed)
         switch result {
         case .checked(let availability, let checkedAt):
             defaults.set(checkedAt, forKey: AppUpdateChecker.lastCheckedDefaultsKey)
+            await persistUpdateBackoff()
             syncUpdateHintStore(availability: availability, checkedAt: checkedAt)
             appUpdateState = result
-        case .idle, .checking, .failed:
+            if availability.isMandatory {
+                showAppUpdateSheet = true
+            }
+        case .failed:
+            await persistUpdateBackoff()
+        case .idle, .checking:
             break
         }
     }
 
     /// Explicit user-triggered update check from Settings → About (bypasses throttle).
     public func checkForAppUpdatesNow(now: Date = Date(), presentSheetIfAvailable: Bool = true) async {
+        guard AppReleasePolicy.allowsExternalUpdateFeed else { return }
         appUpdateState = .checking
         let dismissed = defaults.object(forKey: AppUpdateChecker.dismissedBuildDefaultsKey) as? Int
         let result = await updateChecker.check(manual: true, now: now, dismissedBuild: dismissed)
         appUpdateState = result
         if case .checked(let availability, let checkedAt) = result {
             defaults.set(checkedAt, forKey: AppUpdateChecker.lastCheckedDefaultsKey)
+            await persistUpdateBackoff()
             syncUpdateHintStore(availability: availability, checkedAt: checkedAt)
             if presentSheetIfAvailable && availability.availableRelease != nil {
                 showAppUpdateSheet = true
@@ -3414,6 +4075,10 @@ public final class AppModel: ObservableObject {
 
     /// Snoozes the Home update card for the currently offered build number until a newer build ships.
     public func dismissAppUpdateBanner() {
+        guard !isAppUpdateMandatory else {
+            showAppUpdateSheet = true
+            return
+        }
         guard let build = availableAppUpdate?.latestBuild else {
             showAppUpdateSheet = false
             return
@@ -3468,18 +4133,26 @@ public final class AppModel: ObservableObject {
         guard let channel else { return }
         let sp = speechPreset
         let lp = preset
-        let resolvedSpeechEndpoint = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
-            : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedSpeechModel = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "gpt-4o-mini-transcribe" : ""))
-            : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedLLMBase = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (lp?.baseURL ?? (settings.languageModel.preset == "openai" ? "https://api.openai.com/v1" : ""))
-            : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedLLMModel = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (lp?.defaultModel ?? (settings.languageModel.preset == "openai" ? "gpt-4.1-mini" : ""))
-            : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechConfigured = isActiveSpeechModelConfigured
+        let llmConfigured = isActiveLanguageModelConfigured
+        let speechCanonical = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
+        let llmCanonical = SavedProviderProfile.canonicalPreset(for: settings.languageModel.preset)
+        let resolvedSpeechEndpoint: String = speechConfigured
+            ? (settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (sp?.endpoint ?? "")
+                : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines))
+            : ""
+        let resolvedSpeechModel: String = speechConfigured
+            ? settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+        let resolvedLLMBase: String = llmConfigured
+            ? (settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (lp?.baseURL ?? "")
+                : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
+            : ""
+        let resolvedLLMModel: String = llmConfigured
+            ? settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         let terms = settings.activeTerms.map(\.term)
         let aliases = settings.activeTerms.compactMap { entry -> DictionaryAliasEntry? in
@@ -3489,20 +4162,33 @@ public final class AppModel: ObservableObject {
         let transcribeOverride = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let translateOverride = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = channel.experimentalMicConfig()
+        let keepExistingASRPlan: ResolvedASRPlan? = {
+            guard speechConfigured, let plan = existing?.asrPlan else { return nil }
+            guard plan.preset == speechCanonical, plan.model == resolvedSpeechModel else { return nil }
+            if !resolvedSpeechEndpoint.isEmpty && plan.endpoint != resolvedSpeechEndpoint {
+                return nil
+            }
+            return plan
+        }()
+        let keepExistingLLMPlan: ResolvedLLMPlan? = {
+            guard llmConfigured, let plan = existing?.llmPlan else { return nil }
+            guard plan.preset == llmCanonical, plan.model == resolvedLLMModel else { return nil }
+            return plan
+        }()
 
         let cfg = ExperimentalKeyboardMicConfig(
-            enabled: settings.developer.experimentalInKeyboardMic,
+            enabled: settings.developer.experimentalInKeyboardMic && speechConfigured,
             speechEngine: settings.speech.engine.rawValue,
-            speechPreset: settings.speech.preset,
+            speechPreset: speechConfigured ? settings.speech.preset : "",
             speechEndpoint: resolvedSpeechEndpoint,
             speechModel: resolvedSpeechModel,
-            speechKeyAccount: KeyAccount.speech(settings.speech.preset),
+            speechKeyAccount: speechConfigured ? KeyAccount.speech(settings.speech.preset) : "",
             speechKeyOptional: sp?.keyOptional ?? false,
             speechLanguage: speechLang,
-            llmPreset: settings.languageModel.preset,
+            llmPreset: llmConfigured ? settings.languageModel.preset : "",
             llmBaseURL: resolvedLLMBase,
             llmModel: resolvedLLMModel,
-            llmKeyAccount: KeyAccount.languageModel(settings.languageModel.preset),
+            llmKeyAccount: llmConfigured ? KeyAccount.languageModel(settings.languageModel.preset) : "",
             llmKeyOptional: lp?.keyOptional ?? false,
             transcribeCleanup: settings.transcribe.cleanup,
             transcribeStructure: settings.transcribe.structure,
@@ -3518,6 +4204,7 @@ public final class AppModel: ObservableObject {
             dictionaryAliases: aliases,
             dictionaryNotes: settings.activeNotes ?? "",
             liveStreamingEnabled: settings.developer.liveStreamingEnabled,
+            speechTransport: settings.savedSpeechTransport(forSlotID: settings.speech.preset),
             speculativeHeadStartEnabled: settings.developer.speculativeHeadStartEnabled,
             predictedOutputsEnabled: settings.developer.predictedOutputsEnabled,
             archiveAudio: true,
@@ -3526,8 +4213,8 @@ public final class AppModel: ObservableObject {
             transcribeSystemPromptEN: transcribeOverride.isEmpty ? (existing?.transcribeSystemPromptEN ?? "") : transcribeOverride,
             translateSystemPromptZH: translateOverride.isEmpty ? (existing?.translateSystemPromptZH ?? "") : translateOverride,
             translateSystemPromptEN: translateOverride.isEmpty ? (existing?.translateSystemPromptEN ?? "") : translateOverride,
-            asrPlan: existing?.asrPlan,
-            llmPlan: existing?.llmPlan?.preset == settings.languageModel.preset ? existing?.llmPlan : nil
+            asrPlan: keepExistingASRPlan,
+            llmPlan: keepExistingLLMPlan
         )
         try? channel.setExperimentalMicConfig(cfg)
 
@@ -3535,23 +4222,28 @@ public final class AppModel: ObservableObject {
         // (<1 ms local cgo calls) so the zero-Go keyboard stays 100% byte-for-byte identical
         // to desktop/Route A templates and wire protocols.
         let snapshotCfg = cfg
-        let planRequest: SpeechPlanRequest? = settings.speech.engine == .remote
+        let savedTransport = settings.savedSpeechTransport(forSlotID: settings.speech.preset).wireValue
+        let planRequest: SpeechPlanRequest? = (settings.speech.engine == .remote && speechConfigured && !speechCanonical.isEmpty)
             ? SpeechPlanRequest(
-                preset: SavedProviderProfile.canonicalPreset(for: settings.speech.preset),
+                preset: speechCanonical,
                 endpoint: resolvedSpeechEndpoint,
                 model: resolvedSpeechModel,
                 appID: settings.speech.appID.isEmpty ? nil : settings.speech.appID,
                 language: speechLang,
                 languageHints: VoiceSession.speechLanguageHints(for: settings),
                 prompt: VoiceSession.speechPrompt(for: settings, resolvedLanguage: speechLang),
-                terms: settings.activeTerms
+                terms: settings.activeTerms,
+                speechTransport: savedTransport,
+                liveStreaming: settings.developer.liveStreamingEnabled
             )
             : nil
-        let llmPlanRequest = LLMPlanRequest(
-            preset: SavedProviderProfile.canonicalPreset(for: settings.languageModel.preset),
-            baseURL: resolvedLLMBase.isEmpty ? nil : resolvedLLMBase,
-            model: resolvedLLMModel.isEmpty ? nil : resolvedLLMModel
-        )
+        let llmPlanRequest: LLMPlanRequest? = (llmConfigured && !llmCanonical.isEmpty)
+            ? LLMPlanRequest(
+                preset: llmCanonical,
+                baseURL: resolvedLLMBase.isEmpty ? nil : resolvedLLMBase,
+                model: resolvedLLMModel.isEmpty ? nil : resolvedLLMModel
+            )
+            : nil
         keyboardMicSyncTask?.cancel()
         keyboardMicSyncTask = Task { [weak self] in
             guard let self else { return }
@@ -3564,7 +4256,12 @@ public final class AppModel: ObservableObject {
                 resolvedPlan = nil
             }
             guard !Task.isCancelled else { return }
-            let resolvedLLMPlan = try? await self.core.resolveLLMPlan(llmPlanRequest)
+            let resolvedLLMPlan: ResolvedLLMPlan?
+            if let llmPlanRequest {
+                resolvedLLMPlan = try? await self.core.resolveLLMPlan(llmPlanRequest)
+            } else {
+                resolvedLLMPlan = nil
+            }
             guard !Task.isCancelled else { return }
             let hasPrompts = !rendered.transcribeZH.isEmpty || !rendered.transcribeEN.isEmpty
             guard hasPrompts || resolvedPlan != nil || resolvedLLMPlan != nil else { return }
@@ -3591,23 +4288,28 @@ public final class AppModel: ObservableObject {
 
     /// Short display label for the currently selected language model service.
     var llmDisplayName: String {
+        let raw = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || (settings.transcribe.cleanup && !settings.speech.hasLocalCleanupActive && !isActiveLanguageModelConfigured) {
+            return L("Not configured")
+        }
         let activeLabel = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if !activeLabel.isEmpty { return activeLabel }
         if let name = preset?.name, !name.isEmpty {
-            if SavedProviderProfile.isCustomID(settings.languageModel.preset) && settings.languageModel.preset != "custom" {
-                let suffix = settings.languageModel.preset.replacingOccurrences(of: "custom-", with: "")
+            if SavedProviderProfile.isCustomID(raw) && raw != "custom" {
+                let suffix = raw.replacingOccurrences(of: "custom-", with: "")
                 return "\(name) #\(suffix)"
             }
             return name
         }
-        let raw = settings.languageModel.preset
-        return raw.isEmpty ? "OpenAI" : raw.prefix(1).uppercased() + raw.dropFirst()
+        return raw.prefix(1).uppercased() + raw.dropFirst()
     }
 
     /// True when the active language model either needs no key or has one saved in Keychain.
     var llmReady: Bool {
+        let raw = settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
         if preset?.keyOptional == true { return true }
-        let key = keys.key(KeyAccount.languageModel(settings.languageModel.preset)) ?? ""
+        let key = keys.key(KeyAccount.languageModel(raw)) ?? ""
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -3619,9 +4321,39 @@ public final class AppModel: ObservableObject {
             if settings.speech.engine == .local {
                 return settings.speech.localCleanup ? settings.speech.localCleanupModel.name : L("Raw")
             }
+            if settings.speech.hasLocalCleanupActive {
+                return settings.speech.localCleanupModel.name
+            }
+            if settings.speech.engine == .localANE {
+                guard isActiveLanguageModelConfigured else { return L("Not configured") }
+                let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                return id.isEmpty ? L("Not configured") : id
+            }
         }
+        guard isActiveLanguageModelConfigured else { return L("Not configured") }
         let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return id.isEmpty ? llmDisplayName : id
+        return id.isEmpty ? L("Not configured") : id
+    }
+
+    /// Concrete model ID for Settings rows (zero fallback to preset defaultModel or provider name).
+    public var speechModelShortValue: String {
+        switch settings.speech.engine {
+        case .onDevice:
+            switch settings.speech.effectiveLocalModel {
+            case .appleSpeech:
+                return L("Apple Speech")
+            case .qwen3ASR17BANE:
+                return L("Qwen3-ASR 1.7B (ANE)")
+            }
+        case .localANE:
+            return L("Qwen3-ASR 1.7B (ANE)")
+        case .local:
+            return settings.speech.localRecognition.name
+        case .remote:
+            guard isActiveSpeechModelConfigured else { return L("Not configured") }
+            let id = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? L("Not configured") : id
+        }
     }
 
     /// Short display label for the currently selected speech recognition engine.
@@ -3639,6 +4371,9 @@ public final class AppModel: ObservableObject {
         case .local:
             return settings.speech.localRecognition.name
         case .remote:
+            if !isActiveSpeechModelConfigured {
+                return L("Not configured")
+            }
             let activeLabel = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeLabel.isEmpty { return activeLabel }
             if let name = speechPreset?.name, !name.isEmpty {
@@ -3718,6 +4453,7 @@ public final class AppModel: ObservableObject {
     func saveKey(_ key: String, for account: String) -> OSStatus? {
         do {
             try keys.setKey(key, for: account)
+            syncProviderStore()
             return nil
         } catch {
             return (error as? KeychainError)?.status ?? errSecParam
@@ -3736,6 +4472,9 @@ public final class AppModel: ObservableObject {
         public var speechSkippedNote: String?
         public var termCount: Int
         public var snippetCount: Int
+        public var hasPersonalDictionaryNotes: Bool
+        public var hasSpeechContext: Bool
+        public var dictionarySummary: String
         public var totalKeysInFile: Int
         public var newKeysCount: Int
         public var existingKeysPreservedCount: Int
@@ -3773,6 +4512,10 @@ public final class AppModel: ObservableObject {
 
     /// Opens a `.voxtlibrary` file and queues it for user confirmation in `LibraryImportSheet`.
     public func openLibrary(_ url: URL) {
+        guard !isScopeLocked(.importExport) else {
+            libraryMessage = L("Disabled by your organization's policy.")
+            return
+        }
         readingLibraryTask?.cancel()
         readingLibrary = true
         let filename = url.lastPathComponent
@@ -3800,14 +4543,36 @@ public final class AppModel: ObservableObject {
         var llmName: String?
         var llmDetail: String?
         var llmSkipped: String?
-        var protectedEndpoints = 0
+        var protectedLLMSlots = Set<String>()
+        var protectedSpeechSlots = Set<String>()
 
+        func effectiveLLMEndpoint(for preset: String) -> String {
+            if let saved = previewSettings.savedLanguageModels.first(where: { $0.id == preset }) {
+                return saved.endpoint
+            }
+            return preset == previewSettings.languageModel.preset ? previewSettings.languageModel.baseURL : ""
+        }
+        func effectiveSpeechEndpoint(for preset: String) -> String {
+            if let saved = previewSettings.savedSpeechServices.first(where: { $0.id == preset }) {
+                return saved.endpoint
+            }
+            return (previewSettings.speech.engine == .remote && preset == previewSettings.speech.preset)
+                ? previewSettings.speech.endpoint
+                : ""
+        }
+
+        for m in library.languageModels ?? [] where !m.preset.isEmpty {
+            let incomingBaseURL = m.baseURL ?? ""
+            if !incomingBaseURL.isEmpty && effectiveLLMEndpoint(for: m.preset) != incomingBaseURL {
+                protectedLLMSlots.insert(m.preset)
+            }
+        }
         if let m = library.languageModel {
             llmName = presets.first { $0.id == m.preset }?.name ?? m.preset
-            let endpoint = previewSettings.languageModel.baseURL
+            let endpoint = effectiveLLMEndpoint(for: m.preset)
             let incomingBaseURL = m.baseURL ?? ""
             if !incomingBaseURL.isEmpty && endpoint != incomingBaseURL {
-                protectedEndpoints += 1
+                protectedLLMSlots.insert(m.preset)
             }
             let addr = endpoint.isEmpty ? L("default address") : endpoint
             let modelName = m.model ?? ""
@@ -3823,12 +4588,18 @@ public final class AppModel: ObservableObject {
         var speechName: String?
         var speechDetail: String?
         var speechSkipped: String?
+        for s in library.speechProviders ?? [] where !s.preset.isEmpty {
+            let incomingEndpoint = s.endpoint ?? ""
+            if !incomingEndpoint.isEmpty && effectiveSpeechEndpoint(for: s.preset) != incomingEndpoint {
+                protectedSpeechSlots.insert(s.preset)
+            }
+        }
         if let s = library.speech {
             speechName = speechPresets.first { $0.id == s.preset }?.name ?? s.preset
-            let endpoint = previewSettings.speech.endpoint
+            let endpoint = effectiveSpeechEndpoint(for: s.preset)
             let incomingEndpoint = s.endpoint ?? ""
             if !incomingEndpoint.isEmpty && endpoint != incomingEndpoint {
-                protectedEndpoints += 1
+                protectedSpeechSlots.insert(s.preset)
             }
             let addr = endpoint.isEmpty ? L("default address") : endpoint
             let modelName = s.model ?? ""
@@ -3836,11 +4607,33 @@ public final class AppModel: ObservableObject {
         } else if library.skipped?.contains(Library.localSpeechModel) == true {
             speechSkipped = L("Mac uses an on-device speech model (kept your current setting)")
         }
+        let protectedEndpoints = protectedLLMSlots.count + protectedSpeechSlots.count
 
         let allowedAccounts = Set(Self.libraryAccounts(previewSettings))
         let fileKeys = (library.keys ?? [:]).filter { !$0.value.isEmpty && allowedAccounts.contains($0.key) }
         let newKeys = fileKeys.filter { !hasKey($0.key) }.count
         let preservedKeys = fileKeys.count - newKeys
+
+        let termCount = library.dictionary.terms?.count ?? 0
+        let snippetCount = library.snippets?.count ?? 0
+        let hasPersonalDictionaryNotes = !(library.dictionary.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasSpeechContext = !(library.dictionary.speechContext ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var summaryParts: [String] = []
+        if termCount > 0 {
+            summaryParts.append(termCount == 1 ? L("1 term") : L("%d terms", termCount))
+        }
+        if hasPersonalDictionaryNotes {
+            summaryParts.append(L("Personal dictionary"))
+        }
+        if hasSpeechContext {
+            summaryParts.append(L("Speech context"))
+        }
+        if snippetCount > 0 {
+            summaryParts.append(snippetCount == 1 ? L("1 snippet") : L("%d snippets", snippetCount))
+        }
+        let dictionarySummary: String = summaryParts.isEmpty
+            ? L("%@, %@", L("%d terms", 0), L("%d snippets", 0))
+            : summaryParts.joined(separator: ", ")
 
         return LibraryPreview(
             languageModelName: llmName,
@@ -3849,8 +4642,11 @@ public final class AppModel: ObservableObject {
             speechName: speechName,
             speechDetail: speechDetail,
             speechSkippedNote: speechSkipped,
-            termCount: library.dictionary.terms?.count ?? 0,
-            snippetCount: library.snippets?.count ?? 0,
+            termCount: termCount,
+            snippetCount: snippetCount,
+            hasPersonalDictionaryNotes: hasPersonalDictionaryNotes,
+            hasSpeechContext: hasSpeechContext,
+            dictionarySummary: dictionarySummary,
             totalKeysInFile: fileKeys.count,
             newKeysCount: newKeys,
             existingKeysPreservedCount: preservedKeys,
@@ -3863,6 +4659,9 @@ public final class AppModel: ObservableObject {
     /// and merged settings push to iCloud KVS immediately.
     @discardableResult
     public func applyLibrary(_ library: Library) throws -> LibraryImport {
+        guard !isScopeLocked(.importExport) else {
+            throw CoreError(code: CoreError.config, message: L("Disabled by your organization's policy."))
+        }
         var next = settings
         var result = next.apply(library, hasKey: hasKey)
         pendingSave?.cancel()
@@ -3890,13 +4689,21 @@ public final class AppModel: ObservableObject {
         }
         saveNow()
         syncKnownDictionaryTerms()
+        syncProviderStore()
         syncExperimentalKeyboardMicConfig()
+        applyManagedConfigurationIfPresent()
         objectWillChange.send()
         return result
     }
 
     /// Confirms and applies the pending `.voxtlibrary` file.
     public func confirmLibrary() {
+        if isScopeLocked(.importExport) {
+            pendingLibrary = nil
+            pendingLibraryFilename = nil
+            libraryMessage = L("Disabled by your organization's policy.")
+            return
+        }
         guard let library = pendingLibrary else { return }
         pendingLibrary = nil
         pendingLibraryFilename = nil
@@ -3914,9 +4721,36 @@ public final class AppModel: ObservableObject {
         pendingLibraryFilename = nil
     }
 
+    /// Builds a non-secret `voxt://setup?data=...` link capturing shareable team settings.
+    public func generateShareableSetupURL() -> URL? {
+        let llmURL = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let llmModel = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechURL = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechModel = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let terms = settings.dictionary.terms.map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let oauthServers: [ProvisionedMCPServer] = settings.connectors.compactMap { conn in
+            guard conn.kind == "custom", conn.authMode == .oauth, !conn.endpoint.isEmpty else { return nil }
+            return ProvisionedMCPServer(name: conn.name, url: conn.endpoint, authMode: "oauth")
+        }
+        let profile = VoxtProvisioningProfile(
+            llmBaseURL: llmURL.isEmpty ? nil : llmURL,
+            llmModel: llmModel.isEmpty ? nil : llmModel,
+            llmPreset: isActiveLanguageModelConfigured ? settings.languageModel.preset : nil,
+            speechPreset: (settings.speech.engine == .remote && isActiveSpeechModelConfigured) ? settings.speech.preset : nil,
+            speechBaseURL: speechURL.isEmpty ? nil : speechURL,
+            speechModel: speechModel.isEmpty ? nil : speechModel,
+            dictionaryTerms: terms.isEmpty ? nil : terms,
+            mcpServers: oauthServers.isEmpty ? nil : oauthServers
+        )
+        return profile.encodeSetupURL()
+    }
+
     /// Exports this device's settings, dictionary, snippets (and optionally API keys) as a
     /// `.voxtlibrary` file that can set up Voxt on a Mac or another iPhone.
     public func exportLibrary(includeKeys: Bool = false) async throws -> URL {
+        guard !isScopeLocked(.importExport) else {
+            throw CoreError(code: CoreError.config, message: L("Disabled by your organization's policy."))
+        }
         guard !exportingLibrary else {
             throw CoreError(code: CoreError.config, message: L("An export is already running."))
         }
@@ -3928,7 +4762,8 @@ public final class AppModel: ObservableObject {
         let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
         let url = dir.appendingPathComponent("Voxt-iPhone-settings-\(day).voxtlibrary")
         var library = settings.library
-        if includeKeys {
+        let effectiveIncludeKeys = includeKeys && !isScopeLocked(.providers)
+        if effectiveIncludeKeys {
             library.keys = Dictionary(
                 uniqueKeysWithValues: Self.libraryAccounts(settings).compactMap { account in
                     keys.key(account).flatMap { $0.isEmpty ? nil : (account, $0) }
@@ -3978,7 +4813,7 @@ public final class AppModel: ObservableObject {
     private func libraryImportSummary(_ result: LibraryImport) -> String {
         var lines = [L("Imported settings: %d dictionary terms and %d snippets updated.", result.terms, result.snippets)]
         if result.keys > 0 {
-            if iCloudSyncEnabled {
+            if iCloudSyncEnabled && !isScopeLocked(.iCloudSync) {
                 lines.append(L("Saved %d API key(s) to iCloud Keychain. Delete the exported file on your other device when done.", result.keys))
             } else {
                 lines.append(L("Saved %d API key(s) to this iPhone's Keychain. Delete the exported file on your other device when done.", result.keys))

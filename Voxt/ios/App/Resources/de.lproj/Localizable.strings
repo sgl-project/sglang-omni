@@ -162,3 +162,6 @@
 "Wait for Transcript" = "Auf Transkript warten";
 "What would you like to ask?" = "Was möchtest du fragen?";
 "You do not have any Voxt recordings yet." = "Du hast noch keine Voxt-Aufnahmen.";
+"Toggle if Recording" = "Bei Aufnahme stoppen";
+"Send Latest Note" = "Letzte Notiz senden";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "Starte oder stoppe eine Hintergrundaufnahme mit Voxt über Kontrollzentrum, Sperrbildschirm oder Aktionstaste.";

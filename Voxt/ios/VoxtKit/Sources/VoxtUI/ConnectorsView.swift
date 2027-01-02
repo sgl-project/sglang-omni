@@ -111,7 +111,7 @@ struct ConnectorsView: View {
                 }
             }
 
-            if VoxtConnectorDirectory.isRemoteURL(trimmedQuery) {
+            if VoxtConnectorDirectory.isRemoteURL(trimmedQuery) && !model.isScopeLocked(.mcpServers) {
                 Section {
                     Button {
                         prefillCustomEndpoint = trimmedQuery
@@ -162,37 +162,47 @@ struct ConnectorsView: View {
                         .accessibilityIdentifier("connectors.row.\(config.id)")
                     }
                     .onDelete { offsets in
+                        guard !model.isScopeLocked(.mcpServers) else { return }
                         let items = filteredCustomConnectors
                         for idx in offsets where items.indices.contains(idx) {
                             model.removeOrDisconnectConnector(id: items[idx].id)
                         }
                     }
+                    .deleteDisabled(model.isScopeLocked(.mcpServers))
                 }
             } header: {
                 VoxtSectionHeader(L("App directory"))
                     .textCase(nil)
+            } footer: {
+                if model.isScopeLocked(.mcpServers), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
-            Section {
-                Button {
-                    prefillCustomEndpoint = VoxtConnectorDirectory.isRemoteURL(trimmedQuery) ? trimmedQuery : ""
-                    showingAddCustom = true
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp3) {
-                        VoxtIconBadge("plus", size: 32, cornerRadius: 8, bordered: true)
-                        Text(L("Add custom service (MCP)…"))
-                            .voxtText(.body)
+            if !model.isScopeLocked(.mcpServers) {
+                Section {
+                    Button {
+                        prefillCustomEndpoint = VoxtConnectorDirectory.isRemoteURL(trimmedQuery) ? trimmedQuery : ""
+                        showingAddCustom = true
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VoxtIconBadge("plus", size: 32, cornerRadius: 8, bordered: true)
+                            Text(L("Add custom service (MCP)…"))
+                                .voxtText(.body)
+                        }
+                        .foregroundStyle(theme.colors.textPrimary.color)
                     }
-                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .accessibilityIdentifier("connectors.addCustom")
+                } header: {
+                    VoxtSectionHeader(L("Other"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Credentials stay in your iPhone Keychain and can be disconnected anytime."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
-                .accessibilityIdentifier("connectors.addCustom")
-            } header: {
-                VoxtSectionHeader(L("Other"))
-                    .textCase(nil)
-            } footer: {
-                Text(L("Credentials stay in your iPhone Keychain and can be disconnected anytime."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .voxtGroupedSurface()
@@ -228,7 +238,9 @@ struct ConnectorsView: View {
                 if config.needsReconnect {
                     VoxtBadge(L("Reconnect"))
                 } else {
-                    VoxtStatusDot(active: true)
+                    Text(L("Connected"))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
             } else {
                 VoxtBadge(L("Connect"))
@@ -286,13 +298,10 @@ struct ConnectorDetailView: View {
                         Text(model.localizedConnectorName(current))
                             .voxtText(.cardTitle)
                             .foregroundStyle(theme.colors.textPrimary.color)
-                        HStack(spacing: 6) {
-                            VoxtStatusDot(active: current.connected && !current.needsReconnect)
-                            Text(headerSubtitle(for: current))
-                                .voxtText(.caption)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                                .lineLimit(1)
-                        }
+                        Text(headerSubtitle(for: current))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(1)
                     }
                     Spacer()
                 }
@@ -436,7 +445,7 @@ struct ConnectorDetailView: View {
                                 .truncationMode(.middle)
                         }
 
-                        if !current.discoveredTools.isEmpty {
+                        if model.settings.developer.enabled && !current.discoveredTools.isEmpty {
                             Picker(L("MCP tool"), selection: toolSelectionBinding(current)) {
                                 ForEach(current.discoveredTools) { tool in
                                     Text(verbatim: tool.name).tag(tool.name)
@@ -454,18 +463,26 @@ struct ConnectorDetailView: View {
                             Text(L("Custom header")).tag(KotoMCPAuthMode.customHeader)
                         }
                         .pickerStyle(.segmented)
+                        .disabled(model.isScopeLocked(.mcpServers))
 
                         if selectedAuthMode == .customHeader {
                             TextField(L("Header name"), text: $customHeaderInput)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .font(.system(size: 13, design: .monospaced))
+                                .disabled(model.isScopeLocked(.mcpServers))
                         }
 
-                        SecureField(L("Paste access token"), text: $tokenInput)
+                        SecureField(
+                            model.isScopeLocked(.mcpServers)
+                                ? L("Configured by your organization")
+                                : L("Paste access token"),
+                            text: $tokenInput
+                        )
                             .noAutoCap()
                             .autocorrectionDisabled()
                             .font(.system(size: 13))
+                            .disabled(model.isScopeLocked(.mcpServers))
 
                         Button {
                             connectWithToken()
@@ -473,7 +490,7 @@ struct ConnectorDetailView: View {
                             Text(L("Save"))
                         }
                         .buttonStyle(.voxt(.secondary, size: .compact, fullWidth: true))
-                        .disabled(busy || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(model.isScopeLocked(.mcpServers) || busy || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .padding(.vertical, 4)
                 }
@@ -517,7 +534,14 @@ struct ConnectorDetailView: View {
                             .voxtText(.body)
                             .foregroundStyle(Color.red.opacity(busy ? 0.36 : 1.0))
                     }
-                    .disabled(busy)
+                    .opacity(model.isScopeLocked(.mcpServers) ? 0.36 : 1.0)
+                    .disabled(busy || model.isScopeLocked(.mcpServers))
+                } footer: {
+                    if model.isScopeLocked(.mcpServers), let notice = model.managedOrganizationNotice {
+                        Text(notice)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
                 }
             }
         }
@@ -569,6 +593,22 @@ struct ConnectorDetailView: View {
             return L("Defaults to My Library. Paste a Drive folder or Wiki link to change the default destination.")
         case .linear:
             return L("Choose a team when saving as an issue, or save directly as a private document.")
+        case .confluence:
+            return L("Choose a space or paste a Confluence space or page link.")
+        case .asana:
+            return L("Choose a workspace or project, or paste an Asana project link.")
+        case .jira:
+            return L("Choose a Jira project or paste a project or issue link.")
+        case .github:
+            return L("Choose a repository or enter owner/repo.")
+        case .todoist:
+            return L("Defaults to Inbox. Choose a project or paste a Todoist project link.")
+        case .clickup:
+            return L("Choose a ClickUp list or paste a list link.")
+        case .monday:
+            return L("Choose a monday.com board or paste a board link.")
+        case .hubspot:
+            return L("Choose a HubSpot record or paste a record link.")
         case .custom:
             return L("Choose the default content format sent to this service.")
         }
@@ -720,45 +760,47 @@ struct ConnectorDestinationPickerSheet: View {
                     }
                 }
 
-                if current.voxtKind == .notion {
+                if current.voxtKind == .notion || current.voxtKind == .github || current.voxtKind == .hubspot {
                     Section {
                         HStack {
-                            TextField(L("Search Notion pages…"), text: $query)
+                            TextField(searchPlaceholder(for: current.voxtKind), text: $query)
                                 .submitLabel(.search)
-                                .onSubmit { searchNotion() }
-                            Button(L("Search")) { searchNotion() }
+                                .onSubmit { loadDestinations(for: current.voxtKind) }
+                            Button(L("Search")) { loadDestinations(for: current.voxtKind) }
                                 .disabled(loading)
                         }
                         if loading {
                             ProgressView().controlSize(.small)
+                        } else if options.isEmpty && errorMessage == nil {
+                            Text(emptySearchMessage(for: current.voxtKind))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textMuted.color)
                         }
                         ForEach(options) { opt in
                             optionRow(opt, current: current)
                         }
                     } header: {
-                        VoxtSectionHeader(L("Search workspace"))
+                        VoxtSectionHeader(sectionTitle(for: current.voxtKind))
                             .textCase(nil)
                     }
-                }
-
-                if current.voxtKind == .linear {
+                } else if isListableKind(current.voxtKind) {
                     Section {
                         if loading {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text(L("Loading teams…"))
+                                Text(loadingMessage(for: current.voxtKind))
                                     .voxtText(.callout)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                             }
                         } else if options.isEmpty {
-                            Button(L("Reload teams")) { loadLinearTeams() }
+                            Button(L("Reload")) { loadDestinations(for: current.voxtKind) }
                         } else {
                             ForEach(options) { opt in
                                 optionRow(opt, current: current)
                             }
                         }
                     } header: {
-                        VoxtSectionHeader(L("Linear teams"))
+                        VoxtSectionHeader(sectionTitle(for: current.voxtKind))
                             .textCase(nil)
                     }
                 }
@@ -798,8 +840,8 @@ struct ConnectorDestinationPickerSheet: View {
                 }
             }
             .task {
-                if current.voxtKind == .linear {
-                    loadLinearTeams()
+                if current.voxtKind == .notion || current.voxtKind == .github || current.voxtKind == .hubspot || isListableKind(current.voxtKind) {
+                    loadDestinations(for: current.voxtKind)
                 }
             }
         }
@@ -827,12 +869,63 @@ struct ConnectorDestinationPickerSheet: View {
         }
     }
 
+    private func isListableKind(_ kind: VoxtConnectorKind) -> Bool {
+        switch kind {
+        case .linear, .confluence, .jira, .asana, .todoist, .clickup, .monday:
+            return true
+        case .notion, .feishu, .lark, .github, .hubspot, .custom:
+            return false
+        }
+    }
+
+    private func searchPlaceholder(for kind: VoxtConnectorKind) -> String {
+        switch kind {
+        case .notion: return L("Search Notion pages…")
+        case .github: return L("Search repositories…")
+        case .hubspot: return L("Search HubSpot records…")
+        default: return L("Search…")
+        }
+    }
+
+    private func emptySearchMessage(for kind: VoxtConnectorKind) -> String {
+        switch kind {
+        case .notion: return L("No matching pages.")
+        case .github: return L("No matching repositories.")
+        case .hubspot: return L("No matching records.")
+        default: return L("No matching items.")
+        }
+    }
+
+    private func sectionTitle(for kind: VoxtConnectorKind) -> String {
+        switch kind {
+        case .notion: return L("Search workspace")
+        case .linear: return L("Linear teams")
+        case .confluence: return L("Confluence spaces")
+        case .jira: return L("Jira projects")
+        case .asana: return L("Asana projects")
+        case .github: return L("GitHub repositories")
+        case .todoist: return L("Todoist projects")
+        case .clickup: return L("ClickUp lists")
+        case .monday: return L("monday.com boards")
+        case .hubspot: return L("HubSpot records")
+        case .feishu, .lark, .custom: return L("Default location")
+        }
+    }
+
+    private func loadingMessage(for kind: VoxtConnectorKind) -> String {
+        switch kind {
+        case .linear: return L("Loading teams…")
+        default: return L("Loading…")
+        }
+    }
+
     private func defaultResetLabel(for kind: VoxtConnectorKind) -> String {
         switch kind {
         case .notion: return L("Private draft")
         case .feishu, .lark: return L("My Library")
         case .linear: return L("Private document")
-        case .custom: return L("Default")
+        case .todoist: return L("Inbox")
+        case .confluence, .asana, .jira, .github, .clickup, .monday, .hubspot, .custom: return L("Default")
         }
     }
 
@@ -842,30 +935,25 @@ struct ConnectorDestinationPickerSheet: View {
         case .feishu: return L("Paste Feishu folder or Wiki link")
         case .lark: return L("Paste Lark folder or Wiki link")
         case .linear: return L("Enter Linear team key or ID")
+        case .confluence: return L("Paste Confluence space or page link")
+        case .asana: return L("Paste Asana project link or GID")
+        case .jira: return L("Paste Jira project link or key")
+        case .github: return L("Enter owner/repo or GitHub link")
+        case .todoist: return L("Paste Todoist project link or ID")
+        case .clickup: return L("Paste ClickUp list link or ID")
+        case .monday: return L("Paste monday.com board link or ID")
+        case .hubspot: return L("Paste HubSpot record link or type:id")
         case .custom: return L("Optional destination ID")
         }
     }
 
-    private func loadLinearTeams() {
+    private func loadDestinations(for kind: VoxtConnectorKind) {
         loading = true
         errorMessage = nil
         Task {
             defer { loading = false }
             do {
-                options = try await model.fetchLinearTeams(connectorID: connectorID)
-            } catch {
-                errorMessage = VoxtErrorDisplay.message(for: error)
-            }
-        }
-    }
-
-    private func searchNotion() {
-        loading = true
-        errorMessage = nil
-        Task {
-            defer { loading = false }
-            do {
-                options = try await model.searchNotionDestinations(connectorID: connectorID, query: query)
+                options = try await model.fetchConnectorDestinations(connectorID: connectorID, query: query)
             } catch {
                 if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
                     errorMessage = VoxtErrorDisplay.message(for: error)

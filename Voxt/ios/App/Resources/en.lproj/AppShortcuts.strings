@@ -11,3 +11,4 @@
 "Summarize today's recordings in ${applicationName}" = "Summarize today's recordings in ${applicationName}";
 "Toggle recording in ${applicationName}" = "Toggle recording in ${applicationName}";
 "Use ${applicationName} to start recording" = "Use ${applicationName} to start recording";
+"Send my latest note with ${applicationName}" = "Send my latest note with ${applicationName}";

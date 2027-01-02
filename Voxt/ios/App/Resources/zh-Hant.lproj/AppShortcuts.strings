@@ -11,3 +11,4 @@
 "Summarize today's recordings in ${applicationName}" = "總結我在 ${applicationName} 的今日錄音";
 "Toggle recording in ${applicationName}" = "切換 ${applicationName} 錄音";
 "Use ${applicationName} to start recording" = "用 ${applicationName} 開始錄音";
+"Send my latest note with ${applicationName}" = "把 ${applicationName} 最新記錄傳送到已連線應用程式";

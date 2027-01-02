@@ -18,7 +18,9 @@ public enum KeyAccount {
     public static func languageModel(_ preset: String) -> String { "llm.\(preset)" }
     public static let speech = "asr.remote"
     public static func speech(_ preset: String) -> String {
-        preset.isEmpty || preset == "openai" ? speech : "asr.\(preset)"
+        let trimmed = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed == "openai" ? speech : "asr.\(trimmed)"
     }
     /// Keychain account for a connected MCP app's secret (OAuth JSON bundle or Bearer/custom token).
     public static func mcp(_ serverID: String) -> String { "mcp.\(serverID)" }

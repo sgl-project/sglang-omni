@@ -54,6 +54,7 @@ import VoxtBridge
         let host = try #require(m.dictation)
 
         // Start in Route A with Soniox remote speech: main app holds mic.
+        _ = m.saveKey("sk-test-soniox", for: KeyAccount.speech("soniox"))
         m.settings.speech.engine = .remote
         m.settings.speech.preset = "soniox"
         m.settings.keyboard.ready = true
@@ -379,8 +380,11 @@ import VoxtBridge
         #expect(!model.shouldShowInKeyboardMicPrompt)
 
         // 2) Eligible remote speech provider (e.g. OpenAI / Soniox) -> show one-time lightweight prompt.
+        _ = model.saveKey("sk-test-openai", for: KeyAccount.speech("openai"))
         model.settings.speech.engine = .remote
         model.settings.speech.preset = "openai"
+        model.settings.speech.endpoint = "https://api.openai.com/v1/audio/transcriptions"
+        model.settings.speech.model = "gpt-4o-mini-transcribe"
         model.settings.keyboard.ready = true
         #expect(model.shouldShowInKeyboardMicPrompt)
 
@@ -401,8 +405,11 @@ import VoxtBridge
             channel: DictationChannel(directory: dir.appendingPathComponent("Dictation2"), name: "test.ikb.dismiss.\(UUID().uuidString)"),
             microphoneAllowed: { true }
         )
+        _ = model2.saveKey("sk-test-openai", for: KeyAccount.speech("openai"))
         model2.settings.speech.engine = .remote
         model2.settings.speech.preset = "openai"
+        model2.settings.speech.endpoint = "https://api.openai.com/v1/audio/transcriptions"
+        model2.settings.speech.model = "gpt-4o-mini-transcribe"
         #expect(model2.shouldShowInKeyboardMicPrompt)
         model2.dismissInKeyboardMicPrompt()
         #expect(!model2.settings.developer.experimentalInKeyboardMic)

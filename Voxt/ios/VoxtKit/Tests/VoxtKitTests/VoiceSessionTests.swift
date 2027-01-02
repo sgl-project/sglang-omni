@@ -340,4 +340,90 @@ import Testing
         // Must reflect the actual 2.0s audio duration, NOT elapsed wall clock (which included processing wait)!
         #expect(abs(entry.seconds - 2.0) < 0.05)
     }
+
+    @Test func switchFeaturePreservesTranslationResultAndDraftNonDestructively() async {
+        let h = Harness()
+        let session = h.session(.translate)
+        session.source = "Hello world"
+        session.translateTyped()
+        await session.settled()
+
+        #expect(session.state == .done)
+        #expect(session.resultFeature == .translate)
+        #expect(session.showsResultForCurrentFeature)
+        #expect(session.hasClearableContentForCurrentFeature)
+        let translatedResult = session.result
+        #expect(!translatedResult.isEmpty)
+
+        // Switching to Transcribe hides Translate's result cleanly without destroying it.
+        session.switchFeature(to: .transcribe)
+        #expect(session.feature == .transcribe)
+        #expect(!session.showsResultForCurrentFeature)
+        #expect(!session.hasClearableContentForCurrentFeature)
+
+        // Switching to Rewrite starts with its own clean draft source.
+        session.switchFeature(to: .rewrite)
+        #expect(session.feature == .rewrite)
+        #expect(session.source.isEmpty)
+        #expect(!session.showsResultForCurrentFeature)
+        session.source = "Rewrite draft"
+        #expect(session.hasClearableContentForCurrentFeature)
+
+        // Switching back to Translate restores both source and translation intact.
+        session.switchFeature(to: .translate)
+        #expect(session.feature == .translate)
+        #expect(session.source == "Hello world")
+        #expect(session.showsResultForCurrentFeature)
+        #expect(session.result == translatedResult)
+
+        // Clearing Rewrite clears only Rewrite and stays in Rewrite without wiping Translate's result.
+        session.switchFeature(to: .rewrite)
+        #expect(session.source == "Rewrite draft")
+        session.clearCurrentMode()
+        #expect(session.feature == .rewrite)
+        #expect(session.source.isEmpty)
+        #expect(!session.hasClearableContentForCurrentFeature)
+
+        session.switchFeature(to: .translate)
+        #expect(session.showsResultForCurrentFeature)
+        #expect(session.source == "Hello world")
+        #expect(session.result == translatedResult)
+
+        // Clearing Translate clears Translate's draft and result while staying in Translate.
+        session.clearCurrentMode()
+        #expect(session.feature == .translate)
+        #expect(session.source.isEmpty)
+        #expect(session.result.isEmpty)
+        #expect(session.resultFeature == nil)
+        #expect(session.state == .idle)
+        #expect(!session.showsResultForCurrentFeature)
+        #expect(!session.hasClearableContentForCurrentFeature)
+    }
+
+    @Test func switchFeatureIsIgnoredWhileBusyAndStartingNewTakeReplacesOldResultFeature() async {
+        let h = Harness()
+        let session = h.session(.translate)
+        session.source = "Good morning"
+        session.translateTyped()
+        await session.settled()
+        #expect(session.resultFeature == .translate)
+
+        // Switch to Transcribe and start recording: mode switch must be ignored while busy.
+        session.switchFeature(to: .transcribe)
+        await session.start()
+        #expect(session.isBusy)
+        session.switchFeature(to: .rewrite)
+        #expect(session.feature == .transcribe)
+
+        session.stop()
+        await session.settled()
+        #expect(session.state == .done)
+        #expect(session.resultFeature == .transcribe)
+        #expect(session.showsResultForCurrentFeature)
+
+        // Switching back to Translate no longer shows stale Transcribe result.
+        session.switchFeature(to: .translate)
+        #expect(!session.showsResultForCurrentFeature)
+        #expect(session.source == "Good morning")
+    }
 }

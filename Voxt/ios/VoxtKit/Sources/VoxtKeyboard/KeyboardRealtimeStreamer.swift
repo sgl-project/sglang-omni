@@ -20,12 +20,20 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         public let wsConnectMs: Int
         public let completedTurns: Int
         public let fallbackReason: String?
+        public let appliedGainDB: Double
 
-        public init(text: String?, wsConnectMs: Int, completedTurns: Int, fallbackReason: String?) {
+        public init(
+            text: String?,
+            wsConnectMs: Int,
+            completedTurns: Int,
+            fallbackReason: String?,
+            appliedGainDB: Double = 0.0
+        ) {
             self.text = text
             self.wsConnectMs = wsConnectMs
             self.completedTurns = completedTurns
             self.fallbackReason = fallbackReason
+            self.appliedGainDB = appliedGainDB
         }
     }
 
@@ -49,6 +57,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
     private let contextPrompt: String?
     private let dictionaryTerms: [String]
     private let taskID: String
+    private let urlSession: URLSession
     private let onPartial: @Sendable (String, Bool) -> Void
 
     private let lock = NSLock()
@@ -65,14 +74,15 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
     /// Strict FIFO outgoing frame queue so `ws.send` never races an end-of-stream
     /// empty frame ("") ahead of buffered binary PCM audio chunks on flaky mobile networks.
     private var outgoingQueue: [(URLSessionWebSocketTask.Message, (@Sendable (Error?) -> Void)?)] = []
+    private var outgoingHead = 0
     private var isSendingFrame = false
+    private var readyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var readyTimeoutTask: Task<Void, Never>?
     private var uncommittedPCMBytes = 0
     private var softCommitInFlight = false
 
-    // Live causal gain tracker (lifts quiet -45 dBFS WebKit mic safely without boosting noise).
-    private var floorEstimateDB: Double = -62.0
-    private var speechEstimateDB: Double = -32.0
-    private var currentGainDB: Double = 14.0
+    // Live causal sliding speech-gated soft AGC (lifts quiet mobile speech safely without pumping noise pauses).
+    private var softAGC = StreamingSoftAGC(sampleRate: inputSampleRate)
 
     // Server VAD / commit item tracking (ordered, commit-race safe, O(1) incremental prefix).
     private var itemOrder: [String] = []
@@ -99,8 +109,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         config: ExperimentalKeyboardMicConfig,
         apiKey: String
     ) -> (mode: ProtocolMode, url: URL, model: String)? {
-        guard config.liveStreamingEnabled,
-              !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
         if let plan = config.asrPlan {
@@ -109,10 +118,14 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 guard plan.stream, let wsURL = URL(string: plan.endpoint) else { return nil }
                 return (.sonioxRealtime, wsURL, plan.model)
             case "ws_aliyun_realtime":
-                guard plan.stream, let wsURL = URL(string: plan.endpoint) else { return nil }
+                guard plan.stream,
+                      SpeechModelCompatibility.isSupportedSpeechModel(plan.model, forProvider: "aliyun"),
+                      let wsURL = URL(string: plan.endpoint) else { return nil }
                 return (.aliyunRealtime, wsURL, plan.model)
             case "ws_aliyun_inference":
-                guard plan.stream, let wsURL = URL(string: plan.endpoint) else { return nil }
+                guard plan.stream,
+                      SpeechModelCompatibility.isSupportedSpeechModel(plan.model, forProvider: "aliyun"),
+                      let wsURL = URL(string: plan.endpoint) else { return nil }
                 return (.aliyunInference, wsURL, plan.model)
             case "http_multipart":
                 guard let rt = plan.realtimeURL, !rt.isEmpty, let wsURL = URL(string: rt) else { return nil }
@@ -120,6 +133,10 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             default:
                 return nil
             }
+        }
+        guard config.speechTransport == .websocket
+                || (config.speechTransport == .automatic && config.liveStreamingEnabled) else {
+            return nil
         }
         let preset = config.speechPreset.lowercased()
         if preset == "soniox" {
@@ -145,6 +162,9 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             let model = config.speechModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "fun-asr-realtime"
                 : config.speechModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard SpeechModelCompatibility.isSupportedSpeechModel(model, forProvider: "aliyun") else {
+                return nil
+            }
             let lowerModel = model.lowercased()
             // Non-realtime Qwen3 ASR models (e.g. qwen3-asr-flash) use HTTP /compatible-mode/v1/chat/completions
             // with native system context rather than DashScope's WebSocket inference/realtime APIs.
@@ -217,15 +237,17 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
     public convenience init?(
         config: ExperimentalKeyboardMicConfig,
         apiKey: String,
+        urlSession: URLSession = .shared,
         onPartial: @escaping @Sendable (String, Bool) -> Void
     ) {
-        self.init(config: config, apiKey: apiKey, overrideURL: nil, onPartial: onPartial)
+        self.init(config: config, apiKey: apiKey, overrideURL: nil, urlSession: urlSession, onPartial: onPartial)
     }
 
     init?(
         config: ExperimentalKeyboardMicConfig,
         apiKey: String,
         overrideURL: URL?,
+        urlSession: URLSession = .shared,
         onPartial: @escaping @Sendable (String, Bool) -> Void
     ) {
         guard let resolved = Self.resolveTarget(config: config, apiKey: apiKey) else {
@@ -235,6 +257,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         self.url = overrideURL ?? resolved.url
         self.apiKey = apiKey
         self.model = resolved.model
+        self.urlSession = urlSession
         let plan = config.asrPlan
         if let planTerms = plan?.context?.terms, !planTerms.isEmpty {
             self.dictionaryTerms = planTerms
@@ -280,7 +303,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             if self.language == nil {
                 if config.mainLanguage.lowercased().hasPrefix("zh") {
                     promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
-                } else {
+                } else if config.mainLanguage.lowercased().hasPrefix("en") {
                     promptParts.append("Transcribe accurately in English.")
                 }
             }
@@ -310,7 +333,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             if mode == .aliyunRealtime {
                 req.setValue("realtime=v1", forHTTPHeaderField: "OpenAI-Beta")
             }
-            let socket = URLSession.shared.webSocketTask(with: req)
+            let socket = urlSession.webSocketTask(with: req)
             task = socket
             return socket
         }
@@ -335,6 +358,14 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         }
     }
 
+    /// Resets live streaming AGC gain and noise-floor state cleanly after a mid-recording
+    /// microphone hot-swap so the newly connected mic recalibrates immediately.
+    public func resetAudioFrontEnd() {
+        lock.withLock {
+            softAGC.reset()
+        }
+    }
+
     public func append(pcm16: Data) {
         guard pcm16.count >= 2 else { return }
         let shouldKick: Bool = lock.withLock {
@@ -354,9 +385,24 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         if !trailingPCM.isEmpty {
             append(pcm16: trailingPCM)
         }
-        // Give a briefly-in-flight handshake up to 250 ms to flush if already connecting.
-        if lock.withLock({ !ready && !closed && failedReason == nil }) {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+        // Give a briefly-in-flight handshake up to 250 ms to connect, waking immediately on ready/fail/close.
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let shouldWait: Bool = lock.withLock {
+                if ready || closed || failedReason != nil {
+                    return false
+                }
+                readyWaiters.append(cont)
+                if readyTimeoutTask == nil {
+                    readyTimeoutTask = Task.detached(priority: .userInitiated) { [weak self] in
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        self?.wakeReadyWaiters()
+                    }
+                }
+                return true
+            }
+            if !shouldWait {
+                cont.resume()
+            }
         }
 
         return await withCheckedContinuation { continuation in
@@ -367,7 +413,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         text: text.isEmpty ? nil : text,
                         wsConnectMs: wsConnectMs,
                         completedTurns: completed.count,
-                        fallbackReason: text.isEmpty ? (failedReason ?? "closed") : nil
+                        fallbackReason: text.isEmpty ? (failedReason ?? "closed") : nil,
+                        appliedGainDB: softAGC.meanAppliedGainDB
                     )), false)
                 }
                 if let reason = failedReason {
@@ -376,7 +423,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         text: text.isEmpty ? nil : text,
                         wsConnectMs: wsConnectMs,
                         completedTurns: completed.count,
-                        fallbackReason: text.isEmpty ? reason : nil
+                        fallbackReason: text.isEmpty ? reason : nil,
+                        appliedGainDB: softAGC.meanAppliedGainDB
                     )), false)
                 }
                 guard ready, task != nil else {
@@ -384,7 +432,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         text: nil,
                         wsConnectMs: wsConnectMs,
                         completedTurns: completed.count,
-                        fallbackReason: "not_ready"
+                        fallbackReason: "not_ready",
+                        appliedGainDB: softAGC.meanAppliedGainDB
                     )), false)
                 }
                 finishing = true
@@ -407,7 +456,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                             text: text,
                             wsConnectMs: wsConnectMs,
                             completedTurns: completed.count,
-                            fallbackReason: nil
+                            fallbackReason: nil,
+                            appliedGainDB: softAGC.meanAppliedGainDB
                         )), false)
                     }
                     if !needCommit && !hasText && itemOrder.isEmpty {
@@ -415,7 +465,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                             text: nil,
                             wsConnectMs: wsConnectMs,
                             completedTurns: 0,
-                            fallbackReason: "no_audio_sent"
+                            fallbackReason: "no_audio_sent",
+                            appliedGainDB: softAGC.meanAppliedGainDB
                         )), false)
                     }
                     if padBytes > 0 {
@@ -772,6 +823,21 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         if shouldKick {
             drainNextFrame()
         }
+        wakeReadyWaiters()
+    }
+
+    private func wakeReadyWaiters() {
+        let (waiters, timer): ([CheckedContinuation<Void, Never>], Task<Void, Never>?) = lock.withLock {
+            let w = readyWaiters
+            readyWaiters.removeAll(keepingCapacity: false)
+            let t = readyTimeoutTask
+            readyTimeoutTask = nil
+            return (w, t)
+        }
+        timer?.cancel()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     /// Finalized transcript assembled strictly from completed turns using the EXACT
@@ -825,7 +891,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             }
             uncommittedPCMBytes += boostedAndResampled.count
             if !finishing, !softCommitInFlight {
-                let isDip = chunkRMSDB <= floorEstimateDB + 6.0 || chunkRMSDB <= speechEstimateDB - 10.0
+                let isDip = chunkRMSDB <= softAGC.floorEstimateDB + 6.0 || chunkRMSDB <= softAGC.speechEstimateDB - 10.0
                 if (uncommittedPCMBytes >= Self.softCommitDipMinBytes && isDip)
                     || uncommittedPCMBytes >= Self.softCommitHardMaxBytes {
                     softCommitInFlight = true
@@ -841,68 +907,10 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         }
     }
 
-    /// Gently normalizes quiet iPhone WebKit captures (-45 dBFS) toward -24 dBFS so
-    /// OpenAI `server_vad` detects soft speech reliably while never boosting loud noise
-    /// floors (>= -40 dBFS) or clipping peaks (-3 dBFS ceiling).
+    /// Applies the causal sliding speech-gated soft AGC and −3 dBFS peak limiter
+    /// so quiet WebKit speech is lifted cleanly without pumping noise pauses or clipping.
     private func applyCausalGainLocked(_ pcm16: Data) -> (Data, Double) {
-        let count = pcm16.count / 2
-        guard count > 0 else { return (pcm16, -100.0) }
-        var sumSq = 0.0
-        var maxAbs = 0.0
-        pcm16.withUnsafeBytes { raw in
-            let ptr = raw.bindMemory(to: Int16.self)
-            for i in 0..<count {
-                let v = Double(Int16(littleEndian: ptr[i])) / 32768.0
-                sumSq += v * v
-                let a = abs(v)
-                if a > maxAbs { maxAbs = a }
-            }
-        }
-        guard maxAbs > 1e-6 else { return (pcm16, -100.0) }
-        let rmsDB = max(20.0 * log10(sqrt(sumSq / Double(count))), -100.0)
-        let peakDB = 20.0 * log10(maxAbs)
-
-        // Asymmetric floor tracker: drops fast on quiet pauses, rises very slowly on speech.
-        if rmsDB < floorEstimateDB {
-            floorEstimateDB = floorEstimateDB * 0.5 + rmsDB * 0.5
-        } else {
-            floorEstimateDB = floorEstimateDB * 0.96 + rmsDB * 0.04
-        }
-        if rmsDB > floorEstimateDB + 8.0 {
-            speechEstimateDB = speechEstimateDB * 0.85 + rmsDB * 0.15
-        }
-
-        let targetGainDB: Double
-        if floorEstimateDB >= -40.0 {
-            targetGainDB = 0.0
-        } else {
-            let floorBudget = max(0.0, -38.0 - floorEstimateDB)
-            let desired = max(0.0, -24.0 - rmsDB)
-            targetGainDB = min(16.0, min(floorBudget, desired))
-        }
-        // Smooth gain slew so speech envelope stays natural for VAD.
-        let alpha = targetGainDB < currentGainDB ? 0.5 : 0.25
-        currentGainDB = currentGainDB * (1.0 - alpha) + targetGainDB * alpha
-
-        // Instant peak ceiling protection (-3 dBFS) so loud syllables never clip.
-        let peakBudget = max(0.0, -3.0 - peakDB)
-        let appliedDB = min(currentGainDB, peakBudget)
-        guard appliedDB >= 0.5 else { return (pcm16, rmsDB) }
-
-        let linear = pow(10.0, appliedDB / 20.0)
-        var out = Data(count: count * 2)
-        pcm16.withUnsafeBytes { rawIn in
-            out.withUnsafeMutableBytes { rawOut in
-                let src = rawIn.bindMemory(to: Int16.self)
-                let dst = rawOut.bindMemory(to: Int16.self)
-                for i in 0..<count {
-                    let scaled = (Double(Int16(littleEndian: src[i])) * linear).rounded()
-                    let clamped = max(-32768.0, min(32767.0, scaled))
-                    dst[i] = Int16(clamped).littleEndian
-                }
-            }
-        }
-        return (out, rmsDB)
+        softAGC.processWithLevel(pcm16)
     }
 
     public static func resample16kTo24k(_ pcm16: Data) -> Data {
@@ -945,6 +953,12 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 }
                 handleServerEvent(data)
             } catch {
+                let keepText = (mode == .aliyunRealtime || mode == .aliyunInference)
+                    && lock.withLock { finishing && !joinedLocked().isEmpty }
+                if keepText {
+                    completeFinishIfWaiting(fallbackReason: nil)
+                    return
+                }
                 markFailed("recv:\(error.localizedDescription)")
                 return
             }
@@ -957,6 +971,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             let message: String?
         }
         let type: String?
+        let code: String?
+        let message: String?
         let item_id: String?
         let delta: String?
         let text: String?
@@ -1090,9 +1106,25 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             return
         }
 
-        guard let ev = try? JSONDecoder().decode(ServerEvent.self, from: data),
-              let evType = ev.type else { return }
+        guard let ev = try? JSONDecoder().decode(ServerEvent.self, from: data) else { return }
+        if ev.type == nil, mode == .aliyunRealtime, (ev.code != nil || ev.message != nil) {
+            // DashScope Realtime emits bare {"code":...,"message":...} frames without "type"
+            // (e.g. "Model not exist." on retired snapshots) before dropping the socket with EOF.
+            let code = ev.code ?? ""
+            let msg = ev.message ?? "error"
+            let keepText = lock.withLock { finishing && !joinedLocked().isEmpty }
+            if keepText {
+                completeFinishIfWaiting(fallbackReason: nil)
+            } else {
+                markFailed("server:\(code):\(msg)")
+            }
+            return
+        }
+        guard let evType = ev.type else { return }
         switch evType {
+        case "session.created":
+            break
+
         case "session.updated":
             if mode == .aliyunRealtime, let ws = lock.withLock({ task }) {
                 markReadyAndFlush(ws)
@@ -1188,6 +1220,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             }
         }
         completeFinishIfWaiting(fallbackReason: reason)
+        wakeReadyWaiters()
     }
 
     private func completeFinishIfWaiting(fallbackReason: String?) {
@@ -1202,7 +1235,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 text: text.isEmpty ? nil : text,
                 wsConnectMs: wsConnectMs,
                 completedTurns: turns,
-                fallbackReason: text.isEmpty ? (fallbackReason ?? failedReason ?? "empty") : nil
+                fallbackReason: text.isEmpty ? (fallbackReason ?? failedReason ?? "empty") : nil,
+                appliedGainDB: softAGC.meanAppliedGainDB
             )
             return (cont, outcome)
         }
@@ -1237,11 +1271,21 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
 
     private func drainNextFrame() {
         let next: (URLSessionWebSocketTask, URLSessionWebSocketTask.Message, (@Sendable (Error?) -> Void)?)? = lock.withLock {
-            guard !closed, let ws = task, !outgoingQueue.isEmpty else {
+            guard !closed, let ws = task, outgoingHead < outgoingQueue.count else {
+                outgoingQueue.removeAll(keepingCapacity: false)
+                outgoingHead = 0
                 isSendingFrame = false
                 return nil
             }
-            let item = outgoingQueue.removeFirst()
+            let item = outgoingQueue[outgoingHead]
+            outgoingHead += 1
+            if outgoingHead == outgoingQueue.count {
+                outgoingQueue.removeAll(keepingCapacity: false)
+                outgoingHead = 0
+            } else if outgoingHead >= 32 {
+                outgoingQueue.removeFirst(outgoingHead)
+                outgoingHead = 0
+            }
             return (ws, item.0, item.1)
         }
         guard let (ws, msg, cb) = next else { return }
@@ -1263,12 +1307,14 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             finishTimeoutTask = nil
             pendingChunks.removeAll(keepingCapacity: false)
             outgoingQueue.removeAll(keepingCapacity: false)
+            outgoingHead = 0
             isSendingFrame = false
             return (w, r, t)
         }
         timer?.cancel()
         recv?.cancel()
         ws?.cancel(with: .normalClosure, reason: Data(reason.utf8))
+        wakeReadyWaiters()
     }
 
     private func trackItemLocked(_ id: String) {

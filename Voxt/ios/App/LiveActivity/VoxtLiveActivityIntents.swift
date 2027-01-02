@@ -110,18 +110,41 @@ struct StartVoxtRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static var isDiscoverable: Bool = false
     #endif
 
+    @Parameter(title: "Toggle if Recording", default: false)
+    var toggleIfRecording: Bool
+
+    init() {
+        self.toggleIfRecording = false
+    }
+
+    init(toggleIfRecording: Bool) {
+        self.toggleIfRecording = toggleIfRecording
+    }
+
     func perform() async throws -> some IntentResult {
         #if VOXT_MAIN_APP
-        let outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(
-            isInForeground: !VoxtProcessLifecycle.shared.isBackground
-        )
+        let inForeground = !VoxtProcessLifecycle.shared.isBackground
+        let outcome: VoxtSystemIntentBridge.IntentStartOutcome
+        if toggleIfRecording {
+            outcome = try await VoxtSystemIntentBridge.shared.toggleRecordingForAudioIntent(
+                isInForeground: inForeground
+            ).outcome
+        } else {
+            outcome = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(
+                isInForeground: inForeground
+            )
+        }
         switch outcome {
         case .started, .scheduledAfterForegroundReturn:
             return .result()
         case .needsForeground:
             if #available(iOS 26.0, *) {
                 try await continueInForeground(alwaysConfirm: false)
-                _ = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: true)
+                if toggleIfRecording {
+                    _ = try await VoxtSystemIntentBridge.shared.toggleRecordingForAudioIntent(isInForeground: true)
+                } else {
+                    _ = try await VoxtSystemIntentBridge.shared.startRecordingForAudioIntent(isInForeground: true)
+                }
                 return .result()
             }
             throw VoxtSystemIntentBridge.BridgeError.recordingFailed(

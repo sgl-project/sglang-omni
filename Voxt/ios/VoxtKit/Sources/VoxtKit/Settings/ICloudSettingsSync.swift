@@ -226,35 +226,39 @@ public struct ICloudSettingsSync: Sendable {
             merged.speech = remote.speech.keepingLocalModels(of: local.speech)
             if let remoteLLMs = remote.savedLanguageModels {
                 merged.savedLanguageModels = remoteLLMs
-                merged.activeLanguageModelID = (remote.activeLanguageModelID?.isEmpty == false ? remote.activeLanguageModelID! : nil)
-                    ?? (remote.languageModel.preset.isEmpty ? "openai" : remote.languageModel.preset)
-            } else {
+                merged.activeLanguageModelID = remote.activeLanguageModelID ?? remote.languageModel.preset
+            } else if !remote.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 merged.upsertSavedLanguageModel(
                     SavedProviderProfile(
-                        id: remote.languageModel.preset.isEmpty ? "openai" : remote.languageModel.preset,
+                        id: remote.languageModel.preset,
                         endpoint: remote.languageModel.baseURL,
                         model: remote.languageModel.model
                     ),
                     activate: true
                 )
+            } else {
+                merged.activeLanguageModelID = ""
             }
             if let remoteSpeech = remote.savedSpeechServices {
                 merged.savedSpeechServices = remoteSpeech
-                merged.activeSpeechServiceID = (remote.activeSpeechServiceID?.isEmpty == false ? remote.activeSpeechServiceID! : nil)
-                    ?? (remote.speech.preset.isEmpty ? "openai" : remote.speech.preset)
-            } else {
+                merged.activeSpeechServiceID = remote.activeSpeechServiceID ?? remote.speech.preset
+            } else if !remote.speech.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 merged.upsertSavedSpeechService(
                     SavedProviderProfile(
-                        id: remote.speech.preset.isEmpty ? "openai" : remote.speech.preset,
+                        id: remote.speech.preset,
                         endpoint: remote.speech.endpoint,
                         model: remote.speech.model,
                         appID: remote.speech.appID
                     ),
                     activate: true
                 )
+            } else {
+                merged.activeSpeechServiceID = ""
             }
             if let remoteAccounts = remote.providerAccounts {
                 merged.providerAccounts = remoteAccounts
+            } else {
+                merged.reconcileProviderAccountsFromSavedProfiles()
             }
             merged.transcribe = remote.transcribe
             merged.translate = remote.translate
@@ -399,10 +403,16 @@ private extension AppSettings.Speech {
     /// here, its build may not have them, and its memory mode may not fit this one.
     func keepingLocalModels(of device: Self) -> Self {
         var speech = self
-        if engine == .local || device.engine == .local { speech.engine = device.engine }
+        let remoteIsLocal = engine == .local || engine == .localANE || (engine == .onDevice && effectiveLocalModel == .qwen3ASR17BANE)
+        let deviceIsLocal = device.engine == .local || device.engine == .localANE || (device.engine == .onDevice && device.effectiveLocalModel == .qwen3ASR17BANE)
+        if remoteIsLocal || deviceIsLocal {
+            speech.engine = device.engine
+            speech.localModel = device.localModel
+        }
         speech.localCleanup = device.localCleanup
         speech.localRecognition = device.localRecognition
         speech.localCleanupModel = device.localCleanupModel
+        speech.localANEProviderAdded = device.localANEProviderAdded
         speech.localMemory = device.localMemory
         return speech
     }

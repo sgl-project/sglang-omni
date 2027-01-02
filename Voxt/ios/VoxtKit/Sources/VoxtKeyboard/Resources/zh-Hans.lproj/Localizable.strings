@@ -3,19 +3,25 @@
 "Allow Full Access" = "请开启“完全访问”";
 "Another recording is already in progress." = "已有另一段录音正在进行。";
 "Cancel" = "取消";
+"Compile %@ in Voxt" = "前往 Voxt 编译 %@";
 "Connecting mic…" = "正在连接麦克风…";
-"Copy" = "复制";
 "Delete" = "删除";
 "Discard?" = "放弃？";
 "Dismiss" = "知道了";
+"Done" = "完成";
 "Finish" = "结束";
+"Go" = "前往";
 "History" = "历史";
 "Hold to speak, or tap to keep going" = "按住说话，轻点持续录音";
 "Insert" = "插入";
+"Insert Last" = "插入上次";
+"Insert Raw" = "插入原文";
 "Keep recording" = "收起时也继续录";
+"Mic closes after %d min idle. Tap to open Voxt" = "空闲 %d 分钟已自动关麦，点此打开 Voxt 继续";
+"Mic closes after each take. Tap to open Voxt" = "说完后已自动关麦，点此打开 Voxt 继续";
+"Next" = "下一项";
 "Next keyboard" = "下一个键盘";
 "Open Voxt" = "打开 Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "打开一次 Voxt，让 iOS 保持后台收音";
 "Paused while closed" = "收起期间未录音";
 "Recording stopped when keyboard closed — saved in History." = "收起键盘已停止录音，音频已存入历史。";
 "Recording stopped when keyboard closed." = "收起键盘已停止录音，点麦克风可接着说";
@@ -23,9 +29,10 @@
 "Retry" = "重试";
 "Return" = "换行";
 "Saved in History" = "已存入历史";
+"Search" = "搜索";
+"Send" = "发送";
 "Settings → General → Keyboard → Keyboards → Voxt" = "设置 → 通用 → 键盘 → 键盘 → Voxt";
 "Speak" = "说话";
-"Tap to cancel" = "轻点取消";
 "Tap to finish" = "轻点结束";
 "Tap to speak" = "点按开始说话";
 "Tap to start and stop, or hold to speak and release to finish." = "轻点开始和结束，或按住说话松手结束。";
@@ -37,8 +44,29 @@
 "Undo" = "撤销";
 "Update" = "新版本";
 "Your recording is saved." = "录音已保存。";
-"Done" = "完成";
-"Go" = "前往";
-"Next" = "下一项";
-"Search" = "搜索";
-"Send" = "发送";
+
+"On-device speech runs in Voxt. Tap to open" = "本机语音需在 Voxt 启动，点此打开";
+"Tap to open Voxt to start voice" = "点此打开 Voxt 启用语音";
+
+"Polishing…" = "正在整理…";
+"Finishing previous…" = "正在完成上一条…";
+
+"Re-polish" = "重新整理";
+"Use raw text" = "直接采用原文";
+"Listening…" = "正在听…";
+"Listening, polishes when finished" = "正在听，说完后自动整理";
+"Automatic" = "自动";
+"Microphone" = "麦克风";
+
+"Tap anywhere to speak" = "按任意处说话";
+"Tap anywhere to finish" = "轻点任意处结束";
+"Back to bottom" = "回到底部";
+"Connection dropped. Tap Retry." = "网络中途断开，请点重试";
+"Couldn't reach server. Tap Retry." = "暂时连不上服务器，请点重试";
+"Request timed out. Tap Retry." = "请求超时，请点重试";
+"No speech was heard." = "没有听到语音。";
+"Transcription failed." = "转录失败。";
+"Add the API key in Settings → Language models." = "请在“设置 → 语言模型”中填写 API 密钥。";
+"Discard" = "放弃";
+"Keep" = "继续";
+"Tap anywhere to keep recording" = "轻点任意处继续录音";

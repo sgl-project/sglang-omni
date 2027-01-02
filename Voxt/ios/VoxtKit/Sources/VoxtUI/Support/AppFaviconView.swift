@@ -521,15 +521,6 @@ public enum AIProviderCatalog {
             keywords: ["mosi", "mtd", "diarize", "会议"]
         ),
         AIProviderEntry(
-            id: "muse",
-            displayName: "Meta Muse Voice",
-            glyph: "Me",
-            websiteDomain: "meta.ai",
-            speechPresetID: "muse",
-            llmPresetID: nil,
-            keywords: ["meta", "muse", "asr"]
-        ),
-        AIProviderEntry(
             id: "siliconflow",
             displayName: "SiliconFlow",
             glyph: "SF",
@@ -654,11 +645,11 @@ public enum AIProviderCatalog {
     ]
 
     public static func allEntries() -> [AIProviderEntry] {
-        [codexSignIn] + apiProviders
+        AppReleasePolicy.allowsUnofficialCodexSignIn ? [codexSignIn] + apiProviders : apiProviders
     }
 
     public static func entry(id: String) -> AIProviderEntry? {
-        allEntries().first { $0.id == id }
+        ([codexSignIn] + apiProviders).first { $0.id == id }
     }
 
     public static func entry(forSpeechPreset id: String) -> AIProviderEntry? {

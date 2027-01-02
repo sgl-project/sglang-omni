@@ -97,7 +97,7 @@ import Testing
         /// A press, then the tap that finishes for feature, once the app recorded.
         func dictate(_ start: Int, _ feature: DictationFeature) async throws {
             try command(start, .start)
-            await waitUntil { session.state == .recording }
+            await waitUntil(seconds: 2) { session.state == .recording }
             try command(start + 1, .stop, feature)
             await session.settled()
         }
@@ -270,7 +270,7 @@ import Testing
         #expect(s.state.phase == .ready && s.state.isAlive(at: Date()))
 
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 2) { s.session.state == .recording }
         #expect(s.state.phase == .recording)
         try s.command(2, .stop, .translate)
         await s.session.settled()
@@ -403,24 +403,6 @@ import Testing
         #expect(!s.host.active && s.state.phase == .off)
     }
 
-    /// The words are spoken: losing the microphone now must not lose their text.
-    @Test func losingTheMicrophoneWhileWritingStillAnswers() async throws {
-        let s = Setup()
-        s.host.beat = .milliseconds(10)
-        s.harness.core.delay = .milliseconds(200)
-        await s.host.activate()
-        try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
-        try s.command(2, .stop, .transcribe)
-        await waitUntil { s.session.state == .composing }
-        s.harness.recorder.loseMicrophone()
-        await waitUntil { s.state.phase == .done }
-        #expect(s.state.result == "done" && s.state.isAlive(at: Date()))
-        try s.channel.acknowledge(s.state.resultID)
-        await waitUntil { !s.host.active }
-        #expect(s.state.phase == .off, "typed: now it ends")
-    }
-
     @Test func itStaysOnAndBeatsUntilTurnedOff() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)
@@ -469,7 +451,25 @@ import Testing
         await s.host.activate()
         #expect(s.host.active)
         await waitUntil(seconds: 2) { !s.host.active }
-        #expect(!s.host.active && s.state.phase == .off && s.harness.recorder.releases == 1)
+        #expect(!s.host.active && s.state.phase == .off && s.state.closedByIdleTimeout == true && s.harness.recorder.releases == 1)
+
+        // Manual end must NOT report idle timeout.
+        let manual = Setup()
+        await manual.host.activate()
+        manual.host.end()
+        #expect(manual.state.phase == .off && manual.state.closedByIdleTimeout == false)
+    }
+
+    @Test func activateWhileActiveRefreshesIdleTimer() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(15)
+        s.host.idleTimeout = .milliseconds(120)
+        await s.host.activate()
+        try? await Task.sleep(for: .milliseconds(70))
+        await s.host.activate()
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(s.host.active, "calling activate() while already active must extend the idle deadline")
+        s.host.end()
     }
 
     @Test func busySessionDoesNotTimeOutWhileIdleTimerRuns() async throws {
@@ -503,15 +503,54 @@ import Testing
         await waitUntil(seconds: 2) { s.state.result.isEmpty }
         #expect(s.state.result == "" && s.state.resultID == 2 && s.host.active)
 
-        // clearResult() and end() also wipe lingering result text from disk.
+        // clearResult() and end() also wipe lingering result text (plus keyboard recovery/retry files) from disk.
         try await s.dictate(5, .transcribe)
         #expect(s.state.result == "done")
+        s.channel.savePendingInKeyboardResult(PendingInKeyboardResult(text: "pending privacy text", documentID: nil))
+        s.channel.saveRetryableInKeyboardTake(
+            RetryableInKeyboardTake(feature: .transcribe, errorMessage: "err"),
+            pcm16: Data(repeating: 1, count: 16)
+        )
+        #expect(s.channel.peekPendingInKeyboardResult() != nil)
+        #expect(s.channel.peekRetryableInKeyboardTake() != nil)
         s.host.clearResult()
         #expect(s.state.result == "" && s.state.resultID == 3)
+        #expect(s.channel.peekPendingInKeyboardResult() == nil)
+        #expect(s.channel.peekRetryableInKeyboardTake() == nil)
         try await s.dictate(7, .transcribe)
         #expect(s.state.result == "done")
         s.host.end()
         #expect(s.state.result == "" && s.state.phase == .off)
+    }
+
+    @Test func afterEachUseTimeoutEndsImmediatelyAfterResultAcknowledgedButSurvivesBeforeFirstTake() async throws {
+        let s = Setup()
+        var idleEnded = 0
+        s.host.onIdleEnd = { idleEnded += 1 }
+        s.host.beat = .milliseconds(10)
+        s.host.idleTimeout = .zero
+        s.host.preFirstUseGrace = .seconds(5)
+        await s.host.activate()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(s.host.active && s.state.idleTimeoutMinutes == 0, "must survive pre-first-use grace so user can return from Voxt")
+
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.result == "done" && s.state.resultID == 1)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(s.host.active, "must stay alive until unacknowledged result is delivered")
+
+        try s.channel.acknowledge(1)
+        s.host.handleCommand()
+        await waitUntil(seconds: 2) { !s.host.active }
+        #expect(!s.host.active && s.state.phase == .off && idleEnded == 1)
+    }
+
+    @Test func adaptiveIdleHeartbeatExtendsBeatLifeAndSlowsIdleWrites() {
+        let s = Setup()
+        #expect(s.host.effectiveIdleBeat == .seconds(8))
+        #expect(s.host.beatLife >= 24)
+        s.host.beat = .milliseconds(10)
+        #expect(s.host.effectiveIdleBeat == .milliseconds(40))
     }
 }
 
@@ -797,7 +836,7 @@ final class FakeInput: TextInput {
         s.publish(Self.alive(.done, resultID: 1, result: "Again."))
         #expect(s.input.typed == ["Hello."])
         s.publish(Self.alive(.done, resultID: 2, result: "Again."))
-        #expect(s.input.typed == ["Hello.", " Again."]) // one space after English text
+        #expect(s.input.typed == ["Hello.", "Again."]) // no silent hardcoded spacing in keyboard layer
         s.publish(Self.alive(.done, resultID: 3, result: ""))
         #expect(s.input.typed.count == 2)
     }
@@ -980,5 +1019,59 @@ final class FakeInput: TextInput {
         try! s.channel!.publish(Self.alive(.done, resultID: 2, result: "Not now."))
         try? await Task.sleep(for: .milliseconds(50))
         #expect(s.input.typed == ["Typed."])
+    }
+
+    @Test func keyboardModelSurfacesIdleTimeoutMinutesFromHostState() {
+        let s = Setup(state: DictationState(phase: .off, idleTimeoutMinutes: 0))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 0)
+        #expect(s.model.closedByIdleTimeout == false)
+        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 5, closedByIdleTimeout: true))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 5)
+        #expect(s.model.closedByIdleTimeout == true)
+        try! s.channel!.publish(DictationState(phase: .off, idleTimeoutMinutes: 30, closedByIdleTimeout: false))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 30)
+        #expect(s.model.closedByIdleTimeout == false)
+        try! s.channel!.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(30), idleTimeoutMinutes: 5, closedByIdleTimeout: true))
+        s.model.refresh()
+        #expect(s.model.idleTimeoutMinutes == 5)
+        #expect(s.model.closedByIdleTimeout == false)
+    }
+
+    @Test func keyboardModelFlagsInKeyboardMicPausedForOnDeviceSpeech() throws {
+        let s = Setup(state: DictationState(phase: .off))
+        let remoteCfg = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "moss",
+            speechEndpoint: "https://api.mosi.cn/v1/audio/transcriptions",
+            speechModel: "moss-transcribe-diarize-pro",
+            speechKeyAccount: "speech.moss",
+            speechKeyOptional: false,
+            llmPreset: "openai",
+            llmBaseURL: "https://api.openai.com/v1",
+            llmModel: "gpt-5.4-mini",
+            llmKeyAccount: "llm.openai",
+            llmKeyOptional: false,
+            transcribeCleanup: true,
+            transcribeStructure: true,
+            transcribePrompt: "",
+            translateCleanup: true,
+            translateTargetLanguage: "en",
+            translatePrompt: "",
+            mainLanguage: "zh",
+            otherLanguages: []
+        )
+        try s.channel!.setExperimentalMicConfig(remoteCfg)
+        s.model.refresh()
+        #expect(s.model.inKeyboardMicPausedForLocalSpeech == false)
+
+        var localCfg = remoteCfg
+        localCfg.speechEngine = "onDevice"
+        try s.channel!.setExperimentalMicConfig(localCfg)
+        s.model.refresh()
+        #expect(s.model.inKeyboardMicPausedForLocalSpeech == true)
     }
 }

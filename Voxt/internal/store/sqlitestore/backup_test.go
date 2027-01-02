@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 )
 
 func TestBackupRetryKeepsFirstSnapshot(t *testing.T) {
@@ -61,5 +64,90 @@ func TestBackupFailureLeavesNoPartialSnapshot(t *testing.T) {
 	}
 	if got, err := os.ReadFile(out); err != nil || string(got) != "keep" {
 		t.Fatalf("backup destination changed: %q, %v", got, err)
+	}
+}
+
+func TestOpenMigratesSchemaV13LibraryWithBackup(t *testing.T) {
+	if len(migrations) < 14 {
+		t.Fatalf("expected at least 14 migrations, got %d", len(migrations))
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	raw, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 13; i++ {
+		for _, stmt := range migrations[i].statements {
+			if _, err := raw.Execute(ctx, stmt); err != nil {
+				raw.Close()
+				t.Fatalf("migration %d failed on %q: %v", i+1, stmt, err)
+			}
+		}
+		if _, err := raw.Query(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Execute(ctx, `INSERT OR REPLACE INTO documents(key, doc, updated_at) VALUES ('settings:app', '{"mainLanguage":"zh-Hans"}', 1767052800000)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Execute(ctx, `INSERT OR IGNORE INTO dictionary_profiles(id, name, active) VALUES ('default', 'Default', 1)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Execute(ctx, `INSERT OR REPLACE INTO dictionary_terms(profile_id, id, term, aliases, note, enabled, created_at, updated_at) VALUES ('default', 'demo-1', 'Voxt', '[]', '', 1, 1767052800000, 1767052800000)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatalf("Open failed migrating v13 library: %v", err)
+	}
+	defer s.Close()
+	bakPath := fmt.Sprintf("%s.bak-13", path)
+	if _, err := os.Stat(bakPath); err != nil {
+		t.Fatalf("expected v13 backup at %s: %v", bakPath, err)
+	}
+	ver, err := CheckFile(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != Version() {
+		t.Fatalf("expected schema version %d, got %d", Version(), ver)
+	}
+	doc, ok, err := s.Documents().Get(ctx, "settings:app")
+	if err != nil || !ok || !strings.Contains(string(doc), "zh-Hans") {
+		t.Fatalf("settings:app lost during migration: ok=%v doc=%q err=%v", ok, doc, err)
+	}
+}
+
+func TestIOSBackupUsesStaticSymbolsWithoutDlopen(t *testing.T) {
+	data, err := os.ReadFile("backup_ios.go")
+	if err != nil {
+		t.Fatalf("read backup_ios.go: %v", err)
+	}
+	src := string(data)
+	for _, required := range []string{
+		"//go:build ios && cgo",
+		"#cgo LDFLAGS: -lsqlite3",
+		"sqlite3_open_v2",
+		"sqlite3_close_v2",
+		"sqlite3_backup_init",
+		"sqlite3_backup_step",
+		"sqlite3_backup_finish",
+	} {
+		if !strings.Contains(src, required) {
+			t.Errorf("backup_ios.go missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"Dlopen", "libsqlite3.dylib"} {
+		if strings.Contains(src, forbidden) {
+			t.Errorf("backup_ios.go must not use %q on iOS", forbidden)
+		}
 	}
 }

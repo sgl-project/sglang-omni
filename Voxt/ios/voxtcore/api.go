@@ -47,6 +47,7 @@ type Snippet struct {
 // Feature is a feature's settings (settings.Feature's on macOS).
 type Feature struct {
 	Cleanup            bool   `json:"cleanup"`
+	BasicCleanup       *bool  `json:"basicCleanup,omitempty"`
 	Structure          bool   `json:"structure,omitempty"`
 	Prompt             string `json:"prompt,omitempty"`
 	SystemOverride     string `json:"systemOverride,omitempty"`
@@ -132,6 +133,8 @@ type SpeechRequest struct {
 	Prompt        string   `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
+	// SpeechTransport optionally overrides the transport ("" | "websocket" | "sse" | "batch").
+	SpeechTransport string `json:"speechTransport,omitempty"`
 }
 
 // SpeechProvider is a remote speech service setup for connection testing.
@@ -142,6 +145,21 @@ type SpeechProvider struct {
 	Key               string `json:"key,omitempty"`
 	AppID             string `json:"appID,omitempty"`
 	RecognitionPrompt string `json:"recognitionPrompt,omitempty"`
+	SpeechTransport   string `json:"speechTransport,omitempty"`
+}
+
+// SpeechTransportsRequest asks Go core for driver-supported transports.
+type SpeechTransportsRequest struct {
+	Preset   string `json:"preset"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// SpeechTransportsResult returns the real driver-supported transports and defaults.
+type SpeechTransportsResult struct {
+	Supported    []string `json:"supported"`
+	DefaultLive  string   `json:"defaultLive"`
+	DefaultBatch string   `json:"defaultBatch"`
 }
 
 // SpeechPreset is a remote speech service the settings offer.
@@ -150,6 +168,7 @@ type SpeechPreset struct {
 	Name            string   `json:"name"`
 	Transport       string   `json:"transport,omitempty"`
 	Endpoint        string   `json:"endpoint,omitempty"`
+	RestEndpoint    string   `json:"restEndpoint,omitempty"`
 	Models          []string `json:"models,omitempty"`
 	DefaultModel    string   `json:"defaultModel,omitempty"`
 	KeyOptional     bool     `json:"keyOptional,omitempty"`

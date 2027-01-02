@@ -25,7 +25,7 @@ public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
 public enum LocalRecognitionChoice: String, Codable, CaseIterable, Sendable {
     /// Core ML, the smaller one.
     case qwen3_06B = "qwen3-asr-0.6b"
-    /// Qwen3ASRANESpeechEngine: Core AI, more accurate and larger.
+    /// Qwen3ASRANESpeechEngine: a Core ML encoder and a Core AI decoder, more accurate and larger.
     case qwen3_17B = "qwen3-asr-1.7b"
 
     public var name: String { self == .qwen3_17B ? "Qwen3-ASR 1.7B" : "Qwen3-ASR 0.6B" }
@@ -60,12 +60,17 @@ extension LocalCleanupChoice {
     }
 }
 
-/// How recognition and clean-up share the memory. The user's choice; Voxt only recommends one.
+/// How recognition and clean-up share memory. The user's choice; Voxt only recommends one.
 public enum LocalMemoryMode: String, Codable, CaseIterable, Sendable {
-    /// Both stay loaded: the clean-up starts at once.
-    case together
-    /// One at a time: the clean-up loads after the user stops speaking, and the recognition comes back after it.
+    /// Unload every local model immediately after each dictation ends (lowest RAM usage; next start warms up ~0.4-1 s).
+    case onDemand
+    /// One at a time (dual model) or keep the single ASR warm until the idle timeout expires.
     case turns
+    /// Both stay loaded until the idle timeout or memory pressure expires: clean-up starts at once.
+    case together
+
+    public var unloadsAfterUse: Bool { self == .onDemand }
+    public var takesTurns: Bool { self != .together }
 }
 
 /// Experimental, off by default: Voxt's own models on this iPhone. A build with VoxtLocal registers a factory at
@@ -112,7 +117,7 @@ public enum LocalEngines {
     // shortcut: one amount for every pair of models, measured with the 0.6B and the 4B; per pair once a phone measured them
     public static let bothNeed = 5 << 30
     public static var recommendedMemory: LocalMemoryMode { littleMemory ? .turns : .together }
-    /// Where both recognition models' encoder runs. The launch argument `-localEncoder gpu` puts it on the GPU to
+    /// Where both recognition models' Core ML encoder runs. The launch argument `-localEncoder gpu` puts it on the GPU to
     /// measure it; iOS may refuse the GPU while Voxt is in the background, so the settings do not offer it.
     nonisolated(unsafe) public static var encoderUnits = encoderUnits(UserDefaults.standard.string(forKey: "localEncoder"))
     static func encoderUnits(_ argument: String?) -> MLComputeUnits { argument == "gpu" ? .cpuAndGPU : .cpuAndNeuralEngine }
@@ -165,6 +170,10 @@ public enum LocalEngines {
             if !next.preparingAgain, next.cleanup != .loading || next.cleanupWasReady { next.cleanupLoaded = nil }  // a warm reload takes no bar
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
+            if case .released = next.asr { next.loadedASR = nil }
+            if next.asr == .notInstalled { next.loadedASR = nil }
+            if case .released = next.cleanup { next.loadedCleanup = nil }
+            if next.cleanup == .notInstalled { next.loadedCleanup = nil }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
             guard next != current else { return (nil, []) }
             current = next
@@ -216,6 +225,14 @@ public enum LocalEngines {
     /// The user chose to keep both loaded (not the recommendation): a memory warning lets nothing go, since loading the
     /// second model can bring one by itself. iOS may then end the app. Set by the app when the settings change.
     nonisolated(unsafe) public static var keepsBoth = false
+    private static let cleanerLock = NSLock()
+    nonisolated(unsafe) private static var _chunkCleaner: Qwen3ASRANEStreamingSession.ChunkCleaner?
+    public static func setChunkCleaner(_ cleaner: Qwen3ASRANEStreamingSession.ChunkCleaner?) {
+        cleanerLock.withLock { _chunkCleaner = cleaner }
+    }
+    public static func currentChunkCleaner() -> Qwen3ASRANEStreamingSession.ChunkCleaner? {
+        cleanerLock.withLock { _chunkCleaner }
+    }
     /// Set by the loader (M2): lets go of the 4B, or with no 4B attached or loading, of every model.
     nonisolated(unsafe) public static var relieveMemory: (@Sendable () -> Void)?
     nonisolated(unsafe) private static var relievePending = false
@@ -223,18 +240,81 @@ public enum LocalEngines {
     /// release waits for the end of its final processing (`takeEnded`). Off the caller's thread: the loader's lock is
     /// held through a model load, and the warning comes on the main thread.
     public static func memoryWarning(busy: Bool) {
-        TakeLog.shared?.event("memory.warning", ["availableMB": availableMemory() >> 20, "kept": keepsBoth ? 1 : 0])
+        let availMB = availableMemory() >> 20
+        let resident = TelemetryAnalytics.currentResidentMB()
+        TakeLog.shared?.event("memory.warning", ["availableMB": availMB, "kept": keepsBoth ? 1 : 0])
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: "memory_warning",
+            speechProvider: readiness.loadedASR?.name ?? "local",
+            llmProvider: readiness.cleanup == .ready ? (readiness.loadedCleanup?.name ?? "") : "",
+            success: true,
+            residentMB: resident,
+            peakResidentMB: resident,
+            thermalState: TelemetryAnalytics.currentThermalState(),
+            memoryMode: memoryModeLabel(keepsBoth: keepsBoth),
+            detail: "availMB=\(availMB) kept=\(keepsBoth ? 1 : 0) busy=\(busy ? 1 : 0)"
+        ))
         if keepsBoth { return }
         stateLock.withLock { relievePending = busy }
-        if !busy { DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() } }
+        if !busy {
+            DispatchQueue.global(qos: .userInitiated).async {
+                relieveMemory?()
+                recordModelUnload(reason: "memory")
+            }
+        }
     }
+    private static func memoryModeLabel(keepsBoth: Bool) -> String {
+        if keepsBoth { return "together" }
+        switch loadedMode {
+        case .onDemand: return "on_demand"
+        case .turns: return "turns"
+        case .together, .none: return "single_asr"
+        }
+    }
+
     /// Off the caller's thread too: the take's end comes on the main thread, and letting go waits for a 4B call in flight.
     static func takeEnded() {
-        // taking turns, the take's own 4B may bring the warning, and it goes with the take
-        if stateLock.withLock({ defer { relievePending = false }; return relievePending && (loadedMode ?? recommendedMemory) == .together }) {
-            DispatchQueue.global(qos: .userInitiated).async { relieveMemory?() }
+        let (shouldRelieve, shouldUnloadOnDemand): (Bool, Bool) = stateLock.withLock {
+            let relieve = relievePending && (loadedMode ?? recommendedMemory) == .together
+            relievePending = false
+            let onDemand = loadedMode == .onDemand
+            return (relieve, onDemand)
+        }
+        if shouldRelieve {
+            DispatchQueue.global(qos: .userInitiated).async {
+                relieveMemory?()
+                recordModelUnload(reason: "memory_deferred")
+            }
+            restartIdleTimer()
+            return
+        }
+        if shouldUnloadOnDemand {
+            let mine = stateLock.withLock { idleTimer += 1; return idleTimer }
+            let still: @Sendable () -> Bool = { stateLock.withLock { idleTimer == mine } }
+            DispatchQueue.global(qos: .utility).async {
+                if unloadIdle?(still) == true {
+                    recordModelUnload(reason: "on_demand")
+                }
+            }
+            return
         }
         restartIdleTimer()
+    }
+
+    public static func recordModelUnload(reason: String, provider: String = "") {
+        let resident = TelemetryAnalytics.currentResidentMB()
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: "model_unload",
+            speechProvider: provider.isEmpty ? (readiness.loadedASR?.name ?? "local") : provider,
+            llmProvider: readiness.cleanup == .ready ? (readiness.loadedCleanup?.name ?? "") : "",
+            success: true,
+            residentMB: resident,
+            thermalState: TelemetryAnalytics.currentThermalState(),
+            memoryMode: memoryModeLabel(keepsBoth: keepsBoth),
+            detail: reason
+        ))
     }
 
     /// How long loaded models stay unused: 90 s, 5 or 10 minutes by the device's memory.
@@ -251,7 +331,14 @@ public enum LocalEngines {
         Task.detached {
             try? await Task.sleep(for: idleTime)
             guard still(), await !(dictating?() ?? false) else { return }  // the take's end starts another
-            DispatchQueue.global(qos: .utility).async { if unloadIdle?(still) == false, still() { restartIdleTimer() } }
+            DispatchQueue.global(qos: .utility).async {
+                let unloaded = unloadIdle?(still)
+                if unloaded == true {
+                    recordModelUnload(reason: "idle")
+                } else if unloaded == false, still() {
+                    restartIdleTimer()
+                }
+            }
         }
     }
 
@@ -261,22 +348,50 @@ public enum LocalEngines {
         let now = stateLock.withLock { idleTimer }
         DispatchQueue.global(qos: .utility).async { _ = unloadIdle? { stateLock.withLock { idleTimer == now } } }
     }
+    /// Set by the loader: unloads only the cleanup model from RAM while leaving recognition loaded.
+    nonisolated(unsafe) public static var unloadCleanupOnly: (@Sendable () -> Void)?
+    /// Unloads only the cleanup model from RAM while keeping recognition resident.
+    public static func unloadCleanup() {
+        DispatchQueue.global(qos: .utility).async { unloadCleanupOnly?() }
+    }
+    /// Set by the loader: loads only the specified cleanup model into RAM without changing user settings.
+    nonisolated(unsafe) public static var loadCleanupOnly: (@Sendable (LocalCleanupChoice, Bool) -> Void)?
+    /// Explicitly loads (and compiles if needed) the specified cleanup model into RAM.
+    public static func preloadCleanupOnly(_ choice: LocalCleanupChoice, busy: Bool = false) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            forgetFailures?()
+            loadCleanupOnly?(choice, busy)
+        }
+    }
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
         let id = stateLock.withLock { started += 1; idleTimer += 1; loadedMode = s.memoryMode; return started }
         // a load that finds the models in memory returns at once: a ready ASR does not blink to loading; nor does a
         // noSpace failure the loader refuses to retry (it says loading itself when it does load)
-        update(load: id) { if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace { $0.asr = .loading } }
+        update(load: id) {
+            if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace {
+                $0.asr = .loading
+                $0.loadedASR = s.localRecognition
+            }
+        }
         do {
             let loaded = try factory(s)
-            update(load: id) { $0.asr = .ready }
+            update(load: id) {
+                $0.asr = .ready
+                $0.loadedASR = s.localRecognition
+            }
             restartIdleTimer()
             return loaded
         } catch {
             let error = loadFailure(error)
             // the factory may have said more (damaged, when to retry): keep that
-            update(load: id) { if [.loading, .ready].contains($0.asr) { $0.asr = LocalReadiness.Model(problem: error.localizedDescription) } }
+            update(load: id) {
+                if [.loading, .ready].contains($0.asr) {
+                    $0.asr = LocalReadiness.Model(problem: error.localizedDescription)
+                    $0.loadedASR = nil
+                }
+            }
             throw error
         }
     }
@@ -317,15 +432,26 @@ public enum LocalEngines {
     /// wait on this one task instead of queueing loads behind the loader's lock.
     nonisolated(unsafe) private static var inflight: (id: Int, speech: AppSettings.Speech, task: Task<Loaded, Error>)?
     nonisolated(unsafe) private static var loadIDs = 0
+    /// Dedicated concurrent queue so `OutsideRecognition.wait` / `DispatchSemaphore` never blocks Swift's cooperative pool,
+    /// while overlapping loads (e.g. a newer load superseding a stalled one) still execute concurrently.
+    private static let loadQueue = DispatchQueue(label: "voxt.local.engines.load", qos: .userInitiated, attributes: .concurrent)
 
     static func shared(_ s: AppSettings.Speech) -> Task<Loaded, Error> {
         stateLock.withLock {
             if let f = inflight, f.speech == s { return f.task }
             loadIDs += 1
             let id = loadIDs
-            let task = Task.detached(priority: .userInitiated) {
-                defer { stateLock.withLock { if inflight?.id == id { inflight = nil } } }
-                return try load(s)
+            let task = Task<Loaded, Error> {
+                try await withCheckedThrowingContinuation { continuation in
+                    loadQueue.async {
+                        defer { stateLock.withLock { if inflight?.id == id { inflight = nil } } }
+                        do {
+                            continuation.resume(returning: try load(s))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
             }
             inflight = (id, s, task)
             return task
@@ -377,10 +503,10 @@ public enum LocalEngines {
     /// The settings page's prepare, repair and try-again entry: forget the failures and load now, the 4B included
     /// while "Recognition only" is chosen, so it can be chosen once it is ready. The choice itself stays. Off the
     /// caller's thread (a tap on the main thread): forgetting waits for the loader's lock, held through a model load.
-    public static func retry(_ s: AppSettings.Speech, busy: Bool = false) {
+    public static func retry(_ s: AppSettings.Speech, busy: Bool = false, cleanup: Bool? = nil) {
         DispatchQueue.global(qos: .userInitiated).async {
             forgetFailures?()
-            start(s, busy: busy, cleanup: true)
+            start(s, busy: busy, cleanup: cleanup ?? true)
         }
     }
 
@@ -426,6 +552,10 @@ public struct LocalReadiness: Equatable, Sendable {
 
     public var asr: Model
     public var cleanup: Model
+    /// The exact recognition model currently loading or resident in RAM (`nil` when unloaded).
+    public var loadedASR: LocalRecognitionChoice?
+    /// The exact cleanup model currently loading or resident in RAM (`nil` when unloaded).
+    public var loadedCleanup: LocalCleanupChoice?
     /// The user's choice of the 4B, apart from whether it can run.
     public var cleanupWanted: Bool
     /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
@@ -446,10 +576,18 @@ public struct LocalReadiness: Equatable, Sendable {
         [asr, cleanup].contains { if case .installing = $0 { true } else { $0 == .loading } }
     }
 
-    public init(asr: Model = .released(.idle), cleanup: Model = .released(.idle), cleanupWanted: Bool = true) {
+    public init(
+        asr: Model = .released(.idle),
+        cleanup: Model = .released(.idle),
+        cleanupWanted: Bool = true,
+        loadedASR: LocalRecognitionChoice? = nil,
+        loadedCleanup: LocalCleanupChoice? = nil
+    ) {
         self.asr = asr
         self.cleanup = cleanup
         self.cleanupWanted = cleanupWanted
+        self.loadedASR = loadedASR
+        self.loadedCleanup = loadedCleanup
     }
 }
 
@@ -586,8 +724,16 @@ public struct LocalSwitchCore: CoreService {
     @TaskLocal public static var speech: AppSettings.Speech?
 
     public func process(_ request: ProcessRequest) async throws -> ProcessResult {
-        let s = Self.speech ?? settings().speech
-        guard request.task == "transcribe", s.engine == .local else { return try await base.process(request) }
+        var s = Self.speech ?? settings().effectiveLocalSpeech
+        if !request.feature.cleanup {
+            s.localCleanup = false
+        }
+        // Keep dictation strictly on-device unless the user explicitly opted into a cloud language
+        // model with local ASR (`useCloudCleanupWithLocalASR == true && localCleanup == false`).
+        // Legacy `localCleanup == false` stays strictly offline `raw_only`.
+        guard request.task == "transcribe", s.engine == .local, !(s.useCloudCleanupWithLocalASR && !s.localCleanup && request.feature.cleanup) else {
+            return try await base.process(request)
+        }
         defer { LocalEngines.takeEnded() }  // M2: a memory warning during the take lets go of the models now
         let loaded = try await LocalEngines.shared(s).value
         defer { loaded.ended?() }
@@ -629,6 +775,7 @@ public struct LocalSwitchCore: CoreService {
     public func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { try await base.testSpeech(provider) }
     public func presets() async throws -> [Preset] { try await base.presets() }
     public func speechPresets() async throws -> [SpeechPreset] { try await base.speechPresets() }
+    public func speechTransports(_ request: SpeechTransportsRequest) async throws -> SpeechTransportsResult { try await base.speechTransports(request) }
     public func languages() async throws -> [Language] { try await base.languages() }
     public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult { try await base.cleanAudio(request) }
     public func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult { try await base.streamStart(request) }

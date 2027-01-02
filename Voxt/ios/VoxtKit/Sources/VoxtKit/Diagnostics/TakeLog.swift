@@ -36,8 +36,13 @@ public final class TakeLog: @unchecked Sendable {
         }
     }
 
+    /// Gate controlling whether `TakeLog` writes to disk; app instances follow `DiagnosticsLog.shared`.
+    public var isEnabled: @Sendable () -> Bool = { true }
     private let file: URL, facts: [String: Any], maxBytes: UInt64
     private let lock = NSLock()
+    /// Dedicated serial utility queue so `@MainActor` callers never block on formatting or FileHandle disk I/O.
+    private let ioQueue = DispatchQueue(label: "voxt.takelog.io", qos: .utility)
+    private let isoFormatter = ISO8601DateFormatter()
     /// The take being recorded. Under lock.
     private var fields: [String: Any]?
     private var phase: (name: String, start: Usage, peakMB: Int)?
@@ -52,12 +57,14 @@ public final class TakeLog: @unchecked Sendable {
         // the memory iOS gives the app, which shows whether the larger limit is really in force
         let limit = Int(Double(LocalEngines.launchMemory) / 1_048_576 + Qwen3ASRANEMemory.residentFootprintMB())
         let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) }
-        return TakeLog(file: documents.appendingPathComponent("dictations.jsonl"), facts: [
+        let log = TakeLog(file: documents.appendingPathComponent("dictations.jsonl"), facts: [
             "build": info["CFBundleVersion"] as? String ?? "", "commit": info["VoxtBuildCommit"] as? String ?? "",
             "aneCompileMode": getenv(CoreAICompile.variable).map { String(cString: $0) } ?? "default",
             "memoryLimitMB": limit,
             "moreMemorySigned": profile?.range(of: Data("com.apple.developer.kernel.increased-memory-limit".utf8)) != nil,
         ])
+        log.isEnabled = { DiagnosticsLog.shared.currentConfig().enabled }
+        return log
     }
 
     /// The models of these settings and what runs each of them.
@@ -65,7 +72,7 @@ public final class TakeLog: @unchecked Sendable {
         var f: [String: Any] = [:]
         if s.uses17B {
             f["asr"] = LocalRecognitionChoice.qwen3_17B.name
-            f["asrFramework"] = Qwen3ASRANESpeechEngine.shared.store.isOlder ? "Core ML encoder + Core AI decoder" : "Core AI"
+            f["asrFramework"] = "Core ML encoder + Core AI decoder"
             f["asrEncoderUnits"] = LocalEngines.encoderUnits == .cpuAndGPU ? "cpuAndGPU" : "cpuAndNeuralEngine"
         } else if s.engine == .local {
             f["asr"] = s.localRecognition.name
@@ -77,7 +84,15 @@ public final class TakeLog: @unchecked Sendable {
         if let model = s.localCleanupName(for: feature) {
             f["cleanup"] = model
             f["cleanupFramework"] = !s.localCleanup ? "none" : s.localCleanupModel == .qwen35_08B ? "Core AI" : "Core ML"
-            f["memoryMode"] = !s.localCleanup ? "recognition only" : s.memoryMode == .turns ? "turns" : "together"
+            let modeLabel: String = {
+                guard s.localCleanup else { return "recognition only" }
+                switch s.memoryMode {
+                case .onDemand: return "on_demand"
+                case .turns: return "turns"
+                case .together: return "together"
+                }
+            }()
+            f["memoryMode"] = modeLabel
         } else {
             f["cleanup"] = "remote"
         }
@@ -148,12 +163,17 @@ public final class TakeLog: @unchecked Sendable {
                 guard let begin else { return }
                 fields = begin()
                 let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-                t.schedule(deadline: .now() + 0.2, repeating: 0.2)
+                let interval: TimeInterval = (name == "record") ? 1.0 : 0.2
+                t.schedule(deadline: .now() + interval, repeating: interval)
                 t.setEventHandler { [weak self] in self?.sample() }
                 t.resume()
                 sampler = t
             }
             guard phase?.name != name else { return }
+            if let t = sampler {
+                let interval: TimeInterval = (name == "record") ? 1.0 : 0.2
+                t.schedule(deadline: .now() + interval, repeating: interval)
+            }
             closePhase()
             let u = Usage.now()
             phase = (name, u, u.footprintMB)
@@ -185,27 +205,48 @@ public final class TakeLog: @unchecked Sendable {
         phase = nil
     }
 
+    /// Synchronously drains pending disk writes (used by tests and clean shutdown).
+    public func flush() {
+        ioQueue.sync {}
+    }
+
+    /// Deletes current and rotated JSONL log files on the utility I/O queue.
+    public func clearFiles() {
+        let file = self.file
+        ioQueue.async {
+            let old = file.deletingPathExtension().appendingPathExtension("old.jsonl")
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: old)
+        }
+    }
+
     private func write(_ line: [String: Any]) {
-        var line = facts.merging(line) { $1 }
-        line["at"] = ISO8601DateFormatter().string(from: Date())
-        guard var data = try? JSONSerialization.data(withJSONObject: line, options: .sortedKeys) else { return }
-        data.append(10)
-        if let h = try? FileHandle(forWritingTo: file) {
-            defer { try? h.close() }
-            let size = (try? h.seekToEnd()) ?? 0
-            try? h.write(contentsOf: data)
-            if size > maxBytes {
-                let old = file.deletingPathExtension().appendingPathExtension("old.jsonl")
-                try? FileManager.default.removeItem(at: old)
-                try? FileManager.default.moveItem(at: file, to: old)
+        guard isEnabled() else { return }
+        let base = facts.merging(line) { $1 }
+        let file = self.file
+        let maxBytes = self.maxBytes
+        ioQueue.async {
+            var enriched = base
+            enriched["at"] = self.isoFormatter.string(from: Date())
+            guard var data = try? JSONSerialization.data(withJSONObject: enriched, options: .sortedKeys) else { return }
+            data.append(10)
+            if let h = try? FileHandle(forWritingTo: file) {
+                defer { try? h.close() }
+                let size = (try? h.seekToEnd()) ?? 0
+                try? h.write(contentsOf: data)
+                if size > maxBytes {
+                    let old = file.deletingPathExtension().appendingPathExtension("old.jsonl")
+                    try? FileManager.default.removeItem(at: old)
+                    try? FileManager.default.moveItem(at: file, to: old)
+                }
+            } else {
+                // readable while the iPhone is locked, as a keyboard dictation may end then
+                #if os(iOS)
+                try? data.write(to: file, options: .completeFileProtectionUntilFirstUserAuthentication)
+                #else
+                try? data.write(to: file)
+                #endif
             }
-        } else {
-            // readable while the iPhone is locked, as a keyboard dictation may end then
-            #if os(iOS)
-            try? data.write(to: file, options: .completeFileProtectionUntilFirstUserAuthentication)
-            #else
-            try? data.write(to: file)
-            #endif
         }
     }
 

@@ -3,19 +3,25 @@
 "Allow Full Access" = "전체 접근 허용";
 "Another recording is already in progress." = "다른 녹음이 이미 진행 중입니다.";
 "Cancel" = "취소";
+"Compile %@ in Voxt" = "Voxt에서 %@ 컴파일";
 "Connecting mic…" = "마이크 연결 중…";
-"Copy" = "복사";
 "Delete" = "삭제";
 "Discard?" = "취소할까요?";
 "Dismiss" = "닫기";
+"Done" = "완료";
 "Finish" = "완료";
+"Go" = "이동";
 "History" = "기록";
 "Hold to speak, or tap to keep going" = "길게 눌러 말하거나 탭하여 계속 녹음";
 "Insert" = "삽입";
+"Insert Last" = "이전 내용 삽입";
+"Insert Raw" = "원문 삽입";
 "Keep recording" = "닫혀도 계속 녹음";
+"Mic closes after %d min idle. Tap to open Voxt" = "%d분 대기 후 마이크가 닫혔습니다. 탭하여 Voxt 열기";
+"Mic closes after each take. Tap to open Voxt" = "말한 뒤 마이크가 자동으로 닫힙니다. 탭하여 Voxt 열기";
+"Next" = "다음";
 "Next keyboard" = "다음 키보드";
 "Open Voxt" = "Voxt 열기";
-"Open Voxt once so iOS keeps the mic ready" = "iOS가 마이크를 대기 상태로 유지하도록 Voxt를 한 번 여세요";
 "Paused while closed" = "닫힌 동안 일시 중지됨";
 "Recording stopped when keyboard closed — saved in History." = "키보드가 닫혀 녹음이 중지되었으며 기록에 저장되었습니다.";
 "Recording stopped when keyboard closed." = "키보드가 닫혀 녹음이 중지되었습니다.";
@@ -23,9 +29,10 @@
 "Retry" = "다시 시도";
 "Return" = "줄바꿈";
 "Saved in History" = "기록에 저장됨";
+"Search" = "검색";
+"Send" = "보내기";
 "Settings → General → Keyboard → Keyboards → Voxt" = "설정 → 일반 → 키보드 → 키보드 → Voxt";
 "Speak" = "말하기";
-"Tap to cancel" = "탭하여 취소";
 "Tap to finish" = "탭하여 완료";
 "Tap to speak" = "탭하여 말하기";
 "Tap to start and stop, or hold to speak and release to finish." = "탭하여 시작 및 중지하거나, 길게 눌러 말한 뒤 떼서 완료하세요.";
@@ -37,8 +44,29 @@
 "Undo" = "실행 취소";
 "Update" = "업데이트";
 "Your recording is saved." = "녹음이 저장되었습니다.";
-"Done" = "완료";
-"Go" = "이동";
-"Next" = "다음";
-"Search" = "검색";
-"Send" = "보내기";
+
+"On-device speech runs in Voxt. Tap to open" = "기기 내 음성은 Voxt에서 시작됩니다. 탭하여 열기";
+"Tap to open Voxt to start voice" = "탭하여 Voxt를 열고 음성 시작";
+
+"Polishing…" = "다듬는 중…";
+"Finishing previous…" = "이전 항목 마무리 중…";
+
+"Re-polish" = "다시 다듬기";
+"Use raw text" = "원문 사용";
+"Listening…" = "듣는 중…";
+"Listening, polishes when finished" = "듣는 중, 끝나면 자동으로 다듬습니다";
+"Automatic" = "자동";
+"Microphone" = "마이크";
+
+"Tap anywhere to speak" = "아무 곳이나 눌러 말하기";
+"Tap anywhere to finish" = "아무 곳이나 탭하여 완료";
+"Back to bottom" = "맨 아래로";
+"Connection dropped. Tap Retry." = "연결이 중간에 끊어졌습니다. 다시 시도하세요";
+"Couldn't reach server. Tap Retry." = "서버에 연결할 수 없습니다. 다시 시도하세요";
+"Request timed out. Tap Retry." = "요청 시간이 초과되었습니다. 다시 시도하세요";
+"No speech was heard." = "음성이 감지되지 않았습니다.";
+"Transcription failed." = "받아쓰기에 실패했습니다.";
+"Add the API key in Settings → Language models." = "설정 → 언어 모델에서 API 키를 추가하세요.";
+"Discard" = "삭제";
+"Keep" = "계속";
+"Tap anywhere to keep recording" = "아무 곳이나 탭해 녹음 계속";

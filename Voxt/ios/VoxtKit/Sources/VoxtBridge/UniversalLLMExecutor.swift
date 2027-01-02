@@ -1,8 +1,308 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 import Foundation
+#if canImport(Security)
+import Security
+#endif
+
+/// Mirrors desktop Go `internal/llm/client.go` reasoning & protocol cleanup so
+/// `<think>`, `<|channel>`, and serialized tool-call replies never enter the cursor.
+public enum LLMOutputSanitizer {
+    private static let leadingTagPairs: [(open: String, close: String)] = [
+        ("<think>", "</think>"),
+        ("<|channel>", "<channel|>"),
+        ("<|open|>", ""),
+    ]
+
+    /// Removes a leading `<think>...</think>` or `<|channel>...<channel|>` block,
+    /// and discards `<|open|>` serialized tool-call messages entirely.
+    /// Strictly mirrors desktop Go `internal/llm/client.go:StripThinking` so
+    /// ordinary mid-sentence literal tokens are never stripped.
+    public static func stripLeadingThinkingAndProtocol(_ s: String) -> String {
+        let trimmedStart = s.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+        let lead = String(trimmedStart)
+        for pair in leadingTagPairs where lead.hasPrefix(pair.open) {
+            if pair.close.isEmpty {
+                return ""
+            }
+            let afterOpen = lead.index(lead.startIndex, offsetBy: pair.open.count)
+            if let closeRange = lead.range(of: pair.close, range: afterOpen..<lead.endIndex) {
+                let tail = lead[closeRange.upperBound...].drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+                return String(tail)
+            }
+            return ""
+        }
+        return s
+    }
+
+    /// Cleans a finalized LLM reply before inserting into the user's cursor.
+    public static func cleanFinalOutput(_ raw: String) -> String {
+        stripLeadingThinkingAndProtocol(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Hides incomplete or active leading reasoning/protocol prefixes while streaming live deltas.
+    public static func sanitizeStreamingPreview(_ accumulated: String) -> String {
+        let trimmedStart = String(accumulated.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" }))
+        guard !trimmedStart.isEmpty else { return "" }
+        for pair in leadingTagPairs {
+            if trimmedStart.hasPrefix(pair.open) {
+                if pair.close.isEmpty { return "" }
+                let afterOpen = trimmedStart.index(trimmedStart.startIndex, offsetBy: pair.open.count)
+                if let closeRange = trimmedStart.range(of: pair.close, range: afterOpen..<trimmedStart.endIndex) {
+                    let tail = trimmedStart[closeRange.upperBound...].drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+                    return String(tail)
+                }
+                return ""
+            }
+            if trimmedStart.count < pair.open.count && pair.open.hasPrefix(trimmedStart) {
+                return ""
+            }
+        }
+        return accumulated
+    }
+}
+
+/// Strips diarization/meta tags (`<|speaker:0|>`, `<|zh|>`, etc.) and non-speech-only
+/// markers (`[music]`, `[silence]`, `(music)`, `♪`) from remote ASR outputs.
+public enum ASRTranscriptSanitizer {
+    private static let specialTagRegex = try? NSRegularExpression(pattern: #"<\|[^|>]*\|>"#)
+    private static let nonSpeechMarkerRegex = try? NSRegularExpression(
+        pattern: #"(?i)(?:\[\s*(?:music|silence|laughter|applause|noise|blank[_\s]?audio|inaudible|sigh|cough|breathing|cheering)\s*\]|\(\s*(?:music|silence|laughter|applause|noise|blank[_\s]?audio|inaudible|sigh|cough|breathing|cheering)\s*\)|[♪♫♬♩]+)"#
+    )
+
+    public static func clean(_ raw: String) -> String {
+        var s = raw
+        if let specialTagRegex {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = specialTagRegex.stringByReplacingMatches(in: s, range: range, withTemplate: " ")
+        }
+        if let nonSpeechMarkerRegex {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = nonSpeechMarkerRegex.stringByReplacingMatches(in: s, range: range, withTemplate: " ")
+        }
+        let collapsed = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let hasContent = collapsed.unicodeScalars.contains { scalar in
+            CharacterSet.alphanumerics.contains(scalar)
+                || (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value)
+                || (0x3040...0x30FF).contains(scalar.value)
+                || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        return hasContent ? collapsed : ""
+    }
+}
+
+/// Bounded same-model transient HTTP retry policy shared by `UniversalLLMExecutor` and
+/// `KeyboardDirectPipeline` (never switches providers or models).
+public enum TransientHTTPRetry {
+    public static let retryableServerStatuses: Set<Int> = [500, 502, 503, 504, 529]
+    private static let nonRetryableQuotaMarkers: [String] = [
+        "insufficient_quota",
+        "quota",
+        "billing",
+        "credit",
+        "balance",
+        "usage_limit",
+        "plan_type",
+    ]
+
+    public static func isRetryableHTTPStatus(_ status: Int, detail: String) -> Bool {
+        if retryableServerStatuses.contains(status) {
+            return true
+        }
+        if status == 429 {
+            let lower = detail.lowercased()
+            return !nonRetryableQuotaMarkers.contains(where: { lower.contains($0) })
+        }
+        return false
+    }
+
+    public static func parseRetryAfterSeconds(_ header: String?) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let seconds = TimeInterval(raw),
+              seconds.isFinite,
+              seconds >= 0 else {
+            return nil
+        }
+        return seconds
+    }
+
+    public static func delayNanoseconds(
+        attempt: Int,
+        retryAfterHeader: String?,
+        maxAcceptedRetryAfter: TimeInterval = 8.0,
+        baseSeconds: TimeInterval = 0.45,
+        maxBackoffSeconds: TimeInterval = 2.0,
+        jitterFraction: Double = 0.25,
+        jitterValue: Double? = nil
+    ) -> UInt64? {
+        if let retryAfter = parseRetryAfterSeconds(retryAfterHeader) {
+            if retryAfter > maxAcceptedRetryAfter {
+                return nil
+            }
+            let clamped = max(0.1, retryAfter)
+            return UInt64((clamped * 1_000_000_000).rounded())
+        }
+        let exp = pow(2.0, Double(max(0, attempt - 1)))
+        let base = min(maxBackoffSeconds, baseSeconds * exp)
+        let j = max(0.0, min(1.0, jitterValue ?? Double.random(in: 0.0...1.0)))
+        let delaySeconds = base + base * jitterFraction * j
+        return UInt64((delaySeconds * 1_000_000_000).rounded())
+    }
+
+    public static func isLoopbackHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        return host == "localhost"
+            || host == "127.0.0.1"
+            || host == "::1"
+            || host == "[::1]"
+            || host == "0.0.0.0"
+            || host.hasPrefix("127.")
+            || host.hasSuffix(".local")
+    }
+
+    public static func isOfflineError(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+                return true
+            default:
+                return false
+            }
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain {
+            switch nsErr.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff:
+                return true
+            default:
+                break
+            }
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isOfflineError(underlying)
+        }
+        return false
+    }
+
+    public static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isCancellationError(underlying)
+        }
+        return false
+    }
+
+    public static func isImmediateSocketDrop(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError, urlErr.code == .networkConnectionLost {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSPOSIXErrorDomain && Int32(nsErr.code) == ECONNRESET {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isImmediateSocketDrop(underlying)
+        }
+        return false
+    }
+
+    public static func isRetryableTransportError(_ error: Error, url: URL) -> Bool {
+        if isOfflineError(error) || isCancellationError(error) {
+            return false
+        }
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .networkConnectionLost,
+                 .timedOut,
+                 .dnsLookupFailed,
+                 .cannotFindHost,
+                 .secureConnectionFailed:
+                return true
+            case .cannotConnectToHost:
+                return !isLoopbackHost(url)
+            default:
+                return false
+            }
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSPOSIXErrorDomain {
+            switch Int32(nsErr.code) {
+            case ECONNRESET, ETIMEDOUT:
+                return true
+            case ECONNREFUSED:
+                return !isLoopbackHost(url)
+            default:
+                break
+            }
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isRetryableTransportError(underlying, url: url)
+        }
+        return false
+    }
+
+    private static let retryableStreamErrorMarkers: [String] = [
+        "peer closed connection",
+        "incomplete chunked read",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+        "connection aborted",
+        "temporarily unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "overloaded",
+    ]
+
+    /// True when an SSE error event carries a transient upstream gateway/socket drop
+    /// (e.g., httpx `peer closed connection without sending complete message body`).
+    public static func isRetryableStreamErrorMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return retryableStreamErrorMarkers.contains(where: { lower.contains($0) })
+    }
+}
+
+private struct HTTPStatusWithRetryAfter: Error {
+    let status: Int
+    let detail: String
+    let retryAfter: String?
+
+    var publicError: UniversalLLMError {
+        .httpStatus(status, detail)
+    }
+}
+
+private final class AtomicBoolFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func setTrue() {
+        lock.withLock { value = true }
+    }
+
+    func get() -> Bool {
+        lock.withLock { value }
+    }
+}
 
 public enum UniversalLLMError: Error, LocalizedError, Sendable {
     case badEndpoint
     case unsupportedWireAPI(String)
+    case unsupportedAuthKind(String)
     case missingCredential
     case invalidOAuthSession
     case oauthRefreshFailed(Int, String)
@@ -15,6 +315,8 @@ public enum UniversalLLMError: Error, LocalizedError, Sendable {
             return "Invalid LLM endpoint"
         case .unsupportedWireAPI(let api):
             return "Unsupported LLM wire API: \(api)"
+        case .unsupportedAuthKind(let kind):
+            return "Unsupported LLM auth kind: \(kind)"
         case .missingCredential:
             return "Missing LLM credential"
         case .invalidOAuthSession:
@@ -28,6 +330,100 @@ public enum UniversalLLMError: Error, LocalizedError, Sendable {
         }
     }
 }
+
+public struct CachedOAuthAccessToken: Codable, Equatable, Sendable {
+    public let blobHash: String
+    public let accessToken: String
+    public let accountID: String?
+    public let isSIWC: Bool
+    public let apiBaseURL: String?
+    public let expiresAt: Date?
+
+    public init(
+        blobHash: String,
+        accessToken: String,
+        accountID: String?,
+        isSIWC: Bool,
+        apiBaseURL: String?,
+        expiresAt: Date?
+    ) {
+        self.blobHash = blobHash
+        self.accessToken = accessToken
+        self.accountID = accountID
+        self.isSIWC = isSIWC
+        self.apiBaseURL = apiBaseURL
+        self.expiresAt = expiresAt
+    }
+}
+
+public protocol OAuthAccessTokenStore: Sendable {
+    func load(cacheKey: String) -> CachedOAuthAccessToken?
+    func save(_ token: CachedOAuthAccessToken, cacheKey: String)
+    func delete(cacheKey: String)
+}
+
+#if canImport(Security)
+/// Device-local Keychain cache for short-lived OAuth access tokens.
+/// Stored separately from `llm.codex` so Go's 3900-byte refresh-blob limit is untouched
+/// and Main App / Keyboard Extension reuse valid access tokens without re-refreshing.
+public final class KeychainOAuthAccessTokenStore: OAuthAccessTokenStore, Sendable {
+    private static let service = "Voxt.OAuthAccessCache"
+
+    public init() {}
+
+    public func load(cacheKey: String) -> CachedOAuthAccessToken? {
+        guard !cacheKey.isEmpty else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: cacheKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CachedOAuthAccessToken.self, from: data)
+    }
+
+    public func save(_ token: CachedOAuthAccessToken, cacheKey: String) {
+        guard !cacheKey.isEmpty, let data = try? JSONEncoder().encode(token) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: cacheKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+        ]
+        let updated = SecItemUpdate(
+            query as CFDictionary,
+            [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ] as CFDictionary
+        )
+        if updated != errSecSuccess {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    public func delete(cacheKey: String) {
+        guard !cacheKey.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: cacheKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}
+#endif
 
 /// Thread-safe in-memory OAuth2 access-token cache that exchanges a stored
 /// base64url-encoded JSON session blob (refresh token + optional account/email)
@@ -81,16 +477,29 @@ public actor OAuthRefreshTokenCache {
         let expiresAt: Date?
     }
 
+    private let persistentStore: OAuthAccessTokenStore?
     private var entries: [String: CachedEntry] = [:]
     private var inFlight: [String: (id: UUID, task: Task<ResolvedCredential, Error>)] = [:]
     /// Maps previously burned/rotated session blobs (`R1`) to the newest rotated blob (`R2`)
     /// so concurrent callers holding a stale snapshot never re-POST a single-use refresh token.
     private var rotatedBlobs: [String: String] = [:]
 
-    public init() {}
+    public init(persistentStore: OAuthAccessTokenStore? = nil) {
+        self.persistentStore = persistentStore
+    }
+
+    private static func sha256Hex(_ value: String) -> String {
+        let data = Data(value.utf8)
+        #if canImport(CryptoKit)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #else
+        return String(value.hashValue)
+        #endif
+    }
 
     public func invalidate(cacheKey: String) {
         entries.removeValue(forKey: cacheKey)
+        persistentStore?.delete(cacheKey: cacheKey)
     }
 
     private func canonicalBlob(for blob: String) -> String {
@@ -134,6 +543,17 @@ public actor OAuthRefreshTokenCache {
             apiBaseURL: outcome.credential.apiBaseURL,
             expiresAt: outcome.expiresAt
         )
+        persistentStore?.save(
+            CachedOAuthAccessToken(
+                blobHash: Self.sha256Hex(outcome.latestBlob),
+                accessToken: outcome.credential.accessToken,
+                accountID: outcome.credential.accountID,
+                isSIWC: outcome.credential.isSIWC,
+                apiBaseURL: outcome.credential.apiBaseURL,
+                expiresAt: outcome.expiresAt
+            ),
+            cacheKey: cacheKey
+        )
     }
 
     private func clearInFlight(cacheKey: String, flightID: UUID) {
@@ -148,6 +568,7 @@ public actor OAuthRefreshTokenCache {
         oauthPlan: LLMOAuthRefreshPlan,
         forceRefresh: Bool,
         session: URLSession,
+        requestTimeout: TimeInterval = 10,
         onRotatedSecret: (@Sendable (String) -> Void)?
     ) async throws -> ResolvedCredential {
         let effectiveBlob = canonicalBlob(for: storedBlob)
@@ -165,6 +586,31 @@ public actor OAuthRefreshTokenCache {
                 latestBlob: cached.sourceBlob
             )
         }
+        if !forceRefresh,
+           let persisted = persistentStore?.load(cacheKey: cacheKey),
+           !persisted.accessToken.isEmpty,
+           (persisted.expiresAt == nil || now.addingTimeInterval(60) < persisted.expiresAt!) {
+            let effHash = Self.sha256Hex(effectiveBlob)
+            let origHash = Self.sha256Hex(storedBlob)
+            if persisted.blobHash == effHash || persisted.blobHash == origHash {
+                let matchedBlob = persisted.blobHash == effHash ? effectiveBlob : storedBlob
+                entries[cacheKey] = CachedEntry(
+                    sourceBlob: matchedBlob,
+                    accessToken: persisted.accessToken,
+                    accountID: persisted.accountID,
+                    isSIWC: persisted.isSIWC,
+                    apiBaseURL: persisted.apiBaseURL,
+                    expiresAt: persisted.expiresAt
+                )
+                return ResolvedCredential(
+                    accessToken: persisted.accessToken,
+                    accountID: persisted.accountID,
+                    isSIWC: persisted.isSIWC,
+                    apiBaseURL: persisted.apiBaseURL,
+                    latestBlob: matchedBlob
+                )
+            }
+        }
 
         // Single-flight coalescing per cacheKey prevents actor reentrancy from POSTing
         // the same single-use refresh token concurrently.
@@ -172,7 +618,7 @@ public actor OAuthRefreshTokenCache {
             return try await existing.task.value
         }
 
-        let bundle = try Self.buildRefreshRequest(effectiveBlob: effectiveBlob, oauthPlan: oauthPlan)
+        let bundle = try Self.buildRefreshRequest(effectiveBlob: effectiveBlob, oauthPlan: oauthPlan, requestTimeout: requestTimeout)
         let flightID = UUID()
         let task = Task<ResolvedCredential, Error> { [weak self] in
             do {
@@ -205,7 +651,8 @@ public actor OAuthRefreshTokenCache {
 
     private static func buildRefreshRequest(
         effectiveBlob: String,
-        oauthPlan: LLMOAuthRefreshPlan
+        oauthPlan: LLMOAuthRefreshPlan,
+        requestTimeout: TimeInterval = 10
     ) throws -> RefreshRequestBundle {
         guard let decoded = decodeBase64URLJSON(effectiveBlob),
               let refreshToken = decoded[oauthPlan.refreshField] as? String,
@@ -232,7 +679,7 @@ public actor OAuthRefreshTokenCache {
             throw UniversalLLMError.badEndpoint
         }
 
-        var req = URLRequest(url: tokenURL, timeoutInterval: 20)
+        var req = URLRequest(url: tokenURL, timeoutInterval: requestTimeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let useForm = isSIWC || oauthPlan.contentType.lowercased().contains("x-www-form-urlencoded")
@@ -411,32 +858,44 @@ public actor OAuthRefreshTokenCache {
 /// plus `bearer`, `header`, `oauth_refresh` (with single 401 refresh-retry & rotation
 /// write-back), and `none` auth — with ZERO provider-ID conditionals.
 public struct UniversalLLMExecutor: Sendable {
+    #if canImport(Security)
+    public static let shared = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: KeychainOAuthAccessTokenStore()))
+    #else
     public static let shared = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+    #endif
 
     public let tokenCache: OAuthRefreshTokenCache
+    private let retrySleep: @Sendable (UInt64) async throws -> Void
+    private static let maxTransientRetries = 2
 
-    public init(tokenCache: OAuthRefreshTokenCache = OAuthRefreshTokenCache()) {
+    public init(
+        tokenCache: OAuthRefreshTokenCache = OAuthRefreshTokenCache(),
+        retrySleep: (@Sendable (UInt64) async throws -> Void)? = nil
+    ) {
         self.tokenCache = tokenCache
+        self.retrySleep = retrySleep ?? { nanoseconds in
+            try await Task.sleep(nanoseconds: nanoseconds)
+        }
     }
 
-    /// Synthesizes a minimal fallback plan when reading a legacy pre-Build-108 config
-    /// that did not yet include `llmPlan`.
-    public static func fallbackPlan(
-        preset: String,
-        baseURL: String,
-        model: String,
-        keyOptional: Bool
-    ) -> ResolvedLLMPlan {
-        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-        let endpoint = stripped.hasSuffix("/chat/completions") ? stripped : "\(stripped)/chat/completions"
-        return ResolvedLLMPlan(
-            preset: preset,
-            model: model,
-            wireAPI: "chat_completions",
-            endpoint: endpoint,
-            auth: LLMAuthPlan(kind: "bearer"),
-            keyOptional: keyOptional
+    /// Quietly warms/refreshes an OAuth access token during speech so Stop does not stall on auth.
+    public func prewarmOAuth(
+        plan: ResolvedLLMPlan,
+        secret: String,
+        onRotatedSecret: (@Sendable (String) -> Void)? = nil,
+        session: URLSession = .shared
+    ) async {
+        guard plan.auth.kind == "oauth_refresh", let oauth = plan.auth.oauth else { return }
+        let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = try? await tokenCache.resolve(
+            cacheKey: oauthCacheKey(plan: plan, secret: trimmed),
+            storedBlob: trimmed,
+            oauthPlan: oauth,
+            forceRefresh: false,
+            session: session,
+            requestTimeout: 4.0,
+            onRotatedSecret: onRotatedSecret
         )
     }
 
@@ -448,8 +907,15 @@ public struct UniversalLLMExecutor: Sendable {
         prediction: String? = nil,
         onDelta: (@Sendable (String) -> Void)? = nil,
         onRotatedSecret: (@Sendable (String) -> Void)? = nil,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
+        guard ["chat_completions", "responses", "anthropic_messages"].contains(plan.wireAPI) else {
+            throw UniversalLLMError.unsupportedWireAPI(plan.wireAPI)
+        }
+        guard ["none", "bearer", "header", "oauth_refresh"].contains(plan.auth.kind) else {
+            throw UniversalLLMError.unsupportedAuthKind(plan.auth.kind)
+        }
         guard let url = URL(string: plan.endpoint) else {
             throw UniversalLLMError.badEndpoint
         }
@@ -468,10 +934,23 @@ public struct UniversalLLMExecutor: Sendable {
             onDelta: onDelta,
             onRotatedSecret: onRotatedSecret,
             session: session,
+            taskDelegate: taskDelegate,
             allowExtras: true,
             allowPrediction: true,
+            allowReasoningEffort: true,
             forceOAuthRefresh: false
         )
+    }
+
+    private struct ReasoningBudgetExhaustedError: Error {}
+
+    private static func makeFreshRetrySession(copying base: URLSession) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = base.configuration.timeoutIntervalForRequest
+        cfg.protocolClasses = base.configuration.protocolClasses
+        cfg.httpAdditionalHeaders = base.configuration.httpAdditionalHeaders
+        return URLSession(configuration: cfg)
     }
 
     private func executeWithAuthRetry(
@@ -484,9 +963,13 @@ public struct UniversalLLMExecutor: Sendable {
         onDelta: (@Sendable (String) -> Void)?,
         onRotatedSecret: (@Sendable (String) -> Void)?,
         session: URLSession,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil,
         allowExtras: Bool,
         allowPrediction: Bool,
-        forceOAuthRefresh: Bool
+        allowReasoningEffort: Bool,
+        allowMaxTokensCap: Bool = true,
+        forceOAuthRefresh: Bool,
+        transientAttempt: Int = 0
     ) async throws -> String {
         let useStream = plan.streamRequired || (onDelta != nil && plan.wireAPI != "anthropic_messages")
         let body = buildRequestBody(
@@ -495,7 +978,9 @@ public struct UniversalLLMExecutor: Sendable {
             user: user,
             prediction: allowPrediction ? prediction : nil,
             stream: useStream,
-            allowExtras: allowExtras
+            allowExtras: allowExtras,
+            allowReasoningEffort: allowReasoningEffort,
+            allowMaxTokensCap: allowMaxTokensCap
         )
         var req = URLRequest(url: url, timeoutInterval: 25)
         req.httpMethod = "POST"
@@ -515,23 +1000,60 @@ public struct UniversalLLMExecutor: Sendable {
         )
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        let emittedAnyDelta = AtomicBoolFlag()
+        let wrappedOnDelta: (@Sendable (String) -> Void)? = onDelta.map { callback in
+            { text in
+                emittedAnyDelta.setTrue()
+                callback(text)
+            }
+        }
+
         do {
             if useStream {
                 return try await performStreaming(
                     request: req,
                     plan: plan,
-                    onDelta: onDelta,
-                    session: session
+                    onDelta: wrappedOnDelta,
+                    session: session,
+                    taskDelegate: taskDelegate
                 )
             } else {
                 return try await performNonStreaming(
                     request: req,
                     plan: plan,
-                    session: session
+                    session: session,
+                    taskDelegate: taskDelegate
                 )
             }
-        } catch let err as UniversalLLMError {
-            if case .httpStatus(401, _) = err,
+        } catch is ReasoningBudgetExhaustedError {
+            if allowMaxTokensCap {
+                return try await executeWithAuthRetry(
+                    url: url,
+                    plan: plan,
+                    secret: latestSecret,
+                    system: system,
+                    user: user,
+                    prediction: prediction,
+                    onDelta: onDelta,
+                    onRotatedSecret: onRotatedSecret,
+                    session: session,
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: false,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt
+                )
+            }
+            if useStream {
+                throw UniversalLLMError.emptyStream
+            }
+            return ""
+        } catch let httpErr as HTTPStatusWithRetryAfter {
+            let status = httpErr.status
+            let detail = httpErr.detail
+            if status == 401,
                plan.auth.kind == "oauth_refresh",
                !forceOAuthRefresh {
                 await tokenCache.invalidate(cacheKey: oauthCacheKey(plan: plan, secret: latestSecret))
@@ -548,34 +1070,162 @@ public struct UniversalLLMExecutor: Sendable {
                     onDelta: onDelta,
                     onRotatedSecret: onRotatedSecret,
                     session: session,
+                    taskDelegate: taskDelegate,
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
-                    forceOAuthRefresh: true
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap,
+                    forceOAuthRefresh: true,
+                    transientAttempt: transientAttempt
                 )
             }
-            if case .httpStatus(let code, _) = err,
-               (code == 400 || code == 422),
-               (allowExtras && !(plan.extraBodyJSON ?? "").isEmpty) || (allowPrediction && prediction != nil && plan.supportsPredictedOutputs) {
+            if !emittedAnyDelta.get(),
+               transientAttempt < Self.maxTransientRetries,
+               TransientHTTPRetry.isRetryableHTTPStatus(status, detail: detail),
+               let delayNs = TransientHTTPRetry.delayNanoseconds(
+                   attempt: transientAttempt + 1,
+                   retryAfterHeader: httpErr.retryAfter
+               ) {
+                try await retrySleep(delayNs)
                 return try await executeWithAuthRetry(
                     url: url,
                     plan: plan,
                     secret: latestSecret,
                     system: system,
                     user: user,
-                    prediction: nil,
+                    prediction: prediction,
                     onDelta: onDelta,
                     onRotatedSecret: onRotatedSecret,
                     session: session,
-                    allowExtras: false,
-                    allowPrediction: false,
-                    forceOAuthRefresh: forceOAuthRefresh
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt + 1
                 )
             }
+            if status == 400 || status == 422 {
+                let lowerDetail = detail.lowercased()
+                let isReasoningRejection = allowReasoningEffort
+                    && Self.isReasoningModel(plan.model)
+                    && (lowerDetail.contains("reasoning_effort")
+                        || lowerDetail.contains("reasoning.effort")
+                        || lowerDetail.contains("\"reasoning\"")
+                        || lowerDetail.contains("reasoning")
+                        || lowerDetail.contains("unsupported value"))
+                if isReasoningRejection {
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: prediction,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: session,
+                        taskDelegate: taskDelegate,
+                        allowExtras: allowExtras,
+                        allowPrediction: allowPrediction,
+                        allowReasoningEffort: false,
+                        allowMaxTokensCap: allowMaxTokensCap,
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt
+                    )
+                }
+                let isParamRejection = lowerDetail.contains("extra")
+                    || lowerDetail.contains("prediction")
+                    || lowerDetail.contains("unknown")
+                    || lowerDetail.contains("unrecognized")
+                    || lowerDetail.contains("unsupported")
+                    || lowerDetail.contains("not allowed")
+                    || lowerDetail.contains("invalid")
+                if isParamRejection && ((allowExtras && !(plan.extraBodyJSON ?? "").isEmpty) || (allowPrediction && prediction != nil && plan.supportsPredictedOutputs)) {
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: nil,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: session,
+                        taskDelegate: taskDelegate,
+                        allowExtras: false,
+                        allowPrediction: false,
+                        allowReasoningEffort: allowReasoningEffort,
+                        allowMaxTokensCap: allowMaxTokensCap,
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt
+                    )
+                }
+            }
+            throw httpErr.publicError
+        } catch let err as UniversalLLMError {
             throw err
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            if useStream && !plan.streamRequired {
+            if TransientHTTPRetry.isCancellationError(error) {
+                if error is CancellationError { throw CancellationError() }
+                throw error
+            }
+            if !emittedAnyDelta.get(),
+               transientAttempt < Self.maxTransientRetries,
+               TransientHTTPRetry.isRetryableTransportError(error, url: url) {
+                if transientAttempt == 0 && TransientHTTPRetry.isImmediateSocketDrop(error) {
+                    let freshSession = Self.makeFreshRetrySession(copying: session)
+                    defer { freshSession.finishTasksAndInvalidate() }
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: prediction,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: freshSession,
+                        taskDelegate: taskDelegate,
+                        allowExtras: allowExtras,
+                        allowPrediction: allowPrediction,
+                        allowReasoningEffort: allowReasoningEffort,
+                        allowMaxTokensCap: allowMaxTokensCap,
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt + 1
+                    )
+                }
+                if let delayNs = TransientHTTPRetry.delayNanoseconds(
+                    attempt: transientAttempt + 1,
+                    retryAfterHeader: nil
+                ) {
+                    try await retrySleep(delayNs)
+                    let freshSession = Self.makeFreshRetrySession(copying: session)
+                    defer { freshSession.finishTasksAndInvalidate() }
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: prediction,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: freshSession,
+                        taskDelegate: taskDelegate,
+                        allowExtras: allowExtras,
+                        allowPrediction: allowPrediction,
+                        allowReasoningEffort: allowReasoningEffort,
+                        allowMaxTokensCap: allowMaxTokensCap,
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt + 1
+                    )
+                }
+            }
+            if useStream && !plan.streamRequired && !emittedAnyDelta.get() && !TransientHTTPRetry.isOfflineError(error) && !TransientHTTPRetry.isCancellationError(error) {
                 // Seamless fallback to standard non-streaming POST if a proxy/network drops SSE.
                 let fallbackBody = buildRequestBody(
                     plan: plan,
@@ -583,11 +1233,42 @@ public struct UniversalLLMExecutor: Sendable {
                     user: user,
                     prediction: nil,
                     stream: false,
-                    allowExtras: false
+                    allowExtras: allowExtras,
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap
                 )
                 var fallbackReq = req
                 fallbackReq.httpBody = try JSONSerialization.data(withJSONObject: fallbackBody)
-                return try await performNonStreaming(request: fallbackReq, plan: plan, session: session)
+                do {
+                    return try await performNonStreaming(request: fallbackReq, plan: plan, session: session, taskDelegate: taskDelegate)
+                } catch is ReasoningBudgetExhaustedError {
+            if allowMaxTokensCap {
+                return try await executeWithAuthRetry(
+                    url: url,
+                    plan: plan,
+                    secret: latestSecret,
+                    system: system,
+                    user: user,
+                    prediction: prediction,
+                    onDelta: onDelta,
+                    onRotatedSecret: onRotatedSecret,
+                    session: session,
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: false,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt
+                )
+            }
+            if useStream {
+                throw UniversalLLMError.emptyStream
+            }
+            return ""
+        } catch let httpErr as HTTPStatusWithRetryAfter {
+                    throw httpErr.publicError
+                }
             }
             throw error
         }
@@ -647,11 +1328,13 @@ public struct UniversalLLMExecutor: Sendable {
                 request.setValue(acctID, forHTTPHeaderField: acctHeader)
             }
             return cred.latestBlob ?? secret
-        default: // "bearer"
+        case "bearer":
             if !secret.isEmpty {
                 request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             }
             return secret
+        default:
+            throw UniversalLLMError.unsupportedAuthKind(plan.auth.kind)
         }
     }
 
@@ -661,7 +1344,9 @@ public struct UniversalLLMExecutor: Sendable {
         user: String,
         prediction: String?,
         stream: Bool,
-        allowExtras: Bool
+        allowExtras: Bool,
+        allowReasoningEffort: Bool,
+        allowMaxTokensCap: Bool = true
     ) -> [String: Any] {
         var body: [String: Any] = [:]
         if allowExtras,
@@ -681,19 +1366,31 @@ public struct UniversalLLMExecutor: Sendable {
                 : system
             let input: [[String: Any]] = [["role": "user", "content": user]]
             if plan.bareBody {
-                return [
+                var bare: [String: Any] = [
                     "model": plan.model,
                     "instructions": instructions,
                     "input": input,
                     "store": false,
                     "stream": true,
                 ]
+                if allowReasoningEffort,
+                   Self.isReasoningModel(plan.model),
+                   let effort = Self.defaultReasoningEffort(for: plan.model) {
+                    bare["reasoning"] = ["effort": effort]
+                }
+                return bare
             }
             body["model"] = plan.model
             body["instructions"] = instructions
             body["input"] = input
             body["store"] = false
             body["max_output_tokens"] = 2048
+            if allowReasoningEffort,
+               Self.isReasoningModel(plan.model),
+               body["reasoning"] == nil,
+               let effort = Self.defaultReasoningEffort(for: plan.model) {
+                body["reasoning"] = ["effort": effort]
+            }
             if stream {
                 body["stream"] = true
             }
@@ -703,12 +1400,20 @@ public struct UniversalLLMExecutor: Sendable {
             body["model"] = plan.model
             body["max_tokens"] = 2048
             if !system.isEmpty {
-                body["system"] = system
+                if system.count >= 1500 {
+                    body["system"] = [[
+                        "type": "text",
+                        "text": system,
+                        "cache_control": ["type": "ephemeral"],
+                    ]]
+                } else {
+                    body["system"] = system
+                }
             }
             body["messages"] = [["role": "user", "content": user]]
             return body
 
-        default: // "chat_completions"
+        case "chat_completions":
             body["model"] = plan.model
             body["messages"] = [
                 ["role": "system", "content": system],
@@ -718,20 +1423,32 @@ public struct UniversalLLMExecutor: Sendable {
             let usingPrediction = !isReasoning && prediction != nil && plan.supportsPredictedOutputs
             let maxField = (plan.maxTokensField?.isEmpty == false) ? (plan.maxTokensField ?? "max_tokens") : "max_tokens"
             if isReasoning {
-                if body["reasoning_effort"] == nil {
-                    body["reasoning_effort"] = "minimal"
+                if allowReasoningEffort,
+                   body["reasoning_effort"] == nil,
+                   let effort = Self.defaultReasoningEffort(for: plan.model) {
+                    body["reasoning_effort"] = effort
                 }
-                body["max_completion_tokens"] = 2048
             } else if usingPrediction, let prediction {
+                body.removeValue(forKey: "max_tokens")
+                body.removeValue(forKey: "max_completion_tokens")
+                body.removeValue(forKey: maxField)
                 body["temperature"] = 0.1
                 body["prediction"] = ["type": "content", "content": prediction]
             } else {
                 body["temperature"] = 0.1
-                body[maxField] = 2048
+            }
+            // Match upstream Go internal/llm/openai.go: never inject a hardcoded 2048 cap on
+            // chat_completions; if an explicit extraBodyJSON cap exhausted reasoning, strip it on retry.
+            if !allowMaxTokensCap {
+                body.removeValue(forKey: "max_tokens")
+                body.removeValue(forKey: "max_completion_tokens")
+                body.removeValue(forKey: maxField)
             }
             if stream {
                 body["stream"] = true
             }
+            return body
+        default:
             return body
         }
     }
@@ -740,17 +1457,24 @@ public struct UniversalLLMExecutor: Sendable {
         request: URLRequest,
         plan: ResolvedLLMPlan,
         onDelta: (@Sendable (String) -> Void)?,
-        session: URLSession
+        session: URLSession,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
-        let (bytes, response) = try await session.bytes(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (bytes, response) = try await session.bytes(for: request, delegate: taskDelegate)
+        let httpResp = response as? HTTPURLResponse
+        let status = httpResp?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             var errText = ""
             for try await line in bytes.lines {
                 errText += line
-                if errText.count >= 200 { break }
+                errText += "\n"
+                if errText.count >= 4096 { break }
             }
-            throw UniversalLLMError.httpStatus(status, String(errText.prefix(160)))
+            throw HTTPStatusWithRetryAfter(
+                status: status,
+                detail: Self.extractHTTPErrorDetail(from: errText),
+                retryAfter: httpResp?.value(forHTTPHeaderField: "Retry-After")
+            )
         }
 
         if plan.wireAPI == "responses" {
@@ -765,12 +1489,20 @@ public struct UniversalLLMExecutor: Sendable {
     ) async throws -> String {
         struct StreamChunk: Decodable {
             struct Choice: Decodable {
-                struct Delta: Decodable { var content: String? }
+                struct Delta: Decodable {
+                    var content: String?
+                    var reasoning_content: String?
+                    var reasoning: String?
+                }
                 var delta: Delta?
+                var finish_reason: String?
             }
             var choices: [Choice]?
         }
         var full = ""
+        var sawReasoning = false
+        var finishReason = ""
+        let decoder = JSONDecoder()
         for try await line in bytes.lines {
             try Task.checkCancellation()
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -778,17 +1510,34 @@ public struct UniversalLLMExecutor: Sendable {
             let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { break }
             guard let data = payload.data(using: .utf8),
-                  let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data),
-                  let delta = chunk.choices?.first?.delta?.content,
-                  !delta.isEmpty else {
+                  let chunk = try? decoder.decode(StreamChunk.self, from: data),
+                  let choice = chunk.choices?.first else {
                 continue
             }
-            full += delta
-            onDelta?(full)
+            if let reason = choice.finish_reason, !reason.isEmpty {
+                finishReason = reason
+            }
+            if let r = choice.delta?.reasoning_content, !r.isEmpty {
+                sawReasoning = true
+            } else if let r = choice.delta?.reasoning, !r.isEmpty {
+                sawReasoning = true
+            }
+            if let delta = choice.delta?.content, !delta.isEmpty {
+                full += delta
+                let preview = LLMOutputSanitizer.sanitizeStreamingPreview(full)
+                if !preview.isEmpty {
+                    onDelta?(preview)
+                }
+            }
         }
-        let cleaned = full.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { throw UniversalLLMError.emptyStream }
-        return full
+        let cleaned = LLMOutputSanitizer.stripLeadingThinkingAndProtocol(full).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty {
+            if finishReason == "length" || sawReasoning {
+                throw ReasoningBudgetExhaustedError()
+            }
+            throw UniversalLLMError.emptyStream
+        }
+        return cleaned
     }
 
     private func parseResponsesSSE(
@@ -844,13 +1593,19 @@ public struct UniversalLLMExecutor: Sendable {
     private func performNonStreaming(
         request: URLRequest,
         plan: ResolvedLLMPlan,
-        session: URLSession
+        session: URLSession,
+        taskDelegate: (any URLSessionTaskDelegate)? = nil
     ) async throws -> String {
-        let (data, response) = try await session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, response) = try await session.data(for: request, delegate: taskDelegate)
+        let httpResp = response as? HTTPURLResponse
+        let status = httpResp?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let detail = String(data: data.prefix(160), encoding: .utf8) ?? ""
-            throw UniversalLLMError.httpStatus(status, detail)
+            let raw = String(data: data.prefix(4096), encoding: .utf8) ?? ""
+            throw HTTPStatusWithRetryAfter(
+                status: status,
+                detail: Self.extractHTTPErrorDetail(from: raw),
+                retryAfter: httpResp?.value(forHTTPHeaderField: "Retry-After")
+            )
         }
         switch plan.wireAPI {
         case "responses":
@@ -869,16 +1624,33 @@ public struct UniversalLLMExecutor: Sendable {
                 .compactMap(\.text)
                 .joined()
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        default:
+        case "chat_completions":
             struct Reply: Decodable {
                 struct Choice: Decodable {
-                    struct Message: Decodable { var content: String? }
+                    struct Message: Decodable {
+                        var content: String?
+                        var reasoning_content: String?
+                        var reasoning: String?
+                    }
                     var message: Message?
+                    var finish_reason: String?
                 }
                 var choices: [Choice]?
             }
             let decoded = try JSONDecoder().decode(Reply.self, from: data)
-            return decoded.choices?.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let choice = decoded.choices?.first
+            let rawContent = choice?.message?.content ?? ""
+            let cleaned = LLMOutputSanitizer.stripLeadingThinkingAndProtocol(rawContent).trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty {
+                let hasReasoning = !(choice?.message?.reasoning_content ?? "").isEmpty
+                    || !(choice?.message?.reasoning ?? "").isEmpty
+                if choice?.finish_reason == "length" || hasReasoning {
+                    throw ReasoningBudgetExhaustedError()
+                }
+            }
+            return cleaned
+        default:
+            throw UniversalLLMError.unsupportedWireAPI(plan.wireAPI)
         }
     }
 
@@ -898,7 +1670,75 @@ public struct UniversalLLMExecutor: Sendable {
     }
 
     private static func isReasoningModel(_ model: String) -> Bool {
-        let m = model.lowercased()
-        return m.hasPrefix("gpt-5") || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4")
+        let base = normalizedModelID(model)
+        return base.hasPrefix("gpt-5") || base.hasPrefix("gpt-6") || base.hasPrefix("o1") || base.hasPrefix("o3") || base.hasPrefix("o4")
+    }
+
+    private static func normalizedModelID(_ model: String) -> String {
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let slash = lower.lastIndex(of: "/") {
+            return String(lower[lower.index(after: slash)...])
+        }
+        return lower
+    }
+
+    /// Selects the lowest-latency supported `reasoning_effort` per OpenAI model family.
+    /// `gpt-5.1` and newer (including `gpt-5.4-mini`) reject `"minimal"` and expect `"none"`.
+    internal static func defaultReasoningEffort(for model: String) -> String? {
+        let m = normalizedModelID(model)
+        if m == "gpt-5-pro" || m.hasPrefix("gpt-5-pro-")
+            || m == "gpt-5.2-pro" || m.hasPrefix("gpt-5.2-pro-")
+            || m == "gpt-5.2-codex" || m.hasPrefix("gpt-5.2-codex-") {
+            return nil
+        }
+        if m.hasPrefix("gpt-5."), m.count >= 7 {
+            let minor = m[m.index(m.startIndex, offsetBy: 6)]
+            if minor >= "1" && minor <= "9" {
+                return "none"
+            }
+        }
+        if m == "gpt-6-pro" || m.hasPrefix("gpt-6-pro-") {
+            return nil
+        }
+        if m == "gpt-6" || m.hasPrefix("gpt-6-") || m.hasPrefix("gpt-6.") {
+            return "none"
+        }
+        if m == "gpt-5" || m.hasPrefix("gpt-5-") {
+            return "minimal"
+        }
+        if m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4") {
+            return "low"
+        }
+        return nil
+    }
+
+    /// Extracts a clean, single-line human-readable error message from JSON API errors
+    /// (up to 400 characters) instead of returning truncated pretty-printed JSON braces.
+    public static func extractHTTPErrorDetail(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let errDict = obj["error"] as? [String: Any],
+               let msg = errDict["message"] as? String {
+                let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return String(clean.prefix(400)) }
+            }
+            if let errStr = obj["error"] as? String {
+                let clean = errStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return String(clean.prefix(400)) }
+            }
+            for key in ["message", "detail"] {
+                if let str = obj[key] as? String {
+                    let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return String(clean.prefix(400)) }
+                }
+            }
+        }
+        let collapsed = trimmed
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return String(collapsed.prefix(400))
     }
 }

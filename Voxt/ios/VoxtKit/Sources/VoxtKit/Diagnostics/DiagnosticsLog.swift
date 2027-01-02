@@ -232,8 +232,12 @@ public struct DiagnosticsConfig: Codable, Equatable, Sendable {
     public var includePrompts: Bool
     public var includeAudioDiagnostics: Bool
 
+    public var hasSensitiveCapture: Bool {
+        includeTextContent || includePrompts || includeAudioDiagnostics
+    }
+
     public init(
-        enabled: Bool = false,
+        enabled: Bool = true,
         includeTextContent: Bool = false,
         includePrompts: Bool = false,
         includeAudioDiagnostics: Bool = false
@@ -270,9 +274,11 @@ public struct DiagnosticsEvent: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// Thread-safe, privacy-tiered ring-buffer diagnostics logger for troubleshooting.
-/// Off by default (zero overhead); when enabled, redacts text/prompts unless
-/// explicitly opted in and always strips API keys / auth tokens.
+/// Thread-safe, privacy-tiered ring-buffer diagnostics and telemetry logger.
+/// Lightweight standard mode (timings, error codes, memory, battery) is on by
+/// default (< 3 MB, 7-day rolling window). Text, prompts, and audio stay off
+/// unless explicitly opted in, and API keys / auth tokens are always stripped.
+/// Turning `enabled` off immediately stops recording and clears both events and telemetry.
 public final class DiagnosticsLog: @unchecked Sendable {
     public static let shared = DiagnosticsLog()
 
@@ -284,7 +290,9 @@ public final class DiagnosticsLog: @unchecked Sendable {
     private let maxEvents: Int
     private let lock = NSLock()
     private var config = DiagnosticsConfig()
+    private var hasConfigured = false
     private var buffer: [DiagnosticsEvent] = []
+    private var telemetryBuffer: [DiagnosticsStore.TelemetryRun] = []
     private var store: DiagnosticsStore?
     private let audioComparisonDir: URL
 
@@ -310,19 +318,60 @@ public final class DiagnosticsLog: @unchecked Sendable {
     }
 
     public func setConfig(_ newConfig: DiagnosticsConfig) {
-        let (shouldPurgeAudio, activeStore): (Bool, DiagnosticsStore?) = lock.withLock {
+        let (shouldPurgeAudio, activeStore, shouldPurgeTakeLog): (Bool, DiagnosticsStore?, Bool) = lock.withLock {
             let wasEnabled = config.enabled
             let hadAudio = config.includeAudioDiagnostics
+            let wasConfigured = hasConfigured
+            hasConfigured = true
             config = newConfig
-            if wasEnabled && !newConfig.enabled {
+            let turnedOff = wasConfigured && wasEnabled && !newConfig.enabled
+            if turnedOff {
                 buffer.removeAll(keepingCapacity: false)
+                telemetryBuffer.removeAll(keepingCapacity: false)
             }
-            return ((!newConfig.enabled || !newConfig.includeAudioDiagnostics) && (wasEnabled || hadAudio), wasEnabled && !newConfig.enabled ? store : nil)
+            let shouldPurgeAudio = turnedOff || (hadAudio && !newConfig.includeAudioDiagnostics)
+            return (shouldPurgeAudio, turnedOff ? store : nil, turnedOff)
         }
         activeStore?.clear(source: "app")
+        activeStore?.clearTelemetryRuns()
         if shouldPurgeAudio {
             removeAudioComparisonFiles()
         }
+        if shouldPurgeTakeLog && self === DiagnosticsLog.shared {
+            TakeLog.shared?.clearFiles()
+        }
+    }
+
+    public func recordTelemetryRun(_ run: DiagnosticsStore.TelemetryRun) {
+        let activeStore: DiagnosticsStore? = lock.withLock {
+            guard config.enabled else { return nil }
+            if let store { return store }
+            telemetryBuffer.append(run)
+            if telemetryBuffer.count > 2000 {
+                telemetryBuffer.removeFirst(telemetryBuffer.count - 2000)
+            }
+            return nil
+        }
+        activeStore?.recordTelemetryRun(run)
+    }
+
+    public func queryTelemetryRuns(since cutoff: Date? = nil, limit: Int = 5000) -> [DiagnosticsStore.TelemetryRun] {
+        let (activeStore, fallback): (DiagnosticsStore?, [DiagnosticsStore.TelemetryRun]) = lock.withLock {
+            (store, telemetryBuffer)
+        }
+        if let activeStore {
+            return activeStore.queryTelemetryRuns(since: cutoff, limit: limit)
+        }
+        let filtered = cutoff.map { cut in fallback.filter { $0.timestamp >= cut } } ?? fallback
+        return Array(filtered.suffix(max(1, limit)))
+    }
+
+    public func clearTelemetryRuns() {
+        let activeStore: DiagnosticsStore? = lock.withLock {
+            telemetryBuffer.removeAll(keepingCapacity: false)
+            return store
+        }
+        activeStore?.clearTelemetryRuns()
     }
 
     public func record(
@@ -442,10 +491,15 @@ public final class DiagnosticsLog: @unchecked Sendable {
     public func clear() {
         let activeStore: DiagnosticsStore? = lock.withLock {
             buffer.removeAll(keepingCapacity: false)
+            telemetryBuffer.removeAll(keepingCapacity: false)
             return store
         }
         activeStore?.clear(source: "app")
+        activeStore?.clearTelemetryRuns()
         removeAudioComparisonFiles()
+        if self === DiagnosticsLog.shared {
+            TakeLog.shared?.clearFiles()
+        }
     }
 
     /// Opt-in A/B audio snapshot paths (only populated when both `enabled` and
@@ -518,7 +572,15 @@ public final class DiagnosticsLog: @unchecked Sendable {
 
     private func removeAudioComparisonFiles() {
         lock.withLock {
-            try? FileManager.default.removeItem(at: audioComparisonDir)
+            if let dbURL = store?.url,
+               dbURL.deletingLastPathComponent().standardizedFileURL == audioComparisonDir.standardizedFileURL {
+                let items = (try? FileManager.default.contentsOfDirectory(at: audioComparisonDir, includingPropertiesForKeys: nil)) ?? []
+                for item in items where ["wav", "m4a", "caf"].contains(item.pathExtension.lowercased()) {
+                    try? FileManager.default.removeItem(at: item)
+                }
+            } else {
+                try? FileManager.default.removeItem(at: audioComparisonDir)
+            }
         }
     }
 
@@ -847,6 +909,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
         crashArtifacts: [DiagnosticsCrashArtifact] = [],
         extraAudioFiles: [AudioSnapshotReference] = [],
         recentHistoryEntries: [HistoryEntry] = [],
+        takeLogURL: URL? = nil,
         preferZip: Bool = true,
         anonymize: Bool = false,
         now: Date = Date(),
@@ -996,6 +1059,20 @@ public final class DiagnosticsLog: @unchecked Sendable {
                 ("events.json", eventsData),
                 ("eval_samples.json", evalData),
             ]
+            let telemetryRuns = queryTelemetryRuns(since: TelemetryTimeWindow.day7.cutoffDate(from: now), limit: 5000)
+            let telemetryPayload = TelemetryAnalytics.makeExportPayload(runs: telemetryRuns, now: now)
+            let telemetryEncoder = JSONEncoder()
+            telemetryEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            telemetryEncoder.dateEncodingStrategy = .iso8601
+            if let telemetryData = try? telemetryEncoder.encode(telemetryPayload) {
+                entries.append(("performance_metrics.json", telemetryData))
+            }
+            if cfg.enabled {
+                let resolvedTakeLogURL = takeLogURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dictations.jsonl")
+                if let resolvedTakeLogURL, let takeLogData = try? Data(contentsOf: resolvedTakeLogURL), !takeLogData.isEmpty {
+                    entries.append(("dictations.jsonl", takeLogData))
+                }
+            }
             if let systemSnapshot, let sysData = try? encoder.encode(systemSnapshot) {
                 entries.append(("system.json", sysData))
             }

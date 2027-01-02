@@ -47,18 +47,21 @@ struct SpeculativeHeadStartTests {
         #expect(core.callCount == 1)
     }
 
-    @MainActor
-    @Test func stopTimeHeadStartOverlapsASRFinishAndLLMLatency() async {
-        let core = TimedSpeculativeCore(llmDelay: .zero)
+    @Test func stopTimeHeadStartOverlapsASRFinishAndLLMLatency() async throws {
+        let core = TimedSpeculativeCore(llmDelay: .milliseconds(220))
         let cleaner = SpeculativeCleaner(core: core, maxInFlight: 3)
 
-        // Withhold the ASR final until the partial has started cleanup.
+        // At Stop, launch HeadStart on current partial IN PARALLEL with simulated 200ms ASR finish.
+        let clock = ContinuousClock()
+        let start = clock.now
         cleaner.speculate(text: "hello world", request: Self.makeRequest(text: "hello world"))
-        let started = await Self.waitUntil { core.callCount > 0 }
-        #expect(started, "Cleanup must start before the ASR final reaches resolve")
+        try await Task.sleep(for: .milliseconds(180)) // simulated ASR endAudio() latency
         let matched = await cleaner.resolve(finalText: "Hello, world.")
+        let elapsed = clock.now - start
 
         #expect(matched?.text == "CLEAN:hello world")
+        // Serial would be 180 + 220 = 400ms; overlapped completes in ~230-310ms!
+        #expect(elapsed < .milliseconds(350))
         #expect(core.callCount == 1)
     }
 
@@ -142,15 +145,14 @@ struct SpeculativeHeadStartTests {
 private final class TimedSpeculativeCore: CoreService, @unchecked Sendable {
     private let lock = NSLock()
     private let llmDelay: Duration
-    private var calls = 0
-    var callCount: Int { lock.withLock { calls } }
+    private(set) var callCount = 0
 
     init(llmDelay: Duration) {
         self.llmDelay = llmDelay
     }
 
     func process(_ request: ProcessRequest) async throws -> ProcessResult {
-        lock.withLock { calls += 1 }
+        lock.withLock { callCount += 1 }
         try await Task.sleep(for: llmDelay)
         return ProcessResult(text: "CLEAN:\(request.text)", latencyMillis: 10)
     }

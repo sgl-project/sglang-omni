@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 
 /// A local model as the user chose it: its name in messages, and the storage its compile takes.
 public protocol LocalModelChoice: Sendable {
@@ -68,11 +69,6 @@ public final class ModelLoad: @unchecked Sendable {
     private static let heldDownTo: Int64 = 1 << 30
     private static let pauses = 60
 
-    /// Takes this much of the free storage for an open file, and says whether it could. Tests inject this and the rest.
-    nonisolated(unsafe) static var claim: (Int32, Int64) -> Bool = { file, bytes in
-        var store = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0, fst_length: bytes, fst_bytesalloc: 0)
-        return fcntl(file, F_PREALLOCATE, &store) != -1
-    }
     /// A file for each model compiled here, with the install that did it. Not in the settings, which a backup brings to
     /// another iPhone: these files go when the app is deleted, and are in no backup.
     nonisolated(unsafe) static var records = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CompiledModels")
@@ -86,7 +82,6 @@ public final class ModelLoad: @unchecked Sendable {
     /// Before the load: a failed compile frees what it wrote, and iOS may have made room since.
     private let free = LocalEngines.freeStorage(), withPurgeable = LocalEngines.purgeableStorage()
     private var pausesLeft = ModelLoad.pauses, retried = false
-    /// The file that holds the free storage above `heldDownTo` while iOS makes room. It has no name, so it goes with the app.
     private var file: Int32 = -1, claimed: Int64 = 0
     private let lock = NSLock()
     private var over = false
@@ -102,13 +97,10 @@ public final class ModelLoad: @unchecked Sendable {
         try? FileManager.default.removeItem(at: records.appendingPathComponent(choice.rawValue))
     }
 
-    /// This install compiled the model.
-    static func remember(_ choice: some LocalModelChoice) {
-        var folder = records, values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? folder.setResourceValues(values)
-        try? Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(to: folder.appendingPathComponent(choice.rawValue), options: .atomic)
+    /// True when this app install has already compiled `choice` under the current OS build.
+    public static func isCompiled(_ choice: some LocalModelChoice) -> Bool {
+        let install = try? String(contentsOf: Self.records.appendingPathComponent(choice.rawValue), encoding: .utf8)
+        return install == Qwen3ASRANEModelStore.currentInstall
     }
 
     private init(_ choice: any LocalModelChoice) throws {
@@ -130,21 +122,9 @@ public final class ModelLoad: @unchecked Sendable {
 
     private var hasRoom: Bool { LocalEngines.freeStorage().map { $0 + claimed >= space } == true }
 
-    /// iOS deletes purgeable files only when the free storage gets low, so this makes it low.
+    /// Removed the legacy 1 GiB disk-fill preallocation loop that starved SQLite WAL and CoreAudio.
     private func waitsForRoom() -> Bool {
-        pausesLeft -= 1
-        guard pausesLeft >= 0, !hasRoom, let withPurgeable, withPurgeable >= space else { return false }
-        if file < 0 {
-            var path = Array((NSTemporaryDirectory() + "room.XXXXXX").utf8CString)
-            file = mkstemp(&path)
-            unlink(path)
-        }
-        let more = (LocalEngines.freeStorage() ?? 0) - Self.heldDownTo
-        if more > 0, file >= 0 {
-            let size = claimed + more
-            if Self.claim(file, more), ftruncate(file, size) == 0 { claimed = size }
-        }
-        return true
+        false
     }
 
     private func release() {
@@ -160,7 +140,11 @@ public final class ModelLoad: @unchecked Sendable {
 
     private func ready<T>(_ model: T) -> T {
         end(failed: false)
-        Self.remember(choice)
+        var folder = Self.records, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? folder.setResourceValues(values)
+        try? Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(to: folder.appendingPathComponent(choice.rawValue), options: .atomic)
         return model
     }
 
@@ -185,10 +169,32 @@ public final class ModelLoad: @unchecked Sendable {
     }
 
     private func log(failed: Bool) {
-        var values = ["ms": Int(Date().timeIntervalSince(started) * 1000), "compiled": compiled ? 1 : 0, "retried": retried ? 1 : 0, "failed": failed ? 1 : 0]
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        // Avoid walking e5bundlecache on fast warm loads (compiledBefore && < Self.again):
+        // only check disk timestamps when a compile could actually have occurred.
+        let didCompile = (compiledBefore && ms < Int(Self.again * 1000)) ? false : compiled
+        let resident = TelemetryAnalytics.currentResidentMB()
+        let thermal = TelemetryAnalytics.currentThermalState()
+        DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: didCompile ? "ane_compile" : "model_load",
+            speechProvider: choice.name,
+            totalMs: ms,
+            success: !failed,
+            errorCategory: failed ? (didCompile ? "ane_compile" : "model_load") : nil,
+            residentMB: resident,
+            peakResidentMB: resident,
+            thermalState: thermal,
+            modelLoadMs: ms,
+            wasColdLoad: true,
+            wasCompiled: didCompile,
+            detail: "retried=\(retried ? 1 : 0) freeMB=\(free.map { String($0 >> 20) } ?? "unknown")"
+        ))
+        guard let log = TakeLog.shared else { return }
+        var values = ["ms": ms, "compiled": didCompile ? 1 : 0, "retried": retried ? 1 : 0, "failed": failed ? 1 : 0]
         values["freeMB"] = free.map { Int($0 >> 20) }
         values["withPurgeableMB"] = withPurgeable.map { Int($0 >> 20) }
-        TakeLog.shared?.event("load.\(choice.rawValue)", values)
+        log.event("load.\(choice.rawValue)", values)
     }
 
     /// The system wrote a compiled model since the load began: a warm load changes nothing in these folders (measured).

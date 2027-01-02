@@ -481,6 +481,10 @@ def audit_bundle(
                                     sc_errors.append(
                                         f"{template_id}.{locale}: URL is empty and fallback ShortcutTemplates/{fallback.name} is missing or empty"
                                     )
+                                elif fallback.read_bytes()[:4] != b"AEA1":
+                                    sc_errors.append(
+                                        f"{template_id}.{locale}: fallback ShortcutTemplates/{fallback.name} is missing AEA1 Apple-signed header"
+                                    )
                                 else:
                                     fallback_count += 1
                 if sc_errors:
@@ -497,6 +501,49 @@ def audit_bundle(
                 False,
                 "ShortcutLinks.json top-level value must be a JSON object",
             )
+
+    # 6. Privacy manifests (ITMS-91053): main app + both app extensions must bundle a valid PrivacyInfo.xcprivacy.
+    privacy_targets = [
+        ("privacy:main", app_path / "PrivacyInfo.xcprivacy"),
+        (
+            "privacy:keyboard",
+            app_path
+            / "PlugIns"
+            / "VoxtKeyboardExtension.appex"
+            / "PrivacyInfo.xcprivacy",
+        ),
+        (
+            "privacy:liveactivity",
+            app_path
+            / "PlugIns"
+            / "VoxtLiveActivityExtension.appex"
+            / "PrivacyInfo.xcprivacy",
+        ),
+    ]
+    for check_name, manifest_path in privacy_targets:
+        if not manifest_path.is_file():
+            record(check_name, False, f"Missing {manifest_path.relative_to(app_path)}")
+            continue
+        doc, err = load_plist_or_strings(manifest_path)
+        if err or not isinstance(doc, dict):
+            record(
+                check_name,
+                False,
+                err or f"Invalid plist at {manifest_path.relative_to(app_path)}",
+            )
+            continue
+        tracking = doc.get("NSPrivacyTracking")
+        api_types = doc.get("NSPrivacyAccessedAPITypes")
+        ok = (tracking is False) and isinstance(api_types, list) and len(api_types) > 0
+        record(
+            check_name,
+            ok,
+            (
+                f"Valid manifest (tracking=False, {len(api_types)} API categories)"
+                if ok
+                else f"Expected NSPrivacyTracking=False and non-empty NSPrivacyAccessedAPITypes (got tracking={tracking!r}, apis={len(api_types) if isinstance(api_types, list) else type(api_types).__name__})"
+            ),
+        )
 
     return {"app": str(app_path), "checks": checks, "failures": failures}
 

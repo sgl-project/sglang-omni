@@ -101,6 +101,10 @@ struct SendToConnectorSheet: View {
         return false
     }
 
+    private var connectedApps: [KotoMCPServerConfig] {
+        model.connectedConnectors
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: VoxtSpacing.sp4) {
@@ -174,7 +178,9 @@ struct SendToConnectorSheet: View {
                 .voxtThemed()
             }
             .onAppear {
-                selectedScope = hasSummary ? .summaryOnly : .transcriptOnly
+                selectedScope = hasSummary
+                    ? (connectedApps.first?.contentScope ?? .summaryAndTranscript)
+                    : .transcriptOnly
             }
         }
         .presentationDetents([.medium, .large])

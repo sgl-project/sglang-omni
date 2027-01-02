@@ -81,6 +81,7 @@ func writeWAVPCM16(path string, pcm []byte, sr int) error {
 func main() {
 	inPath := flag.String("in", "", "input 16-bit mono WAV file")
 	outPath := flag.String("out", "", "optional cleaned WAV output path")
+	profile := flag.String("profile", "", "optional DSP profile (default, no_vpio_close, ambient_meeting)")
 	flag.Parse()
 	if *inPath == "" {
 		fmt.Fprintln(os.Stderr, "missing -in")
@@ -91,7 +92,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	cleaned, rep := dsp.ProcessAdaptiveFile(pcm, sr, dsp.AdaptiveParams{})
+	cleaned, rep := dsp.ProcessAdaptiveFile(pcm, sr, dsp.AdaptiveParamsForProfile(*profile))
 	if *outPath != "" {
 		if err := writeWAVPCM16(*outPath, cleaned, sr); err != nil {
 			fmt.Fprintln(os.Stderr, err)

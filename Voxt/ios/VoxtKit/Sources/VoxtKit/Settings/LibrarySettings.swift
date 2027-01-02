@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 
 /// A Voxt library file's settings as the core reads them (ios/voxtcore/
 /// library.go): the macOS app's Settings → Storage export, or this app's.
@@ -6,18 +7,21 @@ import Foundation
 public struct Library: Codable, Equatable, Sendable {
     public struct FeatureSettings: Codable, Equatable, Sendable {
         public var cleanup = false
+        public var basicCleanup: Bool? = nil
         public var structure: Bool? = nil
         public var prompt: String? = nil
         public var omitTrailingPeriod: Bool? = nil
         public var chineseSpacing: String? = nil
         public init(
             cleanup: Bool = false,
+            basicCleanup: Bool? = nil,
             structure: Bool? = nil,
             prompt: String? = nil,
             omitTrailingPeriod: Bool? = nil,
             chineseSpacing: String? = nil
         ) {
             self.cleanup = cleanup
+            self.basicCleanup = basicCleanup
             self.structure = structure
             self.prompt = prompt
             self.omitTrailingPeriod = omitTrailingPeriod
@@ -28,11 +32,19 @@ public struct Library: Codable, Equatable, Sendable {
         public var enabled = true
         public var speechContext: String? = nil
         public var notes: String? = nil
+        public var notesOff: Bool? = nil
         public var terms: [Term]? = nil
-        public init(enabled: Bool = true, speechContext: String? = nil, notes: String? = nil, terms: [Term]? = nil) {
+        public init(
+            enabled: Bool = true,
+            speechContext: String? = nil,
+            notes: String? = nil,
+            notesOff: Bool? = nil,
+            terms: [Term]? = nil
+        ) {
             self.enabled = enabled
             self.speechContext = speechContext
             self.notes = notes
+            self.notesOff = notesOff
             self.terms = terms
         }
     }
@@ -87,6 +99,7 @@ public extension AppSettings {
         l.otherLanguages = general.otherLanguages
         l.transcribe = .init(
             cleanup: transcribe.cleanup,
+            basicCleanup: transcribe.basicCleanup,
             structure: transcribe.structure,
             prompt: transcribe.prompt,
             omitTrailingPeriod: transcribe.omitTrailingPeriod,
@@ -96,11 +109,11 @@ public extension AppSettings {
         l.targetLanguage = translate.targetLanguage
         l.rewrite = .init(cleanup: rewrite.cleanup, prompt: rewrite.prompt)
 
-        // Export active language model plus all saved language model profiles.
-        l.languageModel = CoreProvider(preset: languageModel.preset, baseURL: languageModel.baseURL, model: languageModel.model)
+        // Export active language model plus all saved language model profiles (never export empty unconfigured preset).
         var exportedLLMs = savedLanguageModels
         let activeLM = activeLanguageModelProfile
         if !activeLM.id.isEmpty {
+            l.languageModel = CoreProvider(preset: languageModel.preset, baseURL: languageModel.baseURL, model: languageModel.model)
             if let idx = exportedLLMs.firstIndex(where: { $0.id == activeLM.id }) {
                 exportedLLMs[idx] = activeLM
             } else {
@@ -122,7 +135,8 @@ public extension AppSettings {
                 endpoint: speech.endpoint,
                 model: speech.model,
                 appID: speech.appID,
-                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt
+                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt,
+                speechTransport: activeSP.speechTransport?.wireValue
             )
             if !activeSP.id.isEmpty {
                 if let idx = exportedSpeech.firstIndex(where: { $0.id == activeSP.id }) {
@@ -139,7 +153,8 @@ public extension AppSettings {
                     endpoint: $0.endpoint,
                     model: $0.model,
                     appID: $0.appID,
-                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt
+                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt,
+                    speechTransport: $0.speechTransport?.wireValue
                 )
             }
         }
@@ -148,6 +163,7 @@ public extension AppSettings {
             enabled: dictionary.enabled,
             speechContext: dictionary.speechContext.isEmpty ? nil : dictionary.speechContext,
             notes: dictionary.notes,
+            notesOff: dictionary.notesOff ? true : nil,
             terms: dictionary.terms
         )
         l.snippets = snippets
@@ -173,6 +189,21 @@ public extension AppSettings {
             }
             return ""
         }
+        func safeLLMModel(for m: CoreProvider, resolvedBaseURL: String) -> String {
+            let incomingBaseURL = (m.baseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if SavedProviderProfile.isCustomID(m.preset),
+               hasKey(KeyAccount.languageModel(m.preset)),
+               !incomingBaseURL.isEmpty,
+               incomingBaseURL != resolvedBaseURL {
+                if m.preset == languageModel.preset, !languageModel.model.isEmpty {
+                    return languageModel.model
+                }
+                if let existing = savedLanguageModels.first(where: { $0.id == m.preset }), !existing.model.isEmpty {
+                    return existing.model
+                }
+            }
+            return m.model ?? ""
+        }
         func safeSpeechEndpoint(for s: SpeechProvider) -> String {
             guard hasKey(KeyAccount.speech(s.preset)) else { return s.endpoint ?? "" }
             if speech.engine == .remote && speech.preset == s.preset {
@@ -189,7 +220,8 @@ public extension AppSettings {
         let importedSpacing = l.transcribe.chineseSpacing.flatMap { ChineseSpacingMode.parse($0) }
         transcribe = FeatureSettings(
             cleanup: l.transcribe.cleanup,
-            structure: l.transcribe.structure ?? false,
+            basicCleanup: l.transcribe.basicCleanup ?? transcribe.basicCleanup,
+            structure: l.transcribe.structure ?? transcribe.structure,
             prompt: filled(l.transcribe.prompt) ?? transcribe.prompt,
             omitTrailingPeriod: l.transcribe.omitTrailingPeriod ?? transcribe.omitTrailingPeriod,
             chineseSpacing: importedSpacing ?? transcribe.chineseSpacing
@@ -204,14 +236,16 @@ public extension AppSettings {
         // Import all remote LLM configs losslessly before setting the active one.
         for m in l.languageModels ?? [] where !m.preset.isEmpty {
             let baseURL = safeLLMBaseURL(for: m)
+            let resolvedModel = safeLLMModel(for: m, resolvedBaseURL: baseURL)
             upsertSavedLanguageModel(
-                SavedProviderProfile(id: m.preset, endpoint: baseURL, model: m.model ?? ""),
+                SavedProviderProfile(id: m.preset, endpoint: baseURL, model: resolvedModel),
                 activate: false
             )
         }
         if let m = l.languageModel, !m.preset.isEmpty {
             let baseURL = safeLLMBaseURL(for: m)
-            let profile = SavedProviderProfile(id: m.preset, endpoint: baseURL, model: m.model ?? "")
+            let resolvedModel = safeLLMModel(for: m, resolvedBaseURL: baseURL)
+            let profile = SavedProviderProfile(id: m.preset, endpoint: baseURL, model: resolvedModel)
             upsertSavedLanguageModel(profile, activate: true)
             result.languageModel = m.preset
         } else {
@@ -227,7 +261,11 @@ public extension AppSettings {
                     endpoint: endpoint,
                     model: s.model ?? "",
                     appID: s.appID ?? "",
-                    recognitionPrompt: s.recognitionPrompt ?? ""
+                    recognitionPrompt: s.recognitionPrompt ?? "",
+                    speechTransport: s.speechTransport.flatMap {
+                        let t = SpeechTransport.normalized($0)
+                        return t == .automatic ? nil : t
+                    }
                 ),
                 activate: false
             )
@@ -239,10 +277,20 @@ public extension AppSettings {
                 endpoint: endpoint,
                 model: s.model ?? "",
                 appID: s.appID ?? "",
-                recognitionPrompt: s.recognitionPrompt ?? ""
+                recognitionPrompt: s.recognitionPrompt ?? "",
+                speechTransport: s.speechTransport.flatMap {
+                    let t = SpeechTransport.normalized($0)
+                    return t == .automatic ? nil : t
+                }
             )
-            speech.engine = .remote
-            upsertSavedSpeechService(profile, activate: true)
+            let hasImportedSpeechKey = hasKey(KeyAccount.speech(s.preset))
+            if hasImportedSpeechKey {
+                speech.engine = .remote
+                upsertSavedSpeechService(profile, activate: true)
+            } else {
+                upsertSavedSpeechService(profile, activate: false)
+                result.keptSpeech = true
+            }
         } else {
             result.keptSpeech = (l.skipped ?? []).contains(Library.localSpeechModel)
         }
@@ -250,6 +298,9 @@ public extension AppSettings {
         dictionary.enabled = l.dictionary.enabled
         dictionary.speechContext = filled(l.dictionary.speechContext) ?? dictionary.speechContext
         dictionary.notes = filled(l.dictionary.notes) ?? dictionary.notes
+        if let notesOff = l.dictionary.notesOff {
+            dictionary.notesOff = notesOff
+        }
         for t in l.dictionary.terms ?? [] {
             let key = t.term.trimmingCharacters(in: .whitespaces).lowercased()
             guard !key.isEmpty else { continue }
@@ -283,6 +334,7 @@ public extension AppSettings {
         if hasMultiProvider || hasSpeechContext || hasNotes {
             dictionary.advancedEnabled = true
         }
+        reconcileProviderAccountsFromSavedProfiles()
 
         return result
     }

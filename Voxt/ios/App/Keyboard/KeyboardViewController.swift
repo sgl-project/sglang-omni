@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import VoxtBridge
@@ -20,6 +21,7 @@ final class KeyboardViewController: UIInputViewController {
     private var lastReturnKeyProminent = false
     private var deferredPrewarmTask: Task<Void, Never>?
     private var hostLifecycleObservers: [NSObjectProtocol] = []
+    private var languageObserver: AnyCancellable?
     fileprivate private(set) var isKeyboardVisible = false
 
     override func loadView() {
@@ -41,6 +43,7 @@ final class KeyboardViewController: UIInputViewController {
             inKeyboardBackend: backend
         )
         self.model = model
+        observeLanguage(on: model)
 
         let returnKey = resolvedReturnKey()
         lastReturnKeyTitle = returnKey.title
@@ -67,14 +70,20 @@ final class KeyboardViewController: UIInputViewController {
         host.didMove(toParent: self)
         hostingController = host
 
-        // Screen lock (including Low Power Mode 30 s auto-lock) fires NSExtensionHostWillResignActive
-        // before/even if viewWillDisappear is delayed; immediately persist any active in-keyboard
-        // PCM audio synchronously on the main thread so speech is never lost to suspension races.
+        // Screen lock / transient overlays (screenshots, Control Center) fire
+        // NSExtensionHostWillResignActive before/without viewWillDisappear. Synchronously
+        // flush any active Route B PCM on WillResignActive without killing the recording,
+        // and pair with DidBecomeActive so the keyboard never stays stranded.
         let center = NotificationCenter.default
         hostLifecycleObservers = [
             center.addObserver(forName: .NSExtensionHostWillResignActive, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.model?.disappear()
+                    self?.model?.willResignActive()
+                }
+            },
+            center.addObserver(forName: .NSExtensionHostDidBecomeActive, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.model?.didBecomeActive()
                 }
             },
             center.addObserver(forName: .NSExtensionHostDidEnterBackground, object: nil, queue: .main) { [weak self] _ in
@@ -161,6 +170,9 @@ final class KeyboardViewController: UIInputViewController {
                 openApp: { [weak self] in self?.openApp($0) },
                 inKeyboardBackend: backend
             )
+            if let model {
+                observeLanguage(on: model)
+            }
             modelReplaced = true
         }
         guard let model else { return }
@@ -190,6 +202,15 @@ final class KeyboardViewController: UIInputViewController {
                 return button
             }
         )
+    }
+
+    private func observeLanguage(on model: KeyboardModel) {
+        languageObserver = model.$language
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.refreshHostView(force: false)
+            }
     }
 
     private func resolvedReturnKey() -> (title: String?, prominent: Bool) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -85,7 +86,7 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 		dur = time.Duration(estSec) * time.Second
 	}
 
-	httpClient := c.http
+	httpClient := c.restClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 60 * time.Second}
 	}
@@ -97,14 +98,29 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	if err != nil {
 		return asr.Result{}, err
 	}
-	defer c.deleteResource(httpClient, base+"/files/"+fileID)
+	var txID string
+	defer func() {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.deleteResource(httpClient, base+"/files/"+fileID)
+		}()
+		if txID != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c.deleteResource(httpClient, base+"/transcriptions/"+txID)
+			}()
+		}
+		wg.Wait()
+	}()
 
 	// 2. Create async transcription job.
-	txID, err := c.createTranscription(ctx, httpClient, base, model, fileID, req)
+	txID, err = c.createTranscription(ctx, httpClient, base, model, fileID, req)
 	if err != nil {
 		return asr.Result{}, err
 	}
-	defer c.deleteResource(httpClient, base+"/transcriptions/"+txID)
 
 	// 3. Poll until completed or error.
 	pollTimeout := max(60*time.Second, dur+30*time.Second)

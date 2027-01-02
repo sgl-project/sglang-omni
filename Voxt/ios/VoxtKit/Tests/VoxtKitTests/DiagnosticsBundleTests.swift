@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import VoxtBridge
 @testable import VoxtKit
+@testable import VoxtUI
 
 @Suite("Diagnostics Bundle & ZIP Export")
 struct DiagnosticsBundleTests {
@@ -453,6 +454,7 @@ struct DiagnosticsBundleTests {
             "config.json",
             "events.json",
             "eval_samples.json",
+            "performance_metrics.json",
             "audio/raw.wav",
             "audio/cleaned.wav",
             "audio/20261213-163000-take.wav",
@@ -593,6 +595,65 @@ struct DiagnosticsBundleTests {
         #expect(!sample.cleanedOutput.contains("13900139000"))
         #expect(sample.cleanedOutput.contains("[EMAIL]"))
         #expect(sample.cleanedOutput.contains("[PHONE]"))
+    }
+
+    @Test func exportSingleEntryBundlePreservesBreakdownInJSONAndReport() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-case-bd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let bd = PerformanceStageBreakdown(
+            pathKind: .remote,
+            dspEngine: "swift_hpf_norm",
+            dspMs: 9,
+            asrMs: 760,
+            llmMs: 240,
+            asrSubStages: [
+                .init(kind: .encode, ms: 12),
+                .init(kind: .asrServerWait, ms: 710),
+            ],
+            llmSubStages: [
+                .init(kind: .llmFirstToken, ms: 180),
+            ],
+            uploadBytes: 32_768,
+            audioCodec: "m4a"
+        )
+        let metrics = HistoryPerformanceMetrics(
+            totalMs: 1009,
+            dspMs: 9,
+            asrMs: 760,
+            llmMs: 240,
+            speechEngine: "moss",
+            llmProvider: "openai",
+            path: "keyboard_direct",
+            breakdown: bd
+        )
+        let entry = HistoryEntry(
+            feature: .transcribe,
+            speech: "test speech",
+            result: "Test speech.",
+            seconds: 2.0,
+            metrics: metrics
+        )
+        let log = DiagnosticsLog(maxEvents: 10, audioComparisonDir: root.appendingPathComponent("audio-cache"))
+        let zipURL = try log.exportSingleEntryBundle(
+            entry: entry,
+            audioWAVURL: nil,
+            appVersion: "1.0.0 (148)",
+            osVersion: "iOS 27.0",
+            speechSummary: "moss",
+            llmSummary: "openai",
+            to: root.appendingPathComponent("out")
+        )
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        #expect(bundle.samples.first?.breakdown == bd)
+        let reportData = try #require(entries.first(where: { $0.name == "report.txt" })?.data)
+        let report = try #require(String(data: reportData, encoding: .utf8))
+        #expect(report.contains("Breakdown: path=remote dspEngine=swift_hpf_norm dspMs=9"))
+        #expect(report.contains("asrServerWait=710ms"))
+        #expect(report.contains("llmFirstToken=180ms"))
     }
 
     @Test func exportBundleBackfillsArchivedHistoryAudioAndTextWhenOptedInAfterRecording() throws {
@@ -933,5 +994,20 @@ struct DiagnosticsBundleTests {
 
         let configText = String(decoding: try #require(entries.first(where: { $0.name == "config.json" })?.data), as: UTF8.self)
         #expect(configText.contains("notion-create-pages"))
+    }
+
+    @Test func developerAndDiagnosticsRowsAreVisibleByDefaultAndSearchable() {
+        #expect(SettingsView.showsDeveloperRow(query: "") == true)
+        #expect(SettingsView.showsDiagnosticsRow(query: "") == true)
+
+        for q in ["log", "日志", "诊断", "export"] {
+            #expect(SettingsView.showsDiagnosticsRow(query: q) == true, "Diagnostics should match \(q)")
+        }
+        #expect(SettingsView.showsDiagnosticsRow(query: "zzzz") == false)
+
+        for q in ["developer", "开发者"] {
+            #expect(SettingsView.showsDeveloperRow(query: q) == true, "Developer should match \(q)")
+        }
+        #expect(SettingsView.showsDeveloperRow(query: "zzzz") == false)
     }
 }

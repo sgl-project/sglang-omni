@@ -3,19 +3,25 @@
 "Allow Full Access" = "Autoriser l’accès complet";
 "Another recording is already in progress." = "Un autre enregistrement est déjà en cours.";
 "Cancel" = "Annuler";
+"Compile %@ in Voxt" = "Compiler %@ dans Voxt";
 "Connecting mic…" = "Connexion du micro…";
-"Copy" = "Copier";
 "Delete" = "Supprimer";
 "Discard?" = "Ignorer ?";
 "Dismiss" = "Fermer";
+"Done" = "Terminé";
 "Finish" = "Terminer";
+"Go" = "Accéder";
 "History" = "Historique";
 "Hold to speak, or tap to keep going" = "Maintenez pour parler, ou touchez pour continuer";
 "Insert" = "Insérer";
+"Insert Last" = "Insérer le dernier";
+"Insert Raw" = "Insérer l'original";
 "Keep recording" = "Continuer l’enregistrement";
+"Mic closes after %d min idle. Tap to open Voxt" = "Le micro se ferme après %d min d’inactivité. Touchez pour ouvrir Voxt";
+"Mic closes after each take. Tap to open Voxt" = "Le micro se ferme après chaque prise. Touchez pour ouvrir Voxt";
+"Next" = "Suivant";
 "Next keyboard" = "Clavier suivant";
 "Open Voxt" = "Ouvrir Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "Ouvrez Voxt une fois pour qu’iOS garde le micro prêt";
 "Paused while closed" = "En pause clavier fermé";
 "Recording stopped when keyboard closed — saved in History." = "Enregistrement arrêté à la fermeture du clavier — enregistré dans l’historique.";
 "Recording stopped when keyboard closed." = "Enregistrement arrêté à la fermeture du clavier.";
@@ -23,9 +29,10 @@
 "Retry" = "Réessayer";
 "Return" = "Retour";
 "Saved in History" = "Enregistré dans l’historique";
+"Search" = "Rechercher";
+"Send" = "Envoyer";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Réglages → Général → Clavier → Claviers → Voxt";
 "Speak" = "Parler";
-"Tap to cancel" = "Touchez pour annuler";
 "Tap to finish" = "Touchez pour terminer";
 "Tap to speak" = "Touchez pour parler";
 "Tap to start and stop, or hold to speak and release to finish." = "Touchez pour démarrer et arrêter, ou maintenez pour parler puis relâchez.";
@@ -37,8 +44,29 @@
 "Undo" = "Annuler";
 "Update" = "Mise à jour";
 "Your recording is saved." = "Votre enregistrement est sauvegardé.";
-"Done" = "Terminé";
-"Go" = "Accéder";
-"Next" = "Suivant";
-"Search" = "Rechercher";
-"Send" = "Envoyer";
+
+"On-device speech runs in Voxt. Tap to open" = "La voix locale démarre dans Voxt. Toucher pour ouvrir";
+"Tap to open Voxt to start voice" = "Toucher pour ouvrir Voxt et dicter";
+
+"Polishing…" = "Mise en forme…";
+"Finishing previous…" = "Finalisation de la précédente…";
+
+"Re-polish" = "Repolir";
+"Use raw text" = "Utiliser le brut";
+"Listening…" = "Écoute…";
+"Listening, polishes when finished" = "Écoute, mise au point à la fin";
+"Automatic" = "Automatique";
+"Microphone" = "Micro";
+
+"Tap anywhere to speak" = "Touchez n’importe où pour parler";
+"Tap anywhere to finish" = "Touchez n’importe où pour terminer";
+"Back to bottom" = "Retour en bas";
+"Connection dropped. Tap Retry." = "Connexion interrompue. Touchez Réessayer.";
+"Couldn't reach server. Tap Retry." = "Serveur inaccessible. Touchez Réessayer.";
+"Request timed out. Tap Retry." = "Délai dépassé. Touchez Réessayer.";
+"No speech was heard." = "Aucune voix détectée.";
+"Transcription failed." = "Échec de la transcription.";
+"Add the API key in Settings → Language models." = "Ajoutez la clé API dans Réglages → Modèles de langage.";
+"Discard" = "Ignorer";
+"Keep" = "Continuer";
+"Tap anywhere to keep recording" = "Touchez pour continuer";

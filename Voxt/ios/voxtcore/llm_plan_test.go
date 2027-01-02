@@ -196,4 +196,68 @@ func TestResolveLLMPlan_AllDialectsAndSecretFree(t *testing.T) {
 			t.Fatalf("SIWC refresh token leaked into plan: %s", string(encoded))
 		}
 	})
+
+	t.Run("empty_preset_and_empty_custom_model_fail_explicitly", func(t *testing.T) {
+		if _, err := ResolveLLMPlan(LLMPlanRequest{}); err == nil {
+			t.Fatalf("expected error for empty LLM preset")
+		}
+		if _, err := ResolveLLMPlan(LLMPlanRequest{Preset: "custom", BaseURL: "https://example.test/v1"}); err == nil {
+			t.Fatalf("expected error for custom LLM preset without model")
+		}
+	})
+
+	t.Run("gemini_and_anthropic_thinking_off_match_go_generation", func(t *testing.T) {
+		g3, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-3.5-flash-lite"})
+		if err != nil {
+			t.Fatalf("gemini-3.5-flash-lite error: %v", err)
+		}
+		if !strings.Contains(g3.ExtraBodyJSON, `"minimal"`) {
+			t.Fatalf("gemini-3.5-flash-lite must use minimal effort, got %q", g3.ExtraBodyJSON)
+		}
+		g25p, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-2.5-pro"})
+		if err != nil {
+			t.Fatalf("gemini-2.5-pro error: %v", err)
+		}
+		if !strings.Contains(g25p.ExtraBodyJSON, `"low"`) {
+			t.Fatalf("gemini-2.5-pro must use low effort, got %q", g25p.ExtraBodyJSON)
+		}
+		g25f, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-2.5-flash"})
+		if err != nil {
+			t.Fatalf("gemini-2.5-flash error: %v", err)
+		}
+		if !strings.Contains(g25f.ExtraBodyJSON, `"none"`) {
+			t.Fatalf("gemini-2.5-flash must keep reasoning_effort:none, got %q", g25f.ExtraBodyJSON)
+		}
+		g20, err := ResolveLLMPlan(LLMPlanRequest{Preset: "gemini", Model: "gemini-2.0-flash"})
+		if err != nil {
+			t.Fatalf("gemini-2.0-flash error: %v", err)
+		}
+		if strings.Contains(g20.ExtraBodyJSON, "reasoning_effort") {
+			t.Fatalf("gemini-2.0-flash must drop reasoning_effort, got %q", g20.ExtraBodyJSON)
+		}
+
+		s55, err := ResolveLLMPlan(LLMPlanRequest{Preset: "anthropic", Model: "claude-sonnet-5-5", API: llm.APIMessages})
+		if err != nil {
+			t.Fatalf("claude-sonnet-5-5 error: %v", err)
+		}
+		if !strings.Contains(s55.ExtraBodyJSON, `"between_tools"`) {
+			t.Fatalf("claude-sonnet-5-5 must rewrite thinking disabled -> between_tools, got %q", s55.ExtraBodyJSON)
+		}
+		for _, alwaysThink := range []string{"claude-opus-5-5", "claude-fable-1", "claude-mythos-1"} {
+			p, err := ResolveLLMPlan(LLMPlanRequest{Preset: "anthropic", Model: alwaysThink, API: llm.APIMessages})
+			if err != nil {
+				t.Fatalf("%s error: %v", alwaysThink, err)
+			}
+			if strings.Contains(p.ExtraBodyJSON, `"thinking"`) {
+				t.Fatalf("%s must omit thinking field, got %q", alwaysThink, p.ExtraBodyJSON)
+			}
+		}
+		s46, err := ResolveLLMPlan(LLMPlanRequest{Preset: "anthropic", Model: "claude-sonnet-4-6", API: llm.APIMessages})
+		if err != nil {
+			t.Fatalf("claude-sonnet-4-6 error: %v", err)
+		}
+		if !strings.Contains(s46.ExtraBodyJSON, `"disabled"`) {
+			t.Fatalf("claude-sonnet-4-6 must keep thinking disabled, got %q", s46.ExtraBodyJSON)
+		}
+	})
 }

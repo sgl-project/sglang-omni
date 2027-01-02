@@ -83,7 +83,7 @@ import VoxtBridge
         #expect(!inactiveWave.isActive)
     }
 
-    @Test func siriWaveRunsAt60FPSAndRouteALevelPublishCadenceIsSmooth() {
+    @MainActor @Test func siriWaveRunsAt60FPSAndRouteALevelPublishCadenceIsSmooth() {
         #expect(VoxtSiriWave.frameInterval > 0)
         #expect(VoxtSiriWave.frameInterval <= (1.0 / 60.0 + 0.0001))
         // Option 1 Unidirectional Flowing Liquid Ribbon: 3+ wide graceful crests all traveling left -> right (no standing wave).
@@ -191,6 +191,7 @@ import VoxtBridge
 
         #expect(rawNotifications >= 30)
         #expect(structuralNotifications == 0)
+        #expect(observer.revision == 0)
 
         // Structural change (live partial transcript) notifies immediately.
         try channel.publish(
@@ -198,6 +199,7 @@ import VoxtBridge
         )
         model.refresh()
         #expect(structuralNotifications == 1)
+        #expect(observer.revision == 1)
     }
 
     // MARK: - VoiceSession level-tick isolation (0 parent invalidations across 50 level ticks)
@@ -347,5 +349,22 @@ import VoxtBridge
             // Must visibly advance between frames (not frozen).
             #expect(p0.stroke.description != p1.stroke.description)
         }
+    }
+
+    @Test func siriWaveNeverFreezesInKeyboardExtensionBackgroundScenePhase() throws {
+        // Keyboard extensions host SwiftUI inside UIHostingController where scenePhase is .background.
+        #expect(!VoxtSiriWave.shouldPauseTimeline(isActive: true, reduceMotion: false, isBackground: true, observeScenePhase: false))
+        #expect(VoxtSiriWave.shouldPauseTimeline(isActive: true, reduceMotion: false, isBackground: true, observeScenePhase: true))
+        #expect(VoxtSiriWave.shouldPauseTimeline(isActive: true, reduceMotion: true, isBackground: false, observeScenePhase: false))
+        #expect(VoxtSiriWave.shouldPauseTimeline(isActive: false, reduceMotion: false, isBackground: false, observeScenePhase: false))
+
+        let testFile = URL(fileURLWithPath: #filePath)
+        let keyboardViewURL = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxtKeyboard/KeyboardView.swift")
+        let keyboardSrc = try String(contentsOf: keyboardViewURL, encoding: .utf8)
+        #expect(keyboardSrc.contains("observeScenePhase: false"), "KeyboardView must pass observeScenePhase: false so VoxtSiriWave flows horizontally in extensions")
     }
 }

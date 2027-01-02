@@ -87,3 +87,20 @@ func TestPortablePreservesSpeechContext(t *testing.T) {
 		t.Fatalf("empty Portable overwrote SpeechContext: got %q", dst.Dictionary.SpeechContext)
 	}
 }
+
+func TestPortablePreservesNotesOff(t *testing.T) {
+	src := Defaults()
+	src.Dictionary.Notes = "keep me"
+	src.Dictionary.NotesOff = true
+
+	p := PortableOf(src)
+	if !p.Dictionary.NotesOff {
+		t.Fatalf("PortableOf dropped Dictionary.NotesOff")
+	}
+
+	dst := Defaults()
+	p.ApplyKeys(&dst, nil)
+	if !dst.Dictionary.NotesOff {
+		t.Fatalf("ApplyKeys did not preserve Dictionary.NotesOff=true")
+	}
+}

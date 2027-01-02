@@ -648,16 +648,18 @@ struct StartVoxtRecordingWithModeIntent: AudioRecordingIntent, LiveActivityInten
 }
 
 @available(iOS 18.0, *)
-struct PauseResumeVoxtRecordingIntent: AppIntent, AudioRecordingIntent {
+struct PauseResumeVoxtRecordingIntent: AppIntent, AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Pause or Resume Voxt Recording"
     static var description = IntentDescription("Pauses an active Voxt recording, or resumes it if paused.")
     static var openAppWhenRun: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
-    func perform() async throws -> some IntentResult & ReturnsValue<VoxtRecordingStatus> & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ReturnsValue<VoxtRecordingStatus> {
         let snapshot = try await VoxtSystemIntentBridge.shared.pauseOrResumeRecording()
         let status = VoxtRecordingStatus(snapshot: snapshot)
-        return .result(value: status, dialog: IntentDialog("Voxt status: \(status.localizedLabel)"))
+        return .result(value: status)
     }
 }
 
@@ -1252,6 +1254,14 @@ struct VoxtAppShortcutsProvider: AppShortcutsProvider {
             ],
             shortTitle: "Ask Summary",
             systemImageName: "quote.bubble"
+        )
+        AppShortcut(
+            intent: SendRecordingToVoxtConnectorIntent(),
+            phrases: [
+                "Send my latest note with \(.applicationName)"
+            ],
+            shortTitle: "Send Latest Note",
+            systemImageName: "paperplane.fill"
         )
     }
 }

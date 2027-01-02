@@ -58,9 +58,12 @@ func NewAdaptiveFrontEnd(rate int, p AdaptiveParams) *AdaptiveFrontEnd {
 	maxFrames := max(p.FloorWindowMS/adaptiveFrameMS, 5)
 	coef := func(ms float64) float64 { return 1 - math.Exp(-1000/(ms*float64(rate))) }
 	cfg := gtcrn.AdaptiveConfig{
-		BypassFloorDB:    p.DenoiseBypassFloorDB,
-		FullNoiseFloorDB: p.DenoiseFullFloorDB,
-		MaxWet:           p.DenoiseMaxWet,
+		BypassFloorDB:     p.DenoiseBypassFloorDB,
+		FullNoiseFloorDB:  p.DenoiseFullFloorDB,
+		BypassSNRDB:       p.DenoiseBypassSNRDB,
+		FullNoiseSNRDB:    p.DenoiseFullSNRDB,
+		MinSNRGateFloorDB: p.DenoiseMinSNRGateFloorDB,
+		MaxWet:            p.DenoiseMaxWet,
 	}.Resolved()
 	trigger := "bypass"
 	if p.DenoiseOff {

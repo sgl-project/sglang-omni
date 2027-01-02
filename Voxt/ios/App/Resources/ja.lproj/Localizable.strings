@@ -162,3 +162,6 @@
 "Wait for Transcript" = "文字起こしを待つ";
 "What would you like to ask?" = "何を聞きますか？";
 "You do not have any Voxt recordings yet." = "Voxt の録音はまだありません。";
+"Toggle if Recording" = "録音中なら停止";
+"Send Latest Note" = "最新のメモを送信";
+"Start or stop a background Voxt recording from Control Center, the Lock Screen, or the Action Button." = "コントロールセンター、ロック画面、アクションボタンから Voxt のバックグラウンド録音を開始または停止します。";

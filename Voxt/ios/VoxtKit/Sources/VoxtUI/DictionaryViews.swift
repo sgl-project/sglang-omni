@@ -63,7 +63,14 @@ struct DictionarySettings: View {
             Form {
                 Section {
                     Toggle(L("Use the dictionary"), isOn: dict.enabled)
+                        .disabled(model.isScopeLocked(.dictionary))
                         .accessibilityIdentifier("dictionary.enabled")
+                } footer: {
+                    if model.isScopeLocked(.dictionary), let notice = model.managedOrganizationNotice {
+                        Text(notice)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
                 }
 
                 Section {
@@ -115,8 +122,10 @@ struct DictionarySettings: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .disabled(model.isScopeLocked(.dictionary))
                         }
                         .onDelete(perform: deleteFilteredTerms)
+                        .deleteDisabled(model.isScopeLocked(.dictionary))
 
                         Button {
                             openAddTermSheet()
@@ -125,6 +134,7 @@ struct DictionarySettings: View {
                                 .voxtText(.body)
                                 .foregroundStyle(theme.colors.textPrimary.color)
                         }
+                        .disabled(model.isScopeLocked(.dictionary))
                         .accessibilityIdentifier("dictionary.addTerm")
                     }
                 } header: {

@@ -269,3 +269,80 @@ func TestProcessFloat32NoPerHopAllocations(t *testing.T) {
 		t.Fatalf("ProcessFloat32 made %.1f allocs for 10 hops, want <= 2 (no per-hop make)", allocs)
 	}
 }
+
+func TestAdaptiveDenoiserBypassesDenseContinuousCleanSpeech(t *testing.T) {
+	// Construct 4 s of audio (200 frames of 20 ms): 85% active speech at -14 dBFS,
+	// 15% quiet pauses at -45 dBFS. With p20 floor estimation, p20 lands inside
+	// speech (~-14 dBFS) and falsely triggers floor-only denoising even though SNR ~30 dB.
+	const total = SampleRate * 4
+	const frame = SampleRate * 20 / 1000 // 320 samples (20 ms)
+	rng := rand.New(rand.NewPCG(4242, 999))
+
+	dense := make([]float64, total)
+	quietAmp := math.Pow(10, -45.0/20.0)
+	speechAmp := math.Pow(10, -14.0/20.0) * math.Sqrt2
+	pauseFrames := total / frame * 15 / 100 // 30 frames = 15%
+	for i := range total {
+		frameIdx := i / frame
+		dense[i] = rng.NormFloat64() * quietAmp
+		if frameIdx >= pauseFrames {
+			tt := float64(i) / float64(SampleRate)
+			dense[i] += speechAmp * math.Sin(2*math.Pi*440*tt)
+		}
+	}
+
+	noVPIOClose := AdaptiveConfig{
+		BypassFloorDB:       -46.0,
+		FullNoiseFloorDB:    -30.0,
+		BypassSNRDB:         20.0,
+		FullNoiseSNRDB:      10.0,
+		MinSNRGateFloorDB:   -52.0,
+		MaxWet:              0.60,
+		VADSidechainFloorDB: -40.0,
+	}
+	densePCM := toPCM16(dense)
+	for _, tc := range []struct {
+		name string
+		cfg  AdaptiveConfig
+	}{
+		{"default", DefaultAdaptiveConfig()},
+		{"no_vpio_close", noVPIOClose},
+	} {
+		_, rep, err := ProcessAdaptivePCM16(densePCM, tc.cfg)
+		if err != nil {
+			t.Fatalf("%s: ProcessAdaptivePCM16: %v", tc.name, err)
+		}
+		if !rep.Bypassed || rep.WetMix != 0 {
+			t.Errorf("%s: dense continuous clean speech must bypass GTCRN, got %+v", tc.name, rep)
+		}
+	}
+
+	// Genuine steady -31 dBFS background noise with -11 dBFS speech (p10 ~ -31 dBFS)
+	// must still engage GTCRN under both configs.
+	noisy := make([]float64, total)
+	bgAmp := math.Pow(10, -31.0/20.0)
+	loudSpeechAmp := math.Pow(10, -11.0/20.0) * math.Sqrt2
+	for i := range total {
+		noisy[i] = rng.NormFloat64() * bgAmp
+		if i/frame >= total/frame*35/100 {
+			tt := float64(i) / float64(SampleRate)
+			noisy[i] += loudSpeechAmp * math.Sin(2*math.Pi*440*tt)
+		}
+	}
+	noisyPCM := toPCM16(noisy)
+	for _, tc := range []struct {
+		name string
+		cfg  AdaptiveConfig
+	}{
+		{"default", DefaultAdaptiveConfig()},
+		{"no_vpio_close", noVPIOClose},
+	} {
+		_, rep, err := ProcessAdaptivePCM16(noisyPCM, tc.cfg)
+		if err != nil {
+			t.Fatalf("%s noisy: ProcessAdaptivePCM16: %v", tc.name, err)
+		}
+		if rep.Bypassed || rep.WetMix < 0.15 {
+			t.Errorf("%s: steady -31 dBFS noise must engage GTCRN wet >= 0.15, got %+v", tc.name, rep)
+		}
+	}
+}

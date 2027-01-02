@@ -99,7 +99,7 @@ public struct VoxtButtonStyle: ButtonStyle {
         case .primary, .glassProminent:
             return theme.colors.onInk.color
         case .destructive:
-            return Color.white
+            return theme.foundationV2 ? theme.colors.onDanger.color : Color.white
         case .secondary, .subtle, .ghost, .glass:
             return theme.colors.textPrimary.color
         }
@@ -113,8 +113,11 @@ public struct VoxtButtonStyle: ButtonStyle {
                 Capsule().fill(pressed ? theme.colors.inkPressed.color : theme.colors.ink.color)
             )
         case .destructive:
+            let fill = theme.foundationV2
+                ? (pressed ? theme.colors.dangerPressed.color : theme.colors.danger.color)
+                : (pressed ? Color.red.opacity(0.82) : Color.red)
             view.background(
-                Capsule().fill(pressed ? Color.red.opacity(0.82) : Color.red)
+                Capsule().fill(fill)
             )
         case .secondary:
             view

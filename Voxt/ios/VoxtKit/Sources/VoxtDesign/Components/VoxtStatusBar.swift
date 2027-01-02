@@ -72,7 +72,7 @@ public struct VoxtStatusPill<Leading: View, Trailing: View>: View {
     @ViewBuilder
     private var statusText: some View {
         let view = Text(text)
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(theme.foundationV2 ? .system(size: 12.5, weight: .semibold).monospacedDigit() : .system(size: 12.5, weight: .semibold))
             .foregroundStyle(theme.colors.textPrimary.color)
             .lineLimit(1)
             .minimumScaleFactor(0.85)
@@ -230,7 +230,9 @@ public struct VoxtNotice: View {
             .voxtText(.footnote)
             .foregroundStyle(theme.colors.textPrimary.color)
             .multilineTextAlignment(.leading)
+            .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
         if let messageIdentifier {
             view.accessibilityIdentifier(messageIdentifier)
         } else {
@@ -255,7 +257,7 @@ public struct VoxtNotice: View {
         switch tone {
         case .neutral, .success: return theme.colors.textPrimary.color
         case .warning: return theme.colors.warning.color
-        case .error: return theme.colors.ink.color
+        case .error: return theme.foundationV2 ? theme.colors.danger.color : theme.colors.ink.color
         }
     }
 
@@ -263,7 +265,7 @@ public struct VoxtNotice: View {
         switch tone {
         case .neutral, .success: return theme.colors.card.color
         case .warning: return theme.colors.warningSoft.color
-        case .error: return theme.colors.recordSoft.color
+        case .error: return theme.foundationV2 ? theme.colors.dangerSoft.color : theme.colors.recordSoft.color
         }
     }
 }

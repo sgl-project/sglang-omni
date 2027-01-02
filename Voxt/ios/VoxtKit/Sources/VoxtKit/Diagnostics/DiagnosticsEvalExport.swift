@@ -146,6 +146,7 @@ public struct DiagnosticsEvalSample: Codable, Equatable, Sendable {
     public var audioFile: String?
     public var audioStats: AudioStats?
     public var timing: Timing?
+    public var breakdown: PerformanceStageBreakdown?
     public var warning: String?
 
     public init(
@@ -160,6 +161,7 @@ public struct DiagnosticsEvalSample: Codable, Equatable, Sendable {
         audioFile: String? = nil,
         audioStats: AudioStats? = nil,
         timing: Timing? = nil,
+        breakdown: PerformanceStageBreakdown? = nil,
         warning: String? = nil
     ) {
         self.id = id
@@ -173,6 +175,7 @@ public struct DiagnosticsEvalSample: Codable, Equatable, Sendable {
         self.audioFile = audioFile
         self.audioStats = audioStats
         self.timing = timing
+        self.breakdown = breakdown
         self.warning = warning
     }
 }
@@ -429,6 +432,7 @@ extension DiagnosticsLog {
             audioFile: audioArchivePath,
             audioStats: matched?.audioStats,
             timing: effectiveTiming,
+            breakdown: entry.metrics?.breakdown,
             warning: warning.isEmpty ? nil : warning
         )
 
@@ -472,6 +476,11 @@ extension DiagnosticsLog {
         }
         if let t = effectiveTiming {
             lines.append("Timing: path=\(t.path ?? "-") turns=\(t.turns ?? 0) headStart=\(t.headStart ?? "-") asrMs=\(t.asrMs ?? -1) llmMs=\(t.llmMs ?? -1) model=\(t.llmModel ?? "-") totalStopMs=\(t.totalStopMs ?? -1)")
+        }
+        if let bd = entry.metrics?.breakdown {
+            let asrSubs = bd.asrSubStages.map { "\($0.kind.rawValue)=\($0.ms)ms\($0.state.map { "(\($0))" } ?? "")" }.joined(separator: ",")
+            let llmSubs = bd.llmSubStages.map { "\($0.kind.rawValue)=\($0.ms)ms\($0.state.map { "(\($0))" } ?? "")" }.joined(separator: ",")
+            lines.append("Breakdown: path=\(bd.pathKind.rawValue) dspEngine=\(bd.dspEngine ?? "none") dspMs=\(bd.dspMs ?? -1) asrMs=\(bd.asrMs ?? -1) llmMs=\(bd.llmMs ?? -1) asrSub=[\(asrSubs)] llmSub=[\(llmSubs)] uploadBytes=\(bd.uploadBytes ?? -1) codec=\(bd.audioCodec ?? "-")")
         }
         lines.append("")
         lines.append("--- Raw ASR ---")

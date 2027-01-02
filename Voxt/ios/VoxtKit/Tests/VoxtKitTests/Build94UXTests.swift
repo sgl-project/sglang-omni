@@ -155,6 +155,7 @@ struct Build94UXTests {
         )
         model.settings.general.language = "zh-Hans"
         UILanguage.current = "zh-Hans"
+        _ = model.saveKey("sk-test-soniox", for: KeyAccount.speech("soniox"))
         model.settings.speech.engine = .remote
         model.settings.speech.preset = "soniox"
 

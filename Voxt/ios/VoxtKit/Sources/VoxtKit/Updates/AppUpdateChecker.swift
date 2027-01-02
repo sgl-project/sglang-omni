@@ -1,13 +1,42 @@
 import Foundation
 
+/// Single source of truth for distribution-channel feature gating (App Store vs TestFlight / local).
+/// Uses compile-time flag `VOXT_APP_STORE` or `VoxtDistributionChannel` in `Info.plist`, never
+/// `sandboxReceipt`, because Apple App Review tests App Store submissions using sandbox accounts.
+public enum AppReleasePolicy {
+    /// Deterministic test override scoped to the current task.
+    @TaskLocal public static var overrideIsAppStoreBuild: Bool? = nil
+
+    public static var isAppStoreBuild: Bool {
+        if let overrideIsAppStoreBuild {
+            return overrideIsAppStoreBuild
+        }
+        #if VOXT_APP_STORE
+        return true
+        #else
+        let raw = Bundle.main.object(forInfoDictionaryKey: "VoxtDistributionChannel") as? String
+        return raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "appstore"
+        #endif
+    }
+
+    /// Official App Store builds use only official APIs / official OAuth PKCE (e.g. OpenAI API key, OpenRouter OAuth).
+    public static var allowsUnofficialCodexSignIn: Bool { !isAppStoreBuild }
+
+    /// Official App Store builds never query an external custom update feed or link to TestFlight.
+    public static var allowsExternalUpdateFeed: Bool { !isAppStoreBuild }
+}
+
 /// Identifies whether the installed app came from TestFlight (or local dev) vs App Store.
 public enum AppDistributionChannel: String, Codable, Equatable, Sendable {
     case testFlight = "testflight"
     case appStore = "appstore"
 
-    /// Detects the active distribution channel from the App Store receipt path.
-    /// TestFlight and local Xcode builds either have a `sandboxReceipt` or no receipt.
-    public static func detect(receiptURL: URL? = Bundle.main.appStoreReceiptURL) -> AppDistributionChannel {
+    /// Detects the active distribution channel.
+    /// Build-time App Store policy always wins (even when Apple App Review runs under `sandboxReceipt`).
+    public static func detect(receiptURL: URL? = nil) -> AppDistributionChannel {
+        if AppReleasePolicy.isAppStoreBuild {
+            return .appStore
+        }
         guard let receiptURL else { return .testFlight }
         if receiptURL.lastPathComponent == "sandboxReceipt" {
             return .testFlight
@@ -165,6 +194,14 @@ public enum AppUpdateAvailability: Equatable, Sendable {
         }
     }
 
+    /// True when the remote feed marks the current build below `minSupportedBuild`.
+    public var isMandatory: Bool {
+        if case .updateAvailable(_, _, let isMandatory, _) = self {
+            return isMandatory
+        }
+        return false
+    }
+
     /// True when the non-intrusive Home card should be shown (always true for mandatory updates).
     public var shouldShowBanner: Bool {
         switch self {
@@ -242,10 +279,32 @@ public enum AppUpdateFetchState: Equatable, Sendable {
 /// Lightweight, throttled JSON update checker for TestFlight & App Store builds.
 public actor AppUpdateChecker {
     public static let defaultFeedURL = URL(string: "https://voxt-mobile.jingtao.io/updates/ios.json")!
+    public static let defaultMinimumAutoInterval: TimeInterval = 30 * 60
     public static let dismissedBuildDefaultsKey = "voxt.updates.dismissedBuild"
     public static let lastCheckedDefaultsKey = "voxt.updates.lastCheckedAt"
+    public static let nextAutoRetryDefaultsKey = "voxt.updates.nextAutoRetryAt"
+    public static let failureCountDefaultsKey = "voxt.updates.consecutiveFailures"
+
+    public static func failureBackoffInterval(forFailureCount count: Int) -> TimeInterval {
+        switch count {
+        case ..<1: return 0
+        case 1: return 15 * 60
+        case 2: return 60 * 60
+        default: return 6 * 3600
+        }
+    }
 
     public typealias FetchHandler = @Sendable (URL) async throws -> (Data, HTTPURLResponse)
+
+    private static let ephemeralSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 4
+        config.timeoutIntervalForResource = 6
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
 
     private let feedURL: URL
     private let channel: AppDistributionChannel
@@ -256,14 +315,19 @@ public actor AppUpdateChecker {
 
     private var lastCheckedAt: Date?
     private var lastFeed: AppUpdateFeed?
+    private var consecutiveFailures: Int
+    private var nextAllowedAutoAttemptAt: Date?
+    private var inFlight: Bool = false
 
     public init(
         feedURL: URL = AppUpdateChecker.defaultFeedURL,
         channel: AppDistributionChannel = AppDistributionChannel.detect(),
         currentVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0",
         currentBuild: Int = Int((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "0") ?? 0,
-        minimumAutoInterval: TimeInterval = 4 * 3600,
+        minimumAutoInterval: TimeInterval = AppUpdateChecker.defaultMinimumAutoInterval,
         lastCheckedAt: Date? = nil,
+        consecutiveFailures: Int = 0,
+        nextAllowedAutoAttemptAt: Date? = nil,
         fetch: FetchHandler? = nil
     ) {
         self.feedURL = feedURL
@@ -272,7 +336,13 @@ public actor AppUpdateChecker {
         self.currentBuild = currentBuild
         self.minimumAutoInterval = minimumAutoInterval
         self.lastCheckedAt = lastCheckedAt
+        self.consecutiveFailures = max(0, consecutiveFailures)
+        self.nextAllowedAutoAttemptAt = nextAllowedAutoAttemptAt
         self.fetch = fetch ?? Self.defaultFetch
+    }
+
+    public func backoffSnapshot() -> (consecutiveFailures: Int, nextAllowedAutoAttemptAt: Date?) {
+        (consecutiveFailures, nextAllowedAutoAttemptAt)
     }
 
     /// Runs a throttled automatic check or an immediate manual check against the update feed.
@@ -281,28 +351,53 @@ public actor AppUpdateChecker {
         now: Date = Date(),
         dismissedBuild: Int?
     ) async -> AppUpdateFetchState {
-        if !manual, let lastCheckedAt, now.timeIntervalSince(lastCheckedAt) < minimumAutoInterval {
-            if let lastFeed {
-                let eval = AppUpdateEvaluator.evaluate(
-                    feed: lastFeed,
-                    channel: channel,
-                    currentVersion: currentVersion,
-                    currentBuild: currentBuild,
-                    dismissedBuild: dismissedBuild
-                )
-                return .checked(eval, checkedAt: lastCheckedAt)
+        if !manual {
+            if inFlight {
+                return .idle
             }
-            return .idle
+            if let nextAllowedAutoAttemptAt, now < nextAllowedAutoAttemptAt {
+                if let lastFeed, let lastCheckedAt {
+                    let eval = AppUpdateEvaluator.evaluate(
+                        feed: lastFeed,
+                        channel: channel,
+                        currentVersion: currentVersion,
+                        currentBuild: currentBuild,
+                        dismissedBuild: dismissedBuild
+                    )
+                    return .checked(eval, checkedAt: lastCheckedAt)
+                }
+                return .idle
+            }
+            if let lastCheckedAt, now.timeIntervalSince(lastCheckedAt) < minimumAutoInterval {
+                if let lastFeed {
+                    let eval = AppUpdateEvaluator.evaluate(
+                        feed: lastFeed,
+                        channel: channel,
+                        currentVersion: currentVersion,
+                        currentBuild: currentBuild,
+                        dismissedBuild: dismissedBuild
+                    )
+                    return .checked(eval, checkedAt: lastCheckedAt)
+                }
+                return .idle
+            }
         }
+
+        inFlight = true
+        defer { inFlight = false }
 
         do {
             let (data, response) = try await fetch(feedURL)
             guard (200...299).contains(response.statusCode) else {
+                consecutiveFailures += 1
+                nextAllowedAutoAttemptAt = now.addingTimeInterval(Self.failureBackoffInterval(forFailureCount: consecutiveFailures))
                 return .failed("HTTP \(response.statusCode)")
             }
             let feed = try JSONDecoder().decode(AppUpdateFeed.self, from: data)
             self.lastFeed = feed
             self.lastCheckedAt = now
+            self.consecutiveFailures = 0
+            self.nextAllowedAutoAttemptAt = nil
             let availability = AppUpdateEvaluator.evaluate(
                 feed: feed,
                 channel: channel,
@@ -312,6 +407,8 @@ public actor AppUpdateChecker {
             )
             return .checked(availability, checkedAt: now)
         } catch {
+            consecutiveFailures += 1
+            nextAllowedAutoAttemptAt = now.addingTimeInterval(Self.failureBackoffInterval(forFailureCount: consecutiveFailures))
             return .failed(error.localizedDescription)
         }
     }
@@ -332,8 +429,8 @@ public actor AppUpdateChecker {
     private static func defaultFetch(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 8
-        let (data, response) = try await URLSession.shared.data(for: req)
+        req.timeoutInterval = 4
+        let (data, response) = try await ephemeralSession.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }

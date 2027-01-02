@@ -20,14 +20,41 @@ public enum AudioCompressor {
         minDurationSeconds: Double = defaultMinDurationSeconds,
         bitRate: UInt32 = defaultBitRate
     ) -> Data? {
-        guard sampleRate > 0 else { return nil }
-        let usableBytes = pcm16.count & ~1
-        let minBytes = max(2, Int((minDurationSeconds * sampleRate).rounded()) * 2)
-        guard usableBytes >= minBytes else { return nil }
-
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("voxt-aac-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: tempURL) }
+        guard compressPCM16ToM4AFile(
+            pcm16: pcm16,
+            to: tempURL,
+            sampleRate: sampleRate,
+            minDurationSeconds: minDurationSeconds,
+            bitRate: bitRate
+        ) else {
+            return nil
+        }
+        return try? Data(contentsOf: tempURL)
+    }
+
+    /// Streams 16 kHz mono PCM16 directly to `destinationURL` as an AAC-LC `.m4a` file without
+    /// reading the finished container back into memory. Removes any partial file on failure.
+    public static func compressPCM16ToM4AFile(
+        pcm16: Data,
+        to destinationURL: URL,
+        sampleRate: Double = defaultSampleRate,
+        minDurationSeconds: Double = defaultMinDurationSeconds,
+        bitRate: UInt32 = defaultBitRate
+    ) -> Bool {
+        guard sampleRate > 0 else { return false }
+        let usableBytes = pcm16.count & ~1
+        let minBytes = max(2, Int((minDurationSeconds * sampleRate).rounded()) * 2)
+        guard usableBytes >= minBytes else { return false }
+
+        var succeeded = false
+        defer {
+            if !succeeded {
+                try? FileManager.default.removeItem(at: destinationURL)
+            }
+        }
 
         var outputASBD = AudioStreamBasicDescription(
             mSampleRate: sampleRate,
@@ -55,7 +82,7 @@ public enum AudioCompressor {
 
         var extFileRef: ExtAudioFileRef?
         let createStatus = ExtAudioFileCreateWithURL(
-            tempURL as CFURL,
+            destinationURL as CFURL,
             kAudioFileM4AType,
             &outputASBD,
             nil,
@@ -63,7 +90,7 @@ public enum AudioCompressor {
             &extFileRef
         )
         guard createStatus == noErr, let extFile = extFileRef else {
-            return nil
+            return false
         }
 
         var disposed = false
@@ -80,7 +107,7 @@ public enum AudioCompressor {
             &clientASBD
         )
         guard clientFormatStatus == noErr else {
-            return nil
+            return false
         }
 
         // Configure 32 kbps target AAC bitrate on the underlying AudioConverter when supported.
@@ -133,24 +160,28 @@ public enum AudioCompressor {
             }
             return true
         }
-        guard writeOK else { return nil }
+        guard writeOK else { return false }
 
-        // Flush AAC frames and finalize the MP4 `moov` atom before reading from disk.
+        // Flush AAC frames and finalize the MP4 `moov` atom before validating on disk.
         disposed = true
         guard ExtAudioFileDispose(extFile) == noErr else {
-            return nil
+            return false
         }
 
-        guard let m4a = try? Data(contentsOf: tempURL),
-              m4a.count >= 12,
-              m4a.count < usableBytes else {
-            return nil
+        guard let size = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size >= 12,
+              size < usableBytes,
+              let handle = try? FileHandle(forReadingFrom: destinationURL) else {
+            return false
         }
-        // Verify ISO BMFF / MP4 `ftyp` box signature at bytes 4..<8.
-        guard m4a[4] == 0x66, m4a[5] == 0x74, m4a[6] == 0x79, m4a[7] == 0x70 else {
-            return nil
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 8),
+              header.count == 8,
+              header[4] == 0x66, header[5] == 0x74, header[6] == 0x79, header[7] == 0x70 else {
+            return false
         }
-        return m4a
+        succeeded = true
+        return true
     }
 
     /// Bit-exact **Apple Lossless (ALAC)** `.m4a` encoder for on-demand debug exports.

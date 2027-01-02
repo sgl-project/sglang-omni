@@ -82,6 +82,7 @@ func (o *OpenAI) send(ctx context.Context, url string, body any, model string, t
 		// A signed-in token the server refuses may just be stale: one fresh
 		// one, one more try.
 		if resp.StatusCode == http.StatusUnauthorized && o.tokens != nil && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
 			resp.Body.Close()
 			stale = token
 			continue
@@ -249,12 +250,15 @@ func (o *OpenAI) chatFailure(r oaResponse) *Error {
 // {"error":{"message":…,"code":…}}, {"error":"…"}, {"message":…}, {"detail":…},
 // or one of them in a list (Gemini). A proxy's web page says nothing.
 func errorDetail(raw []byte) string {
-	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<")) {
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.HasPrefix(trimmed, []byte("<")) {
 		return ""
 	}
-	var list []json.RawMessage
-	if json.Unmarshal(raw, &list) == nil && len(list) == 1 {
-		raw = list[0]
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var arr []json.RawMessage
+		if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 {
+			return errorDetail(arr[0])
+		}
 	}
 	var v struct {
 		Error   json.RawMessage `json:"error"`

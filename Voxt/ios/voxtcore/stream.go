@@ -52,6 +52,7 @@ type StreamStartRequest struct {
 	Prompt                   string   `json:"prompt,omitempty"`
 	Terms                    []Term   `json:"terms,omitempty"`
 	EnableSpeakerDiarization bool     `json:"enableSpeakerDiarization,omitempty"`
+	SpeechTransport          string   `json:"speechTransport,omitempty"`
 }
 
 type StreamStartResult struct {
@@ -211,10 +212,10 @@ func (c *Calls) openASRProvider(req StreamStartRequest) (asr.Provider, error) {
 	}
 	preset := strings.TrimSpace(req.Preset)
 	if preset == "" {
-		preset = openai.ID
+		return nil, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	return providers.NewASR(settings.Provider{
-		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID, SpeechTransport: req.SpeechTransport,
 	}, req.Key, c.httpClient())
 }
 

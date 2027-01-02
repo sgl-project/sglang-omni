@@ -3,19 +3,25 @@
 "Allow Full Access" = "Allow Full Access";
 "Another recording is already in progress." = "Another recording is already in progress.";
 "Cancel" = "Cancel";
+"Compile %@ in Voxt" = "Compile %@ in Voxt";
 "Connecting mic…" = "Connecting mic…";
-"Copy" = "Copy";
 "Delete" = "Delete";
 "Discard?" = "Discard?";
 "Dismiss" = "Dismiss";
+"Done" = "Done";
 "Finish" = "Finish";
+"Go" = "Go";
 "History" = "History";
 "Hold to speak, or tap to keep going" = "Hold to speak, or tap to keep going";
 "Insert" = "Insert";
+"Insert Last" = "Insert Last";
+"Insert Raw" = "Insert Raw";
 "Keep recording" = "Keep recording";
+"Mic closes after %d min idle. Tap to open Voxt" = "Mic closes after %d min idle. Tap to open Voxt";
+"Mic closes after each take. Tap to open Voxt" = "Mic closes after each take. Tap to open Voxt";
+"Next" = "Next";
 "Next keyboard" = "Next keyboard";
 "Open Voxt" = "Open Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "Open Voxt once so iOS keeps the mic ready";
 "Paused while closed" = "Paused while closed";
 "Recording stopped when keyboard closed — saved in History." = "Recording stopped when keyboard closed — saved in History.";
 "Recording stopped when keyboard closed." = "Recording stopped when keyboard closed.";
@@ -23,9 +29,10 @@
 "Retry" = "Retry";
 "Return" = "Return";
 "Saved in History" = "Saved in History";
+"Search" = "Search";
+"Send" = "Send";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Settings → General → Keyboard → Keyboards → Voxt";
 "Speak" = "Speak";
-"Tap to cancel" = "Tap to cancel";
 "Tap to finish" = "Tap to finish";
 "Tap to speak" = "Tap to speak";
 "Tap to start and stop, or hold to speak and release to finish." = "Tap to start and stop, or hold to speak and release to finish.";
@@ -37,8 +44,29 @@
 "Undo" = "Undo";
 "Update" = "Update";
 "Your recording is saved." = "Your recording is saved.";
-"Done" = "Done";
-"Go" = "Go";
-"Next" = "Next";
-"Search" = "Search";
-"Send" = "Send";
+
+"On-device speech runs in Voxt. Tap to open" = "On-device speech runs in Voxt. Tap to open";
+"Tap to open Voxt to start voice" = "Tap to open Voxt to start voice";
+
+"Polishing…" = "Polishing…";
+"Finishing previous…" = "Finishing previous…";
+
+"Re-polish" = "Re-polish";
+"Use raw text" = "Use raw text";
+"Listening…" = "Listening…";
+"Listening, polishes when finished" = "Listening, polishes when finished";
+"Automatic" = "Automatic";
+"Microphone" = "Microphone";
+
+"Tap anywhere to speak" = "Tap anywhere to speak";
+"Tap anywhere to finish" = "Tap anywhere to finish";
+"Back to bottom" = "Back to bottom";
+"Connection dropped. Tap Retry." = "Connection dropped. Tap Retry.";
+"Couldn't reach server. Tap Retry." = "Couldn't reach server. Tap Retry.";
+"Request timed out. Tap Retry." = "Request timed out. Tap Retry.";
+"No speech was heard." = "No speech was heard.";
+"Transcription failed." = "Transcription failed.";
+"Add the API key in Settings → Language models." = "Add the API key in Settings → Language models.";
+"Discard" = "Discard";
+"Keep" = "Keep";
+"Tap anywhere to keep recording" = "Tap anywhere to keep recording";

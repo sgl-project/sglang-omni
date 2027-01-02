@@ -22,6 +22,7 @@ settings:
   base:
     VOXT_BUNDLE_ID: dev.hehehai.voxtnew.ios
     VOXT_APP_GROUP: group.$(VOXT_BUNDLE_ID)
+    VOXT_DISTRIBUTION_CHANNEL: testflight
 packages:
   VoxtKit:
     path: ../VoxtKit
@@ -40,6 +41,8 @@ targets:
           - ShortcutLinks.json
       - path: Resources/ShortcutLinks.json
         buildPhase: resources
+      - path: Support/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources/ShortcutTemplates
         type: folder
         optional: true
@@ -51,6 +54,8 @@ targets:
         product: VoxtKit
       - package: VoxtKit
         product: VoxtBridge
+      - package: VoxtKit
+        product: VoxtKeyboard
       - package: KotoCore
         product: KotoLiveActivityKit
       - package: KotoCore
@@ -58,6 +63,10 @@ targets:
       - target: VoxtKeyboardExtension
       - target: VoxtLiveActivityExtension
     preBuildScripts:
+      - name: Install Voxt git hooks
+        script: |
+          "$SRCROOT/../scripts/install-hooks.sh" --quiet || true
+        basedOnDependencyAnalysis: false
       - name: Generate open-source licenses
         script: |
           export PATH="$PATH:/usr/local/go/bin:/opt/homebrew/bin:$HOME/go/bin"
@@ -65,11 +74,11 @@ targets:
         basedOnDependencyAnalysis: false
       - name: Generate Apple Shortcuts templates
         script: |
-          if [ "${CONFIGURATION:-}" = "Release" ]; then
-            python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates" --require-sign
-          else
-            python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates"
+          SIGN_FLAG=""
+          if [ "${CONFIGURATION:-}" = "Release" ] || [ "${VOXT_REQUIRE_SHORTCUT_SIGN:-0}" = "1" ]; then
+            SIGN_FLAG="--require-sign"
           fi
+          python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates" $SIGN_FLAG
         basedOnDependencyAnalysis: false
       - name: Build the Go core
         script: exec "$SRCROOT/../scripts/build-core.sh" xcode
@@ -112,6 +121,8 @@ targets:
     platform: iOS
     sources:
       - path: Keyboard
+      - path: Support/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: VoxtKit
         product: VoxtKeyboard
@@ -135,6 +146,8 @@ targets:
     platform: iOS
     sources:
       - path: LiveActivity
+      - path: Support/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources
         includes:
           - "*.lproj/Localizable.strings"

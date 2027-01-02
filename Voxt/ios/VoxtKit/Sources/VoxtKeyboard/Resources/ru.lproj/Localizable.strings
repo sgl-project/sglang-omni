@@ -3,19 +3,25 @@
 "Allow Full Access" = "Разрешить полный доступ";
 "Another recording is already in progress." = "Другая запись уже идёт.";
 "Cancel" = "Отмена";
+"Compile %@ in Voxt" = "Скомпилировать %@ в Voxt";
 "Connecting mic…" = "Подключение микрофона…";
-"Copy" = "Скопировать";
 "Delete" = "Удалить";
 "Discard?" = "Отменить?";
 "Dismiss" = "Закрыть";
+"Done" = "Готово";
 "Finish" = "Готово";
+"Go" = "Перейти";
 "History" = "История";
 "Hold to speak, or tap to keep going" = "Удерживайте, чтобы говорить, или нажмите для записи";
 "Insert" = "Вставить";
+"Insert Last" = "Вставить прошлое";
+"Insert Raw" = "Вставить оригинал";
 "Keep recording" = "Продолжать запись";
+"Mic closes after %d min idle. Tap to open Voxt" = "Микрофон выключается через %d мин простоя. Нажмите, чтобы открыть Voxt";
+"Mic closes after each take. Tap to open Voxt" = "Микрофон выключается после каждой записи. Нажмите, чтобы открыть Voxt";
+"Next" = "Далее";
 "Next keyboard" = "Следующая клавиатура";
 "Open Voxt" = "Открыть Voxt";
-"Open Voxt once so iOS keeps the mic ready" = "Откройте Voxt один раз, чтобы iOS держала микрофон готовым";
 "Paused while closed" = "Пауза при закрытии";
 "Recording stopped when keyboard closed — saved in History." = "Запись остановлена при закрытии клавиатуры — сохранено в истории.";
 "Recording stopped when keyboard closed." = "Запись остановлена при закрытии клавиатуры.";
@@ -23,9 +29,10 @@
 "Retry" = "Повторить";
 "Return" = "Ввод";
 "Saved in History" = "Сохранено в истории";
+"Search" = "Поиск";
+"Send" = "Отправить";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Настройки → Основные → Клавиатура → Клавиатуры → Voxt";
 "Speak" = "Говорить";
-"Tap to cancel" = "Нажмите для отмены";
 "Tap to finish" = "Нажмите, чтобы завершить";
 "Tap to speak" = "Нажмите, чтобы говорить";
 "Tap to start and stop, or hold to speak and release to finish." = "Нажмите для старта и стопа или удерживайте во время речи и отпустите для завершения.";
@@ -37,8 +44,29 @@
 "Undo" = "Отменить";
 "Update" = "Обновление";
 "Your recording is saved." = "Ваша запись сохранена.";
-"Done" = "Готово";
-"Go" = "Перейти";
-"Next" = "Далее";
-"Search" = "Поиск";
-"Send" = "Отправить";
+
+"On-device speech runs in Voxt. Tap to open" = "Локальная речь запускается в Voxt. Нажмите";
+"Tap to open Voxt to start voice" = "Нажмите, чтобы открыть Voxt для диктовки";
+
+"Polishing…" = "Обработка…";
+"Finishing previous…" = "Завершаем предыдущее…";
+
+"Re-polish" = "Повторить";
+"Use raw text" = "Исходный текст";
+"Listening…" = "Слушаю…";
+"Listening, polishes when finished" = "Слушаю, обработка после завершения";
+"Automatic" = "Авто";
+"Microphone" = "Микрофон";
+
+"Tap anywhere to speak" = "Нажмите в любом месте, чтобы говорить";
+"Tap anywhere to finish" = "Нажмите в любом месте для завершения";
+"Back to bottom" = "Вниз";
+"Connection dropped. Tap Retry." = "Соединение прервалось. Нажмите Повторить.";
+"Couldn't reach server. Tap Retry." = "Сервер недоступен. Нажмите Повторить.";
+"Request timed out. Tap Retry." = "Время ожидания истекло. Нажмите Повторить.";
+"No speech was heard." = "Речь не обнаружена.";
+"Transcription failed." = "Ошибка расшифровки.";
+"Add the API key in Settings → Language models." = "Добавьте ключ API в меню Настройки → Языковые модели.";
+"Discard" = "Отменить";
+"Keep" = "Продолжить";
+"Tap anywhere to keep recording" = "Коснитесь, чтобы продолжить";

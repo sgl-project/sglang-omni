@@ -21,6 +21,8 @@ public struct DownloadState: Equatable, Sendable {
     public var bytesTotal: Int64 = 0
     /// Parts whose files are all assembled, verified and listed in the ready folder's manifest.json.
     public var readyParts: Set<String> = []
+    /// The exact set of model parts currently targeted by this download (used by per-model UI rows to scope progress).
+    public var activeParts: Set<String> = []
     /// The user's choice to download over cellular data, saved across launches.
     public var cellularAllowed = false
     /// The clean-up model the download is for, and its size while the download leaves it out until the user accepts it
@@ -60,10 +62,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Everything this build lists, both clean-up models included.
     private let full: ModelCatalog
     private let asksForCleanup: Bool
-    private var wantsCleanup = true
-    /// The build's base URL, then its mirrors. A transfer that fails moves on to the next one; every chunk is checked
-    /// against its SHA-256 whichever host served it.
+    /// The build's base URL, then optional mirrors chosen manually via `selectSource(index:)`.
+    /// When `autoFailoverMirrors` is false (the default), downloads never silently redirect to a mirror.
     private let baseURLs: [URL]
+    public let autoFailoverMirrors: Bool
     private var base: URL { baseURLs[(settings.base ?? 0) % baseURLs.count] }
     /// The transfers and bytes at the last checkStall, and how many checks in a row found the same.
     private var lastSeen: (ids: Set<Int>, bytes: Int64)?
@@ -100,6 +102,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         var cleanups: [String]?
         /// Which of baseURLs served last: a launch in the background goes on with the host that works.
         var base: Int?
+        /// Explicit per-model target parts requested via `downloadParts(_:)`. When set, `scope()` fetches ONLY these parts.
+        var explicitParts: [String]? = nil
     }
     private var current = DownloadState()
     private var settings = Settings()
@@ -128,7 +132,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     ///   - asksForCleanup: a first download leaves the 4B out until addCleanup.
     ///   - foreground: for the transfers started while the app is in front (`setForeground`).
     ///   - reuseFolders: folders (the installed Models) whose matching files are cloned instead of fetched.
-    public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL, configuration: URLSessionConfiguration,
+    public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], autoFailoverMirrors: Bool = false, root: URL, configuration: URLSessionConfiguration,
                 foreground: URLSessionConfiguration? = nil, maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
                 asksForCleanup: Bool = false, reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
@@ -139,6 +143,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         full = catalog
         self.asksForCleanup = asksForCleanup
         baseURLs = [baseURL] + mirrors
+        self.autoFailoverMirrors = autoFailoverMirrors
         self.root = root
         chunksFolder = root.appendingPathComponent("chunks", isDirectory: true)
         incomingFolder = root.appendingPathComponent("incoming", isDirectory: true)
@@ -170,13 +175,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Create it once, at launch, so that it re-attaches to the session's tasks; root defaults to Application
     /// Support/ModelDownload, on the same volume as the Models folder.
     /// `name` tells the sessions of two downloaders apart.
-    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL? = nil, name: String = "models",
+    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], autoFailoverMirrors: Bool = false, root: URL? = nil, name: String = "models",
                                   reserveBytes: Int64? = nil, asksForCleanup: Bool = false, reuseFolders: [URL] = []) -> ModelDownloader {
         let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + "." + name)
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors,
+        let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors, autoFailoverMirrors: autoFailoverMirrors,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
                                          configuration: configuration, foreground: .ephemeral, reserveBytes: reserveBytes,
                                          asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
@@ -192,16 +197,16 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Where the models take turns in memory the 4B is a trial, so its download is asked for apart.
     /// `root` and `configuration`: tests only; the app's are the defaults of `background`.
     public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
-                                configuration: URLSessionConfiguration? = nil,
+                                configuration: URLSessionConfiguration? = nil, autoFailoverMirrors: Bool = false,
                                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) }) -> ModelDownloader? {
         let asks = LocalEngines.littleMemory
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
               let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
         let mirrors = Self.mirrors(of: base)
         guard let root, let configuration else {
-            return background(catalog: catalog, baseURL: base, mirrors: mirrors, asksForCleanup: asks, reuseFolders: [models])
+            return background(catalog: catalog, baseURL: base, mirrors: mirrors, autoFailoverMirrors: autoFailoverMirrors, asksForCleanup: asks, reuseFolders: [models])
         }
-        return ModelDownloader(catalog: catalog, baseURL: base, mirrors: mirrors, root: root, configuration: configuration,
+        return ModelDownloader(catalog: catalog, baseURL: base, mirrors: mirrors, autoFailoverMirrors: autoFailoverMirrors, root: root, configuration: configuration,
                                asksForCleanup: asks, reuseFolders: [models], freeBytes: freeBytes)
     }
 
@@ -238,6 +243,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The user's pause, saved across launches (read before the first start too).
     public var isPaused: Bool { queue.sync { settings.paused } }
 
+    /// True when the active download was started explicitly for individual model parts via `downloadParts(_:)`.
+    public var hasExplicitParts: Bool { queue.sync { settings.explicitParts != nil } }
+
     /// The user asked for the local models with another engine in use: the app switches to them once their ASR is ready
     /// (AppModel.wantsLocal). Saved across launches, apart from the download itself, which may be long finished.
     public var switchesWhenReady: Bool { queue.sync { settings.switchWhenReady == true } }
@@ -261,18 +269,16 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Starts or continues the download; a user's pause stays until resume().
     public func start() { queue.async { self.begin() } }
 
-    /// The clean-up model in use; `wanted` false (Recognition only): a first download leaves it out until addCleanup, one
-    /// that began keeps what the user accepted. Another model than before ends the transfers in progress and forgets what this run read of
+    /// The clean-up model in use. Another one than before ends the transfers in progress and forgets what this run read of
     /// the staging, as after a launch: the caller then starts what is missing. Main thread.
-    public func choose(_ choice: LocalCleanupChoice, wanted: Bool = true) {
+    public func choose(_ choice: LocalCleanupChoice) {
         queue.sync {
-            if wanted != wantsCleanup {
-                wantsCleanup = wanted
-                scope()
-                publish()
-            }
             guard choice != current.cleanupModel else { return }
             current.cleanupModel = choice
+            if settings.explicitParts != nil {
+                publish()
+                return
+            }
             cancelTransfers()
             forget()
             started = false
@@ -285,15 +291,107 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Whether the user asked for `choice`: with the first download unless the app asks apart, or later (addCleanup).
     private func accepted(_ choice: LocalCleanupChoice) -> Bool {
         if let cleanups = settings.cleanups { return cleanups.contains(choice.rawValue) }
-        return wasStarted ? choice == .qwen3_4B && settings.recognitionOnly != true : wantsCleanup && !asksForCleanup
+        return wasStarted ? choice == .qwen3_4B && settings.recognitionOnly != true : !asksForCleanup
     }
 
-    /// `catalog` and the state's sizes, from the clean-up model in use and what the user accepted.
+    /// `catalog` and the state's sizes, from explicit per-model parts when set, otherwise the clean-up bundle.
     private func scope() {
+        if let explicit = settings.explicitParts, !explicit.isEmpty {
+            let target = Set(explicit)
+            catalog = full.filtering(parts: target)
+            current.activeParts = target
+            refreshProgress()
+            current.cleanupBytes = 0
+            return
+        }
         let whole = full.cleaning(with: current.cleanupModel)
         catalog = accepted(current.cleanupModel) ? whole : whole.recognitionOnly
+        current.activeParts = Set(catalog.files.map(\.part))
         refreshProgress()
         current.cleanupBytes = whole.files.reduce(0) { $0 + $1.bytes } - current.bytesTotal
+    }
+
+    /// Downloads ONLY the requested model parts (e.g. `["qasr06am"]`, `["coreai-08b"]`, or `["coreml-4b-am", "q4b.gguf"]`)
+    /// without bundling unrelated models and while preserving previously installed parts in `readyFolder/manifest.json`.
+    @discardableResult
+    public func downloadParts(_ parts: [String]) -> DownloadState? {
+        guard !parts.isEmpty else { return nil }
+        let nextState = queue.sync { () -> DownloadState? in
+            guard !invalidated else { return nil }
+            settings.explicitParts = parts
+            settings.paused = false
+            saveSettings()
+            cancelTransfers()
+            forget()
+            started = false
+            current.phase = .idle
+            networkFailures = 0
+            retryPending = false
+            scope()
+            current.activeParts = Set(parts)
+            current.phase = .downloading
+            publish()
+            return current
+        }
+        if nextState != nil {
+            queue.async { self.begin() }
+        }
+        return nextState
+    }
+
+    /// True when every file belonging to `part` exists with matching byte size in `readyFolder` or any `reuseFolders`.
+    public func isPartReadyOnDisk(_ part: String) -> Bool {
+        let partFiles = full.files.filter { $0.part == part }
+        guard !partFiles.isEmpty else { return false }
+        let roots = [readyFolder] + reuseFolders
+        return partFiles.allSatisfy { file in
+            roots.contains { root in
+                guard let url = try? safeURL(root, file.path) else { return false }
+                return Self.size(url) == file.bytes
+            }
+        }
+    }
+
+    /// Deletes ONLY the specified model parts from staging and installed folders while preserving all other parts.
+    public func deleteParts(_ parts: [String]) {
+        let target = Set(parts)
+        guard !target.isEmpty else { return }
+        queue.sync {
+            if !target.isDisjoint(with: current.activeParts) {
+                cancelTransfers()
+                if let explicit = settings.explicitParts, !Set(explicit).isDisjoint(with: target) {
+                    settings.explicitParts = nil
+                    saveSettings()
+                }
+                if [.downloading, .verifying, .waitingForWiFi, .waitingForNetwork, .paused].contains(current.phase) {
+                    current.phase = .idle
+                }
+            }
+            let fm = FileManager.default
+            let folders = [readyFolder, partialFolder] + reuseFolders
+            for folder in folders {
+                for part in target {
+                    let url = folder.appendingPathComponent(part)
+                    try? fm.removeItem(at: url)
+                    try? fm.removeItem(at: folder.appendingPathComponent(".\(part).release"))
+                    try? fm.removeItem(at: folder.appendingPathComponent(".\(part).verified"))
+                }
+                let manifestURL = folder.appendingPathComponent("manifest.json")
+                if let existing = ModelCatalog.listed(folder) {
+                    let filtered = existing.filter { key, _ in
+                        let part = String(key.split(separator: "/")[0])
+                        return !target.contains(part)
+                    }
+                    if let data = try? JSONSerialization.data(withJSONObject: filtered, options: [.sortedKeys, .prettyPrinted]) {
+                        try? data.write(to: manifestURL, options: .atomic)
+                    }
+                }
+            }
+            forget()
+            started = false
+            scope()
+            publish()
+        }
     }
 
     /// Drops what this run knows of the staged files: openStaging reads them again.
@@ -432,7 +530,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     public func restart(from index: Int) {
         queue.async {
             self.settings.paused = false
-            self.settings.base = index
+            self.settings.base = max(0, min(index, self.baseURLs.count - 1))
             self.networkFailures = 0
             self.retryPending = false
             self.saveSettings()
@@ -440,17 +538,17 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         repair()
     }
 
-    /// The model was deleted: what was fetched for it goes too, so the next launch has nothing to go on with. restart() begins anew.
-    func discard() {
+    /// Explicitly chooses `baseURLs[index]` (0 = official, 1 = optional mirror) without automatic failover.
+    public func selectSource(index: Int) {
         queue.async {
-            self.cancelTransfers()
-            self.forget()
-            self.started = false
-            self.adopting = false
-            self.current.phase = .idle
-            try? FileManager.default.removeItem(at: self.root)
-            self.refreshProgress()
-            self.publish()
+            let clamped = max(0, min(index, self.baseURLs.count - 1))
+            guard self.settings.base != clamped else { return }
+            self.settings.base = clamped
+            self.saveSettings()
+            if self.started && !self.settings.paused && !self.inflight.isEmpty {
+                self.cancelTransfers()
+                self.schedule()
+            }
         }
     }
 
@@ -485,7 +583,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// A background session keeps trying a host it cannot reach and reports no error, so the mirror would never get its
     /// turn: 30 s of the app running without one new byte moves on to it. Time spent suspended counts as one check.
     private func watchForStalls() {
-        guard baseURLs.count > 1 else { return }
+        guard autoFailoverMirrors, baseURLs.count > 1 else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 10, repeating: 10)
         timer.setEventHandler { [weak self] in self?.checkStall() }
@@ -577,8 +675,19 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             try assemble()
             refreshProgress()
             if current.readyParts != manifestParts {
-                // only whole parts: LocalInstall installs what manifest.json lists
-                try ModelCatalog.manifest(catalog.files.filter { current.readyParts.contains($0.part) })
+                // Only whole parts: LocalInstall installs what manifest.json lists.
+                // Merge previously installed parts outside `catalog` so downloading one model never drops another.
+                let existingManifest = ModelCatalog.listed(readyFolder) ?? [:]
+                let catalogParts = Set(catalog.files.map(\.part))
+                var mergedFiles: [ModelCatalog.File] = catalog.files.filter { current.readyParts.contains($0.part) }
+                for file in full.files where !catalogParts.contains(file.part) {
+                    if ModelCatalog.lists(existingManifest, file),
+                       let url = try? safeURL(readyFolder, file.path),
+                       Self.size(url) == file.bytes {
+                        mergedFiles.append(file)
+                    }
+                }
+                try ModelCatalog.manifest(mergedFiles)
                     .write(to: readyFolder.appendingPathComponent("manifest.json"), options: .atomic)
                 manifestParts = current.readyParts
             }
@@ -625,10 +734,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         let wanted = Set(full.files.flatMap(\.chunks))
         for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
             if wanted.contains(name) { verifiedChunks.insert(name) } else { try files.removeItem(at: chunksFolder.appendingPathComponent(name)) }
-        }
-        // nothing reads another version's half-assembled files: their room goes to this download
-        for name in try files.contentsOfDirectory(atPath: root.path) where name.hasSuffix(".partial") && name != partialFolder.lastPathComponent {
-            try files.removeItem(at: root.appendingPathComponent(name))
         }
         let reuseSources = reuseFolders + (try files.contentsOfDirectory(atPath: root.path))
             .filter { ModelCatalog.isHash($0) && $0 != catalog.version }
@@ -708,7 +813,6 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
 
     private func adopt(_ running: [URLSessionTask]) {
         adopting = false
-        guard started else { return running.forEach { $0.cancel() } }  // discarded meanwhile
         let needed = Set(catalog.files.filter { !completeFiles.contains($0.path) }.flatMap(\.chunks)).subtracting(verifiedChunks)
         for task in running {
             if let download = task as? URLSessionDownloadTask, let chunk = task.taskDescription, needed.contains(chunk),
@@ -892,6 +996,11 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         guard let chunk = downloadTask.taskDescription else { return }
         let id = key(downloadTask, in: session)
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        let sentRange = downloadTask.originalRequest?.value(forHTTPHeaderField: "Range") != nil
+        if sentRange && status == 200 {
+            rejected[id] = .server(statusCode: 416)
+            return
+        }
         guard (200..<300).contains(status) else {
             rejected[id] = .server(statusCode: status)
             return
@@ -921,8 +1030,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         switch (error, rejection) {
         case (.some, _), (nil, .server(statusCode: 429)), (nil, .server(statusCode: 500..<600)):
             networkFailures += 1
-            // transfers that fail together move on once
-            if task.originalRequest?.url?.host == base.host { useNextBase() }
+            // Only switch hosts automatically when caller explicitly opted in to `autoFailoverMirrors`.
+            if autoFailoverMirrors, task.originalRequest?.url?.host == base.host { useNextBase() }
             if !retryPending {
                 retryPending = true
                 let delay = min(pow(2, Double(networkFailures - 1)), Self.maximumBackoffSeconds), generation = retryGeneration

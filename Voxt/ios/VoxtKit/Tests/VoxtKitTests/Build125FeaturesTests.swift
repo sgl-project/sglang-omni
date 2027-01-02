@@ -177,11 +177,20 @@ import Testing
         #expect(AIProviderCatalog.entry(id: "hunyuan")?.capability == .languageOnly)
         #expect(AIProviderCatalog.entry(id: "siliconflow")?.capability == .speechAndLanguage)
 
+        #expect(VoxtConnectorDirectory.preset(id: "notion")?.endpoint == "https://mcp.notion.com/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "feishu")?.endpoint == "https://mcp.feishu.cn/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "lark")?.endpoint == "https://mcp.larksuite.com/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "linear")?.endpoint == "https://mcp.linear.app/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "confluence")?.endpoint == "https://mcp.atlassian.com/v1/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "asana")?.endpoint == "https://mcp.asana.com/v2/mcp")
+        #expect(VoxtConnectorDirectory.preset(id: "jira")?.endpoint == "https://mcp.atlassian.com/v1/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "github")?.endpoint == "https://api.githubcopilot.com/mcp/")
         #expect(VoxtConnectorDirectory.preset(id: "todoist")?.endpoint == "https://ai.todoist.net/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "clickup")?.endpoint == "https://mcp.clickup.com/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "monday")?.endpoint == "https://mcp.monday.com/mcp")
         #expect(VoxtConnectorDirectory.preset(id: "hubspot")?.endpoint == "https://mcp.hubspot.com")
+        #expect(VoxtConnectorDirectory.presets.count == 12)
+        #expect(VoxtConnectorDirectory.presets.allSatisfy { $0.kind != .custom })
     }
 
     // MARK: - 3. Connector auto-send
@@ -282,8 +291,10 @@ import Testing
 
         // Two recordings today -> merges into N:M summary.
         let now = Date()
-        let r1 = HistoryEntry(date: now.addingTimeInterval(-1800), feature: .transcribe, speech: "First note", result: "First note", title: "Morning", seconds: 30)
-        let r2 = HistoryEntry(date: now.addingTimeInterval(-600), feature: .transcribe, speech: "Second note", result: "Second note", title: "Afternoon", seconds: 45)
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let span = min(1800.0, max(0.0, now.timeIntervalSince(startOfToday)))
+        let r1 = HistoryEntry(date: now.addingTimeInterval(-span), feature: .transcribe, speech: "First note", result: "First note", title: "Morning", seconds: 30)
+        let r2 = HistoryEntry(date: now.addingTimeInterval(-span / 3.0), feature: .transcribe, speech: "Second note", result: "Second note", title: "Afternoon", seconds: 45)
         _ = try model.historyStore.addAll([r1, r2])
 
         let digest = try await VoxtSystemIntentBridge.shared.summarizeTodayRecordings()

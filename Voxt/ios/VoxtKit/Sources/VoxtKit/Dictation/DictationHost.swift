@@ -37,9 +37,15 @@ public final class DictationHost: ObservableObject {
     private let describe: (SessionProblem) -> String
     /// Optional check for whether another Main App recording session is actively using the mic.
     private let isExternalRecordingActive: @MainActor () -> Bool
-    private var explicitMainAppRecording = false
+    private var explicitMainAppRecording: Bool? = nil
     /// The app's words for the local model a take waits for, "" when it waits for none.
     public var waitingMessage: () -> String = { "" }
+    /// Name of the active downloaded local model that still needs foreground compilation, or nil.
+    public var compileNeededModelProvider: () -> String? = { nil }
+    /// Publishes an updated `compileNeededModel` state immediately to the keyboard.
+    public func refreshCompileNeeded() {
+        publish()
+    }
     /// The microphone was let go after idleTimeout: iOS suspends an app in the background soon after.
     public var onIdleEnd: () -> Void = {}
     /// The keyboard came on screen while the session is on.
@@ -48,8 +54,11 @@ public final class DictationHost: ObservableObject {
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
-    private let beatLife: TimeInterval = 10
-    var idleTimeout: Duration = .seconds(300)
+    var idleBeat: Duration = .seconds(8)
+    var effectiveIdleBeat: Duration { min(idleBeat, beat * 4) }
+    var beatLife: TimeInterval { max(10, Double(effectiveIdleBeat.components.seconds) * 3 + 2) }
+    public var idleTimeout: Duration = .seconds(300)
+    var preFirstUseGrace: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
     /// The longest recording for the keyboard: iOS may end the keyboard while it is away, and then nobody stops it.
     var maxRecordingDuration: Duration = .seconds(600)
@@ -69,7 +78,6 @@ public final class DictationHost: ObservableObject {
     private var activationGeneration: UInt = 0
     private var pendingStart: Task<Void, Never>?
     private var pendingStopAfterStart = false
-    private var endsAfterAnswer = false
     private var watching: Set<AnyCancellable> = []
 
     deinit {
@@ -94,11 +102,22 @@ public final class DictationHost: ObservableObject {
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
         session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
+        session.$activeInputDevice.sink { [weak self] device in
+            self?.audioInputsChanged(device: .some(device), inputs: self?.session.availableInputs, preferredID: nil)
+        }.store(in: &watching)
+        session.$availableInputs.sink { [weak self] inputs in
+            self?.audioInputsChanged(device: nil, inputs: inputs, preferredID: nil)
+        }.store(in: &watching)
+        session.$preferredInputID.sink { [weak self] prefID in
+            self?.audioInputsChanged(device: nil, inputs: nil, preferredID: .some(prefID))
+        }.store(in: &watching)
         publish()
     }
 
     /// Handles the keyboard's link: turns the session on. False when url
     /// is not the keyboard's.
+    private var activityNonce: Int = 0
+
     @discardableResult
     public func open(_ url: URL) async -> Bool {
         guard DictationChannel.isStart(url) else { return false }
@@ -112,10 +131,9 @@ public final class DictationHost: ObservableObject {
     /// the held microphone engine and immediately publishes a fresh heartbeat so
     /// switching straight back to the keyboard never sees a stale state.
     private func holdWithTransientRetry() async throws {
-        endsAfterAnswer = false
         do {
             try await microphone.hold(onLost: { [weak self] in
-                Task { @MainActor in self?.microphoneLost() }
+                Task { @MainActor in self?.end() }
             })
         } catch {
             if (error as? RecorderError) == .microphoneDenied {
@@ -129,7 +147,7 @@ public final class DictationHost: ObservableObject {
             microphone.release()
             try? await Task.sleep(for: holdRetryDelay)
             try await microphone.hold(onLost: { [weak self] in
-                Task { @MainActor in self?.microphoneLost() }
+                Task { @MainActor in self?.end() }
             })
         }
     }
@@ -148,6 +166,8 @@ public final class DictationHost: ObservableObject {
                     return
                 }
                 lastError = nil
+                activityNonce &+= 1
+                state.closedByIdleTimeout = false
                 if heartbeat == nil {
                     startHeartbeat()
                 }
@@ -190,25 +210,21 @@ public final class DictationHost: ObservableObject {
         }
         active = true
         lastError = nil
+        activityNonce &+= 1
         DiagnosticsLog.shared.record(.keyboard, "keyboard.host.active")
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
         }
         startHeartbeat()
         state.phase = .ready
+        state.closedByIdleTimeout = false
         state.message = ""
         publish()
         handleCommand()
     }
 
-    /// The microphone could not open again. An answer being written does not need it: the session ends once the
-    /// keyboard has typed it (startHeartbeat).
-    private func microphoneLost() {
-        if session.state == .recognizing || session.state == .composing { endsAfterAnswer = true } else { end() }
-    }
-
     /// Turns the keyboard's session off and lets the microphone go.
-    public func end() {
+    public func end(idleTimedOut: Bool = false) {
         activationGeneration &+= 1
         turningOn?.cancel()
         turningOn = nil
@@ -216,7 +232,10 @@ public final class DictationHost: ObservableObject {
         pendingStart = nil
         pendingStopAfterStart = false
         guard active else { return }
-        DiagnosticsLog.shared.record(.keyboard, "keyboard.host.end", fields: ["phase": state.phase.rawValue])
+        DiagnosticsLog.shared.record(.keyboard, "keyboard.host.end", fields: [
+            "phase": state.phase.rawValue,
+            "idleTimedOut": idleTimedOut ? "true" : "false",
+        ])
         active = false
         if session.state == .starting || session.state == .recording {
             session.cancel()
@@ -226,6 +245,7 @@ public final class DictationHost: ObservableObject {
         observation = nil
         microphone.release()
         state.phase = .off
+        state.closedByIdleTimeout = idleTimedOut
         state.level = 0
         state.partial = nil
         state.inputDevice = nil
@@ -238,19 +258,23 @@ public final class DictationHost: ObservableObject {
     /// Publishes whether the Main App's own VoiceSession is actively recording/busy so the
     /// keyboard extension refuses competing WebKit `getUserMedia` capture.
     public func setMainAppRecording(_ recording: Bool) {
+        // Combine `@Published` emits in `willSet`, so `isExternalRecordingActive()` may still read
+        // the previous session state here; trust the explicit state pushed by `AppModel`.
         explicitMainAppRecording = recording
-        let effective = isExternalRecordingActive() || recording
-        channel.setMainAppRecording(effective)
-        if state.mainAppRecording != effective {
-            state.mainAppRecording = effective
+        channel.setMainAppRecording(recording)
+        if state.mainAppRecording != recording {
+            state.mainAppRecording = recording
             if active {
                 publish()
             }
         }
     }
 
-    /// Removes any lingering answer text from state.json (e.g. when clearing history).
+    /// Removes any lingering answer text from state.json plus persisted keyboard recovery
+    /// and retry files (e.g. when clearing history or resetting all data).
     public func clearResult() {
+        channel.clearPendingInKeyboardResult()
+        channel.clearRetryableInKeyboardTake()
         guard !state.result.isEmpty || !(channel.state()?.result.isEmpty ?? true) else { return }
         state.result = ""
         resultPublishedAt = nil
@@ -363,8 +387,55 @@ public final class DictationHost: ObservableObject {
             if let id = command.take, session.discard(id) {
                 forget(id)
             }
+        case .useRaw:
+            session.useRawSpeechNow()
+        case .repolish:
+            if !session.isBusy {
+                state.phase = .processing
+                state.polishFailed = false
+                state.result = ""
+                resultPublishedAt = nil
+                state.message = ""
+                session.repolishLastResult()
+            }
+        case .selectInput:
+            let inputID = command.inputID
+            Task { @MainActor [weak self] in
+                await self?.session.selectAudioInput(inputID)
+                self?.audioInputsChanged()
+            }
         }
         publish()
+    }
+
+    private func audioInputsChanged(
+        device: String?? = nil,
+        inputs: [AudioInputOption]? = nil,
+        preferredID: String?? = nil
+    ) {
+        if let inputs {
+            state.availableInputs = inputs
+        } else {
+            state.availableInputs = session.availableInputs
+        }
+        if let preferredID {
+            state.preferredInputID = preferredID
+        } else {
+            state.preferredInputID = session.preferredInputID
+        }
+        if state.phase == .recording {
+            if let device {
+                state.inputDevice = device
+            } else {
+                state.inputDevice = session.activeInputDevice
+            }
+        }
+        if active {
+            publish(
+                overrideInputs: state.availableInputs,
+                overridePreferredID: .some(state.preferredInputID)
+            )
+        }
     }
 
     /// Mirrors the session into the keyboard's state.
@@ -375,34 +446,56 @@ public final class DictationHost: ObservableObject {
             state.phase = .ready
             state.take = session.kept
             state.partial = nil
+            state.rawSpeech = nil
             state.inputDevice = nil
+            state.polishFailed = false
         case .starting, .recording, .paused:
             state.phase = .recording
             state.take = nil
+            state.rawSpeech = nil
             state.inputDevice = session.activeInputDevice
-        case .recognizing, .composing:
+            state.polishFailed = false
+        case .recognizing:
             state.phase = .processing
             state.take = nil
-            state.partial = nil
+            // Keep existing live transcript visible while recognizing finishes.
+            state.rawSpeech = nil
             state.inputDevice = nil
             state.result = ""
+            state.polishFailed = false
+            resultPublishedAt = nil
+            state.feature = session.feature == .translate ? .translate : .transcribe
+            state.level = 0
+        case .composing:
+            state.phase = .processing
+            state.take = nil
+            // Keep existing live transcript visible and publish raw ASR speech so the user can skip LLM cleanup.
+            state.rawSpeech = session.speech.isEmpty ? state.partial : session.speech
+            state.inputDevice = nil
+            state.result = ""
+            state.polishFailed = false
             resultPublishedAt = nil
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
         case .done:
             state.take = nil
             state.partial = nil
+            state.rawSpeech = nil
             state.inputDevice = nil
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
             resultPublishedAt = state.result.isEmpty ? nil : ContinuousClock().now
-            state.message = session.warningProblem.map(describe) ?? ""
+            let warn = session.warningProblem
+            state.message = warn.map(describe) ?? ""
+            state.polishFailed = (warn != nil && !state.result.isEmpty)
             state.phase = .done
         case .failed(let problem):
             state.take = session.kept
             state.partial = nil
+            state.rawSpeech = nil
             state.inputDevice = nil
+            state.polishFailed = false
             state.message = describe(problem)
             state.phase = .failed
         }
@@ -460,6 +553,7 @@ public final class DictationHost: ObservableObject {
         let message = describe(problem)
         lastError = message
         state.phase = .off
+        state.closedByIdleTimeout = false
         state.message = message
         publish()
     }
@@ -470,7 +564,8 @@ public final class DictationHost: ObservableObject {
     private func startHeartbeat() {
         heartbeat?.cancel()
         let beat = self.beat
-        let idleTimeout = self.idleTimeout
+        let idleBeat = self.effectiveIdleBeat
+        let preFirstUseGrace = self.preFirstUseGrace
         let resultRetention = self.resultRetention
         let maxRecordingDuration = self.maxRecordingDuration
         heartbeat = Task { [weak self] in
@@ -478,15 +573,27 @@ public final class DictationHost: ObservableObject {
             var idleSince = clock.now
             var seenCommand = self?.lastCommand ?? 0
             var seenAppeared = self?.lastAppeared
+            var seenActivityNonce = self?.activityNonce ?? 0
+            var sawActivity = false
             var recordingSince: ContinuousClock.Instant?
             while !Task.isCancelled {
-                try? await Task.sleep(for: beat)
+                let sleepDuration: Duration = {
+                    guard let self else { return beat }
+                    if self.idleTimeout == .zero && !self.state.result.isEmpty {
+                        return min(beat, .milliseconds(250))
+                    }
+                    if self.active && !self.session.isBusy && self.state.result.isEmpty && self.state.phase == .ready {
+                        return idleBeat
+                    }
+                    return beat
+                }()
+                try? await Task.sleep(for: sleepDuration)
                 guard let self, !Task.isCancelled else { return }
                 // Poll command.json on each heartbeat so a coalesced/dropped Darwin
                 // notification can never leave the keyboard stuck in Transcribing.
                 self.handleCommand()
                 guard self.active else { return }
-                let externalActive = self.isExternalRecordingActive() || self.explicitMainAppRecording
+                let externalActive = self.explicitMainAppRecording ?? self.isExternalRecordingActive()
                 if self.state.mainAppRecording != externalActive {
                     self.state.mainAppRecording = externalActive
                     self.channel.setMainAppRecording(externalActive)
@@ -496,14 +603,14 @@ public final class DictationHost: ObservableObject {
                     DiagnosticsLog.shared.record(.keyboard, "keyboard.host.recording_limit")
                     self.session.cancel() // its audio stays in History
                 }
-                if self.session.isBusy || externalActive || self.lastCommand != seenCommand || self.lastAppeared != seenAppeared {
+                if self.session.isBusy || externalActive || self.lastCommand != seenCommand || self.lastAppeared != seenAppeared || self.activityNonce != seenActivityNonce {
+                    if self.session.isBusy || self.lastCommand != seenCommand {
+                        sawActivity = true
+                    }
                     idleSince = clock.now
                     seenCommand = self.lastCommand
                     seenAppeared = self.lastAppeared
-                } else if idleSince.duration(to: clock.now) >= idleTimeout {
-                    self.end()
-                    self.onIdleEnd()
-                    return
+                    seenActivityNonce = self.activityNonce
                 }
                 if !self.state.result.isEmpty {
                     let acked = self.channel.acknowledgedResultID() >= self.state.resultID
@@ -513,14 +620,42 @@ public final class DictationHost: ObservableObject {
                         self.resultPublishedAt = nil
                     }
                 }
-                if self.endsAfterAnswer, !self.session.isBusy, self.state.result.isEmpty { return self.end() }
+                let currentIdleTimeout = self.idleTimeout
+                if !self.session.isBusy && !externalActive {
+                    if currentIdleTimeout == .zero {
+                        if sawActivity && self.state.result.isEmpty {
+                            self.end(idleTimedOut: true)
+                            self.onIdleEnd()
+                            return
+                        } else if !sawActivity && idleSince.duration(to: clock.now) >= preFirstUseGrace {
+                            self.end(idleTimedOut: true)
+                            self.onIdleEnd()
+                            return
+                        }
+                    } else if idleSince.duration(to: clock.now) >= currentIdleTimeout {
+                        self.end(idleTimedOut: true)
+                        self.onIdleEnd()
+                        return
+                    }
+                }
                 self.publish()
             }
         }
     }
 
-    private func publish() {
-        state.mainAppRecording = isExternalRecordingActive() || explicitMainAppRecording
+    private func publish(
+        overrideInputs: [AudioInputOption]? = nil,
+        overridePreferredID: String?? = nil
+    ) {
+        state.mainAppRecording = explicitMainAppRecording ?? isExternalRecordingActive()
+        state.availableInputs = overrideInputs ?? session.availableInputs
+        if let overridePreferredID {
+            state.preferredInputID = overridePreferredID
+        } else {
+            state.preferredInputID = session.preferredInputID
+        }
+        state.compileNeededModel = compileNeededModelProvider()
+        state.idleTimeoutMinutes = Int(max(0, idleTimeout.components.seconds) / 60)
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
         try? channel.publish(state) // the keyboard reads it again on its next beat
     }
