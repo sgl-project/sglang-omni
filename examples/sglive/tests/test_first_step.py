@@ -176,6 +176,45 @@ def test_words_that_go_on_are_planned_anew(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_correction_while_deciding_whom_the_words_are_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call clicked Red after the user had corrected it to Blue."""
+    content = """<style>button{position:absolute;top:30vh;width:30vw;height:40vh}</style>
+    <button style="left:10vw">Red</button><button style="left:60vw">Blue</button>
+    <script>const hits=[];onclick=e=>hits.push(e.target.textContent)</script>"""
+
+    async def reply(prompt: str, step: int) -> str:
+        if step > 1:
+            return "done"
+        elif "Blue instead" in prompt:
+            return "click 750 500 Blue"
+        else:
+            return "click 250 500 Red"
+
+    async def run() -> None:
+        async with calling(monkeypatch, reply, content) as call:
+            deciding = asyncio.Event()
+            words_for = call.hooks.words_for
+
+            async def decide() -> str:
+                deciding.set()
+                return await words_for()
+
+            call.hooks.words_for = decide
+            call.say("Click Red.")
+            await until(lambda: call.plans)
+            call.finish()
+            await call.call(request="Click Red.")
+            await deciding.wait()
+            call.say("Click Red. Actually click Blue instead.")
+            call.finish()
+            await until(lambda: call.client.of("done"))
+            assert await call.page.evaluate("hits") == ["Blue"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "words", ["Stop.", "Yes, go ahead.", "No, not now.", "Hello!", "", "Open [cut]"]
 )

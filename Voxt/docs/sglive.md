@@ -9,7 +9,7 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 - **Speech model.** SGLive hears you with the speech model of Transcribe. The section names it only while it is not ready, or if it is an online service, which needs your consent.
 - **Check of the model.** Voxt sends one small test picture when you choose a model and each time SGLive opens. The section shows a check that failed or was slow.
 - **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
-- **Sounds.** The start and stop sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off, but not while Voxt records for itself (`TestSGLiveMicSounds`).
+- **Sounds.** The start sound plays at the press of the shortcut, before anything else happens, and a different one once SGLive has started (`TestSGLiveStartSounds`). That one is Voxt's own Vibraphone, or Wood or Kalimba if Vibraphone is a sound of a recording already. It waits for the microphone if that turns on too, and does not play if the microphone fails or the start sound is None. Until then a notice as wide as the box of a dictation says “SGLive 正在启动” (`TestSGLiveStartNoticeIsWide`), and then the bar says “SGLive 启动成功” for three seconds (`test_approved_start.py`). Voxt tells the bar when it plays that sound, so neither comes before the microphone is open. The start and stop sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off, but not while Voxt records for itself (`TestSGLiveMicSounds`).
 - **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
 - **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
 - **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. Turn on **Larger floating bar** in Settings → SGLive to enlarge the text, buttons and captions. Changes take effect the next time SGLive opens.
@@ -156,6 +156,8 @@ While it is open, SGLive remembers the conversation, so asking the same thing ag
 | 3 | The start failed, for example because a permission is missing or the bar did not come. Standard error says why |
 | 4 | The gateway was stuck and did not end in time. A key may still be down |
 | SIGTERM | It ended because of that signal |
+
+**A process that waits.** While SGLive is on and its bar is closed, Voxt keeps one such process that has loaded its libraries and waits for its first line, so that the shortcut opens the bar at once (`TestSGLiveOpensWithTheSpareProcess`). It takes about 110 MB of memory. It has no key, shows nothing and reads no screen. Voxt starts it only if macOS gives SGLive all three permissions, because macOS can keep refusing a process that started without them (`TestSGLiveHasNoSpareWithoutPermissions`). Another setting replaces it. If it is gone or does not fit, the shortcut starts a new process.
 
 `sglive/bin/python3.12 -I -B -m gateway --permissions` prints which of the three macOS permissions Voxt has, for example `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`. It only reads them and opens no dialog.
 

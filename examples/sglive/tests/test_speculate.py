@@ -114,7 +114,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patcher.stop)
         await self.make_gateway()
 
-    async def no_answer(self, *args) -> None:
+    async def no_answer(self, *args, **options: object) -> None:
         self.running_at_check = [
             task
             for task in asyncio.all_tasks()

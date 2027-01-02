@@ -204,7 +204,8 @@ func TestSGLiveTypingBesideACard(t *testing.T) {
 }
 
 // TestSGLiveMicSounds: the sounds of a recording play when SGLive's microphone
-// turns on and off, however it does, and never into a recording.
+// turns on and off, however it does, and never into a recording. A start has two
+// sounds of its own (TestSGLiveStartSounds).
 func TestSGLiveMicSounds(t *testing.T) {
 	b := newBarApp(t, "")
 	useTestSounds(t, b.app)
@@ -223,9 +224,9 @@ func TestSGLiveMicSounds(t *testing.T) {
 	}
 
 	b.openSGLive(true)
-	want("while it starts")
+	want("at the press", "pebble")
 	mic(true)
-	want("opened", "pebble")
+	want("started", "soft-vibes-start")
 	b.sgliveMicIs(b.bar.start, true)
 	want("the same state again")
 	b.gateway.ClickMic(t, b.run(1))
@@ -240,7 +241,7 @@ func TestSGLiveMicSounds(t *testing.T) {
 	mic(true)
 	b.gateway.Crash(t, b.run(2))
 	b.phase(sgliveFailed)
-	want("a crash while it listens", "pebble", "nib")
+	want("a crash while it listens", "pebble", "soft-vibes-start", "nib")
 
 	b.openSGLive(true)
 	mic(true)

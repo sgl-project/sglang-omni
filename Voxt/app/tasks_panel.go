@@ -392,6 +392,10 @@ func (a *app) panelOpenMain() {
 		a.tasksUI.reveal = id
 	}
 	a.showMainWindow()
+	if a.life != nil {
+		// Show alone leaves the window behind another app's, as when the card is over a full-screen one.
+		a.life.Focus()
+	}
 	a.navigate(tasksPath)
 	a.overlaySync()
 }
@@ -449,6 +453,18 @@ func (a *app) taskMicrophone() {
 		return
 	}
 	a.recordTaskCard(hotkey.Task, "")
+}
+
+// sendTaskWhenHeard is Return while the card records or transcribes: the
+// recording ends and the draft goes once it has what was said.
+func (a *app) sendTaskWhenHeard() {
+	if !a.taskVoiceOnCard() {
+		return
+	}
+	a.tasks.sendHeard = a.sess.ID
+	if a.sess.State == session.Recording {
+		a.stopSession()
+	}
 }
 
 func (a *app) recordTaskCard(feature, hold string) {

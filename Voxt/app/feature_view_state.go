@@ -42,7 +42,8 @@ type featureCleanupViewState struct {
 	Cleanup   bool `json:"cleanup"`
 	Structure bool `json:"structure"`
 	// When is when the clean-up runs: Value is the chosen option's label.
-	When featureSelectViewState `json:"when"`
+	When    featureSelectViewState `json:"when"`
+	Recheck bool                   `json:"recheck"`
 }
 
 type featureModelsViewState struct {
@@ -122,6 +123,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 			Enhance: input.Settings.Features.Transcribe.Enhance, Cleanup: input.Settings.Features.Transcribe.Cleanup,
 			Structure: input.Settings.Features.Transcribe.Structure,
 			When:      featureCleanWhen(translator, input.Settings.Features.Transcribe.CleanWhen()),
+			Recheck:   input.Settings.Features.Transcribe.CleanAskOnPunctuation,
 		},
 	}
 	if input.Fallback != "" && enhance {

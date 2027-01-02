@@ -20,6 +20,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.13"
 dependencies = [
     # Core runtime
+    "psutil>=6.0.0",
     "pyzmq>=25.0.0",
     "msgpack>=1.0.0",
     "msgspec",

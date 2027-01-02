@@ -83,7 +83,7 @@ func topBar(c *ui.Context, title, sub string, trailing func()) {
 func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 	t := c.Theme()
 	k := tok(t)
-	bar := ui.Row(c).MinHeight(titleBarHeight).Shrink(0).AlignItems(ui.Center).Padding(0, px(t, sp4), 0, px(t, sp5)+headerInset).Gap(px(t, sp2)).DragWindow()
+	bar := ui.Row(c).MinHeight(titleBarHeight).Shrink(0).AlignItems(ui.Center).Padding(0, px(t, sp4), 0, px(t, sp5)).Gap(px(t, sp2)).DragWindow()
 	if runtime.GOOS == "windows" {
 		// Long toolbars can need another line with the wide sidebar or larger text.
 		bar.Wrap().Justify(ui.End).PaddingY(px(t, sp1))

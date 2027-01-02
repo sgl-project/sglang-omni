@@ -1,11 +1,14 @@
-"""The user goes on using the computer beside a task: their clicks, keys and scrolling never stop it. Only a stop that they mean does."""
+"""The user goes on using the computer beside a task: their clicks, keys and scrolling never stop it. Only a stop that they mean does.
+
+Chenyang Zhao approved each of these behaviours. Do not change or remove a test here without their permission.
+"""
 
 import asyncio
 import sys
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -190,6 +193,93 @@ def test_input_during_every_reply_does_not_hold_up_an_unchanged_screen(
         desktop.inputs += 1
 
     assert run_beside_the_user(monkeypatch, desktop, scroll) == ("Saved", 2)
+
+
+@pytest.fixture
+def shared_editor(monkeypatch: pytest.MonkeyPatch, is_mac: bool) -> SharedDesktop:
+    """Windows compares foreground handles independently of the input generation."""
+
+    @dataclass(frozen=True)
+    class EditorWindow(SharedDisplay):
+        generation: int = field(default=0, compare=is_mac)
+
+    desktop = SharedDesktop()
+    monkeypatch.setattr(
+        desktop,
+        "foreground",
+        lambda: EditorWindow(window=desktop.window, generation=desktop.inputs),
+    )
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    return desktop
+
+
+def test_a_user_edit_in_the_same_window_is_not_a_window_switch(
+    monkeypatch: pytest.MonkeyPatch, shared_editor: SharedDesktop
+) -> None:
+    """A skipped write told the model and the user that another window was in front."""
+    desktop = shared_editor
+    desktop.label = "Room B"
+    prompts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        prompts.append(text)
+        if len(prompts) == 1:
+            desktop.inputs += 1
+            desktop.label = "Room C"
+            yield "type Wednesday"
+        else:
+            yield "done Checked"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([desktop]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("Change the day to Wednesday")) == "Checked"
+    assert not desktop.actions
+    assert "SKIPPED: the screen changed before type" in prompts[1]
+    (feedback,) = [
+        call.args[0]
+        for call in emit.await_args_list
+        if call.args[0]["type"] == "action_feedback"
+    ]
+    assert feedback["status"] == "skipped" and "screen changed" in feedback["message"]
+
+
+@pytest.mark.parametrize("switch_window", [False, True], ids=["same", "other"])
+def test_user_input_between_a_click_and_a_write(
+    monkeypatch: pytest.MonkeyPatch, shared_editor: SharedDesktop, switch_window: bool
+) -> None:
+    """Input after a successful click was reported as a window switch even in the same field."""
+    desktop = shared_editor
+    prompts: list[str] = []
+    feedback: list[str] = []
+
+    async def emit(event: dict) -> None:
+        if event["type"] == "action" and event["status"] == "succeeded":
+            desktop.inputs += 1
+            desktop.window += int(switch_window)
+        elif event["type"] == "action_feedback":
+            feedback.append(event["message"])
+        else:
+            pass
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        prompts.append(text)
+        yield "click #1\ntype Wednesday" if len(prompts) == 1 else "done Checked"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([desktop]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("Change the day to Wednesday")) == "Checked"
+    assert desktop.actions == ["click"]
+    reason = (
+        "the active window changed"
+        if switch_window
+        else "user input interrupted the action"
+    )
+    assert f"SKIPPED: {reason} before type" in prompts[1]
+    assert len(feedback) == 1 and reason in feedback[0].lower()
 
 
 def test_a_button_that_the_user_has_just_pressed_is_not_pressed_again(

@@ -13,7 +13,7 @@ import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor import tabs as executor_tabs
-from gateway.executor.executor import Executor
+from gateway.executor.executor import EVENT_DRIVEN, Executor
 from gateway.executor.tabs import Tabs, keep_download
 from gateway.session.failures import ending_sentence
 from patching import patch_all
@@ -205,6 +205,33 @@ def test_the_same_download_three_times_in_a_row_ends_the_task(
     assert not is_saved or len(files(downloads)) == 3
 
 
+def test_a_late_failure_does_not_belong_to_the_repeated_download(
+    monkeypatch: pytest.MonkeyPatch, downloads: Path
+) -> None:
+    """A previous task's failed download made three saved copies look like three failed clicks."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (site, tabs, run):
+            site.rest.clear()
+            site.breaks = True
+            await run(GET)
+            assert tabs.downloading == ["report.pdf"]
+            await tabs.page.evaluate(
+                """() => {
+                    const link = document.querySelector("a")
+                    link.download = "table.csv"
+                    link.href = URL.createObjectURL(new Blob(["data"]))
+                }"""
+            )
+            _, events = await run(GET, GET, site.ending(tabs, GET))
+            assert files(downloads) == dict.fromkeys(
+                ["table.csv", "table (1).csv", "table (2).csv"], b"data"
+            )
+            assert events[-1]["reason"] == "same_download"
+
+    asyncio.run(scenario())
+
+
 def test_one_button_may_download_different_files(
     monkeypatch: pytest.MonkeyPatch, downloads: Path
 ) -> None:
@@ -321,7 +348,11 @@ def test_a_download_that_runs_is_told_at_every_look_until_it_ends(
         assert downloaded("report.pdf") in looks[4] and RUNNING not in looks[4]
         assert "NOTHING HAPPENED" not in newest(looks[4])
         assert "DOWNLOAD" not in newest(looks[5])
-        assert "NOTHING HAPPENED" in newest(looks[5])
+        # Observed waits omit the redundant unchanged-screen note.
+        if EVENT_DRIVEN:
+            assert newest(looks[5]) == "wait"
+        else:
+            assert "NOTHING HAPPENED" in newest(looks[5])
 
     asyncio.run(scenario())
     assert files(downloads) == {"report.pdf": 2 * HALF}
