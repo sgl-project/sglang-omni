@@ -1,0 +1,9 @@
+Voxt for Android
+Voxt and the microphone artwork are covered by the Apache License 2.0 in LICENSE.
+
+The Kotlin standard library, kotlinx.coroutines, AndroidX, Jetpack Compose, Material Icons, OkHttp and Okio are distributed under the Apache License 2.0.
+
+The Mandarin sample is Google FLEURS, Mandarin Chinese test split, recording 11027229860710500775.wav, converted from WAV to 16 kHz signed 16-bit mono PCM.
+https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cmn_hans_cn
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/

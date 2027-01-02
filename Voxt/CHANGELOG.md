@@ -9,6 +9,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **What backup models are for**: in Settings → Models, the ⓘ after Backup models says when Voxt uses them, and for what.
 - **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
+- **Voxt for Android** (#4872) adds dictation, a voice keyboard, translation, rewriting and searchable history. The app and keyboard preview speech in sections and try to recover a disconnected microphone. If a request fails, retry the affected section or use the available text. Speech and writing use Google Gemini or a configured OpenAI-compatible API. No model download is required.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
 - **Speaker labels for a recording from the command line** (#5822): `Voxt transcribe panel.m4a --speakers -o panel.srt` starts each cue with its speaker (`Speaker 1: …`), in SRT and in plain text. It needs MOSS-Transcribe-Diarize as Transcribe's speech model and labels the recording in two-minute parts, as a meeting's final transcript. With another model the command stops and names the model it needs. See docs/transcribe.md.
@@ -191,6 +192,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。
+- **Voxt 安卓版**（#4872）支持听写、语音键盘、翻译、改写和历史搜索。应用和键盘都能边说边显示转录结果，麦克风断开后会尝试自动恢复。请求失败时可以重试出错的片段，或直接使用已识别的文字。语音识别和写作使用 Google Gemini 或用户配置的 OpenAI 兼容 API，无需下载模型。
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - 可自定义任务快捷键、拖动任务卡片、从结果打开改动过的文件，并在执行浏览器和 Mac 操作前核对具体内容。
