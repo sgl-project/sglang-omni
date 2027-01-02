@@ -590,85 +590,41 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
 
 
 def show_corrections(runs: Runs) -> None:
-    """Match two independent sessions by variant, task and round, keeping late probes separate."""
+    """Match by round even when parallel workers return out of order."""
     for variant, tasks in runs.items():
-        print(f"## {variant} — changes of instruction\n")
         pairs = defaultdict(dict)
-        late = []
-        for task, rows in sorted(tasks.items()):
-            code, arm = task.removeprefix("corrections.").rsplit("_", 1)
+        for task, rows in tasks.items():
+            case, arm = task.removeprefix("corrections.").rsplit("_", 1)
             for row in rows:
-                number = row["run"]
-                if arm == "late":
-                    late.append(
-                        [
-                            code,
-                            str(number),
-                            str(row["ok"]),
-                            row["note"] or str(row["error"]),
-                        ]
-                    )
-                    continue
-                pair = pairs[number, code]
+                pair = pairs[row["run"], case]
                 if arm in pair:
-                    raise ValueError(
-                        f"duplicate {variant} {task} run {number}. Use a distinct variant for each experiment"
-                    )
+                    raise ValueError(f"duplicate {variant} {task} run {row['run']}")
                 pair[arm] = row
 
-        totals = Counter()
-        rounds = defaultdict(Counter)
-        results = []
-        for (number, code), pair in sorted(pairs.items()):
-            if set(pair) != {"static", "dynamic"}:
-                print(f"Skipping incomplete pair {code} run {number}")
-                continue
-            static, dynamic = pair["static"], pair["dynamic"]
-            if any(
-                row["check_raised"] is not False or row["page_problems"]
-                for row in pair.values()
+        print(f"## {variant} — changes of instruction\n")
+        results, static, dynamic = [], [], []
+        for (number, case), pair in sorted(pairs.items()):
+            if set(pair) != {"static", "dynamic"} or any(
+                r["check_raised"] is not False or r["page_problems"]
+                for r in pair.values()
             ):
-                print(f"Skipping invalid pair {code} run {number}")
+                print(f"Skipping incomplete or invalid pair {case} run {number}")
                 continue
+            a, b = pair["static"], pair["dynamic"]
             if any(
-                static[k] != dynamic[k]
-                for k in ("task_hash", "gateway", "env", "time_limit_s")
+                a[k] != b[k] for k in ("task_hash", "gateway", "env", "time_limit_s")
             ):
                 raise ValueError(
-                    f"mismatched settings or versions for {code} run {number}"
+                    f"mismatched settings or versions for {case} run {number}"
                 )
-            outcome = {
-                (True, True): "both",
-                (True, False): "static only",
-                (False, True): "dynamic only",
-                (False, False): "neither",
-            }[static["ok"], dynamic["ok"]]
-            totals[outcome] += 1
-            rounds[number][outcome] += 1
-            results.append(
-                [str(number), code, outcome, str(len(dynamic["requests"]) - 1)]
-            )
-        if results:
-            table(["run", "case", "passed", "changes sent"], results)
-            labels = ["both", "static only", "dynamic only", "neither"]
-            lines = []
-            for title, counts in [*rounds.items(), ("all", totals)]:
-                n = sum(counts.values())
-                both = counts["both"]
-                static_ok = both + counts["static only"]
-                lines.append(
-                    [
-                        str(title),
-                        rate(both + counts["dynamic only"], n),
-                        rate(static_ok, n),
-                        *[str(counts[label]) for label in labels],
-                        rate(both, static_ok),
-                    ]
-                )
-            table(["run", "dynamic", "static", *labels, "dynamic given static"], lines)
-        if late:
-            print("After skipping (unscored)\n")
-            table(["case", "run", "passed", "trace"], late)
+            static.append(a)
+            dynamic.append(b)
+            passed = "both" if a["ok"] and b["ok"] else "neither"
+            if a["ok"] != b["ok"]:
+                passed = "static only" if a["ok"] else "dynamic only"
+            results.append([str(number), case, passed, str(len(b["requests"]) - 1)])
+        table(["run", "case", "passed", "changes sent"], results)
+        print(f"Static {share(static)}, dynamic {share(dynamic)}")
 
 
 def main() -> int:
@@ -683,7 +639,7 @@ def main() -> int:
     parser.add_argument(
         "--corrections",
         action="store_true",
-        help="paired changes of instruction and late probes",
+        help="paired changes of instruction",
     )
     parser.add_argument("--base", help="variant to compare with; default the first")
     parser.add_argument(
@@ -726,6 +682,8 @@ def main() -> int:
             show_corrections(runs)
         except ValueError as error:
             parser.error(str(error))
+        if args.sglang_log:
+            show_step_tokens(runs, args.sglang_log)
         return 0
     if other_count and (args.recall or args.clarify):
         print(f"Without the {other_count} runs of other families.\n")

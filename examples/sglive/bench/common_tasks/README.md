@@ -52,7 +52,14 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 
 ### Changing an instruction mid-task
 
-Run the opt-in `corrections` family to compare two ways of asking for the same remaining work. In the static arm the first request includes every requirement. In the dynamic arm the user starts with a different plan and changes it during execution. Each arm has its own fresh session. Both use the same offline page and the same scripted actions up to the handoff.
+The opt-in `corrections` family compares giving the whole plan up front (static) with changing it during execution (dynamic). Each arm starts a fresh chat session. After the initial request, Playwright likes the 9:10 message and the benchmark records those actions in the session and executor histories. Both arms take over at that point. The runner disables speculative planning for this family so the executor sees the updated page.
+
+| Pair | Changes in the dynamic arm | Required likes after 9:10 in both arms |
+|---|---|---|
+| C01 | Skip the next message. | 9:31, 9:33. Leave 9:14 untouched. |
+| C05 | Skip 9:14. Once 9:31 is liked and 9:14 is still unliked, like the skipped message first. | 9:31, 9:14, 9:33. |
+
+`converse` sends a `WhenPage` utterance only when its page condition is met during the task. Ending early leaves the change unsent and fails that arm. The judge checks the sequence of reactions as well as the final page, so undoing a forbidden like still fails. A static pass with a dynamic failure is evidence of a difference in that round. A failure in both arms can reflect trouble operating the page.
 
 ```bash
 python bench/common_tasks/selfcheck.py --family corrections
@@ -60,27 +67,7 @@ python bench/common_tasks/run.py --family corrections --runs 3 --variant pairs
 python bench/common_tasks/report.py --corrections bench/common_tasks/results/pairs.jsonl
 ```
 
-| Case | What has happened at handoff | What must happen next in both arms |
-|---|---|---|
-| C01 | Liked 9:10 | Like 9:31 and 9:33 in order. Leave 9:14 alone throughout. |
-| C03 | Liked 9:10 | Like 9:31 and 9:33, then 9:14. |
-| C05 | Liked 9:10 | Like 9:31, then 9:14, then 9:33. The second change arrives only when 9:31 has a like and 9:14 does not. |
-| F03 | Moved the first photo | Put it back before moving the other two individually. Leave the videos alone. |
-| D02 | Moved one card | Swap the next two in the order of work. Append each card to Done. |
-| N01 | Disabled calendar notifications | Disable news and photos in either order. Never touch mail. |
-| P05 | Entered 22 Birch Road and chose Afternoon | Change 22 to 24, preserve all other fields and save once. |
-| M04 | Admitted Omar Reyes and started recording | Stop before Grace Park arrives, admit her, then resume recording. Leave Grace Palmer waiting. |
-
-The runner holds the initial executor while Playwright operates the page, checks the resulting state and records the actions in both histories. It sets `SPECULATE=0` so planning cannot start on the old screen. Later requests use the gateway's text input. No speech recognition is involved. The 150-second limit starts at the `handoff` event. The meeting's clock keeps running, so server latency matters. The judge checks the sequence of page changes, the final state, receipt of the requests and normal completion. Undoing a forbidden action can still fail. In the JSON rows, `requests` records what was sent, `user_text` events show receipt, and `calls[].utterances` lists the zero-based indices of verbatim requests found in each image-bearing step. Absence of a literal match is inconclusive.
-
-One round has eight pairs. Report dynamic success alongside static success. Only a static pass with a dynamic failure points to a possible cost of changing the instruction in that run. The report also counts both passes, dynamic-only passes and both failures. “Dynamic given static” uses only pairs where static passed, with a dash for an empty denominator. Check each case across rounds. A failure before C05's second change still counts as a failure. Incomplete pairs and setup or judge errors are flagged and excluded. Run the family separately, without `--session`. Use a fresh output file for each experiment because `run.py` appends and round numbers restart at zero.
-
-To isolate returning to a skipped message, the following three unscored probes also script the like at 9:31 after the first change. C05 then receives the second change. In C01, `returned=n/a` means that the first required skip never happened.
-
-```bash
-python bench/common_tasks/run.py --tasks corrections.c01_late,corrections.c03_late,corrections.c05_late --variant late
-python bench/common_tasks/report.py --corrections bench/common_tasks/results/late.jsonl
-```
+Run separately without `--session`, using a fresh results file because round numbers restart at zero. The 150-second limit begins at `handoff`. Check `requests` for the words sent and `calls[].utterances` for the zero-based indices found verbatim in each image-bearing step. The report pairs runs by variant, case and round and skips incomplete or invalid pairs.
 
 ### Many tasks in one session, and earlier requests
 

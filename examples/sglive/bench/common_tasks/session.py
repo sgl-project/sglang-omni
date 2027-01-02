@@ -7,15 +7,31 @@ import json
 import random
 from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from types import ModuleType
 from typing import NamedTuple
 
-from common_tasks.core import Env, Task
+from common_tasks.core import Env, Script, Task, Utterance
 
 # Families counted apart from the standard 72 tasks; they run only when named.
 RECALL = "recall"
 CLARIFY = "clarify"
 CORRECTIONS = "corrections"
+
+
+@dataclass(frozen=True, kw_only=True)
+class WhenPage(Utterance):
+    """Say these words only if the page reaches the trigger before the request ends."""
+
+    wait_for: Script
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckpointTask(Task):
+    """The benchmark performs the first actions of the initial request in both arms."""
+
+    prepare: Script
+    prefix: tuple[str, ...]
 
 
 class Job(NamedTuple):
