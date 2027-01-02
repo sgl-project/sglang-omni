@@ -114,20 +114,19 @@ func TestTermRunEcho(t *testing.T) {
 		finals      int
 	}{
 		// Jiaxin Deng's three.
-		{"after a comma", "以及我觉得，SGLang Omni 、SGLive、vLLM、vLLM Omni，Voxt。", said, false, speech, said, 3},
-		{"after a full stop", "以及我觉得。SGLang Omni、SGLive、vLLM、vLLM Omni、Voxt。", said, false, speech, said, 3},
+		{"after a comma", "以及我觉得，SGLang Omni 、SGLive、vLLM、vLLM Omni，Voxt。", said, false, speech, said, 2},
+		{"after a full stop", "以及我觉得。SGLang Omni、SGLive、vLLM、vLLM Omni、Voxt。", said, false, speech, said, 2},
 		{"a list in the speech", "我们支持SGLang、SGLang Omni、SGLive、vLLM。", "我们支持S G 浪、S G 浪 Omni、S G live、V L L M。", false, speech, "我们支持SGLang、SGLang Omni、SGLive、vLLM。", 2},
 
-		{"the whole list after a comma", "以及我觉得，", said, true, speech, said, 3},
-		{"after no mark", "以及我觉得", said, true, speech, said, 3},
-		{"part of the list", "以及我觉得，SGLive、vLLM、vLLM Omni。", said, false, speech, said, 3},
-		{"in the place of all of the speech", " ", said, true, speech, said, 3},
+		{"the whole list after a comma", "以及我觉得，", said, true, speech, said, 2},
+		{"after no mark", "以及我觉得", said, true, speech, said, 2},
+		{"part of the list", "以及我觉得，SGLive、vLLM、vLLM Omni。", said, false, speech, said, 2},
+		{"in the place of all of the speech", " ", said, true, speech, said, 2},
 		{"after all of the speech", "先开会。", "先开会。", true, speech, "先开会。", 3},
 		{"after all of the speech, which has a name", "先看 SGLive。", "先看 S G live。", true, speech, "先看 SGLive。", 3},
-		{"after a name that was said", "以及我觉得，Voxt，", said, true, speech, said, 3},
+		{"after a name that was said", "以及我觉得，Voxt，", said, true, speech, said, 2},
 		{"on noise", " ", "Okay.", true, click, "", 3},
 		{"on noise that is heard as words", " ", "在《西游记》中，孙悟空是齐天大圣。", true, click, "", 3},
-		{"the second check fails", "以及我觉得，SGLive、vLLM、vLLM Omni。", "-", false, speech, "以及我觉得，SGLive、vLLM、vLLM Omni。", 3},
 
 		{"only the names, misspelled without the context", names, "S G 浪、S G 浪 Omni、S G live、V L L M、V L L M Omni、Vox T。", false, speech, names, 2},
 		{"only the names, in Chinese without the context", names, "爱思吉浪、爱思吉浪、爱思吉来福、威艾艾姆。", false, speech, names, 2},
@@ -135,6 +134,7 @@ func TestTermRunEcho(t *testing.T) {
 		// model: in the other order the model hears the names in the user's.
 		{"only the names, heard in part with the terms reversed", names, "爱思吉浪、爱思吉浪、爱思吉来福、威艾艾姆。", false, speech, names, 2},
 		{"names after speech, heard in part with the terms reversed", "以及我觉得，SGLang Omni、SGLive、vLLM、Voxt。", "以及我觉得，飞呀飞呀飞呀飞呀。", false, speech, "以及我觉得，SGLang Omni、SGLive、vLLM、Voxt。", 2},
+		{"names heard again with the terms reversed", "以及我觉得，SGLang Omni、SGLive、vLLM、Voxt。", "以及我觉得，飞呀飞呀飞呀飞呀。", false, speech, "以及我觉得，SGLang Omni、SGLive、vLLM、Voxt。", 2},
 		{"the check with the terms reversed fails", "以及我觉得，SGLive、vLLM、vLLM Omni。", said, false, speech, "以及我觉得，SGLive、vLLM、vLLM Omni。", 2},
 		{"names in another order", "我们支持vLLM、SGLive、SGLang。", said, false, speech, "我们支持vLLM、SGLive、SGLang。", 1},
 		{"two names", "我们支持SGLang、SGLive。", said, false, speech, "我们支持SGLang、SGLive。", 1},
@@ -142,20 +142,19 @@ func TestTermRunEcho(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			o := omnitest.Opts{Text: c.text, NoPromptText: c.plain, Echo: c.echo}
+			prompt := "我是产品经理。"
+			if c.echo { // the terms alone
+				prompt = ""
+			}
 			switch {
-			case c.plain == "-":
-				o.FailAt = 3
-				o.Answers = []string{c.text, "以及我觉得，vLLM Omni、vLLM、SGLive。"}
 			case c.name == "the check with the terms reversed fails":
 				o.FailAt = 2
 			case strings.HasSuffix(c.name, "heard in part with the terms reversed"):
 				o.Answers = []string{c.text, "SGLang Omni、SGLive、vLLM、Voxt。"}
-			case c.finals > 2 && !c.echo: // an echo again, in the order sent
-				o.Answers = []string{c.text, "以及我觉得，Voxt、vLLM Omni、vLLM、SGLive、SGLang Omni、SGLang。"}
-			}
-			prompt := "我是产品经理。"
-			if c.echo { // the terms alone
-				prompt = ""
+			case c.name == "names heard again with the terms reversed":
+				o.Answers = []string{c.text, "以及我觉得，Voxt、vLLM、SGLive、SGLang Omni。"}
+			case c.finals == 2 && c.want != c.text: // the turned terms are heard properly
+				o.SentPrompt = strings.TrimSpace(prompt + "\n" + strings.Join(terms, "\n"))
 			}
 			f := newFake(t, o, nil)
 			res, err := qwenWithVAD(t, f).Transcribe(context.Background(), asr.FileRequest{
@@ -182,7 +181,7 @@ func TestTermRunEcho(t *testing.T) {
 func TestLiveTermRunEcho(t *testing.T) {
 	const said = "这一段说的是启动速度。"
 	var twoPieces func(*testing.T)
-	f := newFake(t, omnitest.Opts{Text: "这一段，", NoPromptText: said, Echo: true}, func(c *Config) { twoPieces = watchLog(c, "piece 2 of the recording") })
+	f := newFake(t, omnitest.Opts{Text: "这一段，", NoPromptText: said, Echo: true, SentPrompt: "SGLang\nSGLive\nVoxt"}, func(c *Config) { twoPieces = watchLog(c, "piece 2 of the recording") })
 	st, err := piecesASR(t, f).Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, Lang: "zh", Hints: []string{"SGLang", "SGLive", "Voxt"}})
 	if err != nil {
 		t.Fatal(err)

@@ -71,6 +71,9 @@ type Opts struct {
 	// Answers are the texts of the first Finals, in turn, in place of the
 	// others.
 	Answers []string
+	// SentPrompt, when non-empty, is the one prompt that Text and Echo answer:
+	// a Final with another prompt hears the audio as one without does.
+	SentPrompt string
 	// WindowTexts adds Whisper's per-window metadata to a Final.
 	WindowTexts []string
 	// FailFrom: the Finals from this one on (1 = the first) answer an
@@ -135,6 +138,7 @@ func Env(o Opts) []string {
 	v.Set("noprompttext", o.NoPromptText)
 	v["windows"] = o.WindowTexts
 	v["answers"] = o.Answers
+	v.Set("sentprompt", o.SentPrompt)
 	v["nogpubins"] = o.NoGPUBinaries
 	v.Set("delay", o.Delay.String())
 	v.Set("load", o.Load.String())
@@ -161,7 +165,7 @@ func Enabled() bool { return os.Getenv(EnvFake) != "" }
 
 func opts() Opts {
 	v, _ := url.ParseQuery(os.Getenv(EnvFake))
-	o := Opts{Mode: v.Get("mode"), Log: v.Get("log"), Text: v.Get("text"), NoPromptText: v.Get("noprompttext"), WindowTexts: v["windows"], Answers: v["answers"], NoGPUBinaries: v["nogpubins"]}
+	o := Opts{Mode: v.Get("mode"), Log: v.Get("log"), Text: v.Get("text"), NoPromptText: v.Get("noprompttext"), WindowTexts: v["windows"], Answers: v["answers"], SentPrompt: v.Get("sentprompt"), NoGPUBinaries: v["nogpubins"]}
 	o.Delay, _ = time.ParseDuration(v.Get("delay"))
 	o.Load, _ = time.ParseDuration(v.Get("load"))
 	o.FailFrom, _ = strconv.Atoi(v.Get("failfrom"))

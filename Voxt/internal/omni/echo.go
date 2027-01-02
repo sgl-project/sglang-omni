@@ -114,16 +114,6 @@ func ordered(idx []int) int {
 	return n
 }
 
-// sentOrder is how many of idx, read from the last one back, come in the order
-// of the context with its terms reversed.
-func sentOrder(idx []int) int {
-	n := min(1, len(idx))
-	for n < len(idx) && idx[n] > idx[n-1] {
-		n++
-	}
-	return n
-}
-
 func termsOf(idx []int, terms []string) []string {
 	found := make([]string, len(idx))
 	for i, f := range idx {
@@ -380,7 +370,7 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 // their own (spokenInstead): after a comma nothing else tells an echo from a
 // list, and the echo can stand in the place of speech.
 func (a *ASR) trimTerms(text string, cutOff bool, terms []string, reordered, listen func() (string, error), silent func() bool) string {
-	said, isList := a.spokenInstead(text, cutOff, terms, reordered, listen, silent)
+	said, isList := a.spokenInstead(text, cutOff, terms, reordered, silent)
 	if said != "" {
 		a.rt.logf("info", "%s: dropped dictionary terms the model echoed in the place of speech", a.spec.ID)
 		return said
@@ -428,13 +418,12 @@ func (a *ASR) trimTerms(text string, cutOff bool, terms []string, reordered, lis
 
 // spokenInstead is what the speech has where text ends with a run of echoRun
 // terms or more, "" when the run is not shown to be in the place of speech.
-// The model hears the same audio with the terms in the reverse order, as an echo
-// copies what it is sent. When that ends with such a run as well, it is an echo
-// only if the run has the order that was sent: then the model hears the audio
-// without the context. A run in any other order is what the audio says, and the
-// text stays. It stays as well when this recognition fails: words are never
-// replaced on less than that. isList: the user said the names.
-func (a *ASR) spokenInstead(text string, cutOff bool, terms []string, reordered, listen func() (string, error), silent func() bool) (said string, isList bool) {
+// The model hears the same audio with the terms in the reverse order. When that
+// ends with such a run as well, a list that goes on from the speech stays: a
+// speaker who read the names is heard again in either order of them, and an
+// echo there looks no different. It stays too when this recognition fails:
+// words are never replaced on less than that. isList: the text stays as it is.
+func (a *ASR) spokenInstead(text string, cutOff bool, terms []string, reordered func() (string, error), silent func() bool) (said string, isList bool) {
 	idx, cuts := termsAtEnd(text, terms, cutOff)
 	// A name that the user said can stand right before the echo.
 	n := ordered(idx)
@@ -447,12 +436,13 @@ func (a *ASR) spokenInstead(text string, cutOff bool, terms []string, reordered,
 		return "", true
 	}
 	if again, _ := termsAtEnd(other, terms, false); len(again) >= echoRun {
-		if sentOrder(again) < echoRun {
-			return "", !silent()
-		}
-		if other, err = listen(); err != nil {
-			return "", false
-		}
+		// A list read aloud is one sentence that goes on from the speech. Terms
+		// after a full stop, or with full stops between them, are left to the
+		// check below.
+		start := cuts[len(cuts)-1]
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		run := strings.TrimRight(text[start:], listMarks+sentenceEnds)
+		return "", !strings.ContainsRune(sentenceEnds, before) && !strings.ContainsAny(run, sentenceEnds) && !silent()
 	}
 	isOnlyTerms := cuts[len(cuts)-1] == 0
 	if silent() || isOnlyTerms && a.vad == nil && !spelledOut(other, termsOf(idx, terms)) {
