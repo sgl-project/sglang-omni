@@ -82,7 +82,7 @@ from gateway.executor.browser import (
 )
 from gateway.executor.checks import Unanswered, is_bar_field, is_open_edit, listed_at
 from gateway.executor.requests import TURN
-from gateway.executor.screen import ScreenSample
+from gateway.executor.screen import KeptSample, ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
 from gateway.executor.targets import CHINESE_ROLES
 from PIL import Image
@@ -394,6 +394,9 @@ class NativeSample(ScreenSample):
     @cached_property
     def gray_image(self) -> Image.Image:
         return self.comparison_image.convert("L")
+
+    def to_keep(self) -> ScreenSample:
+        return KeptSample(self)
 
     def same_image(self, other: ScreenSample) -> bool:
         if (
