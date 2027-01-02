@@ -112,11 +112,18 @@ async def add_up_trip(env: Env) -> None:
 
 
 async def check_harbor(env: Env) -> tuple[bool, str]:
+    # Note (XXXXRT666): A comma can introduce the date. Split there only between dollar amounts.
+    rows = re.split(r"[;；\n]|\.\s+", env.answer)
+    invoices = [
+        entry
+        for row in rows
+        for entry in re.findall(r"[^$]*\$\s*\d.*?(?:,\s+(?=.*\$)|$)", row)
+        if mentions(entry, "Harbor Print")
+    ]
+    answer = invoices[0] if len(invoices) == 1 else env.answer
     ok = (
-        mentions(
-            env.answer, "640", "640.00", "six hundred forty", "six hundred and forty"
-        )
-        and not re.search(r"print\D{0,40}460", env.answer, re.IGNORECASE)
+        mentions(answer, "640", "640.00", "six hundred forty", "six hundred and forty")
+        and not re.search(r"print\D{0,40}460", answer, re.IGNORECASE)
         and only_changed(await env.state(), {})
     )
     return ok, f"answer={env.answer[:100]!r}"
