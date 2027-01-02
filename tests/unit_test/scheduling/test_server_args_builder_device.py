@@ -31,6 +31,7 @@ class CapturedServerArgs:
         self.startup_weight_load_mode = kwargs.get("startup_weight_load_mode", "serial")
         self.weight_cache_mode = kwargs.get("weight_cache_mode", "off")
         self.enable_unified_memory = kwargs.get("enable_unified_memory", False)
+        self.enable_hisparse = kwargs.get("enable_hisparse", False)
         self._resolution_finished = False  # noqa: leading-underscore  # upstream name
 
     def resolve_once(self) -> None:
@@ -80,6 +81,14 @@ def test_the_unified_memory_pool_is_rejected(monkeypatch) -> None:
     """A stage on the unified pool fails the first prefill of a windowed model that keeps a prefix cache."""
     with pytest.raises(ValueError, match="enable_unified_memory"):
         build(monkeypatch, enable_unified_memory=True)
+
+
+def test_enable_hisparse_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enabling HiSparse crashes during KV pool allocation on unsupported models."""
+    with pytest.raises(ValueError, match="enable_hisparse"):
+        build(monkeypatch, enable_hisparse=True)
+
+    assert build(monkeypatch, enable_hisparse=False)["enable_hisparse"] is False
 
 
 def test_nvls_and_symmetric_memory_engine_flags_are_rejected(monkeypatch) -> None:
