@@ -32,7 +32,7 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --text-only --port 8000 \
   --thinker.engine.speculative_draft_model_path openbmb/MiniCPM-o-5_5-VL-only-DSpark
 ```
 
-The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model: on a single GPU, lower `--thinker.engine.max_total_tokens` or `--thinker.engine.max_running_requests` if the server runs out of memory. To serve without the draft, add `--thinker.engine.disable_speculative_decoding true`.
+The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model, and each request keeps one linear-attention state per verified token, so the thinker runs at most 32 requests by default with a draft instead of 64. On a single GPU, lower `--thinker.engine.max_total_tokens` or `--thinker.engine.max_running_requests` if the server runs out of memory. To serve without the draft, add `--thinker.engine.disable_speculative_decoding true`.
 
 Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 

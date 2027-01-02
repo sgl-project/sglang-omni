@@ -92,6 +92,8 @@ logger = logging.getLogger(__name__)
 
 THINKER_MAX_RUNNING_REQUESTS = 64
 CPU_THINKER_MAX_RUNNING_REQUESTS = 16
+# note (wilsonzheng0327): with a draft, each hybrid request keeps one linear-attention state per verified token, so 64 requests leave no KV cache on one H200.
+DRAFTED_HYBRID_THINKER_MAX_RUNNING_REQUESTS = 32
 ENCODER_CACHE_MAX_ENTRIES = 64
 ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
 
@@ -693,10 +695,18 @@ def create_sglang_thinker_executor_from_config(
     gpu_id = concrete_device.index or 0
     register_minicpm_o_hf_config()
     on_cpu = current_platform.is_cpu()
+    is_hybrid_backbone = checkpoint_uses_hybrid_backbone(model_path)
+    is_drafted = not SpeculativeAlgorithm.from_string(
+        (server_args_overrides or {}).get("speculative_algorithm")
+    ).is_none()
+    if on_cpu:
+        max_running_requests = CPU_THINKER_MAX_RUNNING_REQUESTS
+    elif is_hybrid_backbone and is_drafted:
+        max_running_requests = DRAFTED_HYBRID_THINKER_MAX_RUNNING_REQUESTS
+    else:
+        max_running_requests = THINKER_MAX_RUNNING_REQUESTS
     overrides = build_generation_batch_overrides(
-        max_running_requests=(
-            CPU_THINKER_MAX_RUNNING_REQUESTS if on_cpu else THINKER_MAX_RUNNING_REQUESTS
-        ),
+        max_running_requests=max_running_requests,
         server_args_overrides=server_args_overrides,
         disable_cuda_graph=False,
         # note (Chenyang): CI serves MiniCPM-o with SGLang torch compile off.
@@ -718,7 +728,7 @@ def create_sglang_thinker_executor_from_config(
     else:
         pass
     overrides.setdefault("trust_remote_code", False)
-    if checkpoint_uses_hybrid_backbone(model_path):
+    if is_hybrid_backbone:
         if (server_args_overrides or {}).get("disable_radix_cache") is False:
             raise ValueError(
                 "MiniCPM-o hybrid backbone needs disable_radix_cache=True: "
