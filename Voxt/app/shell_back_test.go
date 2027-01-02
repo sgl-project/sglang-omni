@@ -61,16 +61,10 @@ func TestTopBarWayBack(t *testing.T) {
 	}
 	a.navigate("/settings/models")
 	none("settings from Home")
-	clickControl(t, tt, "Back to Settings")
-	frames(tt)
-	if got := a.shownPath(); got != settingsPath {
-		t.Fatalf("Settings Back went to %s, want the directory", got)
-	}
-	a.router.Back()
-	a.syncPage()
+	clickControl(t, tt, "Home")
 	frames(tt)
 	if got := a.shownPath(); got != "/home" {
-		t.Fatalf("router Back went to %s, want /home", got)
+		t.Fatalf("Home in the sidebar went to %s", got)
 	}
 	if homeY() != at {
 		t.Errorf("Home came back at %v from Settings, was at %v", homeY(), at)
@@ -84,11 +78,10 @@ func TestTopBarWayBack(t *testing.T) {
 		t.Error("the meeting is still open")
 	}
 
-	// Settings' directory is a top-level page, with no dialog close control.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	none("settings")
-	if a.shownPath() != settingsPath || a.settingsOpen {
-		t.Fatalf("Settings directory: %q, open %v", a.shownPath(), a.settingsOpen)
+	if a.shownPath() != "/settings/models" {
+		t.Fatalf("Settings opened %q, want the section shown last", a.shownPath())
 	}
 
 	a.navigate("/meetings")

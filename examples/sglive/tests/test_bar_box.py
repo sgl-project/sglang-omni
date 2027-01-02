@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,14 +29,19 @@ from gateway.bar.state import (
     Bar,
     BarView,
     BoxDrag,
+    Phase,
     ReplyTimer,
+    ReplyTyping,
     box_content,
     box_edges,
+    brief_at,
     cut_short,
 )
 from PIL import ImageDraw, ImageFont
 from test_windows_bar import HEIGHT, LINE, FakeWindows
 
+# How high a long reply is on the screen of FakeWindows, which is 800 points high.
+LIMIT = 480
 FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
 CONNECTED = {"type": "session_state", "connected": True}
 TASK = {"type": "task", "text": "整理三份报告", "route": "look"}
@@ -55,7 +61,7 @@ def follow(*events: dict[str, object]) -> tuple[Bar, BarView]:
 
 
 def capsule(view: BarView) -> tuple[str, str]:
-    return view.brief, view.command
+    return view.brief, view.request
 
 
 def test_the_capsule_has_a_steady_state_above_the_request() -> None:
@@ -87,9 +93,9 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
             "麦克风已断开",
         ),
         ([{"type": "speech_started"}], "正在听"),
-        ([TASK, {"type": "speech_started"}], "正在听"),
-        ([TASK, {"type": "user_text", "text": "进度怎么样"}], "进度怎么样"),
-        ([{"type": "phase", "phase": "routing"}], "正在思考"),
+        ([TASK, {"type": "speech_started"}], "正在思考"),
+        ([TASK, {"type": "user_text", "text": "进度怎么样"}], "正在理解指令…"),
+        ([{"type": "phase", "phase": "routing"}], "正在理解指令…"),
         ([TASK, {"type": "confirm_request", "action": SEND}], "等待确认"),
         (
             [
@@ -116,7 +122,7 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
         ([TASK, {"type": "done", "answer": ""}], "已完成"),
         ([{"type": "dictation", "on": True}], "说“结束听写”退出"),
         ([{"type": "dictation", "on": False}], "听写已结束"),
-        ([{"type": "ignored", "text": "嗯"}], "未识别为指令"),
+        ([{"type": "ignored", "text": "嗯"}], "轻点开始输入"),
     ],
 )
 def test_the_state_is_a_few_fixed_words(
@@ -225,26 +231,171 @@ def test_only_another_task_replaces_the_accepted_command(route: str) -> None:
         (progress("还在核对。", requested=True), command),
         ({"type": "done", "answer": "已核对。"}, command),
         ({"type": "speech_started"}, command),
-        ({"type": "user_text", "text": "打开", "partial": True}, "打开"),
-        ({"type": "speech_stopped"}, "打开"),
-        ({"type": "user_text", "text": "打开列表"}, "打开列表"),
+        ({"type": "user_text", "text": "打开", "partial": True}, command),
+        ({"type": "speech_stopped"}, command),
+        ({"type": "user_text", "text": "打开列表"}, command),
     ):
-        assert bar.apply(event).command == shown, event
-        assert bar.command == command
-    assert bar.apply(TASK | {"text": "打开列表"}).command == "打开列表"
-    assert bar.apply(CONNECTED | {"connected": False}).command == ""
+        assert bar.apply(event).request == shown, event
+    assert bar.apply(TASK | {"text": "打开列表"}).request == "打开列表"
+    assert bar.apply(CONNECTED | {"connected": False}).request == ""
 
 
 def test_the_first_transcript_is_a_preview_until_accepted() -> None:
     bar, view = follow({"type": "user_text", "text": "有人说话", "partial": True})
-    assert view.command == "有人说话"
-    assert not bar.apply({"type": "ignored", "text": "有人说话"}).command
+    assert (view.brief, view.request) == ("正在理解指令…", "")
+    assert not bar.apply({"type": "ignored", "text": "有人说话"}).request
+
+
+COUGH = [
+    {"type": "speech_started"},
+    {"type": "phase", "phase": "recognizing"},
+    {"type": "speech_stopped"},
+    {"type": "ignored", "text": "", "reason": "no_speech"},
+]
+SIDE_TALK = [
+    {"type": "speech_started"},
+    {"type": "phase", "phase": "recognizing"},
+    {"type": "user_text", "text": "我在打电话"},
+    {"type": "phase", "phase": "routing"},
+    {"type": "speech_stopped"},
+    {"type": "ignored", "text": "我在打电话"},
+]
+
+
+@pytest.mark.parametrize("sound", [COUGH, SIDE_TALK, COUGH[-1:]])
+@pytest.mark.parametrize(
+    "ending, brief",
+    [
+        ({"type": "done", "answer": "都整理好了。"}, "已完成"),
+        ({"type": "done", "status": "failed", "answer": "打不开"}, "没有完成"),
+        ({"type": "stopped", "reason": "key"}, "已停止"),
+    ],
+)
+def test_sound_that_is_no_request_leaves_the_ended_one_as_it_was(
+    ending: dict[str, object], brief: str, sound: list[dict[str, object]]
+) -> None:
+    bar, ended = follow(TASK, ending)
+    assert capsule(ended) == (brief, TASK["text"])
+    for _ in range(2):
+        for event in sound:
+            view = bar.apply(event)
+        assert capsule(view) == capsule(ended)
+        assert (view.phase, view.status) == (ended.phase, ended.status)
+        assert box_content(view) == box_content(ended)
+
+
+def test_words_after_a_task_show_how_far_they_were_read() -> None:
+    bar, _ = follow(TASK, {"type": "done", "answer": "都整理好了。"})
+    shown = []
+    for event in SIDE_TALK[:-1]:
+        view = bar.apply(event)
+        shown.append((view.brief, view.request, view.phase, view.status))
+    assert shown == [
+        ("正在听", TASK["text"], Phase.HEARING, "✓ 都整理好了。"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在转录…"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在理解指令…"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在理解指令…"),
+        ("正在理解指令…", TASK["text"], Phase.WORKING, "正在理解指令…"),
+    ]
+    stopped = bar.apply({"type": "stopped", "reason": "key"})
+    assert capsule(stopped) == ("已停止", TASK["text"])
+
+
+def test_side_talk_that_began_before_the_end_leaves_the_result() -> None:
+    bar, _ = follow(TASK, *SIDE_TALK[:2])
+    ended = bar.apply({"type": "done", "answer": "都整理好了。"})
+    for event in SIDE_TALK[2:]:
+        view = bar.apply(event)
+    assert capsule(view) == ("已完成", TASK["text"])
+    assert box_content(view) == box_content(ended)
+
+
+@pytest.mark.parametrize(
+    "before", [[], [TASK, {"type": "done", "answer": "都整理好了。"}]]
+)
+@pytest.mark.parametrize(
+    "request_events",
+    [
+        [
+            # A sound too short to be a word, then typing.
+            {"type": "speech_started"},
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": "那个什么"},
+            {"type": "phase", "phase": "routing"},
+            {"type": "ignored", "text": "那个什么", "from_text": True},
+        ],
+        [
+            *SIDE_TALK[:2],
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": "那个什么"},
+            {"type": "task", "text": "那个什么", "route": "look"},
+            {"type": "ignored", "text": "那个什么", "terminal": True},
+        ],
+    ],
+    ids=["typed", "spoken"],
+)
+def test_a_request_that_was_none_leaves_the_one_before_it(
+    before: list[dict[str, object]], request_events: list[dict[str, object]]
+) -> None:
+    bar, view = follow(*before, *request_events)
+    expected = ("已完成", TASK["text"]) if before else ("轻点开始输入", "")
+    assert brief_at(view, time.monotonic()) == "不是给 SGLive 的指令，跳过"
+    assert capsule(view) == expected
+    for event in COUGH:
+        view = bar.apply(event)
+    assert capsule(view) == expected
+    if before:
+        # The old answer stays, and its request is the one under the capsule.
+        assert box_content(view).text == "都整理好了。"
+        assert not box_content(view).title
 
 
 def test_a_reply_without_a_task_is_in_the_box_only() -> None:
     _, view = follow({"type": "done", "answer": "今天晴。"})
     assert capsule(view) == ("已完成", "")
     assert box_content(view).text == "今天晴。"
+
+
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [
+        (["先不整理了。", "把第一份发给小林。"], "先不整理了。把第一份发给小林。"),
+        (["Skip the third.", "Send the first."], "Skip the third. Send the first."),
+        (["跳过第三份"], "跳过第三份"),
+    ],
+)
+def test_all_that_a_correction_says_is_the_last_request(
+    accepted: list[str], expected: str
+) -> None:
+    bar, _ = follow(TASK)
+    dismissed = ["你几点下班？"]
+    verdict = {"type": "speech_verdict", "accepted": accepted, "dismissed": dismissed}
+    assert bar.apply(verdict).request == expected
+
+
+@pytest.mark.parametrize("is_over", [True, False])
+def test_the_words_of_another_voice_are_told_to_be_skipped(is_over: bool) -> None:
+    """The gateway keeps no words of another voice, but the bar has shown them."""
+    bar, before = follow(TASK, *([{"type": "done", "answer": "好了。"}] * is_over))
+    for event in (
+        {"type": "speech_started"},
+        {"type": "speech_preview", "text": "今晚吃火锅吗"},
+        {"type": "speech_stopped"},
+        {"type": "phase", "phase": "recognizing"},
+        {"type": "ignored", "text": "", "reason": "other_voice"},
+    ):
+        view = bar.apply(event)
+    assert brief_at(view, time.monotonic()) == "不是给 SGLive 的指令，跳过"
+    assert capsule(view) == capsule(before)
+
+
+def test_words_that_end_a_confirmation_as_no_request_are_not_its_reply() -> None:
+    bar, _ = follow(TASK, TASK | {"text": "把邮件发出去"})
+    words = {"type": "user_text", "text": "你几点下班？", "partial": False}
+    for event in ({"type": "confirm_request", "action": SEND}, words):
+        bar.apply(event)
+    view = bar.apply({"type": "ignored", "text": words["text"], "terminal": True})
+    assert view.request == TASK["text"] and not view.confirming
 
 
 def test_the_windows_capsule_shows_no_old_reply_after_speech(
@@ -264,7 +415,8 @@ def test_the_windows_capsule_shows_no_old_reply_after_speech(
         view = replace(bar.apply({"type": event}), rows=(), assistant_text="")
         draw_base(view, 1.0, FONTS, controls=True)
         assert not [text for text in drawn if "都整理好了" in text], (event, drawn)
-    assert drawn[-2:] == ["已完成", "整理三份报告"]
+    # The request is in the box under the capsule.
+    assert drawn[-1] == "已完成" and "整理三份报告" not in drawn
 
 
 def test_each_thing_has_one_line_that_changes_in_place() -> None:
@@ -277,7 +429,7 @@ def test_each_thing_has_one_line_that_changes_in_place() -> None:
         progress("看完两份"),
     )
     assert view.rows == ("报告甲：已提交", "报告乙：检查中", "看完两份")
-    assert view.command == "整理三份报告" and not box_content(view).title
+    assert view.request == "整理三份报告" and not box_content(view).title
 
 
 def test_reply_title_returns_when_only_the_end_of_the_command_changes() -> None:
@@ -350,12 +502,12 @@ def test_the_reply_stays_until_the_next_one() -> None:
     ):
         view = bar.apply(event)
         # The old reply still says which task it belongs to.
-        expected = "" if view.command == TASK["text"] else TASK["text"]
+        expected = "" if view.request == TASK["text"] else TASK["text"]
         assert box_content(view) == replace(box_content(first), title=expected), event
         assert view.assistant_revision == first.assistant_revision
     bar.apply({"type": "task", "text": "查天气", "route": "look"})
     view = bar.apply({"type": "done", "answer": "今天晴。"})
-    assert view.command == "查天气" and not box_content(view).title
+    assert view.request == "查天气" and not box_content(view).title
     assert box_content(view).text == "今天晴。"
     assert view.assistant_revision > first.assistant_revision
     ended = bar.apply({"type": "session_state", "connected": False})
@@ -428,10 +580,49 @@ def test_the_windows_capsule_fills_its_room_with_a_long_status(
     assert room - 30 < FONTS.body.getlength(drawn[-1]) <= room
 
 
-def test_the_windows_capsule_grows_upward_with_a_long_request(
+def test_the_windows_request_is_in_a_box_under_the_capsule_and_as_wide(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """It had one line for the request, which lost its end."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    box = windows.request
+    bar, idle = follow()
+
+    def capsule_bottom() -> int:
+        return windows.places[-1][1] + windows.size[1]
+
+    def script() -> None:
+        windows.show(idle)
+        start = windows.places[-1]
+        assert not box.is_shown
+        heights = []
+        for text in ("查天气", "核对每一项的日期和编号，" * 14, "核对每一项，" * 900):
+            windows.show(bar.apply(TASK | {"text": text}))
+            left, top, width, height = box.frame
+            assert box.is_shown and (left, width) == (start[0], WIDTH)
+            assert top == capsule_bottom() + GAP and top + height <= 800
+            # The capsule keeps one line.
+            assert windows.size == (WIDTH, HEIGHT)
+            heights.append(height)
+        assert heights[0] < heights[1] <= heights[2] <= 184 - GAP
+        # What the user says now is in the capsule, and the last request stays.
+        picture = box.picture
+        windows.show(bar.apply({"type": "speech_started"}))
+        windows.show(bar.apply({"type": "speech_preview", "text": "先不整理了，" * 20}))
+        assert windows.size[1] > HEIGHT and box.picture == picture
+        assert box.frame[1] == capsule_bottom() + GAP
+        windows.show(bar.apply(CONNECTED | {"connected": False}))
+        assert not box.is_shown
+        windows.show(bar.apply(CONNECTED))
+        # Without a request the bar is where the user had it.
+        assert windows.places[-1] == start
+
+    windows.run(script)
+
+
+def test_a_long_windows_request_shows_its_end_and_scrolls_to_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pytest.importorskip("tkinter")
     drawn: list[str] = []
     original = ImageDraw.ImageDraw.text
@@ -442,38 +633,142 @@ def test_the_windows_capsule_grows_upward_with_a_long_request(
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
     windows = FakeWindows(monkeypatch)
-    command = "核对每一项的日期和编号，" * 14 + "保留最后一条"
     bar, idle = follow()
 
-    def stop_place() -> tuple[int, int]:
-        """The lower right corner, which the buttons are at."""
-        x, y = windows.places[-1]
-        width, height = windows.module.WIDTH, windows.root.geometry.call_args.args[0]
-        return x + width, y + int(height.split("x")[1].split("+")[0])
+    def turn(delta: int) -> str:
+        drawn.clear()
+        windows.request.handlers["<MouseWheel>"](SimpleNamespace(delta=delta))
+        return "".join(drawn)
 
     def script() -> None:
         windows.show(idle)
-        corner, start = stop_place(), windows.places[-1]
         drawn.clear()
-        windows.show(bar.apply(TASK | {"text": command}))
-        assert command in "".join(drawn) and windows.places[-1][1] < start[1] - 20
-        assert stop_place() == corner
-        for event in (
-            progress("甲：好了"),
-            {"type": "confirm_request", "action": SEND},
-            {"type": "declined", "action": SEND},
-        ):
+        text = "第一条，" + "核对每一项的日期和编号，" * 60 + "保留最后一条"
+        windows.show(bar.apply(TASK | {"text": text}))
+        assert "保留最后一条" in "".join(drawn) and "第一条" not in "".join(drawn)
+        assert turn(-120) == ""
+        while shown := turn(120):
+            first = shown
+        assert first.startswith("第一条")
+        # The task goes on, and the reader stays at the first line.
+        picture = windows.request.picture
+        windows.show(bar.apply(progress("甲：好了")))
+        assert windows.request.picture == picture
+        drawn.clear()
+        windows.show(bar.apply(TASK | {"text": text + "。"}))
+        assert "保留最后一条。" in "".join(drawn)
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("is_at_end", [True, False])
+def test_a_long_windows_request_shows_its_end_again_after_typing(
+    monkeypatch: pytest.MonkeyPatch, is_at_end: bool
+) -> None:
+    """The box is as wide as the capsule, which long typing makes wider and its end narrower."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    bar, _ = follow()
+    wheel = SimpleNamespace(delta=-120 if is_at_end else 1200)
+
+    def script() -> None:
+        windows.show(bar.apply(TASK | {"text": "核对每一项的日期和编号，" * 60}))
+        for _ in range(9):
+            windows.request.handlers["<MouseWheel>"](wheel)
+        picture, width = windows.request.picture, windows.request.frame[2]
+        windows.field.is_open = True
+        windows.field.fit.side_effect = lambda least, most, lines: most
+        windows.field.font.metrics.return_value = 16
+        windows.field.size = 900, 32
+        windows.field.changed()
+        assert windows.request.frame[2] > width
+        windows.field.is_open = False
+        windows.field.changed()
+        assert windows.request.frame[2] == width
+        assert windows.request.picture == picture
+
+    windows.run(script)
+
+
+def test_the_wheel_brings_back_the_first_live_words_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs) -> None:
+        drawn.append(text)
+        original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    windows = FakeWindows(monkeypatch)
+    bar, _ = follow(TASK)
+    words = "第一条，" + "核对每一项的日期和编号，" * 40
+
+    def turn(delta: int) -> str:
+        drawn.clear()
+        y = windows.size[1] - 20
+        windows.handlers["<MouseWheel>"](SimpleNamespace(delta=delta, x=200, y=y))
+        return "".join(drawn)
+
+    def show(text: str) -> str:
+        drawn.clear()
+        windows.show(bar.apply({"type": "speech_preview", "text": text}))
+        return "".join(drawn)
+
+    def script() -> None:
+        windows.show(bar.apply({"type": "speech_started"}))
+        shown = show(words + "最后一条")
+        assert "最后一条" in shown and "第一条" not in shown
+        place, size = windows.places[-1], windows.size
+        for _ in range(20):
+            shown = turn(120) or shown
+        assert "第一条" in shown and "最后一条" not in shown
+        # More words do not take the reader away from the first ones.
+        assert "第一条" in show(words + "最后一条，还有")
+        for _ in range(20):
+            shown = turn(-120) or shown
+        assert "还有" in shown
+        # Back at the end it goes along with the words again.
+        assert "再加一条" in show(words + "最后一条，还有再加一条")
+        turn(1200)
+        # Another speech starts at its own end.
+        for event in ({"type": "speech_stopped"}, {"type": "speech_started"}):
             windows.show(bar.apply(event))
-            assert stop_place() == corner, event
+        assert "最后一条" in show(words + "最后一条")
+        assert (windows.places[-1], windows.size) == (place, size)
+
+    windows.run(script)
+
+
+def test_a_drag_of_the_windows_request_moves_the_bar_and_clicks_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    box = windows.request
+    bar, _ = follow()
+
+    def script() -> None:
+        windows.show(bar.apply(TASK))
         windows.sent()
-        # Clicks on the upper lines open the text field too.
-        x, y = corner
         left, top = windows.places[-1]
-        for name in ("<ButtonPress-1>", "<ButtonRelease-1>"):
-            windows.mouse(name, STATUS_LEFT + 5, y - top - BAR_HEIGHT - 20)
-        assert windows.field.open.called
-        windows.show(bar.apply(TASK | {"text": command * 60}))
-        assert windows.places[-1][1] >= 0 and stop_place() == corner
+        x, y = box.frame[0] + 40, box.frame[1] + 20
+        box.pull((x, y))
+        box.pull((x, y), (x - 30, y - 20), (x - 50, y - 60))
+        assert windows.places[-1] == (left - 50, top - 60)
+        assert box.frame[:2] == (x - 90, y - 80)
+        assert windows.sent() == [] and not windows.field.open.called
+        box.pull((x - 50, y - 60), (x - 50, y + 900))
+        # The bar goes down only as far as the longest request needs.
+        assert windows.places[-1][1] + windows.size[1] == 800 - 184
+        assert box.frame[1] == 800 - 184 + GAP
+        # A click of the agent goes through it.
+        through = windows.module.CLICK_THROUGH
+        assert not box.style & through
+        windows.show(replace(bar.view(), interactive=False))
+        assert box.style & through
 
     windows.run(script)
 
@@ -514,6 +809,24 @@ def test_the_reply_goes_only_after_the_seconds_the_user_chose() -> None:
     ):
         view = bar.apply(event)
         assert not is_over(1000) and not is_over(2000), event
+
+
+def test_a_reply_is_typed_out_at_a_steady_pace() -> None:
+    bar, view = follow(TASK, {"type": "done", "answer": "字" * 300})
+    typing = ReplyTyping()
+
+    def shown(seconds: float) -> int:
+        return len(typing.shown(view, seconds).assistant_text)
+
+    assert [shown(seconds) for seconds in (10, 10.5, 11, 12.9)] == [1, 51, 101, 291]
+    assert typing.is_typing and shown(20) == 300 and not typing.is_typing
+    # An error or a question must not wait for its letters.
+    for event in (
+        {"type": "error", "message": "模型服务出错", "terminal": True},
+        {"type": "assistant_message", "kind": "question", "id": 1, "text": "哪份？"},
+    ):
+        view = bar.apply(event)
+        assert typing.shown(view, 21) == view
 
 
 def long_reply() -> BarView:
@@ -575,20 +888,20 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     windows = FakeWindows(monkeypatch)
 
     def height() -> int:
-        return windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cy
+        return windows.size[1]
 
     def picture() -> bytes:
-        return windows.buffers[-1].raw
+        return windows.picture
 
     def script() -> None:
         view = long_reply()
         windows.show(view)
-        assert height() == BOX_HEIGHT + GAP + BAR_HEIGHT
-        top = picture()
-        windows.mouse_wheel(-120)
-        assert picture() != top
-        windows.mouse_wheel(1200)
-        assert picture() == top
+        assert height() == LIMIT + GAP + BAR_HEIGHT
+        end = picture()
+        windows.mouse_wheel(120)
+        assert picture() != end
+        windows.mouse_wheel(-1200)
+        assert picture() == end
         windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
         windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
         assert height() == HEIGHT
@@ -596,7 +909,7 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         windows.show(replace(view, rows=("甲：好了",)))
         assert height() == HEIGHT
         windows.show(replace(view, assistant_revision=view.assistant_revision + 1))
-        assert height() == BOX_HEIGHT + GAP + BAR_HEIGHT
+        assert height() == LIMIT + GAP + BAR_HEIGHT
         # The capsule kept its place at the bottom, so its button is still where it was.
         windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
@@ -605,7 +918,7 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     windows.run(script)
 
 
-@pytest.mark.parametrize("delta", [-120, -30, -240])
+@pytest.mark.parametrize("delta", [120, 30, 240])
 def test_wheel_reaches_every_reply_line_when_the_task_title_returns(
     monkeypatch: pytest.MonkeyPatch,
     delta: int,
@@ -765,8 +1078,7 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
     windows = FakeWindows(monkeypatch)
 
     def size() -> tuple[int, int]:
-        shown = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj
-        return shown.cx, shown.cy
+        return windows.size
 
     def pointer(name: str, x: float, y: float) -> None:
         left, top = windows.places[-1]
@@ -793,25 +1105,25 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         pointer("<Motion>", left + 300, middle)
         assert windows.root.configure.call_args.kwargs == {"cursor": ""}
         pull((left + 2, middle), (left - 40, middle), (left - 98, middle))
-        assert size() == (WIDTH + 200, BOX_HEIGHT + around)
+        assert size() == (WIDTH + 200, LIMIT + around)
         # The box grew to both sides of a capsule that did not move.
         assert windows.places[-1] == (left - 100, top)
-        # The corner over the cross resizes too, and closes nothing.
+        # The corner over the cross resizes too, and closes nothing. The box ends at the top of the screen, and the capsule does not move.
         right = left + WIDTH + 100
         pull((right - 5, top + 5), (right - 5, top - 95))
-        assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
-        assert windows.places[-1] == (left - 100, top - 100)
+        assert size() == (WIDTH + 200, bottom)
+        assert windows.places[-1] == (left - 100, 0)
         assert not windows.field.close.called and windows.sent() == []
-        before = windows.buffers[-1].raw
-        windows.mouse_wheel(-120)
-        assert windows.buffers[-1].raw != before
+        before = windows.picture
+        windows.mouse_wheel(120)
+        assert windows.picture != before
         # A short text has no empty space under it, and a later reply gets the chosen size.
         windows.show(replace(view, assistant_text="好了。", assistant_revision=50))
         assert size()[0] == WIDTH + 200 and size()[1] < 120 + around
         windows.show(replace(view, assistant_text="", rows=()))
         assert size() == (WIDTH, HEIGHT) and windows.places[-1][0] == left
         windows.show(replace(view, assistant_revision=51))
-        assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
+        assert size() == (WIDTH + 200, bottom)
         # The capsule is still clicked where it is drawn.
         windows.mouse("<ButtonPress-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
         windows.mouse("<ButtonRelease-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
@@ -846,12 +1158,13 @@ def test_a_wide_windows_box_stays_on_the_screen_beside_its_capsule(
         windows.mouse("<ButtonRelease-1>", 0, 100)
         assert drawn[-1] == 100
         left, _ = windows.places[-1]
-        windows.mouse("<ButtonPress-1>", 300, 280)
-        windows.mouse("<B1-Motion>", 5300, 280)
-        windows.mouse("<ButtonRelease-1>", 300, 280)
+        capsule = windows.size[1] - 24
+        windows.mouse("<ButtonPress-1>", 300, capsule)
+        windows.mouse("<B1-Motion>", 5300, capsule)
+        windows.mouse("<ButtonRelease-1>", 300, capsule)
         assert windows.places[-1][0] == 1280 - WIDTH - 200 and drawn[-1] == 200
-        windows.mouse("<ButtonPress-1>", 300, 280)
-        windows.mouse("<B1-Motion>", 0, 280)
+        windows.mouse("<ButtonPress-1>", 300, capsule)
+        windows.mouse("<B1-Motion>", 0, capsule)
         assert left < windows.places[-1][0] + drawn[-1] < 1280 - WIDTH
 
     windows.run(script)
@@ -864,31 +1177,42 @@ def test_the_reader_keeps_the_place_while_the_windows_box_is_resized(
     windows = FakeWindows(monkeypatch)
     text = "".join(f"第{number}句话在这里说完了。" for number in range(300))
     first: list[str] = []
+    last: list[str] = []
     original = windows.module.draw_base
 
     def draw(view, scale, fonts, **kwargs):
-        first.append(kwargs["box"].lines[kwargs["first_line"]])
+        box, line = kwargs["box"], kwargs["first_line"]
+        first.append(box.lines[line])
+        last.append(box.lines[line : line + box.visible_lines][-1])
         return original(view, scale, fonts, **kwargs)
 
     monkeypatch.setattr(windows.module, "draw_base", draw)
 
     def script() -> None:
         windows.show(follow(TASK, {"type": "done", "answer": text})[1])
-        windows.mouse_wheel(-1200)
+        # A long reply shows its end, also while the user makes the box lower.
+        height = windows.size[1]
+        windows.mouse("<ButtonPress-1>", 300, 2)
+        windows.mouse("<B1-Motion>", 300, 102)
+        windows.mouse("<ButtonRelease-1>", 300, 2)
+        lower = windows.size[1]
+        assert lower == height - 100
+        assert all(text.endswith(line) for line in last)
+        windows.mouse_wheel(1200)
         start = text.index(first[-1])
         windows.mouse("<ButtonPress-1>", 2, 100)
         for _ in range(6):
             windows.mouse("<B1-Motion>", -20, 100)
             assert text.index(first[-1]) <= start < text.index(first[-1]) + 120
         # Pointer input that belongs to the agent ends the drag.
-        size = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cx
+        size = windows.size[0]
         windows.show(
             replace(
                 follow(TASK, {"type": "done", "answer": text})[1], interactive=False
             )
         )
         windows.mouse("<B1-Motion>", -50, 100)
-        shown = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cx
+        shown = windows.size[0]
         assert shown == size
 
     windows.run(script)

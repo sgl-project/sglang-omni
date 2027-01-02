@@ -143,9 +143,6 @@ func (a *app) page(c *uiContext, p navPage) {
 		model.KeyNotice = a.keyNotice(hotkey.Task)
 		tasksPage(c, &model, a, &a.tasksUI)
 		return
-	case settingsPath:
-		a.showSettingsCatalog(c)
-		return
 	}
 	topBar(c, pageTitle(p.path), "", nil)
 	emptyState(c, p.icon, pageTitle(p.path), "", nil)

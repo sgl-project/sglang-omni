@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,7 +28,7 @@ var settingsFind struct {
 }
 
 // settingsSearchResult is a row shown as a global result. text is the
-// description or value to show when the title itself has no visible match.
+// one description or value with the match when the title itself has none.
 type settingsSearchResult struct {
 	title, text string
 }
@@ -61,17 +62,26 @@ func settingsName(c *ui.Context, name string) ui.Element {
 	return el
 }
 
-// settingsSearchShows reports whether a row or heading with these texts
+// settingsSearchShows reports whether a row or heading showing these texts
 // matches settingsSearchQuery, counting it in settingsSearchHits.
-func settingsSearchShows(parts ...string) bool {
-	if !settingsTextMatches(settingsSearchQuery, parts...) {
+func settingsSearchShows(parts ...string) bool { return settingsSearchShowsWith(nil, parts...) }
+
+// settingsSearchShowsWith is settingsSearchShows for a row also found by texts
+// it does not show, such as its tip. A global result never shows those.
+func settingsSearchShowsWith(hidden []string, parts ...string) bool {
+	if !settingsTextMatches(settingsSearchQuery, slices.Concat(parts, hidden)...) {
 		return false
 	}
 	if settingsSearchQuery != "" {
 		if settingsSearchIndexing {
 			result := settingsSearchResult{title: parts[0]}
 			if len(findFolded(parts[0], settingsSearchQuery)) == 0 {
-				result.text = strings.TrimSpace(strings.Join(parts[1:], " "))
+				for _, part := range parts[1:] {
+					if len(findFolded(part, settingsSearchQuery)) != 0 {
+						result.text = part
+						break
+					}
+				}
 			}
 			settingsSearchIndexResults = append(settingsSearchIndexResults, result)
 		} else {

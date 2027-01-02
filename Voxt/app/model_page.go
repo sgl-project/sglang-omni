@@ -32,7 +32,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 				}
 				value = strings.Join(names, i18n.T(", "))
 			}
-			navRow(c, "models-order", i18n.T("Backup models"), "", value,
+			navRowTip(c, "models-order", i18n.T("Backup models"), i18n.T("If a language model fails or cannot be opened, the next one here takes over, in this order. Only for Transcribe, Translate and Rewrite, not for meetings or SGLive."), value,
 				func() { local.orderOpen = !local.orderOpen })
 			if local.orderOpen {
 				groupBlock(c, func() { llmOrderList(c, state.Fallback, actions, &local.order) })
@@ -49,6 +49,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		}
 		groupBlock(c, func() { remoteProviderCards(c, &state.RemoteCards, actions, width) })
 		keepModelsLoaded(c, &models.Advanced, actions, local)
+		keepModelsResident(c, &models.Advanced, actions)
 	})
 	if models.ShowLLM {
 		settingGroup(c, i18n.T("Language models no longer used"), func() {

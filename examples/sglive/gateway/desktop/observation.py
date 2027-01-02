@@ -60,7 +60,11 @@ class NativeCapture:
                 self.page.check(self.target)
                 focus = self.page.focus(self.target)
                 not_before = 0
+                rebuilt_page = self.page.rebuilt_page
                 for attempt in range(2):
+                    if rebuilt_page is not None:
+                        text = await self.page.page_text(rebuilt_page)
+                        not_before = time.monotonic()
                     tasks = [
                         asyncio.create_task(
                             self.page.capture_sample(
@@ -78,6 +82,8 @@ class NativeCapture:
                             if not task.done():
                                 task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
+                    if rebuilt_page is not None:
+                        await self.page.keep_text(controls, rebuilt_page, text)
                     self.page.check(self.target)
                     after_focus = self.page.focus(self.target)
                     if after_focus == focus or attempt == 1:

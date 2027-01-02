@@ -44,12 +44,16 @@ type taskPanelLook struct {
 	Radius   float32
 	Alpha    float32
 	Motion   bool
+	scale    float64
 }
 
 func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
 	return hudContent(func(c *ui.Context) {
 		if s, active := state(); active {
-			taskPanelView(c, &s, actions, local, look())
+			look := look()
+			scaledCardView(look.scale, func(c *ui.Context) {
+				taskPanelView(c, &s, actions, local, look)
+			})(c)
 		}
 	})
 }
@@ -118,7 +122,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
-		if b := face.Bounds(); !state.Open && b.W > 0 {
+		// The native window is scaled for drawing; the measured base size is not.
+		if b := face.LayoutBounds(); !state.Open && b.W > 0 {
 			actions.measureTaskCapsule(b.W, b.H)
 		}
 	})
@@ -301,17 +306,26 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	}
 	field.Label(i18n.T("Task")).Placeholder(placeholder).Disabled(draft.Sending)
 	field.OnChange(func() { actions.editTaskDraft(draft.To) })
-	field.OnTextKey(func(key ui.TextKey) bool {
-		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
-			return false
-		}
-		if draft.ReturnFinishes && key.Mods == 0 {
-			actions.taskMicrophone()
+	recording := draft.Voice != nil && draft.Voice.Recording
+	enterSends, busy := !recording || draft.ReturnFinishes, draft.Recognizing || recording
+	send := func() {
+		if busy { // the recording ends and what was said is sent
+			actions.sendTaskWhenHeard()
 		} else if ready {
 			actions.sendTask()
 		}
+	}
+	field.OnTextKey(func(key ui.TextKey) bool {
+		if !returnKeySends(key, enterSends) {
+			return false
+		}
+		send()
 		return true
 	})
+	// As on the Rewrite card, with the keyboard on the card but out of a field.
+	if (ready || busy) && !field.Focused() && returnPressed(c, enterSends) {
+		send()
+	}
 	revealSend := local.focusDraft && draft.Voice == nil && draft.To != ""
 	if local.focusDraft {
 		local.focusDraft = false

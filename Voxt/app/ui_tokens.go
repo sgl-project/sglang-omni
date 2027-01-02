@@ -85,6 +85,9 @@ type tokens struct {
 // Ink is the ink at opacity a: every text, fill and line is one.
 func (k *tokens) Ink(a float32) ui.Color { return k.ink.Alpha(a) }
 
+// scrollbar is the colour of every scroll bar.
+func (k *tokens) scrollbar() ui.Color { return k.Ink(.14) }
+
 // Shade is a shadow's colour at opacity a, lighter in the light appearance.
 func (k *tokens) Shade(a float32) ui.Color { return k.shade.Alpha(a * k.shadeK) }
 
@@ -192,7 +195,7 @@ func styleThemeTokens(th *ui.Theme, k *tokens) {
 	th.Danger, th.Warning, th.Success = k.Danger, k.Warning, k.Success
 	th.Selection = k.Accent.Alpha(.22)
 	th.Focus = k.Accent.Alpha(focusAlpha)
-	th.Scrollbar = k.Ink(.14)
+	th.Scrollbar = k.scrollbar()
 	th.Radius = radiusControl
 }
 

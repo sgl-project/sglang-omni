@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -21,6 +22,7 @@ type settingsAppearanceViewState struct {
 	Scale        int                                  `json:"scale"`
 	ScaleOptions []string                             `json:"scale_options"`
 	ScaleValues  []float64                            `json:"scale_values"`
+	ScaleSteps   []float64                            `json:"scale_steps"`
 	Font         int                                  `json:"font"`
 	FontOptions  []string                             `json:"font_options"`
 	FontValues   []string                             `json:"font_values"`
@@ -37,7 +39,19 @@ type settingsAppearanceViewState struct {
 // themeOrder is settings.Themes in the picker's order.
 var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
-var scaleLabels = []string{"90%", "100%", "110%", "125%"}
+// The four presets fit the segmented control at the minimum window width.
+// Include a saved intermediate step without hiding the 100% reset. The
+// menu and the keyboard use all of ScaleSteps.
+func scalePresets(scale float64) (int, []float64, []string) {
+	values := []float64{0.9, 1, 1.1, 1.25}
+	labels := []string{"90%", "100%", "110%", "125%"}
+	i, found := slices.BinarySearch(values, scale)
+	if !found {
+		values = slices.Insert(values, i, scale)
+		labels = slices.Insert(labels, i, fmt.Sprintf("%.0f%%", scale*100))
+	}
+	return i, values, labels
+}
 
 type settingsAppearanceFeatureViewState struct {
 	ID    string `json:"id"`
@@ -80,12 +94,13 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 			})
 		}
 	}
+	scale, values, labels := scalePresets(appearance.Scale)
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
 		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Pure black"), translator.T("Translucent")},
 		ThemeValues:  slices.Clone(themeOrder),
-		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
-		ScaleValues:  slices.Clone(settings.Scales),
+		Scale:        scale, ScaleOptions: labels,
+		ScaleValues: values, ScaleSteps: slices.Clone(settings.Scales),
 		Font:         max(0, slices.Index(settings.FontPresets, appearance.Font)),
 		FontOptions:  []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
 		FontValues:   slices.Clone(settings.FontPresets),

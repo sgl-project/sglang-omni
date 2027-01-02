@@ -17,7 +17,44 @@ func (a *app) setTheme(theme string) {
 }
 
 func (a *app) setInterfaceScale(scale float64) {
-	a.updateSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
+	if a.prefs.Appearance.Scale == scale {
+		return
+	}
+	a.updateSettingsWithScale(func(current *settings.Settings) { current.Appearance.Scale = scale })
+}
+
+// A reset also changes the theme and other settings, so it must wait for
+// earlier edits on the same queue as ordinary settings and zoom shortcuts.
+func (a *app) updateSettingsWithScale(change func(*settings.Settings)) {
+	save := a.savingSettings(change)
+	// Choosing a preset can remove the previous intermediate step and shift the index.
+	a.scale, _, _ = scalePresets(a.prefs.Appearance.Scale)
+	a.pendingScaleSaves++
+	a.saveInOrder(func() {
+		save()
+		a.post(func() {
+			a.pendingScaleSaves--
+			if a.pendingScaleSaves != 0 {
+				return
+			}
+			// A failed save posts an error but no settings change.
+			if saved := a.settings.Get().Appearance.Scale; saved != a.prefs.Appearance.Scale {
+				a.prefs.Appearance.Scale = saved
+				a.scale, _, _ = scalePresets(saved)
+				a.settingsRevision++
+				a.overlayStyleChanged()
+			}
+		})
+	})
+}
+
+func (a *app) adjustInterfaceScale(step int) {
+	if step == 0 {
+		a.setInterfaceScale(1)
+		return
+	}
+	i := slices.Index(settings.Scales, a.prefs.Appearance.Scale)
+	a.setInterfaceScale(settings.Scales[min(max(i+step, 0), len(settings.Scales)-1)])
 }
 
 func (a *app) setFont(font string) {

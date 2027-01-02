@@ -169,6 +169,12 @@ func sessionOverlayView(
 	})
 }
 
+// scaledSessionOverlayContent applies Appearance.Scale at draw time, so a
+// setting change does not require recreating the window.
+func scaledSessionOverlayContent(scale func() float64, content func(*ui.Context)) func(*ui.Context) {
+	return func(c *ui.Context) { scaledCardView(scale(), content)(c) }
+}
+
 // overlayTheme is the overlays' theme, whatever the window's: the same
 // colours (ui_tokens.go), in the appearance dark says (settings.Overlay.Dark).
 func overlayTheme(palette string, dark bool) *ui.Theme {

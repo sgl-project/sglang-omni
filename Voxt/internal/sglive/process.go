@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -25,9 +26,12 @@ const (
 	mostOutput = 2048 // bytes kept of what a gateway writes
 
 	// failedRequest starts a line on standard error that says why a request failed
-	// (LOG_PREFIX of gateway/session/failures.py). Only these go to the log while
-	// SGLive runs: the other lines can hold what the user said.
+	// (LOG_PREFIX of gateway/session/failures.py), and micChange one that says who
+	// turned the microphone on or off (MIC_LOG_PREFIX of gateway/session/bar_control.py).
+	// Only these go to the log while SGLive runs: the other lines can hold what the
+	// user said.
 	failedRequest = "SGLive could not do a request: "
+	micChange     = "SGLive microphone: "
 )
 
 // startLine is the first line on the gateway's standard input, and the only
@@ -44,6 +48,7 @@ type startLine struct {
 // ends when Voxt crashes.
 type Run struct {
 	cmd      *exec.Cmd
+	owner    atomic.Pointer[Gateway] // who hears of it; nil until begin
 	secrets  []string
 	out      lines
 	errs     tail
@@ -58,13 +63,24 @@ type Run struct {
 	stopped bool // Voxt ended the input
 }
 
-func (g Gateway) spawn(args []string, start startLine) (*Run, error) {
-	r := &Run{cmd: g.command(context.Background(), args...), secrets: []string{start.Token, start.Key, start.ASRBaseURL},
+// spawn starts a process that loads its libraries and then waits for begin.
+func (g Gateway) spawn(model Model) (*Run, error) {
+	r := &Run{cmd: g.command(context.Background(), g.arguments(model)...),
 		ready: make(chan int, 1), exited: make(chan struct{}), gone: make(chan struct{})}
-	r.out.each = func(line []byte) { r.said(line, g) }
+	r.out.each = func(line []byte) {
+		if g := r.owner.Load(); g != nil {
+			r.said(line, *g)
+		}
+	}
 	r.requests.each = func(line []byte) {
+		g := r.owner.Load()
+		if g == nil {
+			return
+		}
 		if bytes.HasPrefix(line, []byte(failedRequest)) {
 			g.log("warning", r.scrub(string(line)))
+		} else if bytes.HasPrefix(line, []byte(micChange)) {
+			g.log("debug", string(line))
 		}
 	}
 	r.cmd.Stdout, r.cmd.Stderr = &r.out, io.MultiWriter(&r.errs, &r.requests)
@@ -75,23 +91,43 @@ func (g Gateway) spawn(args []string, start startLine) (*Run, error) {
 	if err := r.cmd.Start(); err != nil {
 		return nil, err
 	}
-	pid := r.cmd.Process.Pid
-	g.log("info", fmt.Sprintf("SGLive started (process %d)", pid))
 	go func() {
 		r.exitErr = r.cmd.Wait()
+		r.mu.Lock() // begin sees either this end or nothing of it
 		close(r.exited)
-		g.log("info", fmt.Sprintf("SGLive ended (process %d): %s", pid, r.cmd.ProcessState))
-		if g.Ended != nil {
-			g.Ended(pid)
+		r.mu.Unlock()
+		if g := r.owner.Load(); g != nil {
+			pid := r.cmd.Process.Pid
+			g.log("info", fmt.Sprintf("SGLive ended (process %d): %s", pid, r.cmd.ProcessState))
+			if g.Ended != nil {
+				g.Ended(pid)
+			}
 		}
 		close(r.gone)
 	}()
+	return r, nil
+}
+
+// begin gives the process its first line, without which it cannot act, and
+// reports whether it was still there.
+func (r *Run) begin(g Gateway, start startLine) bool {
+	r.mu.Lock()
+	select {
+	case <-r.exited:
+		r.mu.Unlock()
+		return false
+	default:
+	}
+	r.secrets = []string{start.Token, start.Key, start.ASRBaseURL}
+	r.owner.Store(&g)
+	r.mu.Unlock()
+	pid := r.cmd.Process.Pid
+	g.log("info", fmt.Sprintf("SGLive started (process %d)", pid))
 	if g.Started != nil {
 		g.Started(pid)
 	}
-	// It cannot act before it has this line. If it is gone, waitReady says so.
-	r.send(start)
-	return r, nil
+	r.send(start) // if it is gone by now, waitReady says so
+	return true
 }
 
 func (g Gateway) log(level, message string) {
@@ -119,16 +155,19 @@ func (r *Run) SetMic(on bool) { r.send(map[string]bool{"mic": on}) }
 // SetHold keeps all sound from SGLive while Voxt records for itself.
 func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 
-// StopTask stops what SGLive does, as Esc does.
+// SayStarted makes the bar say for a moment that SGLive has started.
+func (r *Run) SayStarted() { r.send(map[string]bool{"started": true}) }
+
+// SetRawMic makes the microphone open without echo cancellation, which macOS
+// applies to the whole device: it makes what Voxt records at that time quiet.
+func (r *Run) SetRawMic(on bool) { r.send(map[string]bool{"raw_mic": on}) }
+
+// StopTask stops what SGLive does.
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
 
 // StopTaskOrSetMic stops a task that runs, or else does what SetMic does. The
 // gateway decides, because only it knows at once whether one runs.
 func (r *Run) StopTaskOrSetMic(on bool) { r.send(map[string]bool{"stop_or_mic": on}) }
-
-// SetStopKeys names the shortcut that the user stops SGLive with, as the bar
-// shows it, and then Esc alone stops nothing. "" is Esc.
-func (r *Run) SetStopKeys(name string) { r.send(map[string]string{"stop_keys": name}) }
 
 // said takes a line of the gateway's output.
 func (r *Run) said(line []byte, g Gateway) {
@@ -212,8 +251,9 @@ func (r *Run) Stop() {
 	<-r.gone
 }
 
-// kill is for a run that did nothing yet, so that it holds no key.
-func (r *Run) kill() {
+// Discard ends a run that did nothing yet, so that it holds no key. It does
+// nothing to one that is gone.
+func (r *Run) Discard() {
 	r.closeInput()
 	_ = r.cmd.Process.Kill()
 	<-r.gone

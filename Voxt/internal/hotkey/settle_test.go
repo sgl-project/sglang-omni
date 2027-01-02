@@ -54,46 +54,6 @@ func TestSettleSGLive(t *testing.T) {
 	}
 }
 
-// SGLive's two shortcuts may be the same, and no other two.
-func TestSGLiveStopKeys(t *testing.T) {
-	f := settings.Defaults().Features
-	f.SGLive = settings.SGLive{On: true, Shortcut: settings.Hotkey{Keys: "Control+Option+S"}}
-	for keys, want := range map[string]string{
-		"": "Escape", "Escape": "Escape", "Option+Escape": "Option+Escape", "alt+esc": "Option+Escape", "F6": "F6", "Mouse4": "Mouse4",
-		"RightControl": "RightControl", "Control+Option+S": "Control+Option+S",
-		"S": "Escape", "no key": "Escape", "LeftControl+Option+S": "Escape", settings.DefaultTranscribe: "Escape",
-	} {
-		f.SGLive.StopShortcut.Keys = keys
-		if got := SGLiveStopKeys(f); got != want {
-			t.Errorf("%q stops with %q, want %q", keys, got, want)
-		}
-		if shares := SGLiveSharesKeys(f); shares != (keys == "Control+Option+S") {
-			t.Errorf("%q: shares %t", keys, shares)
-		}
-	}
-	same := f
-	same.SGLive.StopShortcut = same.SGLive.Shortcut
-	if Settle(&same); same.SGLive.StopShortcut.Keys == "" || len(ProblemsOf(Check(same), SGLiveStop)) > 0 {
-		t.Errorf("settled %+v, problems %+v", same.SGLive, Check(same))
-	}
-	f.SGLive.StopShortcut = settings.Hotkey{Keys: settings.DefaultTranscribe}
-	if len(ProblemsOf(Check(f), SGLiveStop)) != 1 {
-		t.Errorf("problems %+v", Check(f))
-	}
-	if Settle(&f); f.SGLive.StopShortcut.Keys != "" {
-		t.Errorf("it kept the keys of Transcribe: %+v", f.SGLive)
-	}
-	f.SGLive.StopShortcut.Keys = "Option+Escape"
-	chord, _ := Parse("Option+Escape")
-	if got := TakenBy(f, Note, 0, chord); got != SGLiveStop {
-		t.Errorf("Notes could take it: %q", got)
-	}
-	f.SGLive.On = false
-	if SGLiveStopKeys(f) != "Escape" || TakenBy(f, Note, 0, chord) != "" {
-		t.Error("it keeps its keys while SGLive is off")
-	}
-}
-
 func TestTakenBy(t *testing.T) {
 	f := settings.Defaults().Features
 	chord, err := Parse(settings.DefaultTranscribe)

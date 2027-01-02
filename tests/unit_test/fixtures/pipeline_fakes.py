@@ -138,6 +138,10 @@ class DenseModelConfig:
     vocab_size: int = 0
     context_len: int = 0
 
+    @property
+    def token_id_vocab_size(self) -> int:
+        return self.vocab_size
+
 
 class FakeScheduler:
     def __init__(self, *, fail_start: BaseException | None = None):

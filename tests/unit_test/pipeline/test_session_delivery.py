@@ -176,6 +176,29 @@ def test_an_interruption_drops_what_its_turn_still_holds(pacer):
     assert pacer.release(103.0) == [(unnumbered_audio, 3300)]
 
 
+def test_interrupt_preserves_input_receipts_for_the_same_turn(
+    pacer: DeliveryPacer,
+) -> None:
+    """Interrupting a reply also discarded receipts for inputs carrying its turn."""
+    first_receipt = replace(confirmation(0, 0), turn=1)
+    final_receipt = replace(confirmation(1, 200), turn=1, eos=True)
+    next_turn_audio = audio(0, turn=2)
+    interruption = control("turn.interrupted", turn=1)
+    pacer.offer(first_receipt, 20)
+    pacer.unsent.extend(pacer.release(100.0))
+    pacer.offer(audio(0), 3300)
+    pacer.offer(final_receipt, 30)
+    pacer.offer(next_turn_audio, 3300)
+
+    assert pacer.offer(interruption, 10) == 3300
+    assert list(pacer.unsent) == [(first_receipt, 20)]
+    assert pacer.release(100.0) == [
+        (final_receipt, 30),
+        (next_turn_audio, 3300),
+        (interruption, 10),
+    ]
+
+
 def test_a_pause_returns_unsent_audio_and_resumes_the_same_pcm_in_order(pacer):
     parts = [bytes([value]) * 3200 for value in range(1, 5)]
     for index, payload in enumerate(parts[:3]):
@@ -407,6 +430,32 @@ async def test_a_client_route_paces_the_reply_without_appends_and_returns_its_tu
         await wait_for_turn_done_returned(events)
         await outputs.aclose()
         await wait_until(lambda: not coordinator.sessions)
+
+
+@pytest.mark.asyncio
+async def test_rejected_interrupt_preserves_the_client_reply(tmp_path: Path) -> None:
+    """An interrupt rejected for an unknown stage still discarded the remaining audio and turn.done."""
+    async with pipeline(tmp_path) as (coordinator, events, _):
+        reply_ms = 1000
+        identity, outputs = await open_client_route(coordinator, reply_ms)
+        await coordinator.append_session(identity, input_chunk(0))
+        await wait_until(lambda: coordinator.get_session(identity).pending_count == 0)
+        started = await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S)
+        assert control_type(started) == "turn.started"
+
+        with pytest.raises(ValueError, match="not all on the session route"):
+            await coordinator.control_session(
+                identity,
+                control_chunk("interrupt", turn=1),
+                stages=["source", "missing"],
+            )
+        await coordinator.append_session(identity, input_chunk(1, eos=True))
+        received = await receive_until(outputs, is_confirmation_of(1))
+        audio_ms = sum(item.duration_ms for item in received if is_audio(item))
+        assert audio_ms == reply_ms
+        assert "turn.done" in [control_type(item) for item in received]
+        await wait_for_turn_done_returned(events)
+        await outputs.aclose()
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,7 @@ import (
 
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
-	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, nil)
+	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, func() { homeBrand(c) })
 	pageScroll(c, "home-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(c.Theme(), sp4)).Children(func() {
 			if state.Error != "" {
@@ -28,6 +28,19 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 			homeModels(c, state, actions)
 			homeNext(c, state, actions)
 		})
+	})
+}
+
+// homeBrand is "Voxt × SGLang Omni" at the right of Home's title bar.
+// Note (Jiaxin Deng): the names have the page title's font, size and weight; logo pictures and smaller text both clashed with it.
+func homeBrand(c *ui.Context) {
+	t := c.Theme()
+	k := tok(t)
+	size := px(t, fsSection)
+	ui.Row(c.Key("home-brand")).Gap(px(t, 6)).AlignItems(ui.Center).Shrink(0).Role(ui.RoleImage).Label("Voxt × SGLang Omni").PassThrough().Children(func() {
+		ui.Text(c, "Voxt").FontSize(size).FontWeight(700).TextColor(k.Text).SingleLine()
+		ui.Text(c, "×").FontSize(size).TextColor(k.Text2).SingleLine()
+		ui.Text(c, "SGLang Omni").FontSize(size).FontWeight(700).TextColor(k.Text).SingleLine()
 	})
 }
 

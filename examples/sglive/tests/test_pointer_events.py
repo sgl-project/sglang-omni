@@ -8,20 +8,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from gateway.executor import browser
 from gateway.executor.executor import Executor
-from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from gateway.model_profiles import model_profile
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer events")
-
-
-def sample() -> ScreenSample:
-    frame = io.BytesIO()
-    Image.new("RGB", (16, 10), "white").save(frame, "JPEG")
-    return ScreenSample(frame.getvalue())
 
 
 def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,10 +42,14 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
                 ]
             ),
         )
-        page.observation.return_value.capture = AsyncMock(return_value=sample())
-        page.observation.return_value.controls = []
         page.title = AsyncMock(return_value="Test window")
         page.apps_on_other_screens = Mock(return_value=[])
+        page.screen_stream = Mock(generation=0)
+        page.observation.side_effect = (
+            lambda target, permission, current: FakeObservation(
+                page, target, permission
+            )
+        )
         page.windows_on_screen = Mock(return_value="")
         page.stop_capture = AsyncMock()
         emit = AsyncMock()
@@ -142,9 +139,11 @@ def test_a_scroll_at_a_place_on_a_moving_page(
         security_switch=Mock(return_value=None),
         act=AsyncMock(return_value={"desktop_point": (850, 600)}),
     )
-    page.observation.return_value.capture = AsyncMock(return_value=sample())
-    page.observation.return_value.controls = []
     page.title = AsyncMock(return_value="Test window")
+    page.screen_stream = Mock(generation=0)
+    page.observation.side_effect = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
     page.stop_capture = AsyncMock()
     emit = AsyncMock()
 
@@ -172,6 +171,8 @@ def test_actual_pointer_and_accessibility_click(
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.clicked = {}
+    page.dispatching = False
+    page.action_generation = 0
     page.check = Mock()
     page.monitor = Mock(generation=target.generation)
     event = object()

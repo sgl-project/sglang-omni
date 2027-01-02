@@ -37,6 +37,9 @@ func sessionCardFinishedResult(card *sessionCardViewState) sessionCardViewState 
 	finished.Busy, finished.Writing = false, false
 	finished.CanStop, finished.CanStopAnswer, finished.CanUseTranscript, finished.CanRetry = false, false, false, false
 	finished.Copied = false
+	if finished.Replace { // Return is bound once the answer can replace
+		finished.MainKey = "↵"
+	}
 	finished.CanFollowUp = finished.Kind == "translate" || finished.Kind == "rewrite"
 	return finished
 }
@@ -102,6 +105,8 @@ func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32,
 	return int(math.Ceil(float64(row))), exact
 }
 
+func cardResultMainKeyText(shortcut string) ovSized { return ovSized{shortcut, 10, 500, 0, "", 0} }
+
 func sessionCardResultFooterTexts(card *sessionCardViewState) []ovSized {
 	if card == nil {
 		return nil
@@ -110,6 +115,9 @@ func sessionCardResultFooterTexts(card *sessionCardViewState) []ovSized {
 	var texts []ovSized
 	if key, label, _, _ := cardMain(&finished); key != "" {
 		texts = append(texts, cardResultMainText(label))
+		if shortcut, show := cardMainKey(&finished, key, false); show {
+			texts = append(texts, cardResultMainKeyText(shortcut))
+		}
 	}
 	if sessionCardLanguageCapsule(&finished) {
 		texts = append(texts, cardResultLanguageText(finished.LanguageLabel))
@@ -138,6 +146,9 @@ func sessionCardResultMinWidth(card *sessionCardViewState, measure func(ovSized)
 	var main float32
 	if key, label, _, _ := cardMain(card); key != "" {
 		main = textWidth(cardResultMainText(label)) + 2*12
+		if shortcut, show := cardMainKey(card, key, false); show {
+			main += cardKeyGap + cardKeyCapW(textWidth(cardResultMainKeyText(shortcut)))
+		}
 	}
 
 	var controls float32

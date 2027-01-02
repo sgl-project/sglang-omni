@@ -26,9 +26,10 @@ func (host *meetingDemoHost) chooseMeetingMore(id string) {
 	host.record("chooseMeetingMore %s", id)
 }
 
-func (host *meetingDemoHost) allowMeetingSystemAudio() { host.record("allowMeetingSystemAudio") }
-func (host *meetingDemoHost) openSavedMeeting()        { host.record("openSavedMeeting") }
-func (host *meetingDemoHost) keepMeetingRecording()    { host.record("keepMeetingRecording") }
+func (host *meetingDemoHost) allowMeetingSystemAudio()   { host.record("allowMeetingSystemAudio") }
+func (host *meetingDemoHost) openSavedMeeting()          { host.record("openSavedMeeting") }
+func (host *meetingDemoHost) continueUnfinishedMeeting() { host.record("continueUnfinishedMeeting") }
+func (host *meetingDemoHost) keepMeetingRecording()      { host.record("keepMeetingRecording") }
 func (host *meetingDemoHost) resizeMeetingCard(edges uint8, _, _ float32) {
 	host.record("resizeMeetingCard %d", edges)
 }

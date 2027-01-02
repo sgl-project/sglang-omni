@@ -31,7 +31,12 @@ type taskResultActions interface {
 }
 
 func taskResultsContent(rows func() []taskResultRow, scroll *ui.ScrollState, actions taskResultActions, style func() meetingOverlayFaceStyle) mygo.Content {
-	return hudContent(func(c *ui.Context) { taskResultsView(c, rows(), actions, style(), scroll) })
+	return hudContent(func(c *ui.Context) {
+		style := style()
+		scaledCardView(style.scale, func(c *ui.Context) {
+			taskResultsView(c, rows(), actions, style, scroll)
+		})(c)
+	})
 }
 
 func taskResultsView(c *ui.Context, rows []taskResultRow, actions taskResultActions, style meetingOverlayFaceStyle, scroll *ui.ScrollState) {

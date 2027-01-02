@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -270,20 +271,30 @@ def offload_scheduler(monkeypatch: pytest.MonkeyPatch) -> SerialOffloadDllmSched
 def test_thinker_retains_weights_while_requests_are_staged(
     monkeypatch: pytest.MonkeyPatch, offload_scheduler: SerialOffloadDllmScheduler
 ) -> None:
+    """The last input tensor stayed live when the thinker cleared its device cache."""
     scheduler = offload_scheduler
-    batch = Mock()
+    batch = SimpleNamespace(input_ids=torch.arange(4))
+    input_ids = weakref.ref(batch.input_ids)
+    released_at_handoff: list[bool] = []
+
+    def check_handoff() -> None:
+        released_at_handoff.append(input_ids() is None)
+
+    monkeypatch.setattr(scheduler.coordinator, "empty_cache", check_handoff)
     monkeypatch.setattr(DllmScheduler, "drain_and_purge", lambda self: True)
     monkeypatch.setattr(DllmScheduler, "schedule_next_batch", lambda self: batch)
     monkeypatch.setattr(DllmScheduler, "post_step", lambda self, batch: None)
     assert scheduler.schedule_next_batch() is batch
     scheduler.staging_queue = [Mock(), Mock(), Mock()]
     scheduler.post_step(batch)
+    assert input_ids() is not None
     adapter = scheduler.tp_worker.model_runner.memory_saver_adapter
     adapter.pause.assert_not_called()
     assert scheduler.coordinator.lock.locked()
     assert scheduler.schedule_next_batch() is batch
     scheduler.staging_queue = []
     scheduler.post_step(batch)
+    assert released_at_handoff == [True]
     adapter.resume.assert_called_once_with("weights")
     adapter.pause.assert_called_once_with("weights")
     assert not scheduler.coordinator.lock.locked()

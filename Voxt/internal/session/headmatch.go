@@ -99,6 +99,45 @@ func headChanges(old []spokenWord, oldText, text string) ([]headChange, bool) {
 	return changes, true
 }
 
+// sameBreaks says whether text is broken where oldText is: in every gap
+// between two words that both have, a sentence ends in both or in neither,
+// and so with a comma. Where a space parts the words, a comma may be left
+// out. The mark that ends a text does not count.
+func sameBreaks(oldText, text string) bool {
+	old, now := spokenWords(oldText), spokenWords(text)
+	spans, ok := differences(old, now)
+	if !ok {
+		return false
+	}
+	i, j := 0, 0
+	for _, s := range append(spans, span{len(old), len(old), len(now), len(now)}) {
+		for ; i+1 < s.i1; i, j = i+1, j+1 {
+			if !sameBreak(oldText[old[i].end:old[i+1].start], text[now[j].end:now[j+1].start]) {
+				return false
+			}
+		}
+		i, j = s.i2, s.j2
+	}
+	return true
+}
+
+// sameBreak compares what two texts have between the same two words.
+func sameBreak(a, b string) bool {
+	const stops, commas = "。！.!…", "，、；：,;:"
+	if strings.ContainsAny(a, stops) || strings.ContainsAny(b, stops) {
+		return strings.ContainsAny(a, stops) && strings.ContainsAny(b, stops)
+	}
+	x, y := strings.ContainsAny(a, commas), strings.ContainsAny(b, commas)
+	if x == y {
+		return true
+	}
+	other := a
+	if x {
+		other = b
+	}
+	return strings.ContainsFunc(other, unicode.IsSpace)
+}
+
 // abbreviated says whether words[i:j], within text, end in a mark of their
 // own ("Mrs."), which is not the sentence's.
 func abbreviated(text string, words []spokenWord, i, j int) bool {
@@ -251,8 +290,32 @@ func putRight(answer, final string, old []spokenWord, changes []headChange) (str
 		if at < 0 {
 			return "", false
 		}
+		n := c.i2 - c.i1
+		if c.i1 == 0 {
+			// The same at the start: the live text missed "I", and the
+			// answer may have it ("I think").
+			before := slices.DeleteFunc(slices.Clone(words[:at]), markWord)
+			if n == 0 && len(before) > 0 && slices.EqualFunc(before, spokenWords(c.with), sameWord) {
+				continue
+			}
+			if len(before) > 0 {
+				return "", false // it starts otherwise
+			}
+		}
+		if c.i2 == len(old) {
+			// The live text often stops inside a word ("去北"), and the
+			// answer may have finished it ("去北京。"): putting 京 in again
+			// made it "去北京京。".
+			rest := slices.DeleteFunc(slices.Clone(words[at+n:]), markWord)
+			if n == 0 && len(rest) > 0 && slices.EqualFunc(rest, spokenWords(c.with), sameWord) {
+				continue
+			}
+			if len(rest) > 0 {
+				return "", false // it finished it otherwise
+			}
+		}
 		e := edit{with: c.with}
-		switch n := c.i2 - c.i1; {
+		switch {
 		case n > 0:
 			e.start, e.end = words[at].start, words[at+n-1].end
 		case at > 0:

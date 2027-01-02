@@ -444,6 +444,7 @@ func TestMigrateShortcuts(t *testing.T) {
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
 	want := Defaults().Features
+	want.Task = Hotkey{}         // Existing installs keep their own shortcuts.
 	want.Meeting.Speakers = true // kept for an existing install (version 8)
 	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
@@ -725,6 +726,24 @@ func TestPolishInstructionDefault(t *testing.T) {
 		back, err := Migrate(data)
 		if err != nil || back.Features.Rewrite.PolishInstruction != on {
 			t.Errorf("%v round trip: %v %v", on, back.Features.Rewrite.PolishInstruction, err)
+		}
+	}
+}
+
+func TestVocodeShortcutOnFreshInstallOnly(t *testing.T) {
+	s, err := Migrate(nil)
+	if err != nil || s.Features.Task != (Hotkey{Keys: "Control+Option+C", Trigger: TriggerTap}) {
+		t.Fatalf("fresh: %+v %v", s.Features.Task, err)
+	}
+	for _, key := range []Hotkey{{}, {Keys: "Fn", Trigger: TriggerLong}, s.Features.Task} {
+		s.Features.Task = key
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Migrate(data)
+		if err != nil || got.Features.Task != key {
+			t.Errorf("saved %+v, loaded %+v: %v", key, got.Features.Task, err)
 		}
 	}
 }

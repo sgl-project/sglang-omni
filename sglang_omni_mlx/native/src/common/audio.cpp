@@ -170,6 +170,11 @@ std::vector<float> DecodeWav(std::string_view wav_bytes, int sample_rate) {
         std::vector<float> samples(body_size / 4);
         std::memcpy(samples.data(), wav_bytes.data() + body_offset,
                     samples.size() * 4);
+        if (!std::all_of(samples.begin(), samples.end(),
+                         [](float sample) { return std::isfinite(sample); })) {
+          throw std::invalid_argument("audio must be finite");
+        } else {
+        }
         return samples;
       } else {
         throw std::invalid_argument("audio must be PCM16 or float32 WAV");

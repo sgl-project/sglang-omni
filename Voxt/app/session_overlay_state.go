@@ -101,6 +101,7 @@ type sessionNoticeViewState struct {
 	Action      string `json:"action,omitempty"`
 	ActionLabel string `json:"action_label,omitempty"`
 	Tone        string `json:"tone"`
+	Wide        bool   `json:"wide,omitempty"`
 }
 
 // sessionOverlayProjectionInput contains the controller values the projection
@@ -213,11 +214,16 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 	case notice.warn:
 		tone = sessionNoticeWarning
 	}
+	text := notice.text
+	if notice.localize != nil {
+		text = notice.localize(translator)
+	}
 	return sessionNoticeViewState{
-		Text:        notice.text,
+		Text:        text,
 		Action:      notice.action,
 		ActionLabel: noticeActionLabelFor(translator, notice.action),
 		Tone:        tone,
+		Wide:        notice.wide,
 	}
 }
 
@@ -523,7 +529,7 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		projection.pillReady = false
 	}
 	next.Card = nil
-	if input.Mode == ovAnswer {
+	if input.Mode == ovAnswer || a.boxConversing() {
 		a.refreshSessionCardProjection(projection, next)
 		if a.notice != nil {
 			// The notice expires independently of the saved answer's message.
@@ -541,11 +547,16 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 			sequence: a.notice.seq, text: a.notice.text, action: a.notice.action,
 			locale: locale, warn: a.notice.warn, success: a.notice.ok,
 		}
+		next.Notice = &projection.notice
 		if !projection.noticeReady || key != projection.noticeKey {
+			previous := projection.noticeKey
 			projection.notice = buildSessionNoticeViewState(projection.translator, *a.notice)
 			projection.noticeKey, projection.noticeReady = key, true
+			// A translation measured before will not post new measurements to resize the window.
+			if a.notice.localize != nil && previous.sequence == key.sequence && previous.locale != locale {
+				a.post(a.overlayRestyle)
+			}
 		}
-		next.Notice = &projection.notice
 	}
 }
 

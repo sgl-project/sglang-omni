@@ -24,13 +24,20 @@ from gateway.bar.image import (
     BarFonts,
     BoxLayout,
     Control,
+    Selection,
     box_layout,
     capsule_height,
+    character_at,
+    command_line_height,
     command_lines,
     control_at,
+    copy_button_frame,
     draw_base,
+    draw_request,
     draw_step,
     draw_wave,
+    is_over_text,
+    request_layout,
 )
 from gateway.bar.state import (
     BAR_HEIGHT,
@@ -42,6 +49,9 @@ from gateway.bar.state import (
     GAP,
     INPUT_LINES,
     INPUT_WIDTH,
+    LINE_HEIGHT,
+    PADDING,
+    PREVIEW_LINES,
     SCREEN_MARGIN,
     TEXT_SIZE,
     WIDTH,
@@ -50,23 +60,33 @@ from gateway.bar.state import (
     Phase,
     Rectangle,
     ReplyTimer,
+    ReplyTyping,
+    bar_height_over_edge,
     beside_pointer,
     box_content,
     box_edges,
+    box_height_limit,
+    brief_at,
     button_command,
+    caption_area,
     clear_height,
     clear_of,
+    grown_box,
+    height_for_next_reply,
     held_view,
     inside_screen,
     is_at_caption,
     is_inside,
     reply_view,
+    room_beside_bar,
+    room_to_grow,
     start_reading,
 )
 from PIL import Image, ImageFont
 
 MARGIN = 12
 POLL_MILLISECONDS = 50
+COPIED_SECONDS = 2
 GA_ROOT = 2
 GWL_EXSTYLE = -20
 # Layered lets the window show a picture with an opacity of its own for every pixel; transparent lets clicks fall through; no-activate keeps the focus where it was; a tool window has no taskbar button.
@@ -322,40 +342,269 @@ class PictureWindow:
         gdi32.DeleteDC(self.memory)
 
 
+def scrolled_line(first_line: int, delta: int, visible: int, last: int) -> int:
+    """The first line to show after a turn of the wheel, which goes as far as the last one of these."""
+    lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
+    wanted = first_line - max(-visible, min(lines, visible))
+    return max(0, min(wanted, last))
+
+
+class RequestBox:
+    """The last request that SGLive took, under the capsule and as wide. A long one shows its end, and the user scrolls to the rest."""
+
+    def __init__(self, panel: PictureWindow, scale: float, fonts: BarFonts) -> None:
+        self.panel = panel
+        self.scale = scale
+        self.fonts = fonts
+        self.request = ""
+        self.first_line = 0
+        self.layout: BoxLayout | None = None
+        self.picture: Image.Image | None = None
+        self.placed: tuple[Image.Image, int, int] | None = None
+
+    @property
+    def room(self) -> int:
+        """The height in pixels that it takes under the capsule, with the gap."""
+        if self.layout is None:
+            return 0
+        else:
+            return round(GAP * self.scale) + int(self.layout.height)
+
+    def lay_out(self, request: str, width: int, max_height: float) -> None:
+        if not request:
+            self.request, self.layout, self.picture = "", None, None
+            return
+        else:
+            layout = request_layout(request, width, self.scale, self.fonts, max_height)
+        if layout == self.layout and request == self.request:
+            return
+        elif request != self.request or self.first_line == self.layout.last_first_line:
+            # A reader at the end stays there when the capsule gets another width.
+            self.request, self.first_line = request, layout.last_first_line
+        else:
+            self.first_line = min(self.first_line, layout.last_first_line)
+        self.layout = layout
+        self.draw()
+
+    def draw(self) -> None:
+        self.picture = draw_request(
+            self.layout, self.first_line, self.scale, self.fonts
+        )
+
+    def scroll(self, delta: int) -> bool:
+        if self.layout is None:
+            return False
+        else:
+            previous = self.first_line
+        self.first_line = scrolled_line(
+            previous, delta, self.layout.visible_lines, self.layout.last_first_line
+        )
+        if self.first_line != previous:
+            self.draw()
+            return True
+        else:
+            return False
+
+    def show(self, left: int, capsule_bottom: int) -> None:
+        if self.picture is None:
+            self.panel.set_visible(False)
+            return
+        else:
+            wanted = self.picture, left, capsule_bottom + round(GAP * self.scale)
+        if wanted != self.placed:
+            self.placed = wanted
+            self.panel.show(*wanted)
+        else:
+            pass
+        self.panel.set_visible(True)
+
+
 class TextBox:
     """A text that the user scrolls, resizes and closes: over the capsule, or free beside the pointer."""
 
     def __init__(
-        self, scale: float, fonts: BarFonts, width: float, is_free: bool = False
+        self,
+        scale: float,
+        fonts: BarFonts,
+        width: float,
+        screen_height: float,
+        is_free: bool = False,
     ) -> None:
         self.scale = scale
         self.fonts = fonts
         self.minimum_width = min(width, BOX_MIN_WIDTH) if is_free else width
         self.is_free = is_free
-        self.size: tuple[float, float] = width, BOX_HEIGHT
-        self.room: tuple[float, float] = self.size
+        # The height is infinite until the user chooses one.
+        self.size: tuple[float, float] = width, math.inf
+        # The height before a drag of the text that shows now.
+        self.height_before = 0.0
+        self.room: tuple[float, float] = width, BOX_HEIGHT
+        self.screen_height = screen_height
         self.layout: BoxLayout | None = None
         self.first_line = 0
         self.shown_revision, self.closed_revision = 0, -1
         self.drag: BoxDrag | None = None
         # Note (Jiaxin Deng): a reader keeps the text they were at while a resize changes its lines.
         self.kept_character: int | None = None
+        # Where the selection began and where it goes to, as places in the text.
+        self.selected: tuple[int, int] | None = None
+        self.is_selecting = self.is_copy_pressed = self.shows_copy = False
+        self.pointer: tuple[float, float] = 0, 0
+        self.copied_at: float | None = None
+        self.chinese = False
 
-    def lay_out(self, view: BarView) -> BarView:
-        """The view as the box shows it. A new reply starts at its first line, and new lines are followed only from the end."""
+    @property
+    def is_selected_in(self) -> bool:
+        """Whether the user holds the button of the mouse over the text or over the copy button."""
+        return self.is_selecting or self.is_copy_pressed
+
+    @property
+    def is_in_hand(self) -> bool:
+        return self.drag is not None or self.is_selected_in
+
+    def clear_selection(self) -> None:
+        self.selected = self.copied_at = None
+        self.is_selecting = self.is_copy_pressed = self.shows_copy = False
+
+    def selection(self) -> Selection | None:
+        if self.selected is None:
+            return None
+        elif not self.shows_copy:
+            label = ""
+        elif self.copied_at is not None:
+            label = "已复制" if self.chinese else "Copied"
+        else:
+            label = "复制" if self.chinese else "Copy"
+        return Selection(
+            start=min(self.selected),
+            end=max(self.selected),
+            label=label,
+            is_copied=self.copied_at is not None,
+        )
+
+    def is_on_copy(self, x: float, y: float) -> bool:
+        if not self.shows_copy:
+            return False
+        else:
+            left, top, right, bottom = copy_button_frame(
+                self.layout, self.selection().label, self.scale, self.fonts
+            )
+            return left <= x <= right and top <= y <= bottom
+
+    def press_copy(self, x: float, y: float) -> bool:
+        self.is_copy_pressed = self.is_on_copy(x, y)
+        return self.is_copy_pressed
+
+    def place_at(self, x: float, y: float) -> int:
+        return character_at(
+            self.layout, self.first_line, (x, y), self.scale, self.fonts
+        )
+
+    def start_selecting(self, x: float, y: float) -> bool:
+        """Whether there is text at this pixel of the box, which a drag then selects."""
+        if self.layout is None or not is_over_text(
+            self.layout, self.first_line, (x, y), self.scale, self.fonts
+        ):
+            return False
+        else:
+            self.clear_selection()
+            self.selected = (self.place_at(x, y),) * 2
+            self.pointer, self.is_selecting = (x, y), True
+            return True
+
+    def select_to(self, x: float, y: float) -> bool:
+        previous = self.selected
+        self.pointer = x, y
+        self.selected = previous[0], self.place_at(x, y)
+        return self.selected != previous
+
+    def finish_selecting(self) -> None:
+        if self.is_selecting and self.selected[0] != self.selected[1]:
+            self.shows_copy = True
+        elif self.is_selecting:
+            self.selected = None
+        else:
+            pass
+        self.is_selecting = self.is_copy_pressed = False
+
+    def release_copy(self, x: float, y: float) -> str:
+        """The text to copy, if the button was pressed and let go."""
+        was_pressed, self.is_copy_pressed = self.is_copy_pressed, False
+        if was_pressed and self.is_on_copy(x, y):
+            self.copied_at = time.monotonic()
+            selection = self.selection()
+            return self.layout.text[selection.start : selection.end]
+        else:
+            return ""
+
+    def tick(self, now: float) -> bool:
+        """Scrolls under a selection that has left the text, and takes the button away some time after the copy. Whether anything changed."""
+        if self.is_selecting:
+            line_height = self.layout.line_height
+            top = PADDING * self.scale + self.layout.header_height
+            y = self.pointer[1] - top
+            if y < 0:
+                step = -1
+            elif y >= self.layout.visible_lines * line_height:
+                step = 1
+            else:
+                step = 0
+            first = max(0, min(self.first_line + step, self.layout.last_first_line))
+            if first != self.first_line:
+                self.first_line = first
+                self.select_to(*self.pointer)
+                return True
+            else:
+                return False
+        elif (
+            self.shows_copy
+            and self.copied_at is not None
+            and now - self.copied_at >= COPIED_SECONDS
+        ):
+            self.shows_copy, self.copied_at = False, None
+            return True
+        else:
+            return False
+
+    def lay_out(self, view: BarView, most_height: float | None = None) -> BarView:
+        """The view as the box shows it. A new reply shows its end, and new lines are followed only from the end."""
         layout = self.layout
+        shown_text = layout.text if layout is not None else ""
         was_at_end = layout is None or self.first_line >= layout.last_first_line
+        if view.assistant_revision != self.shown_revision and self.drag is None:
+            height = height_for_next_reply(
+                self.size[1], self.height_before, self.screen_height
+            )
+            self.size = self.size[0], height
+            self.height_before = 0.0
+        else:
+            pass
         if view.assistant_revision == self.closed_revision and view.question_id is None:
             view = replace(view, rows=(), assistant_text="", notice="")
         else:
             pass
+        width, height = self.shown_size()
         self.layout = layout = box_layout(
-            view, self.scale, self.fonts, None, self.shown_size()
+            view,
+            self.scale,
+            self.fonts,
+            None,
+            (width, height if most_height is None else min(height, most_height)),
         )
+        self.chinese = view.chinese
+        if self.selected is None:
+            pass
+        elif layout is None or view.assistant_revision != self.shown_revision:
+            self.clear_selection()
+        elif layout.text[: max(self.selected)] != shown_text[: max(self.selected)]:
+            # More text after the selection leaves it as it is.
+            self.clear_selection()
+        else:
+            pass
         if layout is None:
             self.first_line = 0
         elif view.assistant_revision != self.shown_revision:
-            self.first_line = layout.reply_line
+            self.first_line = layout.last_first_line
             self.kept_character = None
         elif self.drag is not None and self.kept_character is not None:
             self.first_line = line_with(layout, self.kept_character)
@@ -372,14 +621,14 @@ class TextBox:
 
     def shown_size(self) -> tuple[float, float]:
         width = max(self.size[0], self.minimum_width)
-        return min(width, self.room[0]), min(self.size[1], self.room[1])
+        height = box_height_limit(self.size[1], self.screen_height)
+        return min(width, self.room[0]), min(height, self.room[1])
 
     def scroll(self, delta: int) -> bool:
         previous = self.first_line
-        lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
-        visible = self.layout.visible_lines
-        wanted = previous - max(-visible, min(lines, visible))
-        self.first_line = max(0, min(wanted, self.layout.last_first_line))
+        self.first_line = scrolled_line(
+            previous, delta, self.layout.visible_lines, self.layout.last_first_line
+        )
         return self.first_line != previous
 
     def edges_at(self, event: tkinter.Event) -> tuple[int, int] | None:
@@ -402,7 +651,11 @@ class TextBox:
         center: float | None = None,
     ) -> None:
         """Begins a drag, with all lengths in points."""
-        self.kept_character = sum(map(len, self.layout.lines[: self.first_line]))
+        is_at_end = self.first_line >= self.layout.last_first_line
+        self.kept_character = (
+            None if is_at_end else sum(map(len, self.layout.lines[: self.first_line]))
+        )
+        self.height_before = max(self.height_before, self.size[1])
         size = self.layout.width / self.scale, self.layout.height / self.scale
         self.drag = BoxDrag(
             size=self.shown_size(),
@@ -634,7 +887,16 @@ def main() -> None:
     height = round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale)
     middle = work_area.left + (work_area.right - work_area.left - width) // 2
     left = capsule_left = middle
-    top = work_area.bottom - height - round(MARGIN * scale)
+    work_height = work_area.bottom - work_area.top
+    # What is always free under the capsule for the request, and as much over it for a caption.
+    room = (
+        math.ceil(room_beside_bar(work_height / scale, BAR_HEIGHT) * scale)
+        if has_controls
+        else 0
+    )
+    # Only the user moves the capsule, and a confirmation that does not fit over it.
+    capsule_bottom = work_area.bottom - room - round(MARGIN * scale)
+    top = capsule_bottom - height
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
         body=load_font(BODY_FONTS, round(TEXT_SIZE * scale)),
@@ -651,20 +913,21 @@ def main() -> None:
     # Note (Yanchuan Tang): reading starts only now that the bar is sure to stay. Python aborts a process that leaves while a thread of it waits on the input, with a fatal error after the message above.
     views = start_reading()
     field = TextField(root, scale) if has_controls else None
-    # How far the user has dragged the bar from its place.
-    moved_x = moved_y = 0
+    # How far the user has dragged the bar to the side.
+    moved_x = 0
     if has_controls:
-        reply_panel, step_panel = (
+        reply_panel, step_panel, request_panel = (
             PictureWindow(tkinter.Toplevel(root), f"1x1+{left}+{top}", is_shown=False)
-            for _ in range(2)
+            for _ in range(3)
         )
-        panels = panel, reply_panel, step_panel
+        panels = panel, reply_panel, step_panel, request_panel
+        request_box = RequestBox(request_panel, scale, fonts)
     else:
         panels = (panel,)
+        request_box = None
     # Kept separate from interactive panels so clicks always pass through the full-screen overlay.
     annotate_panel: PictureWindow | None = None
     annotate_revision = 0
-    annotate_deadline: float | None = None
     raw_w = user32.GetSystemMetrics(0)
     raw_h = user32.GetSystemMetrics(1)
     screen_w = (
@@ -678,10 +941,12 @@ def main() -> None:
         else (work_area.bottom - work_area.top)
     )
 
+    def request_room() -> int:
+        return request_box.room if request_box is not None else 0
+
     def place() -> None:
-        """Puts the bar where the user left it, inside the work area. A wider box has its middle over the capsule as far as it fits."""
-        nonlocal left, top, capsule_left
-        lowest = work_area.bottom - height - round(MARGIN * scale)
+        """Keeps the bar where the user left it, with room for the boxes over and under it. A wider box has its middle over the capsule as far as it fits."""
+        nonlocal left, top, capsule_left, capsule_bottom
         # The capsule grows to both sides.
         wanted_left = middle + moved_x - (capsule_width - usual_width) // 2
         capsule_left = max(
@@ -689,7 +954,17 @@ def main() -> None:
         )
         over_capsule = capsule_left - (width - capsule_width) // 2
         left = max(work_area.left, min(over_capsule, work_area.right - width))
-        top = max(work_area.top, min(lowest + moved_y, work_area.bottom - height))
+        has_card = current is None or not has_controls or current.confirming
+        capsule_bottom = work_area.bottom - round(
+            bar_height_over_edge(
+                work_area.bottom - capsule_bottom,
+                height if has_card else 0,
+                BAR_HEIGHT * scale,
+                work_height,
+                room,
+            )
+        )
+        top = capsule_bottom - height
 
     def show(picture: Image.Image) -> None:
         nonlocal width, height
@@ -699,6 +974,10 @@ def main() -> None:
         else:
             pass
         panel.show(picture, left, top)
+        if request_box is not None:
+            request_box.show(capsule_left, top + height)
+        else:
+            pass
 
     def points(*pixels: float) -> tuple[float, ...]:
         return tuple(value / scale for value in pixels)
@@ -708,7 +987,7 @@ def main() -> None:
     # The last view, and the one that is drawn while the user holds a caption.
     received: BarView | None = None
     current: BarView | None = None
-    max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
+    max_height = work_height - (room or round(2 * MARGIN * scale))
     screen = points(
         work_area.left,
         work_area.top,
@@ -717,16 +996,23 @@ def main() -> None:
     )
     pressed_at: tuple[int, int] | None = None
     drag_from: tuple[int, int] | None = None
-    box = TextBox(scale, fonts, WIDTH)
-    reply = TextBox(scale, fonts, BOX_WIDTH, is_free=True)
+    box = TextBox(scale, fonts, WIDTH, screen[3])
+    reply = TextBox(scale, fonts, BOX_WIDTH, screen[3], is_free=True)
     reply_left = reply_top = 0
     reply_picture: Image.Image | None = None
     # The task of the caption, the point it is beside, and whether the user has put it somewhere else.
     caption_id = -1
     caption_point: tuple[float, float] | None = None
     is_caption_held = False
-    # The height of the capsule in points, which a long request adds to.
+    # Where the bar was when the caption was last put beside it.
+    bar_by_caption: Rectangle = (0, 0, 0, 0)
+    # The height of the capsule in points, which long words add to.
     capsule_points: float = BAR_HEIGHT
+    preview_lines = PREVIEW_LINES
+    # The lines of the live words in the capsule. Without a first line they are the newest.
+    shown_words: list[str] = []
+    first_word_line: int | None = None
+    last_first_word_line = 0
     step_text = ""
     step_picture: Image.Image | None = None
     step_place: tuple[object, ...] | None = None
@@ -734,12 +1020,33 @@ def main() -> None:
     pressed_cross: int | None = None
     drawn_capsule = 0.0
     reply_timer = ReplyTimer(sys.argv)
+    typing = ReplyTyping()
+
+    def most_lines(line_height: float) -> int:
+        """How far the capsule grows, which leaves a line of a caption over it."""
+        least_caption = GAP + 2 * PADDING + LINE_HEIGHT
+        more = capsule_bottom - work_area.top - (BAR_HEIGHT + least_caption) * scale
+        return 1 + max(0, int(more / line_height))
+
+    def caption_room() -> tuple[float, float]:
+        over = (capsule_bottom - work_area.top) / scale
+        return screen[2], over - GAP - capsule_points
 
     def fit_capsule() -> None:
-        """Gives the capsule the room of the request, or of what the user types."""
-        nonlocal capsule_width, capsule_points
-        request = command_lines(current, scale, fonts, max_height)
-        capsule_points = capsule_height(request, scale, fonts)
+        """Gives the capsule the room of what the user says, or of what the user types."""
+        nonlocal capsule_width, capsule_points, preview_lines
+        nonlocal shown_words, first_word_line, last_first_word_line
+        preview_lines = min(
+            PREVIEW_LINES, most_lines(command_line_height(scale, fonts))
+        )
+        words = command_lines(current, scale, fonts)
+        last_first_word_line = max(0, len(words) - preview_lines)
+        if first_word_line is None or first_word_line >= last_first_word_line:
+            first_word_line = None
+            shown_words = words[last_first_word_line:]
+        else:
+            shown_words = words[first_word_line : first_word_line + preview_lines]
+        capsule_points = capsule_height(shown_words, scale, fonts)
         capsule_width = usual_width
         if field.is_open:
             line_height = field.font.metrics("linespace")
@@ -748,9 +1055,9 @@ def main() -> None:
                 round(INPUT_WIDTH * scale),
                 least_width + work_area.right - work_area.left - usual_width,
             )
-            most_lines = max(1, min(INPUT_LINES, max_height // 2 // line_height))
+            line_limit = min(INPUT_LINES, most_lines(line_height))
             capsule_width += (
-                field.fit(least_width, most_width, most_lines) - least_width
+                field.fit(least_width, most_width, line_limit) - least_width
             )
             more_height = field.size[1] - line_height
             capsule_points = max(capsule_points, BAR_HEIGHT + more_height / scale)
@@ -771,7 +1078,10 @@ def main() -> None:
         nonlocal base, width, drawn_capsule
         if has_controls:
             fit_capsule()
-            box.room = screen[2], max_height / scale - GAP - capsule_points
+            request_box.lay_out(
+                current.request, capsule_width, room - round(GAP * scale)
+            )
+            box.room = caption_room()
             view = box.lay_out(current)
         else:
             view = current
@@ -788,6 +1098,8 @@ def main() -> None:
             box=box.layout,
             capsule_left=drawn_capsule,
             capsule_size=points(capsule_width, capsule_points * scale),
+            selection=box.selection(),
+            words=shown_words,
         )
         show_wave()
         if has_controls and field.is_open:
@@ -799,11 +1111,18 @@ def main() -> None:
         show(draw_wave(base, phase, time.monotonic(), scale, drawn_capsule))
 
     def capsule_frame() -> Rectangle:
+        """With the request under it."""
         pixels = round(capsule_points * scale)
-        return points(capsule_left, top + height - pixels, capsule_width, pixels)
+        return points(
+            capsule_left,
+            top + height - pixels,
+            capsule_width,
+            pixels + request_room(),
+        )
 
     def bar_frame() -> Rectangle:
-        return points(left, top, width, height)
+        """With the box over the capsule and the request under it."""
+        return points(left, top, width, height + request_room())
 
     def reply_frame() -> Rectangle:
         return points(reply_left, reply_top, *reply_panel.size)
@@ -812,18 +1131,19 @@ def main() -> None:
         nonlocal reply_picture
         # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
         reply_picture = draw_base(
-            replace(reply_view(current), command=""),
+            replace(reply_view(current), preview=""),
             scale,
             fonts,
             controls=True,
             first_line=reply.first_line,
             box=reply.layout,
+            selection=reply.selection(),
         ).crop((0, 0, reply.layout.width, round(reply.layout.height)))
         reply_panel.show(reply_picture, reply_left, reply_top)
 
     def can_follow() -> bool:
         """Whether the caption goes along with the pointer of the agent, which it does not while the user has it or is at it."""
-        if reply.drag is not None:
+        if reply.is_in_hand:
             return False
         elif caption_id != current.box_id:
             return True
@@ -839,33 +1159,59 @@ def main() -> None:
     def show_caption(view: BarView) -> None:
         nonlocal reply_left, reply_top, caption_id, caption_point, is_caption_held
         follows = can_follow()
+        # More of the same text in the same place.
+        grows = (
+            reply_panel.is_shown
+            and caption_id == view.box_id
+            and caption_point == current.reply_point
+            and reply.shown_revision == view.assistant_revision
+        )
         if caption_id != view.box_id:
             # Another task takes nothing out of the hand of the user.
             caption_id, is_caption_held = view.box_id, reply.drag is not None
         else:
             pass
-        if follows:
+        goes = follows and not grows
+        if goes:
             caption_point = current.reply_point
+        else:
+            pass
+        if goes or reply.drag is not None or not reply_panel.is_shown:
+            area = screen
+        else:
+            area = room_to_grow(
+                reply_frame(), screen, bar_frame(), bar_by_caption, is_y_down=True
+            )
+        if follows:
+            point = points(*caption_point)
+            area = caption_area(point, screen, bar_frame(), is_y_down=True) or area
+        else:
+            pass
+        if goes:
             reply.room = (
                 screen[2] - 2 * SCREEN_MARGIN,
-                clear_height(screen, capsule_frame()),
+                clear_height(area, capsule_frame()),
             )
         else:
             pass
-        reply.lay_out(view)
+        reply.lay_out(view, area[3])
         size = points(reply.layout.width, round(reply.layout.height))
-        if follows:
+        if follows and grows:
+            place = grown_box(reply_frame(), size, points(*caption_point), area)
+            # It can grow as far as the bar, which must stay free.
+            place = clear_of((*place, *size), screen, bar_frame())
+        elif follows:
             place = beside_pointer(
                 points(*caption_point),
                 size,
-                screen,
+                area,
                 capsule_frame(),
                 (bar_frame(),),
                 is_y_down=True,
                 gap=CAPTION_GAP,
             )
         else:
-            place = inside_screen(points(reply_left, reply_top), size, screen)
+            place = inside_screen(points(reply_left, reply_top), size, area)
             if reply.drag is None:
                 place = clear_of((*place, *size), screen, bar_frame())
             else:
@@ -904,7 +1250,20 @@ def main() -> None:
         step_panel.set_visible(True)
 
     def scroll(event: tkinter.Event) -> None:
-        if box.layout is not None and box.scroll(event.delta):
+        nonlocal first_word_line
+        if last_first_word_line and event.y >= height - capsule_points * scale:
+            shown = first_word_line
+            first_word_line = scrolled_line(
+                last_first_word_line if shown is None else shown,
+                event.delta,
+                preview_lines,
+                last_first_word_line,
+            )
+            if first_word_line != shown:
+                redraw()
+            else:
+                pass
+        elif box.layout is not None and box.scroll(event.delta):
             redraw()
         else:
             pass
@@ -912,6 +1271,12 @@ def main() -> None:
     def scroll_reply(event: tkinter.Event) -> None:
         if reply_panel.is_shown and reply.scroll(event.delta):
             redraw_reply()
+        else:
+            pass
+
+    def scroll_request(event: tkinter.Event) -> None:
+        if request_box.scroll(event.delta):
+            request_box.show(capsule_left, top + height)
         else:
             pass
 
@@ -931,9 +1296,14 @@ def main() -> None:
         pressed_cross = None
         if not reply_panel.is_shown or not current.interactive:
             return
+        elif reply.press_copy(event.x, event.y):
+            return
         else:
             edges = edges_at(reply, event)
-        if edges is None and is_on_cross(event):
+        if edges is None and reply.start_selecting(event.x, event.y):
+            redraw_reply()
+            return
+        elif edges is None and is_on_cross(event):
             pressed_cross = reply.shown_revision
             return
         else:
@@ -951,7 +1321,13 @@ def main() -> None:
 
     def drag_reply(event: tkinter.Event) -> None:
         nonlocal reply_left, reply_top, is_caption_held
-        if reply.drag is None:
+        if reply.is_selecting:
+            if reply.select_to(event.x, event.y):
+                redraw_reply()
+            else:
+                pass
+            return
+        elif reply.drag is None:
             return
         else:
             is_caption_held = True
@@ -971,8 +1347,20 @@ def main() -> None:
         else:
             reply_panel.show(reply_picture, reply_left, reply_top)
 
+    def finish_selecting(target: TextBox, event: tkinter.Event) -> None:
+        text = target.release_copy(event.x, event.y)
+        target.finish_selecting()
+        if text:
+            root.clipboard_clear()
+            root.clipboard_append(text)
+        else:
+            pass
+
     def release_reply(event: tkinter.Event) -> None:
-        if reply.drag is not None:
+        if reply.is_selected_in:
+            finish_selecting(reply, event)
+            redraw_reply()
+        elif reply.drag is not None:
             reply.drag = None
         elif (
             reply_panel.is_shown
@@ -987,8 +1375,16 @@ def main() -> None:
     def press(event: tkinter.Event) -> None:
         nonlocal pressed_at, drag_from
         pressed_at, drag_from = (event.x_root, event.y_root), None
-        edges = edges_at(box, event)
-        if edges is not None:
+        if current and current.interactive and box.press_copy(event.x, event.y):
+            return
+        else:
+            edges = edges_at(box, event)
+        if edges is None and current and current.interactive:
+            if box.start_selecting(event.x, event.y):
+                redraw()
+            else:
+                pass
+        elif edges is not None:
             box.hold(
                 edges,
                 points(*pressed_at),
@@ -999,9 +1395,24 @@ def main() -> None:
         else:
             pass
 
+    def press_request(event: tkinter.Event) -> None:
+        """The box goes where the bar goes, so a drag of it moves the bar."""
+        nonlocal pressed_at, drag_from
+        pressed_at, drag_from = (event.x_root, event.y_root), None
+
+    def release_request(event: tkinter.Event) -> None:
+        nonlocal pressed_at
+        pressed_at = None
+
     def drag(event: tkinter.Event) -> None:
-        nonlocal moved_x, moved_y, drag_from
-        if pressed_at is None:
+        nonlocal moved_x, capsule_bottom, drag_from
+        if pressed_at is None or box.is_copy_pressed:
+            return
+        elif box.is_selecting:
+            if box.select_to(event.x, event.y):
+                redraw()
+            else:
+                pass
             return
         elif box.drag is not None:
             chosen = box.drag.size_at(points(event.x_root, event.y_root))
@@ -1021,17 +1432,19 @@ def main() -> None:
                 field.close(submit=False)
         else:
             pass
-        start_left, start_top = capsule_left, top
+        start_left, start_size = capsule_left, box.shown_size()
         step_x, step_y = event.x_root - drag_from[0], event.y_root - drag_from[1]
         drag_from = event.x_root, event.y_root
-        moved_x, moved_y = moved_x + step_x, moved_y + step_y
+        moved_x, capsule_bottom = moved_x + step_x, capsule_bottom + step_y
         place()
+        box.room = caption_room()
         # A step past the edge of the work area is dropped, so the way back starts at once.
         moved_x += capsule_left - start_left - step_x
-        moved_y += top - start_top - step_y
         if base is None:
             pass
-        elif (capsule_left - left) / scale != drawn_capsule:
+        elif (
+            capsule_left - left
+        ) / scale != drawn_capsule or box.shown_size() != start_size:
             # Note (Jiaxin Deng): the box has reached the edge of the screen, and the capsule goes on under it.
             redraw()
         else:
@@ -1039,6 +1452,13 @@ def main() -> None:
 
     def release(event: tkinter.Event) -> None:
         nonlocal pressed_at
+        if box.is_selected_in:
+            finish_selecting(box, event)
+            pressed_at = None
+            redraw()
+            return
+        else:
+            pass
         was_pressed = pressed_at is not None and drag_from is None and box.drag is None
         pressed_at = box.drag = None
         if was_pressed and current is not None and current.interactive:
@@ -1092,6 +1512,11 @@ def main() -> None:
         reply_window.bind("<Motion>", lambda event: hover(reply_panel, reply, event))
         reply_window.bind("<ButtonRelease-1>", release_reply)
         reply_window.bind("<MouseWheel>", scroll_reply)
+        request_window = request_panel.window
+        request_window.bind("<ButtonPress-1>", press_request)
+        request_window.bind("<B1-Motion>", drag)
+        request_window.bind("<ButtonRelease-1>", release_request)
+        request_window.bind("<MouseWheel>", scroll_request)
     else:
         pass
 
@@ -1120,6 +1545,7 @@ def main() -> None:
         redraw()
 
     def show_beside_pointer(is_new: bool) -> None:
+        nonlocal bar_by_caption
         view = reply_view(current)
         is_closed = (
             current.assistant_revision == reply.closed_revision
@@ -1130,7 +1556,7 @@ def main() -> None:
             reply_panel.set_visible(False)
         elif is_new or (current.reply_point != caption_point and can_follow()):
             show_caption(view)
-        elif reply.drag is None:
+        elif not reply.is_in_hand:
             # The capsule has grown or moved under a caption that stays.
             frame = reply_frame()
             if clear_of(frame, screen, bar_frame()) != frame[:2]:
@@ -1139,6 +1565,7 @@ def main() -> None:
                 pass
         else:
             pass
+        bar_by_caption = bar_frame()
         if current.step:
             show_step()
         else:
@@ -1148,76 +1575,65 @@ def main() -> None:
         """Whether the pointer is at a box."""
         pointer = points(*root.winfo_pointerxy())
         return bool(
-            box.drag is not None
-            or reply.drag is not None
+            box.is_in_hand
+            or reply.is_in_hand
             or (box.layout is not None and is_inside(pointer, bar_frame()))
             or (reply_panel.is_shown and is_inside(pointer, reply_frame()))
         )
 
     def close_old_reply() -> None:
         if box.closed_revision != current.assistant_revision and reply_timer.is_over(
-            current, time.monotonic(), is_reading
+            current, time.monotonic(), lambda: typing.is_typing or is_reading()
         ):
             close_caption()
         else:
             pass
 
     def update_annotations() -> None:
-        nonlocal annotate_panel, annotate_revision, annotate_deadline
+        nonlocal annotate_panel, annotate_revision
         if current is None:
             return
-        else:
-            pass
-        if current.annotate_revision != annotate_revision:
-            annotate_revision = current.annotate_revision
-            if not current.annotations_json:
-                annotate_deadline = None
-                if annotate_panel is not None:
-                    annotate_panel.set_visible(False)
-                else:
-                    pass
-            else:
-                try:
-                    items = json.loads(current.annotations_json)
-                except ValueError:
-                    items = []
-                if items:
-                    if annotate_panel is None:
-                        annotate_panel = PictureWindow(
-                            tkinter.Toplevel(root), "1x1+0+0", is_shown=False
-                        )
-                    else:
-                        pass
-                    picture = draw_annotations(
-                        items,
-                        (screen_w, screen_h),
-                        scale,
-                        fonts.body,
-                    )
-                    annotate_panel.show(picture, 0, 0)
-                    annotate_panel.set_visible(True)
-                    annotate_deadline = (
-                        time.monotonic() + current.annotate_seconds
-                        if current.annotate_seconds > 0
-                        else None
-                    )
-                elif annotate_panel is not None:
-                    annotate_deadline = None
-                    annotate_panel.set_visible(False)
-                else:
-                    pass
-        elif (
-            annotate_deadline is not None
-            and time.monotonic() >= annotate_deadline
-            and annotate_panel is not None
+        elif not current.annotations_json or (
+            current.annotate_deadline is not None
+            and time.monotonic() >= current.annotate_deadline
         ):
-            annotate_deadline = None
-            annotate_panel.set_visible(False)
+            if annotate_panel is not None:
+                annotate_panel.set_visible(False)
+            else:
+                pass
+        elif current.annotate_revision != annotate_revision:
+            annotate_revision = current.annotate_revision
+            try:
+                items = json.loads(current.annotations_json)
+            except ValueError:
+                items = []
+            if items:
+                if annotate_panel is None:
+                    annotate_panel = PictureWindow(
+                        tkinter.Toplevel(root), "1x1+0+0", is_shown=False
+                    )
+                else:
+                    pass
+                picture = draw_annotations(
+                    items,
+                    (screen_w, screen_h),
+                    scale,
+                    fonts.body,
+                )
+                annotate_panel.show(picture, 0, 0)
+                annotate_panel.set_visible(True)
+            elif annotate_panel is not None:
+                annotate_panel.set_visible(False)
+            else:
+                pass
         else:
             pass
 
+    # Whether the boxes show an older view, which they do while the user selects text in one.
+    is_behind = False
+
     def refresh() -> None:
-        nonlocal phase, received, current, pressed_at
+        nonlocal phase, received, current, pressed_at, is_behind
         hand_back()
         latest = None
         ack_ids = []
@@ -1239,32 +1655,44 @@ def main() -> None:
         else:
             pass
         if latest is not None and has_controls:
-            for shown in (panel, reply_panel):
+            for shown in (panel, reply_panel, request_panel):
                 shown.set_click_through(not latest.interactive)
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
             panel.set_visible(latest.connected)
-            field.escape_stops = not latest.stop_keys
+            field.escape_stops = latest.stop_keys == "Esc"
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)
-                if box.drag is not None:
+                if box.is_in_hand:
                     pressed_at = box.drag = None
                 else:
                     pass
                 reply.drag = None
+                for target in (box, reply):
+                    target.finish_selecting()
             else:
                 pass
         else:
             pass
-        is_new = latest is not None
-        if received is not None:
+        is_new = latest is not None or is_behind
+        is_behind = False
+        if box.is_selected_in or reply.is_selected_in:
+            is_new, is_behind = False, is_new
+        elif received is not None:
+            now = time.monotonic()
+            typed = typing.shown(received, now) if has_controls else received
             view = held_view(
-                received,
+                replace(typed, brief=brief_at(received, now)),
                 pressed_at is not None and box.layout is not None,
                 caption_point if reply.drag is not None else None,
             )
-            is_new = is_new or view.reply_point != current.reply_point
+            is_new = (
+                is_new
+                or view.reply_point != current.reply_point
+                or view.assistant_text != current.assistant_text
+                or view.brief != current.brief
+            )
             current = view if is_new else current
         else:
             pass
@@ -1278,6 +1706,15 @@ def main() -> None:
         if has_controls and current is not None:
             show_beside_pointer(is_new)
             close_old_reply()
+            now = time.monotonic()
+            if box.tick(now):
+                redraw()
+            else:
+                pass
+            if reply_panel.is_shown and reply.tick(now):
+                redraw_reply()
+            else:
+                pass
         else:
             pass
         update_annotations()

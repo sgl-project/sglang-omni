@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	boxReadPasteboard = func() []byte { return nil } // the pasteboard of the Mac it runs on
 	// Nothing a test does is heard: not the cues, nor a meeting's recording.
 	cueOutput = sounds.Silent{}
 	audio.SetVolume(0)
@@ -76,6 +77,8 @@ func TestMain(m *testing.M) {
 		crashInTest(dir) // shell_crash_test.go
 	}
 	runListModels = failListModels
+	// The Models page has the same rows on every system the tests run on.
+	offersKeepResident = func() bool { return true }
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
 	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
 	omniWarmOnInstall = false                    // and a model loads at its first use, as there
@@ -447,6 +450,7 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"Left ⌥", "Left Alt",
 	"Left ⇧", "Left Shift",
 	"Left ⌃", "Left Ctrl",
+	"(⌘V)", "(Ctrl+V)", // i18n.Keys, not a shortcut of the user's
 	"⌘C", "Win C",
 	"⌘V", "Win V",
 	"⌘K", "Win K",
@@ -706,10 +710,12 @@ func (a *app) overlayView(context *ui.Context) {
 // timed path matches the production content closure.
 func (a *app) overlayBenchmarkView(context *ui.Context) {
 	a.refreshSessionOverlay(time.Now())
-	sessionOverlayView(context, a.ov.projection.drawn(), a.currentSessionOverlayLayout(), a,
-		sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui},
-		sessionOverlayAnimation{Motion: a.overlayMotion(), Phase: a.overlayPhase()},
-		a.postSessionOverlayMeasurements, func() { a.ov.reveal = false; a.post(a.revealOverlay) })
+	scaledCardView(a.prefs.Appearance.Scale, func(context *ui.Context) {
+		sessionOverlayView(context, a.ov.projection.drawn(), a.currentSessionOverlayLayout(), a,
+			sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui},
+			sessionOverlayAnimation{Motion: a.overlayMotion(), Phase: a.overlayPhase()},
+			a.postSessionOverlayMeasurements, func() { a.ov.reveal = false; a.post(a.revealOverlay) })
+	})(context)
 }
 
 func (a *app) langMenuView(context *ui.Context) {

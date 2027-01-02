@@ -37,7 +37,7 @@ func TestDemoRewriteSelectedText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := &fakeChat{text: answer}
 			set, keys, _ := fileSetup(t, instruction, chat)
-			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 			a := newSessionApp(t, helpertest.Opt(tc.read, selection)+","+ev, func(s *settings.Settings) {
 				set(s)
 				s.Privacy.SendWindow = tc.window

@@ -85,9 +85,11 @@ func (a *app) omniRuntime() (*omni.Runtime, error) {
 		a.omniLog("error", err.Error())
 		return nil, a.omniErr
 	}
-	speech := keepIdle(a.keepSetting()) // models_keep.go
+	keep := a.keepSetting()
+	speech := keepIdle(keep) // models_keep.go
 	a.omniRT = omniNewRuntime(omni.Config{Binary: bin, Log: a.omniLog, IdleTimeout: speech,
 		OnModel: a.modelEvents(workerOmni), BeforeLoad: a.beforeLoad()}) // family_runtime.go
+	a.omniRT.SetKeepResident(keep.KeepResident && offersKeepResident())
 	return a.omniRT, nil
 }
 
