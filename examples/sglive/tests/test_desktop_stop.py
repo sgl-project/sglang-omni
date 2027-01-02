@@ -1862,3 +1862,152 @@ def test_second_done_waits_for_evidence_and_a_partial_correction_wakes_it(
         router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+REVISIONS = {
+    # What the user says, the words in it that change the message, and what must be sent.
+    "none": ((), "", ("Alex", "15")),
+    "recipient": (("Send it to Alex... no, Alice.",), "Alice", ("Alice", "15")),
+    "number": (("不对，amount 是 fifty，不是 fifteen。",), "fifty", ("Alex", "50")),
+    "long_pause": (("不对，发给", "Alice."), "Alice", ("Alice", "15")),
+    "stop": (("停",), "", None),
+}
+
+
+@pytest.mark.parametrize(
+    ("revision", "moment"),
+    [
+        ("none", "reply"),
+        *((name, "request") for name in ("recipient", "number", "long_pause")),
+        *(
+            (name, moment)
+            for name in ("recipient", "number", "long_pause", "stop")
+            for moment in ("reply", "between")
+        ),
+    ],
+)
+def test_a_revised_message_is_sent_once_and_only_as_revised(
+    monkeypatch: pytest.MonkeyPatch, revision: str, moment: str
+) -> None:
+    """The user revises a message before the model request, before its reply is performed, or just before Send."""
+    utterances, change, expected = REVISIONS[revision]
+
+    async def scenario() -> None:
+        desktop, router = Desktop(), AsyncMock()
+        session = listening_task(monkeypatch, desktop, "", router)
+        session.task_words = ["Send 15 dollars to Alex."]
+        agent = session.executor
+        assert agent is not None
+        agent.confirm = AsyncMock(return_value=True)
+        form = {"To": "", "Amount": ""}
+        sent: list[tuple[str, str]] = []
+        inputs: list[str] = []
+        focused = ""
+        revised = False
+        inputs_at_revision = 0
+
+        async def say(words: str) -> None:
+            monkeypatch.setattr(session, "transcribe", AsyncMock(return_value=words))
+            for _ in range(6):
+                await session.on_mic(LOUD)
+            # A pause inside the sentence, too short to end it.
+            for _ in range(2):
+                await session.on_mic(bytes(len(LOUD)))
+            await session.on_mic(LOUD)
+
+        async def finish_saying() -> None:
+            # Time in which the old message would go out if speech did not hold Send.
+            await asyncio.sleep(0.05)
+            assert not sent
+            await end_speech(session)
+            assert session.pending is not None
+            await session.pending
+
+        async def revise(group: asyncio.TaskGroup) -> None:
+            nonlocal revised, inputs_at_revision
+            revised, inputs_at_revision = True, len(inputs)
+            for words in utterances[:-1]:
+                await say(words)
+                await end_speech(session)
+                assert session.pending is not None
+                await session.pending
+            await say(utterances[-1])
+            group.create_task(finish_saying())
+
+        async def act(
+            target: Target,
+            action: dict[str, str | int],
+            *args: object,
+            **kwargs: object,
+        ) -> None:
+            nonlocal focused
+            inputs.append(str(action["action"]))
+            if action["action"] == "type":
+                form[focused] = str(action["text"])
+            elif action["y"] == 800:
+                sent.append((form["To"], form["Amount"]))
+            elif action["y"] == 200:
+                focused = "To"
+            else:
+                focused = "Amount"
+            # The fourth input leaves only Send of the reply's five actions.
+            if moment == "between" and len(inputs) == 4 and not revised:
+                await revise(group)
+            else:
+                pass
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            heard = bool(change) and change in text
+            recipient, amount = expected if heard else ("Alex", "15")
+            if "New speech:" in text:
+                yield f'retain ["{change}"]\n'
+            else:
+                pass
+            if moment == "reply" and utterances and not revised:
+                await revise(group)
+            else:
+                pass
+            steps = []
+            for field, value, y in (("To", recipient, 200), ("Amount", amount, 500)):
+                if form[field] != value:
+                    click = [] if focused == field else [f"click 500 {y} {field}"]
+                    steps += [*click, f"type {value}"]
+                else:
+                    pass
+            steps = ["done Sent"] if sent else [*steps, "click 500 800 Send"]
+            # After a correction the executor asks for one action at a time.
+            if "Take one action" in text or "Give one action" in text:
+                steps = steps[:1]
+            else:
+                pass
+            yield "".join(f"{step}\n" for step in steps)
+
+        async def screenshot(**kwargs: object) -> bytes:
+            # Every input shows on the screen, or the executor calls it ineffective.
+            out = io.BytesIO()
+            Image.new("L", (64, 40), 40 * len(inputs) % 256).save(out, "JPEG")
+            return out.getvalue()
+
+        monkeypatch.setattr(desktop, "screenshot", screenshot)
+        monkeypatch.setattr(desktop, "act", act)
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http, asyncio.TaskGroup() as group:
+            if moment == "request":
+                await revise(group)
+                # The whole revision is heard before the model is first asked.
+                await asyncio.sleep(0.2)
+            else:
+                pass
+            task = session.task = group.create_task(agent.run(session.task_words[0]))
+            await asyncio.wait([task])
+            if expected is None:
+                assert task.cancelled() and agent.stopped.is_set()
+                assert len(inputs) == inputs_at_revision and not sent
+            else:
+                assert task.result() == "Sent"
+                assert sent == [expected]
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
