@@ -12,62 +12,15 @@ namespace fishaudio_drama3 {
 
 namespace mx = mlx::core;
 
+using omni_common::SliceLast;
+
 namespace {
 
 constexpr const char *kBackbone = "backbone.model";
 // Expert gathers sort their rows once a call routes this many.
 constexpr int kSortedExpertRows = 64;
 
-std::vector<mx::array>
-PreciseSwigluGraph(const std::vector<mx::array> &inputs) {
-  const mx::array gate = mx::astype(inputs[1], mx::float32);
-  const mx::array activated = mx::multiply(gate, mx::sigmoid(gate));
-  return {
-      mx::astype(mx::multiply(activated, mx::astype(inputs[2], mx::float32)),
-                 inputs[0].dtype())};
-}
-
-// The gated norm's output: silu(gate) * normed in float32, in hidden's dtype.
-mx::array PreciseSwiglu(const mx::array &hidden, const mx::array &gate,
-                        const mx::array &normed) {
-  static const auto compiled = mx::compile(PreciseSwigluGraph, true);
-  return compiled({hidden, gate, normed})[0];
-}
-
-std::vector<mx::array> DecayGraph(const std::vector<mx::array> &inputs) {
-  const mx::array &a_log = inputs[0];
-  const mx::array shifted = mx::add(inputs[1], inputs[2]);
-  const mx::array softplus =
-      mx::logaddexp(shifted, mx::array(0, shifted.dtype()));
-  return {mx::exp(mx::multiply(
-      mx::negative(mx::exp(mx::astype(a_log, mx::float32))), softplus))};
-}
-
-// The gated delta rule's per-step decay exp(-exp(A_log) * softplus(a +
-// dt_bias)).
-mx::array Decay(const mx::array &a_log, const mx::array &a,
-                const mx::array &dt_bias) {
-  static const auto compiled = mx::compile(DecayGraph, true);
-  return compiled({a_log, a, dt_bias})[0];
-}
-
 } // namespace
-
-mx::array SliceLast(const mx::array &x, int begin, int end) {
-  mx::Shape start(x.ndim(), 0);
-  mx::Shape stop = x.shape();
-  start.back() = begin;
-  stop.back() = end;
-  return mx::slice(x, start, stop);
-}
-
-mx::array SliceAxis(const mx::array &x, int axis, int begin, int end) {
-  mx::Shape start(x.ndim(), 0);
-  mx::Shape stop = x.shape();
-  start[axis] = begin;
-  stop[axis] = end;
-  return mx::slice(x, start, stop);
-}
 
 mx::array Drama3Model::Fp32Norm(const mx::array &x, const std::string &prefix,
                                 float eps) const {
@@ -94,69 +47,19 @@ mx::array Drama3Model::Embed(const mx::array &frames) const {
 mx::array Drama3Model::GatedDeltaLayer(const mx::array &x,
                                        const std::string &prefix,
                                        LayerCache &cache) const {
-  const int batch = x.shape(0);
-  const int time = x.shape(1);
-  const int key_dim = linear_key_head_dim_ * linear_key_head_count_;
-  const int value_dim = linear_value_head_dim_ * linear_value_head_count_;
-  const int convolution_dim = 2 * key_dim + value_dim;
-  const mx::array qkv = checkpoint_.Linear(x, prefix + ".in_proj_qkv");
-  const mx::array z = mx::reshape(
-      checkpoint_.Linear(x, prefix + ".in_proj_z"),
-      {batch, time, linear_value_head_count_, linear_value_head_dim_});
-  const mx::array b = checkpoint_.Linear(x, prefix + ".in_proj_b");
-  const mx::array a = checkpoint_.Linear(x, prefix + ".in_proj_a");
-
-  const mx::array convolution_state =
-      cache.convolution_state.has_value()
-          ? *cache.convolution_state
-          : mx::zeros({batch, convolution_kernel_size_ - 1, convolution_dim},
-                      x.dtype());
-  const mx::array convolution_input =
-      mx::concatenate({convolution_state, qkv}, 1);
-  const int kept = convolution_kernel_size_ - 1;
-  cache.convolution_state = mx::contiguous(
-      SliceAxis(convolution_input, 1, convolution_input.shape(1) - kept,
-                convolution_input.shape(1)));
-  const mx::array convolved = omni_common::Silu(mx::conv1d(
-      convolution_input, checkpoint_.Weight(prefix + ".conv1d.weight"), 1, 0, 1,
-      convolution_dim));
-
-  const double inverse_scale = std::pow(linear_key_head_dim_, -0.5);
-  // RMS normalization averages squares; L2 normalization sums them.
-  const float l2_norm_eps =
-      static_cast<float>(1e-6 * std::pow(inverse_scale, 2));
-  mx::array q =
-      mx::reshape(SliceLast(convolved, 0, key_dim),
-                  {batch, time, linear_key_head_count_, linear_key_head_dim_});
-  mx::array k =
-      mx::reshape(SliceLast(convolved, key_dim, 2 * key_dim),
-                  {batch, time, linear_key_head_count_, linear_key_head_dim_});
-  const mx::array v = mx::reshape(
-      SliceLast(convolved, 2 * key_dim, convolution_dim),
-      {batch, time, linear_value_head_count_, linear_value_head_dim_});
-  q = mx::multiply(omni_common::Scalar(std::pow(inverse_scale, 2), q.dtype()),
-                   mx::fast::rms_norm(q, std::nullopt, l2_norm_eps));
-  k = mx::multiply(omni_common::Scalar(inverse_scale, k.dtype()),
-                   mx::fast::rms_norm(k, std::nullopt, l2_norm_eps));
-
-  const mx::array beta = mx::sigmoid(b);
-  const mx::array decay = Decay(checkpoint_.Weight(prefix + ".A_log"), a,
-                                checkpoint_.Weight(prefix + ".dt_bias"));
-  const mx::array state =
-      cache.recurrent_state.has_value()
-          ? *cache.recurrent_state
-          : mx::zeros({batch, linear_value_head_count_, linear_value_head_dim_,
-                       linear_key_head_dim_},
-                      mx::float32);
-  const std::vector<mx::array> updated =
-      mx::fast::gated_delta_update(q, k, v, decay, beta, state);
-  cache.recurrent_state = updated[1];
-
-  const mx::array normed = mx::fast::rms_norm(
-      updated[0], checkpoint_.Weight(prefix + ".norm.weight"), rms_norm_eps_);
-  const mx::array gated = PreciseSwiglu(updated[0], z, normed);
-  return checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
-                            prefix + ".out_proj");
+  const omni_common::GatedDeltaState state =
+      cache.gated_delta.has_value() ? *cache.gated_delta
+                                    : omni_common::ZeroGatedDeltaState(
+                                          gated_delta_, x.shape(0), x.dtype());
+  const omni_common::GatedDeltaOutput output =
+      omni_common::GatedDelta(checkpoint_, prefix, gated_delta_,
+                              {checkpoint_.Linear(x, prefix + ".in_proj_qkv"),
+                               checkpoint_.Linear(x, prefix + ".in_proj_z"),
+                               checkpoint_.Linear(x, prefix + ".in_proj_b"),
+                               checkpoint_.Linear(x, prefix + ".in_proj_a")},
+                              state);
+  cache.gated_delta = output.state;
+  return output.hidden;
 }
 
 mx::array Drama3Model::AttentionLayer(const mx::array &x,

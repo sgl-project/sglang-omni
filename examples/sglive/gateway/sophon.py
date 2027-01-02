@@ -962,6 +962,11 @@ class SophonFront(FrontHooks):
         refusal = await self.refuse_yes() if approve else None
         if refusal is not None:
             return refusal, None
+        elif (
+            voice_connection is not gateway.front
+            or response_id in gateway.cancelled_response_ids
+        ):
+            return NO_CONFIRMATION, None
         elif pending.done() or gateway.pending_confirm is not pending:
             return NO_CONFIRMATION, NO_CONFIRMATION
         else:

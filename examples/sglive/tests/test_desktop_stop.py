@@ -82,6 +82,9 @@ class Desktop:
     def focus(self, target: Target) -> None:
         return None
 
+    def has_open_edit(self, target: Target) -> bool:
+        return False
+
     def apps_on_other_screens(self) -> list[str]:
         return []
 

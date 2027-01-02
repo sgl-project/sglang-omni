@@ -13,6 +13,8 @@ namespace fishaudio_drama3 {
 
 namespace mx = mlx::core;
 
+using omni_common::SliceLast;
+
 namespace {
 
 constexpr const char *kTower = "tower";

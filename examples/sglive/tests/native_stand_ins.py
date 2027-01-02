@@ -120,6 +120,9 @@ def replace_the_mac() -> None:
         async def title(self) -> str:
             return "a window"
 
+        def has_open_edit(self, target: str) -> bool:
+            return False
+
         def apps_on_other_screens(self) -> list[str]:
             return []
 

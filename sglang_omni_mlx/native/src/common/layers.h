@@ -95,6 +95,11 @@ Checkpoint QuantizedCheckpoint(WeightMap weights, nlohmann::json config,
 mlx::core::array Scalar(float value, mlx::core::Dtype dtype);
 mlx::core::array Scalar(float value, const mlx::core::array &like);
 
+// x sliced to [begin, end) along its last axis, or along axis.
+mlx::core::array SliceLast(const mlx::core::array &x, int begin, int end);
+mlx::core::array SliceAxis(const mlx::core::array &x, int axis, int begin,
+                           int end);
+
 // Activations in x's dtype.
 mlx::core::array Gelu(const mlx::core::array &x);
 // GELU's tanh approximation, mlx.nn.gelu_approx.
