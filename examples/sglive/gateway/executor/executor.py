@@ -78,6 +78,7 @@ from gateway.executor.options import (
     DESKTOP,
     DUMP_DIR,
     MACOS,
+    RELOCATE,
     STYLE,
     VIEWPORT,
     WINDOWS,
@@ -2608,6 +2609,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 pass
                         else:
                             pass
+                        action_layout = layout
+                        if (
+                            RELOCATE
+                            and layout is not None
+                            and action["action"] in ("click", "type")
+                            and "x" in action
+                            and await self.relocate(layout, action)
+                        ):
+                            # The checks below compare with the page as it is where the control is now.
+                            shot = await self.screenshot()
+                            action_layout = await self.laid_out()
+                        else:
+                            pass
                         aim = self.pixel(action) if "x" in action else None
                         if (
                             not DESKTOP
@@ -2840,7 +2854,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     action,
                                     fence,
                                     focused,
-                                    layout,
+                                    action_layout,
                                     aim,
                                     fresh_look,
                                     len(results) > communication_results,

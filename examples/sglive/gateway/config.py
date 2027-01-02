@@ -202,6 +202,11 @@ class Settings(BaseModel):
     executor_notes: bool = option(
         True, "executor", "keep notes across pages or windows, in line style"
     )
+    relocate_targets: bool = option(
+        False,
+        "executor",
+        "follow a control that moved since the screenshot before a click, in the browser",
+    )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
     annotate: bool = option(

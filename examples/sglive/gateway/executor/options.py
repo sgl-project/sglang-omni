@@ -42,6 +42,8 @@ if DUMP_DIR:
 NOTES = settings.executor_notes and STYLE == "line"
 # Compare every part of the request with the page before a done counts; only measured in the browser.
 CHECKS = settings.executor_check and STYLE == "line" and not DESKTOP
+# Follow a control that moved since the screenshot; only the browser lists a page's elements.
+RELOCATE = settings.relocate_targets and not DESKTOP
 
 
 def dump(text: str) -> None:

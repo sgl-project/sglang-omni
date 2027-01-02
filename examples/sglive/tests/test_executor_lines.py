@@ -6375,3 +6375,34 @@ def test_native_settle_receives_the_action_region(monkeypatch):
     two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
     region = settle.await_args.args[2]
     assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))
+
+
+@pytest.mark.parametrize("relocate,clicked_turn", [(True, 1), (False, 2)])
+def test_a_click_follows_a_button_that_moved_only_when_switched_on(
+    monkeypatch: pytest.MonkeyPatch, relocate: bool, clicked_turn: int
+) -> None:
+    """A button that moved while the model replied cost a second model turn."""
+    monkeypatch.setattr(executor, "RELOCATE", relocate)
+    moves = []
+
+    def move(runner, turn: int) -> None:
+        if turn == 1:
+            script = "document.querySelector('button').style.top='100px'"
+            moves.append(asyncio.ensure_future(runner.page.evaluate(script)))
+        else:
+            pass
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.clicks") == 1
+        assert ("SKIPPED: the screen changed" in texts[1]) is (clicked_turn == 2)
+
+    # Without the switch the model has to aim again, at where the button went.
+    replies = ["click 500 500 Go", "click 500 175 Go" if clicked_turn == 2 else "done"]
+    run_script(
+        monkeypatch,
+        replies,
+        check,
+        BUTTON.format(label="Go"),
+        reply_s=0.3,
+        on_request=move,
+    )

@@ -58,6 +58,7 @@ from gateway.executor.page_scripts import (
     PRESSED_JS,
     PRESSES_BUTTON_JS,
     READ_ICON_JS,
+    RELOCATE_JS,
     SNAP_JS,
     SUBMITS,
     TEXT_INPUTS,
@@ -355,6 +356,23 @@ class PageChecks:
             )
         else:
             pass
+
+    async def relocate(self, layout: JSHandle, action: dict) -> bool:
+        """Aims the action where its control of the screenshot is by now, if it moved."""
+        try:
+            centre = await self.answered(
+                self.page.evaluate(RELOCATE_JS, [layout, self.pixel(action)])
+            )
+        except PlaywrightError:
+            return False
+        if centre:
+            action.update(
+                x=round(centre[0] * self.browser_zoom / self.image_size[0] * 1000),
+                y=round(centre[1] * self.browser_zoom / self.image_size[1] * 1000),
+            )
+            return True
+        else:
+            return False
 
     async def leaving_loses(
         self, key: str = "", *, destination: str | None = None, back: bool = False
