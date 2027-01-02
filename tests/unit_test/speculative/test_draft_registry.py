@@ -182,12 +182,13 @@ def test_only_a_licensed_draft_is_on_by_default() -> None:
         ), draft
 
 
-def test_minicpm_o_5_5_thinker_draft_is_pinned_and_off_by_default() -> None:
+def test_minicpm_o_5_5_dspark_draft_is_pinned_and_off_by_default() -> None:
     (draft,) = [
-        draft for draft in DRAFT_REGISTRY if draft.model_path == "openbmb/MiniCPM-o-5_5"
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.model_path == "openbmb/MiniCPM-o-5_5" and draft.algorithm == "DSPARK"
     ]
     assert draft.stage == "thinker"
-    assert draft.algorithm == "DSPARK"
     assert draft.draft_model_path == "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
     assert draft.draft_model_revision == "efff87e91521f08351929323db606f89cfd15f85"
     assert draft.license == "apache-2.0"
@@ -228,6 +229,30 @@ def test_engine_fills_a_pinned_draft_revision_only_when_the_key_is_absent() -> N
     assert explicit.overrides()["speculative_draft_model_revision"] == "main"
     assert default_branch.overrides()["speculative_draft_model_revision"] is None
     assert "speculative_draft_model_revision" not in unpinned.overrides()
+
+
+def test_naming_only_a_pinned_draft_serves_it_with_its_registry_settings() -> None:
+    draft = next(
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.engine_settings and draft.draft_model_path != draft.model_path
+    )
+    path_only = {"speculative_draft_model_path": draft.draft_model_path}
+    assert EngineArgs(**path_only).overrides() == draft.engine_overrides()
+
+    # Draft settings depend on each other, so setting one leaves out the pinned ones.
+    changed = EngineArgs(**path_only, speculative_num_steps=2).overrides()
+    assert changed == {
+        **path_only,
+        "speculative_algorithm": draft.algorithm,
+        "speculative_draft_model_revision": draft.draft_model_revision,
+        "speculative_num_steps": 2,
+    }
+
+    # An explicit algorithm keeps the block's own settings; only the revision is filled.
+    explicit = EngineArgs(**path_only, speculative_algorithm=draft.algorithm)
+    assert not draft.engine_settings.keys() & explicit.overrides().keys()
+    assert EngineArgs(**path_only, disable_speculative_decoding=True).overrides() == {}
 
 
 def test_a_config_naming_only_speechspecs_cosyvoice3_draft_keeps_its_revision(

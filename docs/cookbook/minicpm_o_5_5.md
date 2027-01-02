@@ -2,7 +2,7 @@
 
 [MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) is a native full-duplex omni-modal agent model from OpenBMB with a 35B-A3B MoE hybrid backbone. It accepts text, images, audio, and video, and responds with text or speech. In one continuous full-duplex stream it can reason, speak, and call tools. It supports the same chat, text-to-speech, and full-duplex endpoints as [MiniCPM-o 4.5](minicpm_o_4_5.md), and its Omni Agent checkpoints add the full-duplex Agent (FC) tool-calling protocol.
 
-Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), and the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections. The [Realtime-Venus checkpoints](minicpm_o_4_5.md#realtime-venus-checkpoints) and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5. MiniCPM-o 5.5 has its own [speculative decoding draft](#speculative-decoding).
+Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), and the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections. The [Realtime-Venus checkpoints](minicpm_o_4_5.md#realtime-venus-checkpoints) and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5. MiniCPM-o 5.5 has its own [speculative decoding drafts](#speculative-decoding).
 
 MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5_5_*.yaml`. The hybrid backbone needs about 72 GB for BF16 weights and cannot restore its linear-attention state from the radix cache, so the single-GPU configurations target a large-memory GPU, the TP=2 configurations spread the thinker across 2x H100 80GB servers, and every configuration disables the radix cache. Replace each `model_path` placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.
 
@@ -10,11 +10,18 @@ MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5
 |---|---|
 | Chat (text output) | `examples/configs/minicpm_o5_5_chat.yaml` or `examples/configs/minicpm_o5_5_chat_tp2.yaml` |
 | Chat with DSpark draft | `examples/configs/minicpm_o5_5_chat_dspark.yaml` |
+| Chat with DFlash draft | `examples/configs/minicpm_o5_5_chat_dflash.yaml` |
 | Text to speech | `examples/configs/minicpm_o5_5_speech.yaml` or `examples/configs/minicpm_o5_5_speech_tp2.yaml` |
 | Native full duplex | `examples/configs/minicpm_o5_5_session.yaml` |
 | Full-duplex Agent (FC) | `examples/configs/minicpm_o5_5_duplex_fc.yaml` or `examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml` |
 
 ## Speculative decoding
+
+Two drafts are pinned for the MiniCPM-o 5.5 thinker, and both are off by default: OpenBMB's [DSpark draft](#dspark-draft) for text and vision prompts, and a [DFlash draft](#dflash-draft) that was also trained on audio prompts. Use them for simplex chat, not full-duplex sessions.
+
+Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
+
+### DSpark draft
 
 MiniCPM-o 5.5 simplex chat can use the [VL-only DSpark draft](https://huggingface.co/openbmb/MiniCPM-o-5_5-VL-only-DSpark) for text and vision prompts. This draft is for simplex chat, not full-duplex sessions, and it does not apply to MiniCPM-o 4.5. It stays off by default because it has not been validated on GPU. The draft revision is pinned in `sglang_omni/speculative/draft_registry.py`.
 
@@ -34,7 +41,21 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --text-only --port 8000 \
 
 The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model: on a single GPU, lower `--thinker.engine.max_total_tokens` or `--thinker.engine.max_running_requests` if the server runs out of memory. To serve without the draft, add `--thinker.engine.disable_speculative_decoding true`.
 
-Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
+### DFlash draft
+
+The [DFlash draft](https://huggingface.co/wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash) was trained on the thinker's answers to text, image and audio prompts. Start a text-output server with it:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --text-only \
+  --thinker.engine.speculative_draft_model_path wilsonzheng0327/MiniCPM-o-5.5-thinker-dflash \
+  --port 8000
+```
+
+- **Settings.** The draft registry supplies the algorithm, the block size (8) and the draft's revision. Set `--thinker.engine.speculative_dflash_block_size` to change the block size; the draft's own config says 16.
+- **Memory.** Each request reserves about nine times as much hybrid state with the draft as without it. `examples/configs/minicpm_o5_5_chat_dflash.yaml` is the text chat config with a bounded KV pool and at most 32 running requests.
+- **Mask token.** The draft repository's `mask_embedding.pt` holds the embedding of the draft's mask token. SGLang writes it into the served model's embedding table, so keep it beside the weights in a local copy.
+- **Scheduling.** Verify rounds overlap with host work by default. Add `--thinker.factory.enable_async_decode false` to run them synchronously.
+- **Speech output.** To serve speech too, replace `--text-only` with `--thinker.engine.max_running_requests 32`: on one H200, the default of 64 leaves the thinker no KV cache with the draft. The draft speeds up the thinker only. Read-aloud requests (`/v1/audio/speech`) generate no thinker text, so they gain nothing.
 
 ## Thinking in chat
 

@@ -230,6 +230,8 @@ class EngineArgs(BaseModel):
         whichever source wrote them. A separate draft pinned in the draft registry gets
         its pinned revision when this block has no speculative_draft_model_revision
         key, so a revision the block sets, None included, still wins.
+        When the block names such a draft without a speculative_algorithm, it gets the
+        pinned algorithm too, and the pinned engine settings if it sets none of its own.
         """
         extra = self.model_extra or {}
         overrides = {
@@ -242,20 +244,25 @@ class EngineArgs(BaseModel):
             )
         }
         draft_model_path = overrides.get("speculative_draft_model_path")
-        pinned_revision = next(
-            (
-                draft.draft_model_revision
-                for draft in DRAFT_REGISTRY
-                if draft.draft_model_path == draft_model_path
-                and draft.draft_model_path != draft.model_path
-            ),
-            None,
-        )
-        if (
-            pinned_revision is not None
-            and "speculative_draft_model_revision" not in overrides
-        ):
-            overrides["speculative_draft_model_revision"] = pinned_revision
+        pinned_drafts = [
+            draft
+            for draft in DRAFT_REGISTRY
+            if draft.draft_model_path == draft_model_path
+            and draft.draft_model_path != draft.model_path
+        ]
+        if pinned_drafts:
+            pinned = pinned_drafts[0].engine_overrides()
+            own_settings = {
+                key for key in overrides if key.startswith("speculative_")
+            } - {"speculative_draft_model_path", "speculative_draft_model_revision"}
+            if "speculative_algorithm" in own_settings:
+                filled = {"speculative_draft_model_revision"}
+            elif own_settings:
+                # note (wilsonzheng0327): draft settings depend on each other, so a block that sets one gets none of the pinned ones.
+                filled = {"speculative_draft_model_revision", "speculative_algorithm"}
+            else:
+                filled = pinned.keys()
+            overrides = {**{key: pinned[key] for key in filled}, **overrides}
         else:
             pass
         return overrides
