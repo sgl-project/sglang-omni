@@ -3,6 +3,8 @@
 
 import json
 
+import pytest
+
 from sglang_omni.serve.speech_to_text import assemble_speech_to_text_response
 from sglang_omni.serve.transcriptions import TRANSCRIPTION_RESPONSE_FORMATS
 
@@ -36,12 +38,14 @@ def test_plain_and_verbose_preserve_overlapping_speech():
     ]
 
 
-def test_truncated_speaker_turn_does_not_leak_json_into_subtitles():
-    partial = TURNS.split("你好")[0]
+@pytest.mark.parametrize("cut", ["好", '2,"Speaker'])
+def test_truncated_speaker_turn_does_not_leak_json_into_subtitles(cut: str) -> None:
+    partial = TURNS.split(cut)[0]
     subtitles = transcript(partial, "srt").decode()
     assert "00:00:00,000 --> 00:00:00,500" in subtitles
     assert "[S00] Hello." in subtitles
     assert "Content" not in subtitles
+    assert "[S01]" not in subtitles
 
 
 def test_filter_bad_and_out_of_range_turns_before_numbering():

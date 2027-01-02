@@ -21,7 +21,11 @@ from sglang_omni.models.vibevoice_asr.sglang_model import (
 )
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
-from sglang_omni.scheduling.engine_factory import AsrEngineBuilder, GenerationDefaults
+from sglang_omni.scheduling.engine_factory import (
+    AsrEngineBuilder,
+    GenerationDefaults,
+    SchedulerExtras,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.utils.audio import audio_item_identity
@@ -60,6 +64,10 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
         self.apply_platform_attention_defaults(defaults)
         return defaults
 
+    def extra_scheduler_kwargs(self) -> SchedulerExtras[SGLangARRequestData]:
+        # Use the scheduler pool but allow only one long recording in the GPU encoder.
+        return {"request_build_max_workers": 2, "request_build_max_pending": 1}
+
     def make_adapters(self, model: VibeVoiceAsrForConditionalGeneration) -> tuple[
         RequestBuilder,
         ResultAdapter,
@@ -71,8 +79,11 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
     @torch.inference_mode()
     def build_request(self, payload: StagePayload) -> SGLangARRequestData:
         parameters = payload.request.params
+        requested = parameters.get("max_new_tokens")
         if parameters.get("task", "transcribe") != "transcribe":
             raise ValueError("VibeVoice-ASR only supports transcription")
+        elif requested is not None and requested <= 0:
+            raise ValueError("max_new_tokens must be positive")
         else:
             pass
         audio = prepare_audio(
@@ -113,14 +124,17 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
         else:
             pass
         remaining = self.context_length - len(token_ids)
-        requested = parameters.get("max_new_tokens")
         if remaining <= 0 or (requested is not None and requested > remaining):
             raise ValueError("VibeVoice-ASR request exceeds the context length")
         else:
             pass
         sampling = SamplingParams(
             temperature=parameters.get("temperature", 0.0),
-            max_new_tokens=requested or min(self.generation.max_new_tokens, remaining),
+            max_new_tokens=(
+                min(self.generation.max_new_tokens, remaining)
+                if requested is None
+                else requested
+            ),
             repetition_penalty=parameters.get("repetition_penalty", 1.0),
             stop_token_ids=[self.generation.eos_token_id],
         )
@@ -134,6 +148,10 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
         # The acoustic encoder samples latents. All prefill chunks must use the same draw.
         audio_item.set_identity(audio_item_identity(payload.request_id))
         embeddings = self.model.get_audio_feature([audio_item])
+        if embeddings.is_cuda:
+            torch.cuda.current_stream(embeddings.device).synchronize()
+        else:
+            pass
         if embeddings.shape[0] != len(positions):
             raise ValueError("Audio feature count does not match the prompt")
         else:
