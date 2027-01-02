@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Jan 02, 2027"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 0ad6a7c4cbde. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit f1f619a8cd88. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -344,6 +345,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts.html">MOSS-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts_local.html">MOSS-TTS-Local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_speech.html">MOSS-Speech</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -374,6 +376,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/glm_tts.html">GLM-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/sglive.html">SGLive: Voice Computer Use</a></li>
@@ -758,73 +761,77 @@ model you are serving.</p>
 <td><p>Yes</p></td>
 <td><p>One reference clip; cloning, cross-lingual and instruction modes</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/gpt_sovits.html"><span class="std std-doc">GPT-SoVITS</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/glm_tts.html"><span class="std std-doc">GLM-TTS</span></a></p></td>
+<td><p>No</p></td>
+<td><p>One reference clip and its transcript, Chinese or English text, 24 kHz output</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/gpt_sovits.html"><span class="std std-doc">GPT-SoVITS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>One 3 to 10 second reference clip and its transcript are required; Chinese, English or mixed text; 32 kHz for v2, v2Pro and v2ProPlus, 48 kHz for V5</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/voxcpm.html"><span class="std std-doc">VoxCPM</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/voxcpm.html"><span class="std std-doc">VoxCPM</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>VoxCPM 1.0, 1.5 and 2, each with its own config; optional reference; only VoxCPM2 clones without a transcript</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/moss_tts.html"><span class="std std-doc">MOSS-TTS</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/moss_tts.html"><span class="std std-doc">MOSS-TTS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference and model-specific duration control</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/moss_tts_local.html"><span class="std std-doc">MOSS-TTS Local</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/moss_tts_local.html"><span class="std std-doc">MOSS-TTS Local</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference; 48 kHz output</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/higgs_tts.html"><span class="std std-doc">Higgs TTS</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/higgs_tts.html"><span class="std std-doc">Higgs TTS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference, inline control tokens</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/voxtral_tts.html"><span class="std std-doc">Voxtral TTS</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/voxtral_tts.html"><span class="std std-doc">Voxtral TTS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Named preset voices; no reference cloning</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/dots_tts.html"><span class="std std-doc">dots.tts</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/dots_tts.html"><span class="std std-doc">dots.tts</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Reference audio and transcript; MeanFlow and SOAR have different settings</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/firered_tts3.html"><span class="std std-doc">FireRedTTS3</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/firered_tts3.html"><span class="std std-doc">FireRedTTS3</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Base uses a reference clip and transcript; Instruct supports voice design and editing; Speaker provides text-only synthesis and optional dual-stream decoding</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/ming_tts.html"><span class="std std-doc">Ming-Omni-TTS</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/ming_tts.html"><span class="std std-doc">Ming-Omni-TTS</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Optional reference and transcript; <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> is rejected</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/ming3_tts.html"><span class="std std-doc">Ming-3.0-TTS</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/ming3_tts.html"><span class="std std-doc">Ming-3.0-TTS</span></a></p></td>
 <td><p>CUDA; CPU decodes a complete waveform</p></td>
 <td><p>Optional reference; the Tiny and 0.5B checkpoints handle <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> differently</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/ming3_audio.html"><span class="std std-doc">Ming-3.0 audio</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/ming3_audio.html"><span class="std std-doc">Ming-3.0 audio</span></a></p></td>
 <td><p>See cookbook</p></td>
 <td><p>Speech uses one reference clip and its transcript</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/zonos2.html"><span class="std std-doc">Zonos2</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/zonos2.html"><span class="std std-doc">Zonos2</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>Reference cloning and model-specific chunk configuration</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/zonos3.html"><span class="std std-doc">Zonos3</span></a></p></td>
 <td><p>Yes</p></td>
 <td><p>ZONOS3-Mini and ZONOS3-Small; optional reference audio, no transcript needed</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/irodori_tts.html"><span class="std std-doc">Irodori-TTS</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/irodori_tts.html"><span class="std std-doc">Irodori-TTS</span></a></p></td>
 <td><p>No</p></td>
 <td><p>Japanese; optional reference clip without transcript, or a Voice caption; <code class="docutils literal notranslate"><span class="pre">instructions</span></code> is the Style caption</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md">Audar-TTS-V1 Turbo</a></p></td>
+<tr class="row-even"><td><p><a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md">Audar-TTS-V1 Turbo</a></p></td>
 <td><p>No</p></td>
 <td><p>Arabic and English; one 5 to 15 second reference clip and its transcript; launch with <code class="docutils literal notranslate"><span class="pre">examples/configs/audar_tts_turbo.yaml</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/minicpm_o_4_5.html#text-to-speech"><span class="std std-ref">MiniCPM-o</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/minicpm_o_4_5.html#text-to-speech"><span class="std std-ref">MiniCPM-o</span></a></p></td>
 <td><p>No</p></td>
 <td><p>Omni model with a default voice; optional <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> as a base64 data URI</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/auk.html"><span class="std std-doc">AuK and AuK-Flash</span></a></p></td>
 <td><p>No</p></td>
-<td><p>Serial, non-streaming engine; <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> is required for speech</p></td>
+<td><p>Torch supports dynamic batching; <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> is required without a reference clip; both Torch and native MLX infer duration from one reference clip and its transcript when <code class="docutils literal notranslate"><span class="pre">gen_seconds</span></code> is omitted</p></td>
 </tr>
 </tbody>
 </table>
@@ -1575,7 +1582,7 @@ By SGLang-Omni Team
 
   <p class="copyright">
     
-      © Copyright 2025-2026, SGLang-Omni.
+      © Copyright 2025-2027, SGLang-Omni.
       <br/>
     
   </p>
@@ -1584,7 +1591,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Jan 02, 2027.
   <br/>
 </p>
   </div>

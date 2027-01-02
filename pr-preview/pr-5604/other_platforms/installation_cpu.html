@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Jan 02, 2027"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 0ad6a7c4cbde. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit f1f619a8cd88. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -344,6 +345,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts.html">MOSS-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts_local.html">MOSS-TTS-Local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_speech.html">MOSS-Speech</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -374,6 +376,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/glm_tts.html">GLM-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/sglive.html">SGLive: Voice Computer Use</a></li>
@@ -679,7 +682,9 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu">Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#minicpm-o-4-5-chat-speech-and-full-duplex-intel-xeon-cpu">MiniCPM-o 4.5 (chat, speech and full duplex, Intel Xeon CPU)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#numa-placement">NUMA placement</a></li>
@@ -750,7 +755,7 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <p>Install the matching CPU SGLang build:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang<span class="w"> </span>../sglang
 <span class="nb">cd</span><span class="w"> </span>../sglang
-git<span class="w"> </span>checkout<span class="w"> </span>v1.0.0
+git<span class="w"> </span>checkout<span class="w"> </span>v1.0.1
 
 <span class="nb">cd</span><span class="w"> </span>python
 cp<span class="w"> </span>pyproject_cpu.toml<span class="w"> </span>pyproject.toml
@@ -790,9 +795,11 @@ suites:</p>
 </pre></div>
 </div>
 <blockquote>
-<div><p><strong><code class="docutils literal notranslate"><span class="pre">SGLANG_USE_CPU_ENGINE=1</span></code> is required at runtime.</strong> Without it the platform
-layer reports <code class="docutils literal notranslate"><span class="pre">device_type</span> <span class="pre">==</span> <span class="pre">&quot;cpu&quot;</span></code> while <code class="docutils literal notranslate"><span class="pre">is_cpu()</span></code> stays <code class="docutils literal notranslate"><span class="pre">False</span></code>, so code
-that branches on the platform silently takes the accelerator path.</p>
+<div><p>SGLang selects its CPU platform when it was installed from
+<code class="docutils literal notranslate"><span class="pre">python/pyproject_cpu.toml</span></code> (the <code class="docutils literal notranslate"><span class="pre">sglang-cpu</span></code> distribution) or when
+<code class="docutils literal notranslate"><span class="pre">SGLANG_USE_CPU_ENGINE=1</span></code> is set. Set the variable when SGLang came from
+another install. Otherwise code that branches on the platform takes the
+accelerator path.</p>
 </div></blockquote>
 <section id="audio-decoding-fails-with-libtorchcodec-core-so">
 <span id="audio-decoding-fails-with-libtorchcodec_coreso"></span><h3>Audio decoding fails with <code class="docutils literal notranslate"><span class="pre">libtorchcodec_core*.so</span></code><a class="headerlink" href="#audio-decoding-fails-with-libtorchcodec-core-so" title="Link to this heading">#</a></h3>
@@ -830,6 +837,16 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </div>
 <p>The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
 </section>
+<section id="ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu">
+<h3>Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)<a class="headerlink" href="#ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu" title="Link to this heading">#</a></h3>
+<p>Ming-Omni-TTS-16.8B-A3B has been validated on an AMX-capable Intel Xeon CPU. The server needs about 54 GiB of memory.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>inclusionAI/Ming-omni-tts-16.8B-A3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>See <a class="reference internal" href="../cookbook/ming_tts.html#intel-cpu"><span class="std std-ref">Intel CPU in the Ming-Omni-TTS cookbook</span></a> for request examples, tuning and measurements.</p>
+</section>
 <section id="audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">
 <h3>Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)<a class="headerlink" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu" title="Link to this heading">#</a></h3>
 <p>Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The <code class="docutils literal notranslate"><span class="pre">audar-tts</span></code> extra exists only in the CUDA <code class="docutils literal notranslate"><span class="pre">pyproject.toml</span></code>, so <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">'.[audar-tts]'</span></code> can replace your CPU torch build. Install the same pins into the CPU environment instead:</p>
@@ -859,6 +876,15 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </pre></div>
 </div>
 <p>The response is 24 kHz mono audio. A request with <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> is accepted, but the audio arrives in one piece after generation finishes.</p>
+</section>
+<section id="minicpm-o-4-5-chat-speech-and-full-duplex-intel-xeon-cpu">
+<span id="minicpm-o-45-chat-speech-and-full-duplex-intel-xeon-cpu"></span><h3>MiniCPM-o 4.5 (chat, speech and full duplex, Intel Xeon CPU)<a class="headerlink" href="#minicpm-o-4-5-chat-speech-and-full-duplex-intel-xeon-cpu" title="Link to this heading">#</a></h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>See the <a class="reference internal" href="../cookbook/minicpm_o_4_5.html#intel-cpu"><span class="std std-ref">MiniCPM-o cookbook</span></a> for the full-duplex server, measured speed and limits.</p>
 <p><a id="numa"></a></p>
 </section>
 </section>
@@ -1010,7 +1036,9 @@ Tensor-parallel ranks still use the smallest result.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu">Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#minicpm-o-4-5-chat-speech-and-full-duplex-intel-xeon-cpu">MiniCPM-o 4.5 (chat, speech and full duplex, Intel Xeon CPU)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#numa-placement">NUMA placement</a></li>
@@ -1039,7 +1067,7 @@ By SGLang-Omni Team
 
   <p class="copyright">
     
-      © Copyright 2025-2026, SGLang-Omni.
+      © Copyright 2025-2027, SGLang-Omni.
       <br/>
     
   </p>
@@ -1048,7 +1076,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Jan 02, 2027.
   <br/>
 </p>
   </div>

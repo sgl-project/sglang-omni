@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Jan 02, 2027"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 0ad6a7c4cbde. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit f1f619a8cd88. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -344,6 +345,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts.html">MOSS-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts_local.html">MOSS-TTS-Local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_speech.html">MOSS-Speech</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -374,6 +376,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/glm_tts.html">GLM-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/sglive.html">SGLive: Voice Computer Use</a></li>
@@ -731,16 +734,16 @@ Model support on NPU and optional dependencies must be checked separately.</p>
 <p><strong>1. Pull the image</strong></p>
 <p>Pull the image matching your hardware from Huawei Cloud SWR:</p>
 <ul class="simple">
-<li><p><strong>Release:</strong> use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-a3</span></code> for deployments, replacing
+<li><p><strong>Release:</strong> use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.2.0-a3</span></code> for deployments, replacing
 <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;</span></code> with a published version tag.</p></li>
-<li><p><strong>Development:</strong> use <code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-a3</span></code> for the latest published development
+<li><p><strong>Development:</strong> use <code class="docutils literal notranslate"><span class="pre">main-cann9.2.0-a3</span></code> for the latest published development
 build. Scheduled or manual publications update this rolling tag.</p></li>
 </ul>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-a3</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.2.0-a3</span>
 
 <span class="c1"># Development (A3):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-a3
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-a3
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -784,13 +787,13 @@ relative to the visible devices (<code class="docutils literal notranslate"><spa
 <summary>Show installation instructions</summary>
 <p>Use an ARM64 Linux host with Docker and Ascend A2 / 910B devices.</p>
 <p><strong>1. Pull the image</strong></p>
-<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-910b</span></code> for a release, or
-<code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-910b</span></code> for the latest published development build.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.2.0-910b</span></code> for a release, or
+<code class="docutils literal notranslate"><span class="pre">main-cann9.2.0-910b</span></code> for the latest published development build.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-910b</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.2.0-910b</span>
 
 <span class="c1"># Development (A2 / 910B):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-910b
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -831,12 +834,12 @@ visible devices (<code class="docutils literal notranslate"><span class="pre">gp
 <summary>Show installation instructions</summary>
 <p>Use an ARM64 Linux host with Docker and Ascend 950 / A5 devices.</p>
 <p><strong>1. Pull the image</strong></p>
-<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-950</span></code> for a release, or <code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-950</span></code> for the latest published development build.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.2.0-950</span></code> for a release, or <code class="docutils literal notranslate"><span class="pre">main-cann9.2.0-950</span></code> for the latest published development build.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-950</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.2.0-950</span>
 
 <span class="c1"># Development (950 / A5):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-950
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-950
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -992,8 +995,8 @@ installation and do not run this stack upgrade inside those containers.</p>
 <p>The helper script <code class="docutils literal notranslate"><span class="pre">scripts/npu/install_npu_torchcodec.sh</span></code> automatically installs:</p>
 <ul class="simple">
 <li><p><strong>Audio codec:</strong> <code class="docutils literal notranslate"><span class="pre">ffmpeg</span></code></p></li>
-<li><p><strong>CANN 9.1.0 stack:</strong> <code class="docutils literal notranslate"><span class="pre">toolkit</span></code>, <code class="docutils literal notranslate"><span class="pre">A3-ops</span></code>, <code class="docutils literal notranslate"><span class="pre">nnal</span></code></p></li>
-<li><p><strong>PyTorch 2.11 stack:</strong> <code class="docutils literal notranslate"><span class="pre">torch</span></code>, <code class="docutils literal notranslate"><span class="pre">torchvision</span></code>, <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code>, <code class="docutils literal notranslate"><span class="pre">torch_npu</span></code>, <code class="docutils literal notranslate"><span class="pre">torchcodec</span></code></p></li>
+<li><p><strong>CANN 9.2.0 stack:</strong> <code class="docutils literal notranslate"><span class="pre">toolkit</span></code>, <code class="docutils literal notranslate"><span class="pre">A3-ops</span></code>, <code class="docutils literal notranslate"><span class="pre">nnal</span></code></p></li>
+<li><p><strong>PyTorch 2.13 stack:</strong> <code class="docutils literal notranslate"><span class="pre">torch</span></code>, <code class="docutils literal notranslate"><span class="pre">torchvision</span></code>, <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code>, <code class="docutils literal notranslate"><span class="pre">torch_npu</span></code>, <code class="docutils literal notranslate"><span class="pre">torchcodec</span></code></p></li>
 </ul>
 <p>To run the installation:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Specify your device type as the first argument (910b or A3)</span>
@@ -1160,7 +1163,7 @@ By SGLang-Omni Team
 
   <p class="copyright">
     
-      © Copyright 2025-2026, SGLang-Omni.
+      © Copyright 2025-2027, SGLang-Omni.
       <br/>
     
   </p>
@@ -1169,7 +1172,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Jan 02, 2027.
   <br/>
 </p>
   </div>

@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Jan 02, 2027"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 0ad6a7c4cbde. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit f1f619a8cd88. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -344,6 +345,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts.html">MOSS-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts_local.html">MOSS-TTS-Local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_speech.html">MOSS-Speech</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -374,6 +376,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/glm_tts.html">GLM-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/irodori_tts.html">Irodori-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/sglive.html">SGLive: Voice Computer Use</a></li>
@@ -755,7 +758,7 @@
 </tr>
 <tr class="row-odd"><td><p>Full duplex or realtime sessions</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code>, <code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code> or <code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code></p></td>
-<td><p>PR Test and that Full-Duplex-Bench job</p></td>
+<td><p>PR Test and that Full-Duplex-Bench job, plus fdx for <code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code>; Cascade fdx runs when its playback mode is selected</p></td>
 </tr>
 <tr class="row-even"><td><p>Code that only the unit tests cover</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-unit-test-ci-only</span></code></p></td>
@@ -854,7 +857,7 @@
 </tr>
 <tr class="row-even"><td><p>Omni CI: Duplex</p></td>
 <td><p>H100</p></td>
-<td><p>Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline</p></td>
+<td><p>Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline. Native full duplex also runs fdx, closed-loop interjections on MiniCPM-o 4.5. Cascade fdx calibration runs only when a playback mode is selected.</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code>, <code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code> or <code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code></p></td>
 </tr>
 <tr class="row-odd"><td><p>CPU CI</p></td>
@@ -869,7 +872,7 @@
 </tr>
 <tr class="row-odd"><td><p>NPU CI</p></td>
 <td><p>Ascend A2 (<code class="docutils literal notranslate"><span class="pre">linux-aarch64-a2-sglang-omni-fed-2</span></code>)</p></td>
-<td><p>Qwen3-TTS CustomVoice and Qwen3-ASR serving tests</p></td>
+<td><p>Qwen3-TTS 1.7B Base and Qwen3-ASR serving tests</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-npu-ci</span></code></p></td>
 </tr>
 <tr class="row-even"><td><p>Mac CI</p></td>
@@ -1181,7 +1184,7 @@
 </section>
 <section id="duplex">
 <h3>Duplex<a class="headerlink" href="#duplex" title="Link to this heading">#</a></h3>
-<p>Each job runs a fixed Full-Duplex-Bench selection on one interaction strategy, the first samples of every v1.5 category and v1.0 subset, then scores it with the <a class="reference internal" href="full_duplex_guide.html#full-duplex-bench-runbook"><span class="std std-ref">runbook</span></a>: Parakeet transcripts, the official timing, unified v1.0 metrics, listening quality, and the Qwen3.8-27B behavior and semantic judges. The three strategies behave differently by design, so each job gates only regressions from its own baseline, calibrated on H100. A run must first exercise the v1.5 overlaps: the model has to be speaking when the event begins in at least three of the five pairs of every category and fifteen of the twenty in all, or the overlap scores say nothing about the model. The seven behavior and v1.0 rates score five cases each and are gated together: the run fails when a rate scored fewer than five cases, when it has more than five fewer cases on target than the baseline in all, or when a rate whose baseline met three or more of its five cases meets none. A baseline rate is the mean count over repeated runs, so it may stand for a fraction of a case. The latency metrics, UTMOS and voice similarity each have their own bound. The listening omission rate and the semantic judge’s two rates are reported but not gated.</p>
+<p>Each Full-Duplex-Bench job runs a fixed selection on one interaction strategy, the first samples of every v1.5 category and v1.0 subset, then scores it with the <a class="reference internal" href="full_duplex_guide.html#full-duplex-bench-runbook"><span class="std std-ref">runbook</span></a>: Parakeet transcripts, the official timing, unified v1.0 metrics, listening quality, and the Qwen3.8-27B behavior and semantic judges. The three strategies behave differently by design, so each job gates only regressions from its own baseline, calibrated on H100. A run must first exercise the v1.5 overlaps: the model has to be speaking when the event begins in at least three of the five pairs of every category and fifteen of the twenty in all, or the overlap scores say nothing about the model. The seven behavior and v1.0 rates score five cases each and are gated together: the run fails when a rate scored fewer than five cases, when it has more than five fewer cases on target than the baseline in all, or when a rate whose baseline met three or more of its five cases meets none. A baseline rate is the mean count over repeated runs, so it may stand for a fraction of a case. The latency metrics, UTMOS and voice similarity each have their own bound. The listening omission rate and the semantic judge’s two rates are reported but not gated.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Stage label</p></th>
@@ -1194,18 +1197,32 @@
 <td><p>Full-Duplex-Bench - full duplex</p></td>
 <td><p>MiniCPM-o 4.5, native full duplex, one server on each of two GPUs</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code></p></td>
+<td><p>fdx - full duplex</p></td>
+<td><p>MiniCPM-o 4.5, native full duplex, one server on one GPU</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code></p></td>
 <td><p>Full-Duplex-Bench - turn based</p></td>
 <td><p>Qwen3-Omni with server VAD turn detection (<code class="docutils literal notranslate"><span class="pre">examples/qwen3_omni/session_h100.yaml</span></code>)</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code></p></td>
 <td><p>Full-Duplex-Bench - cascaded</p></td>
 <td><p>Qwen3-ASR-1.7B, Inkling-2-Mini with DSpark speaking through a <code class="docutils literal notranslate"><span class="pre">tts_start</span></code> tool with its reasoning kept out of the speech, and Qwen3-TTS Base cloning one Vivian recording, with server VAD, on two GPUs (<code class="docutils literal notranslate"><span class="pre">examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool</span></code>)</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code> with a Cascade FDX mode selected</p></td>
+<td><p>fdx - cascaded calibration</p></td>
+<td><p>The same two-GPU Cascade deployment, with an explicit <code class="docutils literal notranslate"><span class="pre">legacy</span></code>, <code class="docutils literal notranslate"><span class="pre">priority</span></code> or <code class="docutils literal notranslate"><span class="pre">tentative</span></code> client playback mode. Reports outcomes without quality thresholds</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p>The three jobs share the pull request’s Full-Duplex-Bench assets, so they run one after another, and a failed job does not skip the next. Each stage has one system and no model label.</p>
+<p>The three Full-Duplex-Bench jobs share the pull request’s assets, so they run one after another, and a failed job does not skip the next. Native fdx runs beside them. Cascade fdx shares the FDB model environment and runs in the same serial group when a playback mode is selected. Each stage has one system and no model label.</p>
+<p>The fdx job runs <span class="xref myst">fdx</span> on 150 sessions: six <a class="reference external" href="https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev">sets of recorded speech</a> in five versions, each played five times. Once MiniCPM-o has been answering for a set time, the user interrupts, talks to somebody else, says “mm-hm”, another person speaks, or nobody does. The job gates four counts: every session finishes, the model starts to answer, it stops after an interruption, and it keeps talking when nobody else does. The stops in the other three versions and the sets with every version right are reported but not gated. The bounds and the runs they come from are in <code class="docutils literal notranslate"><span class="pre">tests/utils/fdx_ci.py</span></code>.</p>
+<p>Cascade fdx reports coverage, interruptions, false stops and reply latency on the same pinned items. It saves traces for review. The MiniCPM-o thresholds apply only to native fdx. The Full-Duplex-Bench checks stay active.</p>
+<ul class="simple">
+<li><p><strong>One run</strong> — Select <code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code> and choose a <code class="docutils literal notranslate"><span class="pre">cascade_fdx_playback</span></code> mode when dispatching Omni CI.</p></li>
+<li><p><strong>Pull requests and default dispatches</strong> — Set the repository variable <code class="docutils literal notranslate"><span class="pre">FDX_CASCADE_PLAYBACK</span></code> to enable calibration. An empty variable leaves it off.</p></li>
+</ul>
 </section>
 </section>
 <section id="hardware-workflows">
@@ -1224,7 +1241,7 @@
 </section>
 <section id="npu-ci">
 <h3>NPU CI<a class="headerlink" href="#npu-ci" title="Link to this heading">#</a></h3>
-<p>On Ascend A2, Qwen3-TTS CustomVoice generates the full English SeedTTS split in both streaming and non-streaming modes. Qwen3-ASR transcribes the full English and Chinese splits and checks the error rates.</p>
+<p>On Ascend A2, <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-TTS-12Hz-1.7B-Base</span></code> uses each sample’s reference audio and transcript to generate the full English SeedTTS split in both streaming and non-streaming modes. Qwen3-ASR transcribes the full English and Chinese splits and checks the error rates.</p>
 <p>The stage label is <code class="docutils literal notranslate"><span class="pre">run-npu-ci</span></code>. It selects both jobs for PRs that touch NPU CI paths. Both jobs also run nightly.</p>
 </section>
 <section id="mac-ci">
@@ -1516,7 +1533,7 @@ By SGLang-Omni Team
 
   <p class="copyright">
     
-      © Copyright 2025-2026, SGLang-Omni.
+      © Copyright 2025-2027, SGLang-Omni.
       <br/>
     
   </p>
@@ -1525,7 +1542,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Jan 02, 2027.
   <br/>
 </p>
   </div>
