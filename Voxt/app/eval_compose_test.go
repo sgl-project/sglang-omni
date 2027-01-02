@@ -159,6 +159,9 @@ func TestEvalCompose(t *testing.T) {
 	var passed, total int
 	var times []time.Duration
 
+	var punct eval.Punct
+	var words eval.Score
+	scored := 0
 	for _, c := range set.Cases {
 		if len(only) > 0 && !slices.Contains(only, c.ID) {
 			continue
@@ -220,6 +223,11 @@ func TestEvalCompose(t *testing.T) {
 		times = append(times, lat)
 		out := compose.CleanOutput(resp.Text, c.Input, false)
 		v := eval.CheckPolish(c, out, "")
+		if c.Clean != "" {
+			scored++
+			punct = punct.Add(eval.ComparePunct(c.Clean, out))
+			words = words.Add(eval.Compare(c.Clean, out))
+		}
 		okStr := "FAIL"
 		if v.OK() {
 			passed++
@@ -240,6 +248,10 @@ func TestEvalCompose(t *testing.T) {
 	if len(times) > 0 {
 		p50 = times[len(times)/2].Milliseconds()
 		p95 = times[min(len(times)-1, (len(times)*95)/100)].Milliseconds()
+	}
+	if scored > 0 {
+		t.Logf("Punctuation (%d cases): precision %.0f%%, recall %.0f%%, same kind %.0f%% | %d words changed of %d",
+			scored, 100*punct.Precision(), 100*punct.Recall(), 100*punct.Kind(), words.Edits(), words.N)
 	}
 	t.Logf("\nCompose Eval Summary (preset=%s model=%s prediction=%s): %d/%d passed (%.1f%%) | p50=%dms p95=%dms\n%s",
 		prov.ID, prov.Model, os.Getenv("VOXT_EVAL_PREDICTION"), passed, total, float64(passed)*100/float64(max(total, 1)), p50, p95, tb.String())
