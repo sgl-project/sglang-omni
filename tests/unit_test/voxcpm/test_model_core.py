@@ -12,7 +12,11 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from torch import nn
 
 from sglang_omni.models.voxcpm_common import core, model
-from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
+from sglang_omni.models.voxcpm_common.audio_vae import (
+    DEFAULT_ENCODER_CHUNK_SAMPLES,
+    AudioVAE,
+    AudioVAEV2,
+)
 from sglang_omni.models.voxcpm_common.audio_vae_arena import (
     AudioVAEGraphRunner,
     AudioVAEStateArena,
@@ -26,7 +30,7 @@ from sglang_omni.models.voxcpm_common.core import (
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.weights import load_voxcpm_weights
 from sglang_omni.platforms import current_platform
-from tests.unit_test.fixtures.accelerator import require_device_streams
+from tests.unit_test.fixtures.accelerator import require_cuda, require_device_streams
 
 
 def cpu_kv_pool() -> MHATokenToKVPool:
@@ -969,3 +973,101 @@ def test_audio_vae_arena_matches_full_causal_decode_across_permuted_slots() -> N
     torch.testing.assert_close(stitched_zero, reference[0:1], atol=1e-4, rtol=1e-4)
     torch.testing.assert_close(stitched_one, reference[1:2], atol=1e-4, rtol=1e-4)
     torch.testing.assert_close(reused, step_one[0:1], atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("sample_length", "chunk_samples"),
+    [(19, 2560), (2560, 2560), (3000, 2560), (7680, 2560), (300, 10), (300, 15)],
+)
+@pytest.mark.parametrize("optimized", [False, True])
+def test_audio_vae_v2_chunked_encode_matches_full(
+    sample_length: int,
+    chunk_samples: int,
+    optimized: bool,
+) -> None:
+    """Chunked causal encoding must match full-sequence encoding before and after folding weight_norm."""
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(11)
+        vae = AudioVAEV2(
+            encoder_dim=32,
+            encoder_rates=[2, 5],
+            latent_dim=4,
+            decoder_dim=32,
+            decoder_rates=[5, 2],
+        ).eval()
+    if optimized:
+        vae.optimize_for_inference(cast_decoder_bf16=True)
+    else:
+        for name, parameter in vae.encoder.named_parameters():
+            if name.endswith("weight_g"):
+                parameter.data.mul_(1.25)
+            else:
+                pass
+    waveform = torch.linspace(-0.5, 0.5, sample_length).unsqueeze(0)
+    preprocessed = vae.preprocess(waveform.unsqueeze(1), 16000)
+    step_spy = Mock(wraps=vae.encoder.forward_step_mu)
+    vae.encoder.forward_step_mu = step_spy
+    actual = vae.encode(waveform, 16000, chunk_samples=chunk_samples)
+    expected = vae.encoder(preprocessed)["mu"]
+    assert (step_spy.call_count > 0) == (sample_length > chunk_samples)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_audio_vae_v2_encode_rejects_nonpositive_chunk_samples_and_clones_encoder_history() -> (
+    None
+):
+    """Non-positive chunk sizes raise ValueError and no encoder history keeps its chunk's storage alive."""
+    vae = AudioVAEV2(
+        encoder_dim=32,
+        encoder_rates=[2, 5],
+        latent_dim=4,
+        decoder_dim=32,
+        decoder_rates=[5, 2],
+    ).eval()
+    waveform = torch.zeros(1, 32)
+    for bad_chunk_samples in (0, -1):
+        with pytest.raises(ValueError, match="chunk_samples must be positive"):
+            vae.encode(waveform, 16000, chunk_samples=bad_chunk_samples)
+    history_slices = [
+        torch.zeros(1, channels, frames)
+        for channels, frames in vae.encoder.state_shapes()
+    ]
+    _, next_history_slices = vae.encoder.forward_step_mu(
+        waveform.unsqueeze(1)[..., :30], history_slices
+    )
+    assert len(next_history_slices) == len(history_slices)
+    for history in next_history_slices:
+        history_bytes = history.numel() * history.element_size()
+        assert history.untyped_storage().nbytes() == history_bytes
+
+
+@pytest.mark.accelerator
+def test_audio_vae_v2_production_encoder_chunked_parity_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With TF32 off, which serving leaves on, production-size chunks match a full encode on CUDA."""
+    require_cuda()
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(17)
+        vae = (
+            AudioVAEV2(
+                encoder_dim=128,
+                encoder_rates=[2, 5, 8, 8],
+                latent_dim=64,
+                decoder_dim=32,
+                decoder_rates=[2, 2],
+                depthwise=True,
+            )
+            .eval()
+            .cuda()
+        )
+        waveform = torch.randn(1, DEFAULT_ENCODER_CHUNK_SAMPLES + 2560).cuda()
+    vae.optimize_for_inference(cast_decoder_bf16=True)
+    preprocessed = vae.preprocess(waveform.unsqueeze(1), 16000)
+    expected = vae.encoder.encode_mu(preprocessed)
+    step_spy = Mock(wraps=vae.encoder.forward_step_mu)
+    vae.encoder.forward_step_mu = step_spy
+    actual = vae.encode(waveform, 16000)
+    assert step_spy.call_count == 2
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
