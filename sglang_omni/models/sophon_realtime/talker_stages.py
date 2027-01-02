@@ -200,8 +200,11 @@ def create_sophon_flash_talker_executor(
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
     server_args_overrides: Mapping[str, object] | None = None,
+    shares_vocoder_process: bool = False,
 ):
-    return SophonFlashTalkerEngineBuilder().build(
+    return SophonFlashTalkerEngineBuilder(
+        shares_vocoder_process=shares_vocoder_process,
+    ).build(
         model_path,
         device=device,
         gpu_id=gpu_id,
