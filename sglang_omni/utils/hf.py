@@ -586,3 +586,20 @@ def instantiate_module(
         else:
             pass
         return module_cls(config)
+
+
+def try_resolve_arch_from_indextts2_layout(model_path: str) -> str | None:
+    """IndexTTS-2 has a root YAML and a separate emotion model."""
+    if names_hub_repo(model_path, "IndexTeam/IndexTTS-2") or all(
+        (Path(model_path) / marker).is_file()
+        for marker in (
+            "config.yaml",
+            "gpt.pth",
+            "s2mel.pth",
+            "bpe.model",
+            "qwen0.6bemo4-merge/config.json",
+        )
+    ):
+        return "IndexTTS2"
+    else:
+        return None

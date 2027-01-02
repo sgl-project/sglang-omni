@@ -1,0 +1,3 @@
+config_cls: IndexTTS2PipelineConfig
+# Prepare the auxiliary models and INDEXTTS_PYTHON per docs/cookbook/indextts2.md.
+model_path: ./IndexTTS-2

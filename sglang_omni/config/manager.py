@@ -26,6 +26,7 @@ from sglang_omni.utils import (
 from sglang_omni.utils.hf import (
     is_index_translate_omni,
     try_resolve_arch_from_glm_tts_layout,
+    try_resolve_arch_from_indextts2_layout,
 )
 
 
@@ -38,6 +39,11 @@ def resolve_config_cls_for_model_path(model_path: str):
     if "@" in model_path and not os.path.isdir(model_path):
         repo_id, _, pinned = model_path.partition("@")
         revision = pinned or None
+    else:
+        pass
+    indextts2_arch = try_resolve_arch_from_indextts2_layout(repo_id)
+    if indextts2_arch is not None:
+        return PIPELINE_CONFIG_REGISTRY.get_config(indextts2_arch)
     else:
         pass
     glm_tts_arch = try_resolve_arch_from_glm_tts_layout(repo_id)
