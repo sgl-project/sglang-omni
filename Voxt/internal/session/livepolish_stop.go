@@ -14,11 +14,11 @@ import (
 // cleaned, aliases replaced): the clean-ups it keeps, as parts and their
 // answers; redo, the end of their cleaned text to clean again with the rest
 // (lp.reclean sentences, "" when nothing is left); and tail, the text after
-// them. Kept is the longest chain of clean-ups that start text. A compatible
-// request for exactly the text after the blocks is adopted without waiting
-// for completion. Any other is cancelled and not waited for. A clean-up asked
-// with thinking other than the final text's (ThinkingOffUnder) does not
-// count.
+// them, after redo with the white space between them. Kept is the longest
+// chain of clean-ups that start text. A compatible request for exactly the
+// text after the blocks is adopted without waiting for completion. Any other
+// is cancelled and not waited for. A clean-up asked with thinking other than
+// the final text's (ThinkingOffUnder) does not count.
 func (lp *livePolish) finish(text string) (parts []compose.Part, answers []string, redo, tail string, flight *liveFlight) {
 	chars := utf8.RuneCountInString(text)
 	thinkOff := lp.thinkOffUnder > 0 && chars < lp.thinkOffUnder
@@ -50,6 +50,7 @@ func (lp *livePolish) finish(text string) (parts []compose.Part, answers []strin
 	}
 	parts, answers, tail = laid(keep, text)
 	if lp.reclean > 0 && len(answers) > 0 && strings.TrimSpace(tail) != "" {
+		tail = parts[len(parts)-1].After + tail
 		parts, answers, redo = redoEnd(parts, answers, lp.reclean)
 	}
 	lp.r.logf("info", "the live clean-up covered %d of %d characters (%d cleaned characters asked again with the rest; %d requests while recording, %d cancelled as the text changed; adopted the request under way: %t)",
