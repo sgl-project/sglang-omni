@@ -393,3 +393,33 @@ def test_the_bar_outside_voxt_still_stops() -> None:
 )
 def test_other_words_do_not_go_on(text: str) -> None:
     assert not CONTINUES.fullmatch(text)
+
+
+@pytest.mark.parametrize("kind", ["paused", "resumed"])
+def test_words_that_pause_or_go_on_are_not_left_waiting(kind: str) -> None:
+    """Otherwise the bar says that it still reads them, until the task ends."""
+    bar = shown(
+        {"type": "session_state", "connected": True},
+        {"type": "task", "text": "整理报告", "route": "look"},
+        {"type": "speech_preview", "text": "停下"},
+        {"type": kind, "text": "停下"},
+    )
+    assert not bar.pending_command
+
+
+def test_the_next_step_after_a_spoken_pause_is_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar must not still say that it reads the words once the button goes on with the task."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            await hear(gateway, "暂停")
+            await gateway.handle_bar_command("resume")
+            bar = shown(
+                {"type": "speech_preview", "text": "暂停"},
+                *(call.args[0] for call in gateway.broadcast.await_args_list),
+            )
+            assert not bar.pending_command
+
+    asyncio.run(run())

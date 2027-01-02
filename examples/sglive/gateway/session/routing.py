@@ -1547,6 +1547,7 @@ class Routing:
             await final.wait()
             if self.pending is asyncio.current_task():
                 await self.broadcast(self.transcript(text, False))
+                self.show_request(text)
                 await self.pause_task(text)
             else:
                 pass
