@@ -49,11 +49,11 @@ func (a *app) undoTaskFile(id string, file undoFileViewState) {
 			return
 		}
 	}
-	a.tasks.sending, item.sending = true, true
+	a.setTaskSending(item, true)
 	a.async(func() {
 		saved, err := file.target.Apply(item.dir)
 		a.post(func() {
-			a.tasks.sending, item.sending = false, false
+			a.setTaskSending(item, false)
 			if a.task(id) != item || !file.turn.Equal(item.snap.Started) {
 				return
 			}

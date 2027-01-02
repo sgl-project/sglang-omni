@@ -69,7 +69,7 @@ func sessionCardReservePreviewResultWidth(state *sessionOverlayViewState, model 
 	model.Width = max(model.Width, minimum)
 	model.Exact = model.Exact && exact
 	centered := compact && state.Mode == ovRecording && state.Pill.LiveText != "" &&
-		(state.Pill.Kind == "transcribe" || state.Pill.Kind == "translate")
+		pillCentered(state.Pill.Kind)
 	if centered {
 		pill := state.Pill
 		pill.CanSkip = pill.Kind == "transcribe"

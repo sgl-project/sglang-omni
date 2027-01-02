@@ -78,7 +78,7 @@ type tasksLocalUI struct {
 	// draftSel is what of it to select then (an example's words to
 	// change), in runes.
 	focusDraft   bool
-	draftFocused bool
+	draftFocused bool // Only the compact panel editor owns the send shortcut.
 	draftSel     *[2]int
 	// query searches the tasks, and shown is how many rows show (0: the
 	// first batch).

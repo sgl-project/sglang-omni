@@ -188,7 +188,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		Replace:       snapshot.Replace,
 	}
 	if snapshot.Task {
-		state.Kind, state.Title, state.CanSwitch = "task", translator.T("Task"), false
+		state.Kind, state.Title, state.CanSwitch = "task", translator.T("Vocode"), false
 	}
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
 	noted := input.PillNoteText != "" && input.PillNoteID == snapshot.ID && snapshot.State == session.Recording

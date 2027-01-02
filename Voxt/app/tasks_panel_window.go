@@ -63,7 +63,7 @@ func (a *app) panelAvailable() bool {
 }
 
 func taskPanelWindowOptions(content mygo.Content, fullscreen, card bool) mygo.WindowOptions {
-	options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
+	options := cardWindowOptions(i18n.T("Vocode"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
 	options.Panel = fullscreen
 	// The folded capsule draws its own fill and shadow. A window-wide HUD
 	// would put an opaque rounded backdrop around it, so only an open card

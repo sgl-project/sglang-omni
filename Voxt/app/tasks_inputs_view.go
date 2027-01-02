@@ -12,7 +12,7 @@ func taskInputsRow(c *ui.Context, v taskInputView, actions tasksActions, sending
 	}
 	if v.Pending != "" {
 		ui.Column(c.Key("folder-confirm")).Gap(5).Shrink(0).Children(func() {
-			cardNote(c, i18n.T("Allow DeepSeek to read and change files in this folder for this task?"))
+			cardNote(c, i18n.T("Allow Vocode to read and change files in this folder for this task?"))
 			ui.Text(c, v.Pending).FontSize(12).SingleLine().Ellipsis("…").Tooltip(v.Pending)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Spacer(c)
@@ -68,8 +68,8 @@ func quickTaskView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		actions.toggleTaskPanelAfterFrame()
 	}
 	ui.Row(c.Key("quick-head")).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
-		voiceModeTile(c, tasksIcon, i18n.T("Task"))
-		ui.Text(c, i18n.T("Task")).FontSize(12).FontWeight(600).Shrink(0)
+		voiceModeTile(c, tasksIcon, i18n.T("Vocode"))
+		ui.Text(c, i18n.T("Vocode")).FontSize(12).FontWeight(600).Shrink(0)
 		ui.Spacer(c)
 		if iconButton(c.Key("choose"), icons.FolderOpen, i18n.T("Choose a folder…")).Disabled(d.Sending || d.Inputs.Blocked).Clicked() {
 			actions.pickDraftFolder()
@@ -84,5 +84,5 @@ func quickTaskView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		}
 	})
 	d.Folder, d.Inputs.Folder = "", ""
-	taskDraftField(c, &d, i18n.T("What should it do?"), actions, local, func() { taskFollowUpControls(c, &d, actions, local.draft) })
+	local.draftFocused = taskDraftField(c, &d, i18n.T("What should it do?"), actions, local, func() { taskFollowUpControls(c, &d, actions, local.draft) })
 }

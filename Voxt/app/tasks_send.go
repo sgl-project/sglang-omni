@@ -127,6 +127,14 @@ func (a *app) sendTask() {
 	a.sayToTask(item, words, inputs.context(taskContext(a.tasks.selection)), false, "")
 }
 
+// The menu is cached, so update it even if the task's status stays the same.
+func (a *app) setTaskSending(item *taskItem, sending bool) {
+	a.tasks.sending, item.sending = sending, sending
+	if !a.quitting {
+		a.buildTrayMenu()
+	}
+}
+
 // sayToTask gives item the user's words, whatever it does: harness puts
 // them in the turn that runs, takes them as the answer to a question, or
 // begins the next turn. A new task, one of an earlier run of Voxt, one
@@ -143,7 +151,8 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 		a.syncTaskPanel()
 		return
 	}
-	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
+	a.tasks.problem = nil
+	a.setTaskSending(item, true)
 	private := !a.prefs.Privacy.KeepHistory
 	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
@@ -221,7 +230,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 		}
 		a.post(func() {
 			draft := a.tasks.sendingDraft
-			a.tasks.sending, item.sending = false, false
+			a.setTaskSending(item, false)
 			a.tasks.sendingDraft, a.tasks.sendingTo = "", ""
 			if a.quitting {
 				return
