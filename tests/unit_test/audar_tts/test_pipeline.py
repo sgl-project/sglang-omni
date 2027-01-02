@@ -681,6 +681,109 @@ class LlamaGenerateArgs:
     repeat_penalty: float
 
 
+class FakeLlamaEngine:
+    """One llama.cpp engine that records what it was asked to do."""
+
+    def __init__(
+        self,
+        *,
+        model_path: str,
+        n_ctx: int,
+        n_gpu_layers: int,
+        split_mode: int,
+        main_gpu: int,
+        verbose: bool,
+        n_ubatch: int | None = None,
+    ) -> None:
+        self.init = LlamaInit(
+            model_path=model_path,
+            n_ctx=n_ctx,
+            n_gpu_layers=n_gpu_layers,
+            n_ubatch=n_ubatch,
+            split_mode=split_mode,
+            main_gpu=main_gpu,
+            verbose=verbose,
+        )
+        self.generate_args: LlamaGenerateArgs | None = None
+        self.seed: int | None = None
+        self.reset_calls = 0
+
+    def tokenize(self, text: bytes, *, add_bos: bool, special: bool) -> list[int]:
+        return [99] if text == b"<|TARGET_CODES_END|>" else [1, 2, 3]
+
+    def generate(
+        self,
+        tokens: list[int],
+        *,
+        temp: float,
+        top_k: int,
+        top_p: float,
+        repeat_penalty: float,
+    ) -> Iterator[int]:
+        self.generate_args = LlamaGenerateArgs(
+            temp=temp, top_k=top_k, top_p=top_p, repeat_penalty=repeat_penalty
+        )
+        yield 10
+        yield 99
+
+    def detokenize(self, tokens: list[int], *, special: bool) -> bytes:
+        return {10: b"<|speech_123|>"}[tokens[0]]
+
+    def set_seed(self, seed: int) -> None:
+        self.seed = seed
+
+    def reset(self) -> None:
+        self.reset_calls += 1
+
+
+def engine_payload() -> StagePayload:
+    """A payload _generate can run; it clears the prompt, so each call needs a new one."""
+    return make_payload(
+        state=AudarTTSState(
+            prompt="prompt",
+            generation_kwargs={
+                "max_new_tokens": 16,
+                "temperature": 1.0,
+                "top_k": 40,
+                "top_p": 0.9,
+                "repetition_penalty": 1.1,
+            },
+        )
+    )
+
+
+def patch_llama_engines(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_available: bool | None = None,
+) -> tuple[list[FakeLlamaEngine], list[bytes]]:
+    """Wire create_tts_engine_executor to fakes and return the engines and probes."""
+    engines: list[FakeLlamaEngine] = []
+    probes: list[bytes] = []
+
+    def build(**kwargs: Any) -> FakeLlamaEngine:
+        engine = FakeLlamaEngine(**kwargs)
+        engines.append(engine)
+        return engine
+
+    def backend_registry(name: bytes) -> int | None:
+        probes.append(name)
+        return 1 if backend_available else None
+
+    monkeypatch.setattr(
+        stages, "llama_cpp", types.SimpleNamespace(LLAMA_SPLIT_MODE_NONE=0, Llama=build)
+    )
+    monkeypatch.setattr(
+        stages,
+        "llama_cpp_ggml",
+        types.SimpleNamespace(
+            libggml=types.SimpleNamespace(ggml_backend_reg_by_name=backend_registry)
+        ),
+    )
+    monkeypatch.setattr(stages, "resolve_gguf", lambda *args: "/model.gguf")
+    monkeypatch.setattr(stages.current_platform, "is_musa", lambda: False)
+    return engines, probes
+
+
 def test_load_codec_constructs_a_local_directory_snapshot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1047,7 +1150,7 @@ def test_llama_cpp_stage_rejects_a_device_it_cannot_serve(
         types.SimpleNamespace(LLAMA_SPLIT_MODE_NONE=0, Llama=object),
     )
     monkeypatch.setattr(current_platform, "device_type", "mps", raising=False)
-    with pytest.raises(ValueError, match="cuda, xpu, musa or cpu"):
+    with pytest.raises(ValueError, match="cuda, xpu, musa, npu or cpu"):
         stages.create_tts_engine_executor("unused", device="mps", gpu_id=1)
 
 
@@ -1239,6 +1342,40 @@ def test_llama_cpp_stage_matches_official_generation_loop(
         repeat_penalty=1.1,
     )
     assert scheduler.max_concurrency == 1
+
+
+@pytest.mark.parametrize(
+    ("backend_available", "expected_gpu_layers", "expected_main_gpu", "expect_warning"),
+    [
+        (True, -1, 1, False),
+        (False, 0, 0, True),
+    ],
+)
+def test_llama_cpp_stage_selects_the_cann_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    backend_available: bool,
+    expected_gpu_layers: int,
+    expected_main_gpu: int,
+    expect_warning: bool,
+) -> None:
+    """An npu stage offloads to llama.cpp's CANN backend when the build carries one,
+    and keeps the whole engine on the host CPU with a warning when it does not."""
+    engines, probes = patch_llama_engines(
+        monkeypatch, backend_available=backend_available
+    )
+    monkeypatch.setattr(
+        "sglang_omni.utils.device.resolve_concrete_device",
+        lambda device, gpu_id: types.SimpleNamespace(type="npu", index=gpu_id),
+    )
+
+    stages.create_tts_engine_executor("unused", gpu_id=1)
+
+    assert len(engines) == 1
+    assert engines[0].init.n_gpu_layers == expected_gpu_layers
+    assert engines[0].init.main_gpu == expected_main_gpu
+    assert probes == [b"CANN"]
+    assert ("llama.cpp CANN backend not detected" in caplog.text) is expect_warning
 
 
 def test_vocoder_emits_24khz_audio_payload(
