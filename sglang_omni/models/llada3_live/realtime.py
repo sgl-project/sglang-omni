@@ -152,7 +152,19 @@ class LiveSession(SessionBridge):
         return events
 
 
-async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
+def largest_prefill_graph(pipeline_config: LLaDA3LivePipelineConfig) -> int:
+    engine = pipeline_config.stage_named("thinker").engine
+    overrides = engine.overrides() if engine is not None else {}
+    return max(
+        *PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
+        *(overrides.get("cuda_graph_bs_prefill") or ()),
+        overrides.get("cuda_graph_max_bs_prefill") or 0,
+    )
+
+
+async def warmup(
+    client: Client, capacity: int, largest_graph: int, timeout_s: float
+) -> None:
     """Compile the SRT prompt and streaming kernels before admitting calls."""
 
     async def discard(event: OutputEvent, unit: Unit | None = None) -> None:
@@ -163,8 +175,24 @@ async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
 
     limits = SessionLimits(operation_timeout_s=timeout_s)
     audio = {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}}
-    # note (buffett0323): The first eager prefill compiles for tens of seconds. With prefill graphs on only a prompt longer than every captured size reaches it, so the first session opens with one.
-    long_prompt = " ".join(["hello"] * (max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS) + 1))
+    # note (buffett0323): With prefill graphs on, only batches longer than every captured size run eagerly. Their kernels specialize by one or several new calls and by whether the token count divides by 16, so open 16 consecutive lengths and then a full batch.
+    words = largest_graph + 1
+    batches = [[words + n] for n in range(16)] + [[words] * capacity]
+    for n, batch in enumerate(batches):
+        opening = [LiveSession(client, limits) for _ in batch]
+        try:
+            await asyncio.gather(
+                *(
+                    session.open(
+                        f"llada-live-warmup-prompt-{n}-{i}",
+                        {"audio": audio, "instructions": " ".join(["hello"] * length)},
+                        discard,
+                    )
+                    for i, (session, length) in enumerate(zip(opening, batch))
+                )
+            )
+        finally:
+            await asyncio.gather(*(session.close() for session in opening))
     sessions = []
     pcm = bytes(SAMPLES_PER_BLOCK * 2)
     try:
@@ -172,12 +200,7 @@ async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
         for n in range(capacity):
             adapter = LiveSession(client, limits)
             sessions.append(adapter)
-            session_config = {"audio": audio}
-            if n == 0:
-                session_config["instructions"] = long_prompt
-            else:
-                pass
-            await adapter.open(f"llada-live-warmup-{n}", session_config, discard)
+            await adapter.open(f"llada-live-warmup-{n}", {"audio": audio}, discard)
             await asyncio.gather(
                 *(
                     session.process(
@@ -211,5 +234,10 @@ def create_deployment(
         adapter_factory=partial(LiveSession, client),
         limits=runtime_limits_for_pipeline(pipeline_config),
         max_connections=pipeline_config.max_sessions,
-        warmup=partial(warmup, client, pipeline_config.max_sessions),
+        warmup=partial(
+            warmup,
+            client,
+            pipeline_config.max_sessions,
+            largest_prefill_graph(pipeline_config),
+        ),
     )

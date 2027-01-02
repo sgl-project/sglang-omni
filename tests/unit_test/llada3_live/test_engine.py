@@ -1,16 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prefill CUDA graph policy of the LLaDA3.0-Live Thinker."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 
-from sglang_omni.models.llada3_live.config import PREFILL_CUDA_GRAPH_TOKEN_COUNTS
+from sglang_omni.config.schema import EngineArgs
+from sglang_omni.models.llada3_live.config import (
+    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
+    LLaDA3LivePipelineConfig,
+)
 from sglang_omni.models.llada3_live.engine import ThinkerBuilder
-from sglang_omni.models.llada3_live.realtime import LiveSession, warmup
+from sglang_omni.models.llada3_live.realtime import LiveSession, create_deployment
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
+from sglang_omni.serve.realtime.types import Unit
 
 
 @pytest.mark.parametrize(
@@ -60,16 +66,51 @@ def test_audio_blocks_of_every_batch_replay_a_graph(
     assert fitting and min(fitting) <= 2 * batch_tokens
 
 
+@pytest.mark.parametrize(
+    ("engine", "largest_graph"),
+    [
+        (None, max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS)),
+        ({}, max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS)),
+        ({"cuda_graph_bs_prefill": [20, 400]}, 400),
+        ({"cuda_graph_max_bs_prefill": 300}, 300),
+    ],
+)
 @pytest.mark.asyncio
-async def test_warmup_compiles_the_eager_prefill(
+async def test_warmup_compiles_every_kind_of_eager_prefill(
     monkeypatch: pytest.MonkeyPatch,
+    engine: dict[str, int | list[int]] | None,
+    largest_graph: int,
 ) -> None:
-    """With prefill graphs on, the first prompt longer than every captured size used to stall all calls while the eager kernels compiled."""
-    opened = AsyncMock()
-    monkeypatch.setattr(LiveSession, "open", opened)
-    monkeypatch.setattr(LiveSession, "process", AsyncMock())
-    monkeypatch.setattr(LiveSession, "close", AsyncMock())
-    await warmup(AsyncMock(), capacity=2, timeout_s=1)
-    prompts = [call.args[1].get("instructions") for call in opened.await_args_list]
-    assert len(prompts[0].split()) > max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS)
-    assert prompts[1] is None
+    """With prefill graphs on, the first prompts longer than every captured size used to stall all calls while the eager kernels compiled."""
+    active: set[LiveSession] = set()
+    opened: list[tuple[int, int]] = []
+    blocks: list[int] = []
+
+    async def open_session(
+        session: LiveSession, session_id: str, config: dict, emit: object
+    ) -> None:
+        active.add(session)
+        await asyncio.sleep(0)
+        opened.append((len(config.get("instructions", "").split()), len(active)))
+
+    async def close(session: LiveSession) -> None:
+        active.discard(session)
+
+    async def process(session: LiveSession, unit: Unit) -> None:
+        blocks.append(unit.index)
+
+    monkeypatch.setattr(LiveSession, "open", open_session)
+    monkeypatch.setattr(LiveSession, "process", process)
+    monkeypatch.setattr(LiveSession, "close", close)
+    pipeline = LLaDA3LivePipelineConfig(model_path="unused", max_sessions=3)
+    pipeline.stage_named("thinker").engine = (
+        EngineArgs(**engine) if engine is not None else None
+    )
+    await create_deployment(AsyncMock(), pipeline).warmup(timeout_s=1)
+
+    first = largest_graph + 1
+    assert opened[:16] == [(first + n, 1) for n in range(16)]
+    assert opened[16:19] == [(first, 3)] * 3
+    assert opened[19:] == [(0, 1), (0, 2), (0, 3)]
+    assert blocks == [0, 1, 0, 2, 1, 0]
+    assert not active
