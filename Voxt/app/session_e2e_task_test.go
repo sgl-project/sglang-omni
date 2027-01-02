@@ -486,3 +486,42 @@ func TestTaskReturnSendsNothingElse(t *testing.T) {
 		t.Fatalf("sent %d times, %d tasks, draft %q", len((*runs)[0].said), len(a.tasks.items), a.tasksUI.draft)
 	}
 }
+
+// With "Return ends recording" off, Return neither ends a recording nor
+// sends: in the field or out of it.
+func TestTaskReturnKeepsRecordingWhenSwitchedOff(t *testing.T) {
+	a, tt, runs := newVoiceTaskCard(t, "")
+	a.updateSettings(func(s *settings.Settings) { s.Features.ReturnFinishes = false })
+	a.pump("the setting", func() bool { return !a.prefs.Features.ReturnFinishes })
+	a.setTaskCapsule(true)
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	a.pump("opening task card", func() bool { return a.panel.open })
+	click(t, tt, "Record")
+	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+	a.panelFocused(true)
+	a.speak()
+	frames(tt)
+	said := func() (n int) {
+		for _, run := range *runs {
+			n += len(run.said)
+		}
+		return n
+	}
+	before := said()
+	for _, inField := range []bool{true, false} {
+		if !inField {
+			click(t, tt, "Working out how to do it…")
+			if tt.Focused("Task") {
+				t.Fatal("the field still has the keyboard")
+			}
+		}
+		tt.Key(0, ui.KeyEnter)
+		frames(tt)
+		a.drain(200 * time.Millisecond)
+		if a.sess.State != session.Recording || a.tasks.sendHeard != "" || said() != before {
+			t.Fatalf("in field %v: state %v, send asked %q", inField, a.sess.State, a.tasks.sendHeard)
+		}
+	}
+	tt.Key(ui.Cmd, ui.KeyEnter) // still sends, as on the Rewrite card
+	a.pump("the send", func() bool { return a.sess.State.Ended() && said() == before+1 })
+}
