@@ -553,3 +553,269 @@ def test_real_windows_page_allowed_end_to_end(
         assert asked[0]["target"] == "Delete forever"
 
     asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_describe_hit_excludes_enclosing_containers_from_chain() -> None:
+    same_hits = windows_desktop.DesktopPage.same_hits
+    window = FakeUIAElement(uia.UIA.UIA_WindowControlTypeId, "Settings", (1,))
+    group = FakeUIAElement(uia.UIA.UIA_GroupControlTypeId, "", (100,), parent=window)
+    checkbox_a = FakeUIAElement(
+        uia.UIA.UIA_CheckBoxControlTypeId, "Delete forever", (201,), parent=group
+    )
+    checkbox_a_label = FakeUIAElement(
+        uia.UIA.UIA_TextControlTypeId, "Delete forever", (211,), parent=checkbox_a
+    )
+    checkbox_b = FakeUIAElement(
+        uia.UIA.UIA_CheckBoxControlTypeId, "Delete forever", (202,), parent=group
+    )
+    custom_a = FakeUIAElement(
+        uia.UIA.UIA_CustomControlTypeId, "Pay now", (203,), invoke=True, parent=group
+    )
+    sibling_text = FakeUIAElement(
+        uia.UIA.UIA_TextControlTypeId, "Order summary", (204,), parent=group
+    )
+    focused_a = FakeUIAElement(
+        uia.UIA.UIA_CustomControlTypeId, "Submit", (205,), invoke=False, parent=group
+    )
+    focused_b = FakeUIAElement(
+        uia.UIA.UIA_CustomControlTypeId, "Submit", (206,), invoke=False, parent=group
+    )
+    file_list = FakeUIAElement(
+        uia.UIA.UIA_ListControlTypeId, "Items View", (300,), parent=window
+    )
+    item_a = FakeUIAElement(
+        uia.UIA.UIA_ListItemControlTypeId, "draft.txt", (301,), parent=file_list
+    )
+    item_b = FakeUIAElement(
+        uia.UIA.UIA_ListItemControlTypeId, "important.pdf", (302,), parent=file_list
+    )
+
+    hit_cb_a = windows_desktop.hit_entry(uia.describe_hit(checkbox_a, FakeWalker))
+    hit_cb_a_child = windows_desktop.hit_entry(
+        uia.describe_hit(checkbox_a_label, FakeWalker)
+    )
+    hit_cb_b = windows_desktop.hit_entry(uia.describe_hit(checkbox_b, FakeWalker))
+    hit_custom_a = windows_desktop.hit_entry(uia.describe_hit(custom_a, FakeWalker))
+    hit_sibling_text = windows_desktop.hit_entry(
+        uia.describe_hit(sibling_text, FakeWalker)
+    )
+    hit_focused_a = windows_desktop.hit_entry(
+        uia.describe_hit(focused_a, FakeWalker, for_focus=True)
+    )
+    hit_focused_b = windows_desktop.hit_entry(
+        uia.describe_hit(focused_b, FakeWalker, for_focus=True)
+    )
+    hit_item_a = windows_desktop.hit_entry(
+        uia.describe_hit(item_a, FakeWalker, for_focus=True)
+    )
+    hit_item_b = windows_desktop.hit_entry(
+        uia.describe_hit(item_b, FakeWalker, for_focus=True)
+    )
+
+    assert hit_cb_a is not None and (100,) not in hit_cb_a[0].chain
+    assert hit_cb_a_child is not None and (100,) not in hit_cb_a_child[0].chain
+    assert hit_custom_a is not None and (100,) not in hit_custom_a[0].chain
+    assert hit_focused_a is not None and (100,) not in hit_focused_a[0].chain
+    assert hit_item_a is not None and (300,) not in hit_item_a[0].chain
+
+    assert same_hits(1, (hit_cb_a,), (hit_cb_a_child,)) is True
+    assert same_hits(1, (hit_cb_a,), (hit_cb_b,)) is False
+    assert same_hits(1, (hit_custom_a,), (hit_sibling_text,)) is False
+    assert same_hits(1, (hit_focused_a,), (hit_focused_b,)) is False
+    assert same_hits(1, (hit_item_a,), (hit_item_b,)) is False
+
+
+@ON_WINDOWS
+def test_windows_checks_cancels_sibling_checkbox_swap_in_same_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = SimpleNamespace(size=(1000, 1000))
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    window = FakeUIAElement(uia.UIA.UIA_WindowControlTypeId, "Dialog", (1,))
+    group = FakeUIAElement(uia.UIA.UIA_GroupControlTypeId, "", (100,), parent=window)
+    cb_before = FakeUIAElement(
+        uia.UIA.UIA_CheckBoxControlTypeId, "Delete forever", (201,), parent=group
+    )
+    cb_after = FakeUIAElement(
+        uia.UIA.UIA_CheckBoxControlTypeId, "Delete forever", (202,), parent=group
+    )
+    elements = iter([cb_before, cb_after])
+    monkeypatch.setattr(
+        uia, "hit_point", lambda x, y: uia.describe_hit(next(elements), FakeWalker)
+    )
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), no_events, AsyncMock(return_value=True))
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "click", "x": 500, "y": 500}, 123)
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize(
+    ("action", "expected_error"),
+    [
+        ({"action": "key", "key": "Shift+Delete"}, "Keyboard focus changed"),
+        ({"action": "press_key", "key": "Shift+Delete"}, "Keyboard focus changed"),
+        (
+            {"action": "hold", "key": "Shift+Delete", "ms": 200},
+            "Keyboard focus changed",
+        ),
+        ({"action": "key", "key": "Delete", "ask": True}, "Keyboard focus changed"),
+        (
+            {"action": "key", "key": "Control+Enter", "ask": True},
+            "confirmation target changed",
+        ),
+        ({"action": "type", "text": "hello", "ask": True}, "Keyboard focus changed"),
+    ],
+)
+def test_windows_checks_cancels_sensitive_keyboard_action_when_focus_changes(
+    monkeypatch: pytest.MonkeyPatch, action: dict, expected_error: str
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = SimpleNamespace(size=(1000, 1000))
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    window = FakeUIAElement(uia.UIA.UIA_WindowControlTypeId, "Explorer", (1,))
+    file_list = FakeUIAElement(
+        uia.UIA.UIA_ListControlTypeId, "Items View", (300,), parent=window
+    )
+    item_before = FakeUIAElement(
+        uia.UIA.UIA_ListItemControlTypeId, "draft.txt", (301,), parent=file_list
+    )
+    item_after = FakeUIAElement(
+        uia.UIA.UIA_ListItemControlTypeId, "important.pdf", (302,), parent=file_list
+    )
+    focused_items = iter([item_before, item_after])
+    monkeypatch.setattr(
+        uia,
+        "hit_focused",
+        lambda: uia.describe_hit(next(focused_items), FakeWalker, for_focus=True),
+    )
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match=expected_error):
+            await runner.allowed(dict(action), 123)
+        assert confirm.await_count == 1
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_checks_allows_risky_shortcut_when_focus_stays_same(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = SimpleNamespace(size=(1000, 1000))
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    window = FakeUIAElement(uia.UIA.UIA_WindowControlTypeId, "Explorer", (1,))
+    file_list = FakeUIAElement(
+        uia.UIA.UIA_ListControlTypeId, "Items View", (300,), parent=window
+    )
+    item = FakeUIAElement(
+        uia.UIA.UIA_ListItemControlTypeId, "draft.txt", (301,), parent=file_list
+    )
+    monkeypatch.setattr(
+        uia,
+        "hit_focused",
+        lambda: uia.describe_hit(item, FakeWalker, for_focus=True),
+    )
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "key", "key": "Shift+Delete"}
+        assert await runner.allowed(action, 123) is True
+        assert confirm.await_count == 1
+        assert len(runner.irreversible) == 1
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_checks_cancels_window_switch_during_focus_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    foreground = 123
+    monkeypatch.setattr(page, "foreground", lambda: foreground)
+    monkeypatch.setattr(page, "leave_system_prompts", lambda: None)
+    confirm = AsyncMock(return_value=True)
+
+    async def hit_focused() -> tuple | None:
+        nonlocal foreground
+        hit = windows_desktop.hit_entry({"runtime_id": (301,)})
+        if confirm.await_count:
+            await asyncio.sleep(0)
+            foreground = 456
+        return hit
+
+    monkeypatch.setattr(page, "hit_focused", hit_focused)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="Foreground window changed"):
+            await runner.allowed({"action": "key", "key": "Shift+Delete"}, 123)
+        assert not runner.irreversible
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize(
+    ("before", "after", "allowed"),
+    [
+        (None, None, True),
+        ({"runtime_id": ()}, {"runtime_id": ()}, True),
+        ({"runtime_id": (301,)}, None, False),
+        (None, {"runtime_id": (301,)}, False),
+    ],
+)
+def test_windows_risky_shortcut_with_missing_focus_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    before: dict | None,
+    after: dict | None,
+    allowed: bool,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+    focused = iter((before, after))
+    monkeypatch.setattr(uia, "hit_focused", lambda: next(focused))
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "key", "key": "Shift+Delete"}
+        if allowed:
+            assert await runner.allowed(action, 123) is True
+            assert runner.irreversible == [action]
+        else:
+            with pytest.raises(PlaywrightError, match="Keyboard focus changed"):
+                await runner.allowed(action, 123)
+            assert not runner.irreversible
+        assert confirm.await_count == 1
+
+    asyncio.run(run())
