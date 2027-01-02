@@ -16,6 +16,11 @@ from sglang_omni.models.minimax_music3.serial_offload import (
     get_coordinator,
     torch_memory_saver,
 )
+from sglang_omni.models.minimax_music3.sglang_model import (
+    apply_batch_invariant_policy,
+    attach_minimax_modules,
+    enable_graph_feedback,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
@@ -201,9 +206,8 @@ class MiniMaxMusic3EngineBuilder(TtsEngineBuilder["MiniMaxMusic3SGLangRequestDat
             get_decode_cuda_graph_max_bs,
         )
 
-        from .sglang_model import attach_minimax_modules, enable_graph_feedback
-
         assert self.checkpoint_root is not None
+        apply_batch_invariant_policy()
         model = model_worker.model_runner.model
         if self.enable_serial_offload:
             require_offload_memory_saver(next(model.parameters()).device, "Music3")

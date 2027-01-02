@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,11 @@ import pytest
 import torch
 from sglang.multimodal_gen.runtime.managers.forward_context import set_forward_context
 from sglang.multimodal_gen.runtime.platforms import AttentionBackendEnum
+from sglang.srt import batch_invariant_ops
+from sglang.srt.layers.amx_utils import PackWeightMethod
+from sglang.srt.layers.quantization.awq.awq import AWQConfig, AWQLinearMethod
+from sglang.srt.layers.quantization.fp8 import Fp8Config, Fp8LinearMethod
+from sglang.srt.layers.quantization.unquant import UnquantizedEmbeddingMethod
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from torch import nn
@@ -50,6 +56,12 @@ from sglang_omni.models.minimax_music3.rvq_decoder import (
     sample_topk_seeded,
 )
 from sglang_omni.models.minimax_music3.serial_offload import SerialOffloadCoordinator
+from sglang_omni.models.minimax_music3.sglang_model import (
+    apply_batch_invariant_policy,
+    build_c0_logit_ids,
+    narrow_lm_head_to_c0,
+    select_c0_logits,
+)
 from sglang_omni.models.minimax_music3.sglang_request_builder import build_stream_output
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
@@ -314,6 +326,152 @@ def test_dav_weight_norm_folding_preserves_output() -> None:
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert remove_weight_norm(convolution) == 0
+
+
+MUSIC3_BACKBONE_VOCAB_SIZE = 200000
+
+
+def c0_head_model() -> torch.nn.Module:
+    torch.manual_seed(5)
+    model = torch.nn.Module()
+    model.lm_head = torch.nn.Linear(4, MUSIC3_BACKBONE_VOCAB_SIZE, bias=False)
+    model.lm_head.quant_method = UnquantizedEmbeddingMethod()
+    model.register_buffer(
+        "c0_logit_ids",
+        build_c0_logit_ids(SPECIAL_TOKEN_IDS["<|audio_end|>"], torch.device("cpu")),
+        persistent=False,
+    )
+    return model
+
+
+def test_narrowed_lm_head_keeps_the_c0_rows_in_logit_order() -> None:
+    model = c0_head_model()
+    full_weight = model.lm_head.weight.detach().clone()
+    hidden_states = torch.randn(2, full_weight.shape[1])
+
+    narrow_lm_head_to_c0(model)
+
+    c0_logit_ids = model.c0_logit_ids
+    head_weight = model.lm_head.weight
+    assert head_weight.shape[0] == 16392
+    assert head_weight.shape[0] * torch.bfloat16.itemsize % 16 == 0
+    assert torch.equal(
+        head_weight[: c0_logit_ids.numel()], full_weight.index_select(0, c0_logit_ids)
+    )
+    assert not head_weight[c0_logit_ids.numel() :].any()
+    logits = select_c0_logits(model, model.lm_head(hidden_states))
+    assert logits.shape == (2, c0_logit_ids.numel())
+    assert logits.dtype == torch.float32
+    torch.testing.assert_close(
+        logits, (hidden_states @ full_weight.T).index_select(1, c0_logit_ids)
+    )
+
+
+def test_narrowed_lm_head_reloads_a_full_vocabulary_checkpoint_in_place() -> None:
+    model = c0_head_model()
+    narrow_lm_head_to_c0(model)
+    head_weight = model.lm_head.weight
+    address = head_weight.data_ptr()
+    checkpoint = torch.randn(MUSIC3_BACKBONE_VOCAB_SIZE, head_weight.shape[1])
+
+    Qwen3ForCausalLM.load_weights(model, [("lm_head.weight", checkpoint)])
+
+    c0_rows = model.c0_logit_ids.numel()
+    assert model.lm_head.weight is head_weight
+    assert head_weight.data_ptr() == address
+    assert torch.equal(
+        head_weight[:c0_rows], checkpoint.index_select(0, model.c0_logit_ids)
+    )
+    assert not head_weight[c0_rows:].any()
+
+
+def amx_packed_head() -> torch.nn.Module:
+    head = torch.nn.Linear(4, MUSIC3_BACKBONE_VOCAB_SIZE, bias=False)
+    head.quant_method = PackWeightMethod(weight_names=["weight"])
+    return head
+
+
+def awq_marlin_head() -> torch.nn.Module:
+    config = AWQConfig(
+        weight_bits=4, group_size=32, zero_point=True, modules_to_not_convert=None
+    )
+    head = torch.nn.Module()
+    head.quant_method = AWQLinearMethod(config)
+    packed_columns = MUSIC3_BACKBONE_VOCAB_SIZE // 8
+    layout = {
+        "qweight": torch.zeros(128, packed_columns, dtype=torch.int32),
+        "qzeros": torch.zeros(4, packed_columns, dtype=torch.int32),
+        "scales": torch.ones(4, MUSIC3_BACKBONE_VOCAB_SIZE, dtype=torch.float16),
+    }
+    for name, tensor in layout.items():
+        head.register_parameter(name, torch.nn.Parameter(tensor, requires_grad=False))
+    return head
+
+
+def fp8_head() -> torch.nn.Module:
+    head = torch.nn.Linear(4, MUSIC3_BACKBONE_VOCAB_SIZE, bias=False)
+    head.register_parameter(
+        "weight_scale", torch.nn.Parameter(torch.ones(MUSIC3_BACKBONE_VOCAB_SIZE, 1))
+    )
+    head.quant_method = Fp8LinearMethod(Fp8Config(is_checkpoint_fp8_serialized=True))
+    return head
+
+
+@pytest.mark.parametrize("build_head", [amx_packed_head, awq_marlin_head, fp8_head])
+def test_a_head_without_plain_rows_keeps_the_full_vocabulary(
+    build_head: Callable[[], torch.nn.Module],
+) -> None:
+    model = c0_head_model()
+    model.lm_head = build_head()
+    parameters = dict(model.lm_head.named_parameters())
+    logits = torch.randn(2, MUSIC3_BACKBONE_VOCAB_SIZE)
+
+    narrow_lm_head_to_c0(model)
+
+    kept = dict(model.lm_head.named_parameters())
+    assert kept.keys() == parameters.keys()
+    assert all(kept[name] is parameter for name, parameter in parameters.items())
+    assert torch.equal(
+        select_c0_logits(model, logits), logits.index_select(1, model.c0_logit_ids)
+    )
+
+
+def test_select_c0_logits_rejects_full_vocabulary_logits() -> None:
+    model = c0_head_model()
+
+    with pytest.raises(RuntimeError, match="narrowed c0 head"):
+        select_c0_logits(model, torch.zeros(2, model.lm_head.weight.shape[0]))
+
+
+@pytest.mark.parametrize(
+    ("platform_keeps", "mode_enabled", "expected_disables"),
+    [(True, True, 0), (False, True, 1), (False, False, 0)],
+)
+def test_batch_invariant_policy_follows_the_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_keeps: bool,
+    mode_enabled: bool,
+    expected_disables: int,
+) -> None:
+    disables: list[None] = []
+    monkeypatch.setattr(
+        current_platform,
+        "enable_minimax_music3_batch_invariant_ops",
+        lambda: platform_keeps,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        batch_invariant_ops, "is_batch_invariant_mode_enabled", lambda: mode_enabled
+    )
+    monkeypatch.setattr(
+        batch_invariant_ops,
+        "disable_batch_invariant_mode",
+        lambda: disables.append(None),
+    )
+
+    apply_batch_invariant_policy()
+
+    assert len(disables) == expected_disables
 
 
 @pytest.mark.accelerator
@@ -768,7 +926,9 @@ class TinyMusic3Model(nn.Module):
         )
         self.backbone = nn.Linear(hidden_size, hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
+        self.lm_head.quant_method = UnquantizedEmbeddingMethod()
         self.to(device).eval()
+        narrow_lm_head_to_c0(self)
 
     def get_input_embeddings(self) -> nn.Embedding:
         return self.embed_tokens
@@ -787,7 +947,7 @@ class TinyMusic3Model(nn.Module):
             ar_state = cond.data.ar_state
             frame = ar_state.sampling_position // self.num_codebooks
             if stop_frames.get(ar_state.seed) == frame:
-                logits[2 * pair : 2 * pair + 2, self.stop_mel_token] = 1e4
+                logits[2 * pair : 2 * pair + 2, 0] = 1e4
             else:
                 pass
         return SimpleNamespace(
@@ -1115,7 +1275,7 @@ def test_async_decode_skips_a_pair_aborted_before_its_frame_resolves(
 
     def step(input_embeds: torch.Tensor) -> SimpleNamespace:
         result = model.step(input_embeds, batch, {})
-        result.logits_output.next_token_logits[:, model.stop_mel_token] = -1e4
+        result.logits_output.next_token_logits[:, 0] = -1e4
         return result
 
     runner.advance(step(torch.randn(len(batch), 16)), batch, emit=False)

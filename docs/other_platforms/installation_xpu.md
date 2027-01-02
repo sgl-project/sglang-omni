@@ -1638,8 +1638,15 @@ audio input, and voice cloning.
 **Launch**
 
 ```bash
-sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8000 --mem-fraction-static 0.7
+sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8000 --mem-fraction-static 0.8
 ```
+
+At 0.7, SGLang 1.0.1 leaves about 900 KV tokens on a 24 GB card, so the 750-frame request below is rejected.
+
+On XPU the AR stage keeps SGLang's deterministic attention and seeded sampling but drops its
+batch-invariant ops: the matmul, RMSNorm, mean, log-softmax and bmm overrides. Their persistent
+Triton matmul runs 8-15x slower than oneDNN on Arc Pro B60. A seed reproduces the same AR codes for
+a request served on its own; a request batched with others can produce a different take.
 
 **Request**
 
@@ -1675,7 +1682,7 @@ ZE_AFFINITY_MASK=0 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8
 - The first launch writes a 27 GB runtime weight cache to the cache directory; later launches reuse it.
 - AR decodes eagerly under offload on XPU: the Level Zero driver faults replaying a graph whose weights were swapped out and back.
 - Each request brings DIT/DAV back in about 1.5 s and AR in about 2.7 s on an Arc Pro B60.
-- With deterministic inference on (the default), DIT/DAV shares the AR's process and SGLang's batch-invariant matmuls, which run about 7x slower on XPU. A 100-frame request takes about 128 s on one card against about 90 s on two. With `--minimax_music3_ar.engine.enable_deterministic_inference false` it takes about 20 s on one card against about 17 s on two, at the cost of batch invariance.
+- A 100-frame request takes about 21 s on one card against about 16 s on two. DIT/DAV shares the AR's process here, so it also runs without the batch-invariant ops.
 
 ### YuE2 (text-to-music, single XPU)
 
