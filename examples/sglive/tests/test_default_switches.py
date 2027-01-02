@@ -25,5 +25,13 @@ def test_other_models_keep_the_switches_off():
 
 
 def test_the_desktop_and_other_styles_keep_the_switches_off():
-    for chosen in ({"desktop": True}, {"client_screen": True}, {"executor_style": "tools"}):
-        assert switches(vision_model="kimi-k3-2-flash", **chosen) == (None, False, False)
+    for chosen in (
+        {"desktop": True},
+        {"client_screen": True},
+        {"executor_style": "tools"},
+    ):
+        assert switches(vision_model="kimi-k3-2-flash", **chosen) == (
+            None,
+            False,
+            False,
+        )
