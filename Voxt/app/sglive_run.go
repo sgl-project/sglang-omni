@@ -25,7 +25,11 @@ const sgliveStartNoticeHold = 2 * time.Minute
 
 // sgliveBar is the bar's state. Main thread only, except holds and follow.
 type sgliveBar struct {
-	bar struct {
+	captionStarting, captionCancel, captionAborted bool
+	captionAfterFinish                             *captionRequest
+	captionSwitch                                  *captionRequest
+	hiddenMeetingCaptions                          string
+	bar                                            struct {
 		view sgliveView
 		// start counts the starts and ends, so that a late word of an
 		// earlier process does nothing.

@@ -171,6 +171,13 @@ func (a *app) meetingActive() bool {
 func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
+	if s.ID != prev.ID || s.Mode != meeting.ModeMeeting {
+		a.hiddenMeetingCaptions = ""
+	}
+	// A voice stop can reach the bar before Start posts its first snapshot.
+	if a.captionStarting && a.captionCancel && s.ID != prev.ID {
+		a.cancelCaptionStart(s)
+	}
 	if s.ID != prev.ID {
 		a.meetAction = nil // another meeting's failure is not this card's
 	}
@@ -219,6 +226,7 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	if s.State == meeting.StateAsking && s.Mistake && (prev.State != meeting.StateAsking || prev.ID != s.ID) {
 		a.keepUnanswered(s.ID)
 	}
+	a.continueCaptionRequest(s)
 	a.syncMeetingOverlay()
 	a.syncHotkeys()
 	if a.tray != nil {

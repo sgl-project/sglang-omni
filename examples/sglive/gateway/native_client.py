@@ -372,16 +372,33 @@ class NativeDesktopClient:
                 else "The microphone was disconnected. Turn it on again."
             )
 
+    async def stop_readers(self) -> None:
+        readers = [
+            task for task in (self.reader, self.status_reader) if task is not None
+        ]
+        for task in readers:
+            task.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
+        self.reader = self.status_reader = None
+
     async def wait_or_kill(self, process: asyncio.subprocess.Process) -> None:
         try:
             await asyncio.wait_for(process.wait(), STOP_SECONDS)
+            return
         except TimeoutError:
             try:
                 process.kill()
             except ProcessLookupError:
                 # Note (Jinyan): Exit may race with the shutdown timeout.
                 pass
-            await process.wait()
+        finally:
+            # Note (Ruilin Gao): asyncio waits for EOF even after exit. Descendants may retain either writer, and StreamReader has no public close.
+            await self.stop_readers()
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None and pipe._transport is not None:
+                    pipe._transport.close()
+        if process.returncode is None:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
 
     async def tear_down_capture(self) -> None:
         self.stopping = True
@@ -434,24 +451,13 @@ class NativeDesktopClient:
                     # The gateway ends while the microphone does; one that hangs must not outlive it.
                     await ending
                     raise
-            for task in (self.reader, self.status_reader):
-                if task is not None:
-                    task.cancel()
-            await asyncio.gather(
-                *(
-                    task
-                    for task in (self.reader, self.status_reader)
-                    if task is not None
-                ),
-                return_exceptions=True,
-            )
+            await self.stop_readers()
             if self.ready is not None:
                 if not self.ready.done():
                     self.ready.cancel()
                 elif not self.ready.cancelled():
                     self.ready.exception()
             self.process = None
-            self.reader = self.status_reader = None
 
     async def cancel_failure_cleanup(self) -> None:
         cleanup = self.failure_cleanup

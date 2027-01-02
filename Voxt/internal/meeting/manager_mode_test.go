@@ -516,3 +516,24 @@ func TestPauseAndFinishEndTheMergedStreamOnce(t *testing.T) {
 		t.Error("the end went on before the stream had ended")
 	}
 }
+
+func TestMeetingCaptionSwitchCannotAddTracks(t *testing.T) {
+	for _, mode := range []meeting.Mode{meeting.ModeRecording, meeting.ModeSubtitles} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newCaptureRig(t)
+			id, err := r.m.Start(t.Context(), meeting.StartRequest{Mode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mic, system := r.mic.running(), r.sys.running()
+			for _, show := range []bool{false, true} {
+				if err := r.m.SetMeetingCaptions(id, show); err == nil {
+					t.Fatal("stale caption request changed a single-track recording")
+				}
+				if r.m.Current().Mode != mode || r.mic.running() != mic || r.sys.running() != system || len(r.mic.jobIDs())+len(r.sys.jobIDs()) != 1 {
+					t.Fatal("capture tracks changed")
+				}
+			}
+		})
+	}
+}

@@ -54,6 +54,7 @@ type Gateway struct {
 	// may be nil.
 	Started, Ended func(pid int)
 	Mic, Typing    func(active bool)
+	Captions       func(action string)
 	Log            func(level, message string)
 }
 

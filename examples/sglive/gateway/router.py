@@ -141,6 +141,17 @@ LOOK_TOOL = tool(
         }
     },
 )
+CAPTIONS_TOOL = tool(
+    "voxt_captions",
+    "Show, move or hide Voxt live subtitles. Default for direct subtitle controls unless the user specifies a page, video or player. Excludes questions about how, prohibitions, quotations, files and player buttons.",
+    {
+        "operation": {
+            "type": "string",
+            "description": "show (saved position), top or bottom (show or move), hide (stop)",
+        }
+    },
+)
+
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
     "Change the default output volume or mute state only for the whole computer. "
@@ -1217,6 +1228,7 @@ async def route_request(
     is_dictation_mode: bool = False,
     *,
     allow_stop: bool = False,
+    allow_captions: bool = False,
     requests: Sequence[str] = (),
 ) -> dict:
     """A look has alone=True when the router found that the words need no earlier request."""
@@ -1236,6 +1248,8 @@ async def route_request(
     elif is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
+        if allow_captions:
+            prompt += "\nIn continued dictation, sentences about adding, moving or turning off subtitles are text to dictate, including commands to turn them off (把字幕关了 → dictate)."
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
         tools = [
@@ -1247,6 +1261,30 @@ async def route_request(
             tools = [*tools, STOP_TASK_TOOL]
         else:
             pass
+        if allow_captions:
+            prompt += (
+                "\nvoxt_captions: add live subtitles (帮我加个字幕吧 → show), "
+                "move them (top/bottom), or remove them (hide). Without an explicit page, video or player, use this even after a browser task. Recent requests do not prove whether subtitles are visible. "
+                "Use look instead for a named site's own subtitles (关掉 YouTube 的字幕 → look), file edits or how-to questions (字幕怎么打开？ → look). "
+                "A prohibition on enabling subtitles leaves state unchanged (别开字幕 → ignore). Ignore quotations."
+            )
+            look = LOOK_TOOL["function"]
+            tools = [
+                (
+                    {
+                        **entry,
+                        "function": {
+                            **look,
+                            "description": look["description"]
+                            + ". For subtitle controls use look only for an explicit page, video or player. Otherwise use voxt_captions.",
+                        },
+                    }
+                    if entry is LOOK_TOOL
+                    else entry
+                )
+                for entry in tools
+            ]
+            tools.append(CAPTIONS_TOOL)
     if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
         prompt += START_DICTATION_RULE
         tools = [*tools, START_DICTATION_TOOL]
@@ -1360,6 +1398,10 @@ async def route_request(
             }
         else:
             return {"action": "look"}
+    if route["action"] == "voxt_captions":
+        if route["operation"] not in ("show", "top", "bottom", "hide"):
+            raise ValueError("Invalid caption operation")
+        return route
     if route["action"] == "system_volume":
         operation, percent = route["operation"], route["percent"]
         if re.search(r"\w", route.get("rest", "")):

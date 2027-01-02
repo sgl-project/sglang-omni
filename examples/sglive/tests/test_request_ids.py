@@ -1408,6 +1408,7 @@ def test_ignored_remarks_do_not_repeat_the_resume_question(
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
             gateway.tts = AsyncMock()
+            gateway.tts.audible_speech_id = Mock(return_value=None)
             socket.send(text("work", "original"))
             await until(lambda: socket.of("task"))
             socket.send(text("fail", "change"))
@@ -2870,3 +2871,20 @@ def test_decision_question_parallel_readings_share_request_options(
             and "reasoning_effort" not in body
             and "rid" not in body
         )
+
+
+def test_rejected_caption_route_ends_the_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            route = AsyncMock(
+                return_value={"action": "voxt_captions", "operation": "hide"}
+            )
+            monkeypatch.setattr(routing, "route_request", route)
+            socket.send(text("hide subtitles", "a"))
+            await until(lambda: "a" in socket.ended())
+            assert socket.of("ignored")[-1]["terminal"]
+            assert not socket.of("captions_requested")
+
+    asyncio.run(run())

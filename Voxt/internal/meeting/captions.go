@@ -249,3 +249,15 @@ func (m *Manager) resumeContextLocked() context.Context {
 	m.runCtx = runCtx
 	return runCtx
 }
+
+// CancelSubtitleStart cancels only the specified opening capture. Once it has
+// started, the caller must stop it through the normal recording controls.
+func (m *Manager) CancelSubtitleStart(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.id != id || m.state != StateStarting || m.mode != ModeSubtitles {
+		return false
+	}
+	m.cancel()
+	return true
+}

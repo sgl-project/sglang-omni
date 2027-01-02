@@ -2067,6 +2067,16 @@ class Routing:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 else:
                     pass
+            native_controls = (
+                settings.supervised
+                and settings.native_client
+                and self.observer is not None
+                and not self.dictating
+                and not answer_only
+                and not from_offer
+                and question_id is None
+                and REQUEST_ID.get() is None
+            )
             # Note (Jiaxin Deng): the router gets the words as heard, so a stop never waits for this.
             is_command = not (from_text or from_offer or answer_only)
             known = instant(text)
@@ -2102,6 +2112,7 @@ class Routing:
                         VOCABULARY,
                         EXECUTOR_REASONING,
                         is_same_window,
+                        **({"allow_captions": True} if native_controls else {}),
                         **({"allow_stop": True} if is_busy else {}),
                         **self.requests_said(),
                     )
@@ -2295,6 +2306,37 @@ class Routing:
                         pass
                 else:
                     pass
+                if route["action"] == "voxt_captions":
+                    if (
+                        not native_controls
+                        or self.observer is None
+                        or not self.is_same_conversation()
+                        or self.pending_question is not None
+                        or self.pending_confirm is not None
+                        or self.dictating
+                        or (not from_text and self.microphone_held)
+                    ):
+                        await self.broadcast(
+                            {
+                                "type": "ignored",
+                                "text": text,
+                                "from_text": from_text,
+                                "terminal": self.task is None or self.task.done(),
+                            }
+                        )
+                        return
+                    operation = route["operation"]
+                    if not from_text:
+                        self.mark_speech_consumed("Caption request handled by voice.")
+                    self.observer({"type": "captions", "action": operation})
+                    self.memory.record(EventKind.INSTRUCTION, text)
+                    self.memory.record(
+                        EventKind.RESULT, f"Requested Voxt captions: {operation}"
+                    )
+                    if self.task is None or self.task.done():
+                        # Voxt can still decline the request or fail during startup.
+                        await self.broadcast({"type": "captions_requested"})
+                    return
                 if route["action"] == "progress":
                     self.show_request(text, as_heard=not from_text)
                     if self.paused_change and self.locked_task() is not None:

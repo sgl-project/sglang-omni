@@ -20,10 +20,11 @@ const meetingStopRetry = 100 * time.Millisecond
 
 // meetingStop is the meeting the user stopped, while it can still go on.
 type meetingStop struct {
-	id    string // "": none
-	seq   int
-	ready bool   // its tracks have stopped
-	next  func() // what to do with it once they have
+	id      string // "": none
+	seq     int
+	expired bool   // the resume window closed while the tracks were stopping
+	ready   bool   // its tracks have stopped
+	next    func() // what to do with it once they have
 }
 
 // requestMeetingFinish stops the meeting, wherever that was pressed. One
@@ -67,6 +68,7 @@ func (a *app) stopMeeting(id string) {
 	})
 	a.later(meetingResumeFor, func() {
 		if a.meetStop.seq == seq {
+			a.meetStop.expired = true
 			a.afterMeetingStop(a.endStoppedMeeting)
 		}
 	})

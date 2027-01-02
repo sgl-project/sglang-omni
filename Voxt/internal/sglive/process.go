@@ -173,6 +173,7 @@ func (r *Run) StopTaskOrSetMic(on bool) { r.send(map[string]bool{"stop_or_mic": 
 func (r *Run) said(line []byte, g Gateway) {
 	var event struct {
 		Event  string `json:"event"`
+		Action string `json:"action"`
 		Port   int    `json:"port"`
 		Active bool   `json:"active"`
 	}
@@ -184,6 +185,11 @@ func (r *Run) said(line []byte, g Gateway) {
 		select {
 		case r.ready <- event.Port:
 		default:
+		}
+	case event.Event == "captions" && g.Captions != nil:
+		switch event.Action {
+		case "show", "hide", "top", "bottom":
+			g.Captions(event.Action)
 		}
 	case event.Event == "mic" && g.Mic != nil:
 		g.Mic(event.Active)

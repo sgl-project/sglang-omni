@@ -13,6 +13,20 @@ import (
 // first, so a failure (system audio not allowed, say) leaves the meeting
 // recording as it was.
 func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
+	return m.setMode(id, mode, false)
+}
+
+// SetMeetingCaptions only switches between views with the same two tracks.
+// A delayed bar request must never add a microphone or a system track.
+func (m *Manager) SetMeetingCaptions(id string, show bool) error {
+	mode := ModeMeeting
+	if show {
+		mode = ModeCaptions
+	}
+	return m.setMode(id, mode, true)
+}
+
+func (m *Manager) setMode(id string, mode Mode, captionsOnly bool) error {
 	m.modeMu.Lock()
 	defer m.modeMu.Unlock()
 	m.mu.Lock()
@@ -23,6 +37,10 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 	if m.state != StateRecording && m.state != StatePaused {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not active")
+	}
+	if captionsOnly && m.mode != ModeMeeting && m.mode != ModeCaptions {
+		m.mu.Unlock()
+		return fmt.Errorf("meeting: capture mode changed")
 	}
 	var chat TranslationChat
 	if mode == ModeCaptions && !m.snap.Presenting {
