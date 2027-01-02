@@ -14,4 +14,5 @@ titlesonly: true
 ../nemotron_transcribe.md
 ../nemotron_voicechat.md
 ../personaplex.md
+../personaplex_serving_baseline.md
 ```
