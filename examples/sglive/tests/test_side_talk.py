@@ -3759,3 +3759,149 @@ def test_the_bar_shows_the_words_of_a_request_while_they_are_said(
             assert not client.of("speech_stopped") and not client.of("user_text")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("more", [None, "tomorrow, not now", SIDE_TALK])
+def test_a_send_waits_until_its_spoken_request_is_over(
+    monkeypatch: pytest.MonkeyPatch, more: str | None
+) -> None:
+    """ "Send it to Anna", 1.2 s of silence, "tomorrow, not now": the message had gone out in that pause."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            said, step_at = ["send it to Anna"], {}
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                return said[-1]
+
+            async def judge(http, url, model, text, *context, **options) -> str:
+                return "ignore" if text == SIDE_TALK else "change"
+
+            async def reply(prompt: str, step: int) -> str:
+                if "tomorrow" in prompt:
+                    return "done"
+                else:
+                    step_at[step] = time.monotonic()
+                    return {1: tick(1), 2: SEND}.get(step, "done")
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "judge_for_task", judge)
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
+            await say(gateway, 0.5)
+            quiet_at = time.monotonic()
+            await say(gateway, 0, 1.2)
+            # The step before the send did not wait.
+            assert await ticked(page) == [1] and step_at[2] < quiet_at + 1.2
+            assert await page.evaluate("presses") == []
+            if more is not None:
+                said.append(more)
+                await say(gateway, 0.5)
+                quiet_at = time.monotonic()
+            else:
+                pass
+            silence = asyncio.create_task(say(gateway, 0, 4))
+            await until(lambda: client.of("done"))
+            await silence
+            if more == "tomorrow, not now":
+                assert await page.evaluate("presses") == []
+            else:
+                assert await page.evaluate("presses") == ["send"]
+                waited_s = step_at[3] - quiet_at
+                assert -0.2 < waited_s - speech.FINAL_SILENCE_S < 0.7
+
+    asyncio.run(run())
+
+
+def test_a_yes_needs_no_silence_before_the_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(ORDER_PAGE) as (gateway, client, page):
+            said, sent_at = ["submit the order"], []
+
+            async def order(route) -> None:
+                sent_at.append(time.monotonic())
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                return said[-1]
+
+            async def reply(prompt: str, step: int) -> str:
+                return "click 300 300 Submit order" if step == 1 else "done"
+
+            await page.route("http://shop.test/order", order)
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            await say(gateway, 0.5, 3.0)
+            await until(lambda: client.of("confirm_request"))
+            said.append("yes")
+            await say(gateway, 0.3)
+            quiet_at = time.monotonic()
+            await say(gateway, 0, 1.2)
+            await until(lambda: sent_at)
+            assert sent_at[0] - quiet_at < 1.6
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", [None, "send it to Bob", "stop"])
+def test_the_send_of_a_typed_request_waits_only_after_speech(
+    monkeypatch: pytest.MonkeyPatch, words: str | None
+) -> None:
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            quiet_at = 0.0
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                return words
+
+            async def judge(http, url, model, text, *context, **options) -> str:
+                return "change"
+
+            async def reply(prompt: str, step: int) -> str:
+                nonlocal quiet_at
+                if not quiet_at and words:
+                    await say(gateway, 0.5)
+                    quiet_at = time.monotonic()
+                    await say(gateway, 0, 1.0)
+                elif not quiet_at:
+                    quiet_at = time.monotonic()
+                else:
+                    pass
+                return "done" if await page.evaluate("presses.length") else SEND
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "judge_for_task", judge)
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
+            gateway.start_text("send it to Anna", 0)
+            await until(lambda: client.of("stopped" if words == "stop" else "done"))
+            waited_s = time.monotonic() - quiet_at
+            if words == "stop":
+                await say(gateway, 0, 2.5)
+                assert await page.evaluate("presses") == []
+            else:
+                assert await page.evaluate("presses") == ["send"]
+                assert (waited_s > speech.FINAL_SILENCE_S - 0.2) == (words is not None)
+
+    asyncio.run(run())
+
+
+def test_a_stop_ends_the_silence_before_a_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            said = ["send it to Anna"]
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                return said[-1]
+
+            script_models(monkeypatch, AsyncMock(return_value=SEND))
+            gateway.transcribe = transcribe
+            await say(gateway, 0.5, 1.5)
+            said.append("stop")
+            await say(gateway, 0.3, 0.8)
+            await until(lambda: client.of("stopped"))
+            await say(gateway, 0, 2.5)
+            assert await page.evaluate("presses") == []
+
+    asyncio.run(run())
