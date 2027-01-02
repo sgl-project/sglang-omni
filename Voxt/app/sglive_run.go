@@ -224,6 +224,15 @@ func (a *app) sgliveTyping(start int, on bool) {
 	}
 }
 
+// sgliveLostPermission starts SGLive again, which names the permission that macOS took
+// away and waits for it. The microphone stays off, as the user may be back much later.
+func (a *app) sgliveLostPermission(start int) {
+	if start == a.bar.start && a.bar.view.Phase == sgliveOpen {
+		a.closeSGLive()
+		a.openSGLive(false)
+	}
+}
+
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
 	b := &a.bar

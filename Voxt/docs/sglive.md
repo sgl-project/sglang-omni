@@ -75,6 +75,7 @@ Voxt for Mac can contain the gateway with a Python of its own, in `Contents/Reso
 | A model, a recognizer or a consent is missing | Starts nothing, and says what is missing (`TestSGLiveNeeds`, `TestSGLiveNeedsARecognizer`). |
 | The user clicks x | Nothing more: the bar is closed (`TestSGLiveClosedByItsUser`). |
 | A permission is missing | Has macOS ask for one after the other, waits for each, and goes on by itself (`TestSGLiveAsksForOnePermission`). |
+| macOS takes a permission away while the bar is open | The task that needs it ends. Voxt closes the bar, names the permission, waits for it, and opens the bar again with the microphone off (`TestSGLiveLosesAPermission`). |
 | The model or the recognizer cannot work | Closes the bar and says which one, and where to change it (`TestSGLiveModelCannotWork`, `TestSGLiveSpeechServiceCannotWork`, `TestSGLiveSpeechModelDoesNotLoad`). |
 | The model or an online recognizer does not answer the check in time | Shows a notice; the bar stays open (`TestSGLiveModelCannotWork`, `TestSGLiveSpeechServiceCannotWork`). |
 | It cannot start, is not ready within a minute, or crashes | Says so, with a button to start it again. Voxt never starts it again by itself. |
@@ -141,7 +142,7 @@ sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-b
 
    The gateway writes `{"event": "mic", "active": true}` or `false` to standard output at each change, also when the user clicks the icon or the microphone fails. It also writes one after a `mic` line that changed nothing, so that Voxt learns of a microphone that did not open. An event says how the microphone is now. Lines that come close together can share one, so do not count them.
 
-   It writes `{"event": "typing", "active": true}` when the user starts typing in the bar's field, and `false` when that ends.
+   It writes `{"event": "typing", "active": true}` when the user starts typing in the bar's field, and `false` when that ends. It writes `{"event": "lost_permission"}` when a task ended because macOS took a permission away.
 
    The gateway watches the user's keys and mouse. An action that meets them is cut short, and the task goes on with a new look at the screen once the user pauses. With `--supervised` the gateway watches behind Voxt, so a shortcut that Voxt swallows does neither.
 5. **End.** Voxt closes standard input. A crash of Voxt closes it too. The gateway then ends the connection and the task, lets go of a key or a mouse button that the task holds, closes the bar and the microphone, also if they hang, and exits, at the latest after 4.5 seconds. SIGTERM does the same but has no time limit. After SIGKILL the gateway can let go of nothing, so Voxt sends it only if the process still runs well after that, and then has to release the keys and the mouse button itself.

@@ -56,6 +56,7 @@ from gateway.desktop.page_answer import (
     focus_web_pages,
     page_answers,
 )
+from gateway.desktop.permissions import capture_error, control_error, read_permissions
 from gateway.desktop.screen_stream import STREAM_FPS, ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.desktop.window_list import describe_windows
@@ -508,7 +509,7 @@ def screenshot(
         )
         content, error = wait(content_result, until)
         if error:
-            raise PlaywrightError(str(error))
+            raise capture_error(error)
         display = next(
             (d for d in content.displays() if d.displayID() == target.display_id), None
         )
@@ -591,7 +592,7 @@ def screenshot(
                 if timings is not None:
                     timings["one_shot_ms"] = (time.monotonic() - one_shot) * 1000
             if error or image is None:
-                raise PlaywrightError(f"Screen capture failed: {error}")
+                raise capture_error(error)
             image_sample = NativeSample(image, acquired, quality, "capture_started")
         else:
             image_sample = NativeSample(image, acquired, quality, "screen_frame")
@@ -1435,7 +1436,7 @@ class DesktopPage:
                     asyncio.get_running_loop().create_task(self.stop_capture())
                 except RuntimeError:
                     pass
-            raise PlaywrightError("Lost desktop control permission or input monitoring")
+            raise control_error(read_permissions())
         self.permissions_valid = True
         if not target.display_id:
             raise PlaywrightError("The front window is on no display; action cancelled")

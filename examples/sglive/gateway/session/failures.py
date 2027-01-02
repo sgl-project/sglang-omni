@@ -25,6 +25,7 @@ from playwright.async_api import Error as PlaywrightError
 UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 # The words of the desktop backends when the user took a permission away, and for a dialog that only the user may answer.
 LOST_PERMISSION = re.compile(r"lost desktop control permission", re.IGNORECASE)
+MONITORING_STOPPED = re.compile(r"input monitoring stopped", re.IGNORECASE)
 SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
 SHORTEST_SECRET = 8
 # The type or code of an error is one word, such as "invalid_request_error".
@@ -109,7 +110,18 @@ def may_pass(error: Exception) -> bool:
         ),
     ) and not any(
         words.search(str(error))
-        for words in (UNKNOWN_KEY, LOST_PERMISSION, SYSTEM_DIALOG)
+        for words in (
+            UNKNOWN_KEY,
+            LOST_PERMISSION,
+            MONITORING_STOPPED,
+            SYSTEM_DIALOG,
+        )
+    )
+
+
+def lost_permission(error: Exception) -> bool:
+    return isinstance(error, PlaywrightError) and bool(
+        LOST_PERMISSION.search(str(error))
     )
 
 
@@ -174,10 +186,15 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
             "SGLive 不支持此按键，请换一种说法。",
             "SGLive does not know this key. Say it in another way.",
         )
-    elif LOST_PERMISSION.search(str(error)):
+    elif lost_permission(error):
         sentences = (
-            "缺少辅助功能或输入监控权限，请在“系统设置 → 隐私与安全性”允许 Voxt。",
-            "Allow Voxt Accessibility and Input Monitoring in System Settings.",
+            "缺少辅助功能、屏幕录制或输入监控权限，请在“系统设置”里允许 Voxt。",
+            "Voxt needs Accessibility, Screen Recording and Input Monitoring.",
+        )
+    elif MONITORING_STOPPED.search(str(error)):
+        sentences = (
+            "SGLive 收不到键盘和鼠标的动静了，请关掉再打开。",
+            "SGLive stopped seeing your keys. Close it and open it again.",
         )
     elif SYSTEM_DIALOG.search(str(error)):
         sentences = (

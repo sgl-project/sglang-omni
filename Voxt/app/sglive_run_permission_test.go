@@ -120,6 +120,48 @@ func (b *barApp) checkMissingLanguage(want string) {
 	}
 }
 
+// TestSGLiveLosesAPermission: if macOS takes a permission away while the bar is open,
+// Voxt names it, waits for it and opens the bar again, with the microphone off.
+func TestSGLiveLosesAPermission(t *testing.T) {
+	needsAllOfMacOS(t)
+	b := newBarApp(t, "")
+	waitForPermissions(t, time.Minute)
+	b.press()
+	b.phase(sgliveOpen)
+	b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
+	b.gateway.Allow(t, allowed(true, false, true))
+	b.gateway.LosePermission(t, b.gateway.Runs(t)[0])
+	b.pump("the wait for Screen Recording", func() bool { return b.sgliveNow().Missing == proto.PermissionScreenRecording })
+	if n := b.cachedNotice(); n == nil || n.Text != "SGLive needs the permission “Screen Recording”." || n.Action != actionSGLive {
+		t.Errorf("notice %+v", n)
+	}
+	b.gateway.Allow(t, allowed(true, true, true))
+	b.phase(sgliveOpen)
+	b.drain(50 * time.Millisecond)
+	if runs := b.gateway.Runs(t); len(runs) != 2 || b.sgliveNow().Mic {
+		t.Errorf("%d runs, microphone on: %t", len(runs), b.sgliveNow().Mic)
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveLatePermissionEvent: the news of a lost permission can arrive after the bar failed or closed, and then nothing starts.
+func TestSGLiveLatePermissionEvent(t *testing.T) {
+	needsAllOfMacOS(t)
+	b := newBarApp(t, "")
+	b.press()
+	b.phase(sgliveOpen)
+	b.gateway.Crash(t, b.gateway.Runs(t)[0])
+	b.phase(sgliveFailed)
+	b.sgliveLostPermission(b.bar.start)
+	b.drain(50 * time.Millisecond)
+	if runs := b.gateway.Runs(t); len(runs) != 1 || b.sgliveNow().Phase != sgliveFailed {
+		t.Errorf("%d runs, phase %v", len(runs), b.sgliveNow().Phase)
+	}
+	b.quit()
+	b.noneLeft()
+}
+
 func TestSGLivePermissionNotice(t *testing.T) {
 	needsAllOfMacOS(t)
 	for _, end := range []string{"close", "another notice"} {

@@ -709,6 +709,44 @@ def test_a_caption_that_opens_during_a_task_is_not_in_the_next_screenshot(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+@pytest.mark.parametrize("fails", ["windows", "picture"])
+@pytest.mark.parametrize(
+    "code,chinese,english",
+    [
+        (-3801, "屏幕录制", "Screen Recording"),
+        (-3805, None, None),
+    ],
+)
+def test_a_capture_names_the_permission_that_macos_took_away(
+    monkeypatch: pytest.MonkeyPatch,
+    fails: str,
+    code: int,
+    chinese: str | None,
+    english: str | None,
+) -> None:
+    error = Mock(code=lambda: code)
+    display = Mock(displayID=lambda: 1)
+    shareable = Mock(displays=lambda: [display], windows=lambda: [])
+    kit = Mock()
+    kit.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_ = lambda _, __, done: (
+        done(None, error) if fails == "windows" else done(shareable, None)
+    )
+    kit.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_ = (
+        lambda _, __, done: done(None, error)
+    )
+    monkeypatch.setattr(macos, "SC", kit)
+    target = Mock(display_id=1, image_size=(100, 100))
+    with pytest.raises(PlaywrightError) as raised:
+        macos.screenshot(target, 70, hidden_process_id=None, timeout=1000)
+    assert failures.lost_permission(raised.value) is (chinese is not None)
+    if chinese is not None:
+        assert chinese in failures.failure_sentence(raised.value, False, chinese=True)
+        assert english in failures.failure_sentence(raised.value, False, chinese=False)
+    else:
+        assert "Screen capture failed" in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
 @pytest.mark.parametrize(
     "late,timeout,tries,succeeds",
     [(2, 0, 3, True), (3, 0, 3, False), (1, 1000, 1, False)],
@@ -3993,12 +4031,20 @@ def test_a_shortcut_that_voxt_swallows_does_not_reach_the_monitor(
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
 @pytest.mark.parametrize("escape_stops", [True, False])
 @pytest.mark.parametrize(
-    "reason,reenabled",
-    [("timeout", True), ("user_input", False)],
-    ids=["timeout", "user_input"],
+    "reason,reenabled,is_allowed",
+    [
+        ("timeout", True, True),
+        ("user_input", False, True),
+        ("user_input", False, False),
+    ],
+    ids=["timeout", "user_input", "permission_gone"],
 )
 def test_input_monitor_reenables_event_tap_only_after_timeout(
-    monkeypatch: pytest.MonkeyPatch, reason: str, reenabled: bool, escape_stops: bool
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    reenabled: bool,
+    is_allowed: bool,
+    escape_stops: bool,
 ) -> None:
     """A transient event-tap timeout permanently bricked macOS desktop checks until restart."""
     q = macos_input.Q
@@ -4038,10 +4084,12 @@ def test_input_monitor_reenables_event_tap_only_after_timeout(
     monkeypatch.setattr(page, "foreground", lambda: target)
     monkeypatch.setattr(macos.AX, "AXIsProcessTrusted", lambda: True)
     monkeypatch.setattr(macos.Q, "CGPreflightScreenCaptureAccess", lambda: True)
+    monkeypatch.setattr(macos.Q, "CGPreflightListenEventAccess", lambda: is_allowed)
     if reenabled:
         page.check(target)
     else:
-        with pytest.raises(PlaywrightError, match="Lost desktop control permission"):
+        words = "Input monitoring stopped" if is_allowed else "Lost desktop control"
+        with pytest.raises(PlaywrightError, match=words):
             page.check(target)
 
 

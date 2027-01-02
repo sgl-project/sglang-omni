@@ -54,6 +54,7 @@ from gateway.session.failures import (
     error_code,
     failure_log_line,
     failure_sentence,
+    lost_permission,
     may_pass,
     paused_sentence,
     paused_task_instruction,
@@ -531,17 +532,22 @@ class Routing:
                 await self.send_delegate_output(call_id, outcome)
             raise
         except Exception as exc:
-            await self.broadcast(
-                {
-                    "type": "error",
-                    "message": f"{type(exc).__name__}: {exc}",
-                    "terminal": (
-                        self.task is asyncio.current_task()
-                        or self.task is None
-                        or self.task.done()
-                    ),
-                }
+            if settings.supervised and settings.native_client:
+                logger.warning(failure_log_line(exc))
+                message = self.with_place(
+                    failure_sentence(exc, False, self.speaks_chinese())
+                )
+            else:
+                message = f"{type(exc).__name__}: {exc}"
+            is_over = (
+                self.task is asyncio.current_task()
+                or self.task is None
+                or self.task.done()
             )
+            await self.broadcast(
+                {"type": "error", "message": message, "terminal": is_over}
+            )
+            self.report_lost_permission(exc, is_over)
             failure = f"Task failed: {type(exc).__name__}: {exc}"
             if self.delegate_call_id == call_id:
                 await self.report_delegate_output(call_id, failure)
@@ -560,6 +566,12 @@ class Routing:
             if self.pending is asyncio.current_task():
                 self.pending = None
                 self.release()
+
+    def report_lost_permission(self, error: Exception, is_over: bool) -> None:
+        if is_over and self.observer is not None and lost_permission(error):
+            self.observer({"type": "lost_permission"})
+        else:
+            pass
 
     def make_executor(
         self, vision: bool, emit: Emit, confirm: Confirm | None = None
@@ -1070,6 +1082,7 @@ class Routing:
                     "terminal": is_over,
                 }
             )
+            self.report_lost_permission(exc, is_over)
         finally:
             if voice is not None:
                 voice.cancel()
