@@ -185,6 +185,20 @@ The last default is `max_running_requests // (2 × max_concurrent_chunks)`, so i
 
 The server decodes WAV, FLAC, MP3 and the other formats the shared audio loader reads, mixes them to mono, and resamples them to 16 kHz. An upload shorter than 0.01 seconds (160 samples at 16 kHz) is HTTP 400.
 
+## Platform Configuration
+
+### Ascend NPU
+
+Follow the [Ascend NPU installation guide](../other_platforms/installation_npu.md) and its [Cohere Transcribe 2 Nano note](../other_platforms/installation_npu.md#cohere-transcribe-2-nano), then start the server:
+
+```bash
+sgl-omni serve --config examples/configs/cohere_asr_v2_npu.yaml --port 8000
+```
+
+Pass `--model-path` for a local checkpoint. The example selects the `ascend` attention backend and BF16, keeps the prefill and encoder graphs on, and decodes eagerly (`disable_decode_cuda_graph: true`; the Ascend backend has no cross-attention path for a decode graph). It also keeps requests serialized (`max_running_requests: 1`, `mixed_prefill_decode: false`) until the upstream SGLang fixes for encoder-decoder paged KV allocation and the NPU varlen extend KV range are available; then switch the example to `max_running_requests=64` and `mixed_prefill_decode=True`.
+
+On one Ascend 910, the regression clips (`query_to_cars.wav`, `sample-zh-en.wav`, and the two URL-pinned clips in `tests/data/npu_asr/cases.json`) match the reference transcripts (CER 0 on Chinese and `query_to_cars`, 0.036 on English), with sequential RTFx 15.4–30.1 and 2.82 req/s across four concurrent clients (identical transcripts). With both fixes and `64`/`mixed_prefill_decode=True`, the same clips reach 2.41–4.19 req/s at concurrency 1–64.
+
 ## Benchmarking
 
 The shared ASR benchmark sweeps concurrency on SeedTTS reference audio. With the server from [Server Configuration](#server-configuration) running:
@@ -236,7 +250,7 @@ The warm pass sends the same audio as the timed repeats, but the numbers do not 
 
 ## Known Limitations
 
-These apply to the `sgl-omni` server on CUDA GPUs and Intel XPUs. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
+These apply to the `sgl-omni` server on CUDA GPUs, Intel XPUs and Ascend NPUs. See [Ascend NPU](#ascend-npu) for Ascend-specific setup. The [MLX server](#apple-silicon) for Apple silicon serves clean transcripts, live audio and longer stream requests, but no `verbose_json`, word timestamps or translations either.
 
 - Only verbatim transcripts are served. The checkpoint's clean transcript mode, word timestamps and forced alignment are not exposed, so `srt` and `vtt` are HTTP 400.
 - `/v1/audio/translations` is HTTP 400.

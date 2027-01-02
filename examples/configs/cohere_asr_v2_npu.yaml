@@ -1,0 +1,18 @@
+config_cls: CohereAsrV2PipelineConfig
+model_path: CohereLabs/cohere-transcribe-2.0-nano
+
+stages:
+  asr:
+    factory:
+      dtype: bfloat16
+      # Conservative NPU defaults: serialize requests and keep mixed
+      # prefill/decode off until the upstream SGLang fixes for encoder-decoder
+      # paged KV allocation and NPU varlen extend KV range (sgl-project/sglang#61428)
+      # are available in the NPU runtime. Once they are, set these to 64/true.
+      max_running_requests: 1
+      mixed_prefill_decode: false
+    engine:
+      attention_backend: ascend
+      # The Ascend attention backend has no decode-graph cross-attention path;
+      # the decoder decodes eagerly while prefill and encoder graphs keep running.
+      disable_decode_cuda_graph: true
