@@ -77,6 +77,7 @@ from gateway.executor.options import (
     CLIENT,
     DESKTOP,
     DUMP_DIR,
+    FRESH_VERIFIER,
     MACOS,
     STYLE,
     VIEWPORT,
@@ -822,6 +823,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         review_context = None
         unconfirmed_done = False
         checks = 0
+        has_asked_verifier = False
         # The history line of the done that this step compares with the screen.
         checked_done: int | None = None
         # note (Yanchuan Tang): what a check found missing in replies that only wrote notes, or the next done would pass without it.
@@ -2519,6 +2521,30 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
                             await accept()
+                            if (
+                                FRESH_VERIFIER
+                                and action["action"] == "done"
+                                and not has_asked_verifier
+                                and not self.claude
+                                # A done on the last step leaves no step to correct it.
+                                and step + 1 < MAX_STEPS
+                            ):
+                                has_asked_verifier = True
+                                finding = await self.fresh_verdict(shot)
+                                if self.stopped.is_set():
+                                    return None
+                                elif finding:
+                                    history.append(
+                                        f"done   NOT YET, a separate check of the screen found: {finding}"
+                                    )
+                                    communication_history_count += 1
+                                    guessed = ""
+                                    last_screen_history_index = len(history) - 1
+                                    break
+                                else:
+                                    pass
+                            else:
+                                pass
                             if await complete(
                                 action.get("answer", ""),
                                 self.used_draft,

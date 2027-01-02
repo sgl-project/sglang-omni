@@ -1,8 +1,12 @@
 """The check of the request against the screen before a done counts, run against a local page with scripted model replies."""
 
+import json
+
+import httpx
 import pytest
 from gateway.executor import executor, model
-from gateway.executor.prompts import NO_ACTION_NOTE
+from gateway.executor.prompts import FRESH_VERIFIER_PROMPT, NO_ACTION_NOTE
+from gateway.executor.requests import start_turn
 from test_executor_lines import run_script
 
 BUTTON = """<button style="position:absolute;left:0;top:0;width:640px;height:400px"
@@ -530,3 +534,79 @@ def test_a_progress_line_keeps_the_check(monkeypatch: pytest.MonkeyPatch) -> Non
         check,
         PAGE,
     )
+
+
+def run_verified(
+    monkeypatch: pytest.MonkeyPatch, response: httpx.Response, check, events: list[dict]
+) -> list[dict]:
+    """A run of PLAIN without the page check, with the verifier's requests answered by response."""
+    monkeypatch.setattr(executor, "CHECKS", False)
+    monkeypatch.setattr(model, "CHECKS", False)
+    sent: list[dict] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return response
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url="http://model"
+    )
+
+    def connect(runner: executor.Executor, count: int) -> None:
+        runner.notes_client = client
+        start_turn(runner.emit, "turn")
+
+    run_script(
+        monkeypatch,
+        ["done It is saved.", SAVE + "done It is saved.", "done"],
+        check,
+        PLAIN,
+        events=events,
+        on_request=connect,
+    )
+    return sent
+
+
+def test_a_wrong_done_is_reported_back_and_corrected_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "FRESH_VERIFIER", True)
+    events: list[dict] = []
+    verdict = "- save it | not saved | no\n- title | Draft | yes\nVERDICT no"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "It is saved."
+        assert await page.evaluate("window.presses") == 1
+        assert "found: save it | not saved | no\n" in texts[1] + "\n"
+
+    sent = run_verified(
+        monkeypatch,
+        httpx.Response(200, json={"choices": [{"message": {"content": verdict}}]}),
+        check,
+        events,
+    )
+    [body] = sent
+    system, user = body["messages"]
+    assert system["content"] == FRESH_VERIFIER_PROMPT
+    image, text = user["content"]
+    assert image["type"] == "image_url"
+    assert text["text"].startswith("Request: request\n")
+    assert "Controls:" not in text["text"]
+    assert text["text"].endswith(
+        "Actions already done for what the user now says:\nnone"
+    )
+    assert body["reasoning_effort"] == "low"
+    assert "fresh_verifier" in [event.get("kind") for event in events]
+
+
+@pytest.mark.parametrize("is_on", [False, True], ids=["off", "error"])
+def test_the_done_counts_when_the_verifier_is_off_or_fails(
+    monkeypatch: pytest.MonkeyPatch, is_on: bool
+) -> None:
+    monkeypatch.setattr(executor, "FRESH_VERIFIER", is_on)
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "It is saved."
+        assert len(texts) == 1
+
+    assert len(run_verified(monkeypatch, httpx.Response(500), check, [])) == is_on

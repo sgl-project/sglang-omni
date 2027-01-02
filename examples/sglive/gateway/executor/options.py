@@ -44,6 +44,10 @@ NOTES = settings.executor_notes and STYLE == "line"
 CHECKS = settings.executor_check and STYLE == "line" and not DESKTOP
 
 
+# Ask a model that did not do the task about the first done; only measured in the browser.
+FRESH_VERIFIER = settings.fresh_verifier and STYLE == "line" and not DESKTOP
+
+
 def dump(text: str) -> None:
     """Adds to the action log of DUMP_DIR, and does nothing without one."""
     if DUMP_DIR:
