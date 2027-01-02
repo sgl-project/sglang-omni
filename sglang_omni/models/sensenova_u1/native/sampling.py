@@ -39,6 +39,7 @@ from sglang_omni.models.sensenova_u1.native.options import (
 MAX_REFERENCE_COUNT = TOTAL_REFERENCE_MAX_PIXELS // MIN_REFERENCE_PIXELS
 PUBLIC_OVERRIDE_FIELDS = {
     "prompt",
+    "negative_prompt",
     "prompt_path",
     "image_path",
     "img_cfg_scale",
@@ -95,7 +96,7 @@ class SenseNovaU1SamplingParams(SamplingParams):
     think_mode: bool = DEFAULT_THINK_MODE
     img_cfg_scale: float = 1.0
     cache_dit_enabled_by_request: bool = False
-    negative_prompt: None = field(default=None, init=False)
+    negative_prompt: str | None = None
 
     @classmethod
     def supported_override_fields(cls) -> set[str]:
@@ -171,6 +172,18 @@ class SenseNovaU1SamplingParams(SamplingParams):
     def _validate(
         self,
     ) -> None:  # noqa: leading-underscore -- SamplingParams validation hook.
+        if self.negative_prompt is None:
+            pass
+        elif not isinstance(self.negative_prompt, str):
+            raise ValueError("SenseNova-U1 negative_prompt must be a string or None")
+        else:
+            for token in ("<image>", "<img>", "</img>", "<IMG_CONTEXT>"):
+                if token in self.negative_prompt:
+                    raise ValueError(
+                        f"SenseNova-U1 negative_prompt must not contain image control token {token!r}"
+                    )
+                else:
+                    pass
         super()._validate()  # noqa: leading-underscore -- SamplingParams validation hook.
         if self.image_path:
             edit_parameters = SenseNovaEditParameters.model_validate(

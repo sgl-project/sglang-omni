@@ -81,6 +81,7 @@ def build_it2i_queries(
     reference_sizes: list[tuple[int, int]],
     cfg_scale: float,
     img_cfg_scale: float,
+    negative_prompt: str | None = None,
 ) -> list[str]:
     image_placeholders = prompt.count("<image>")
     if len(reference_sizes) > image_placeholders:
@@ -103,10 +104,14 @@ def build_it2i_queries(
             append_text="<think>\n\n</think>\n\n<img>",
         )
     ]
-    image_only_query = model._build_t2i_query(
-        "<image>" * len(reference_sizes), append_text="<img>"
-    )
-    unconditioned_query = model._build_t2i_query("", append_text="<img>")
+    negative_text = negative_prompt or ""
+    image_negative_text = "<image>" * len(reference_sizes)
+    if negative_text:
+        image_negative_text += "\n" + negative_text
+    else:
+        pass
+    image_only_query = model._build_t2i_query(image_negative_text, append_text="<img>")
+    unconditioned_query = model._build_t2i_query(negative_text, append_text="<img>")
     branch_count = it2i_guidance_branch_count(cfg_scale, img_cfg_scale)
     if branch_count == 1:
         pass
@@ -206,13 +211,14 @@ def it2i_generate(
     timestep_shift: float,
     t_eps: float,
     memory_budget_bytes: int,
+    negative_prompt: str | None = None,
 ) -> torch.Tensor:
     model.config.t_eps = t_eps
     model.img_context_token_id = tokenizer.convert_tokens_to_ids("<IMG_CONTEXT>")
     model.img_start_token_id = tokenizer.convert_tokens_to_ids("<img>")
     reference_sizes_pixels = [image.size for image in images]
     queries = build_it2i_queries(
-        model, prompt, reference_sizes_pixels, cfg_scale, img_cfg_scale
+        model, prompt, reference_sizes_pixels, cfg_scale, img_cfg_scale, negative_prompt
     )
     query_input_ids = [
         tokenizer(query, return_tensors="pt")["input_ids"] for query in queries

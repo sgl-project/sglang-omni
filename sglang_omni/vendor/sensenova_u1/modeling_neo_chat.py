@@ -646,6 +646,7 @@ class NEOChatModel(PreTrainedModel, LayerwiseOffloadableModuleMixin):
         t_eps=0.02,
         think_mode=False,
         seed=0,
+        negative_prompt: str | None = None,
     ):
         assert self.concat_time_token_num == 0
         assert cfg_norm in ["cfg_zero_star", "global", "none", "channel"]
@@ -683,7 +684,7 @@ class NEOChatModel(PreTrainedModel, LayerwiseOffloadableModuleMixin):
             query_conditions[0] if len(query_conditions) == 1 else query_conditions
         )
         query_uncondition = (
-            self._build_t2i_query("", append_text=IMG_START_TOKEN)
+            self._build_t2i_query(negative_prompt or "", append_text=IMG_START_TOKEN)
             if needs_cfg
             else None
         )

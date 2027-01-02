@@ -238,6 +238,7 @@ class SenseNovaU1GenerationStage(PipelineStage):
                     steps=steps,
                     cfg_scale=float(batch.guidance_scale),
                     img_cfg_scale=edit_options["img_cfg_scale"],
+                    negative_prompt=batch.negative_prompt,
                     seed=seeds[0],
                     timestep_shift=generation_options.timestep_shift,
                     t_eps=generation_options.t_eps,
@@ -257,6 +258,7 @@ class SenseNovaU1GenerationStage(PipelineStage):
                 batch_size=prompt_count,
                 t_eps=generation_options.t_eps,
                 think_mode=generation_options.think_mode,
+                negative_prompt=batch.negative_prompt,
                 seed=seed,
             )
         think_text = None

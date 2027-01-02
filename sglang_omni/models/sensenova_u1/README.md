@@ -13,6 +13,7 @@ export MODEL_PATH=/path/to/SenseNova-U1.5-8B-MoT
 sglang generate \
   --model-path "$MODEL_PATH" \
   --prompt "A red apple on a wooden table, natural window light." \
+  --negative-prompt "watermark, blurry" \
   --width 512 --height 512 \
   --num-inference-steps 4 --guidance-scale 4 --seed 42 \
   --save-output --output-file-name sensenova.png
@@ -34,7 +35,7 @@ With `tp_size > 1`, `batching_max_size` must be `1`. A single request can still 
 
 Cancellation does not stop generation early when the stage uses more than one device. An aborted request keeps the stage busy until its generation finishes.
 
-Both `/v1/images/generations` and `/v1/images/edits` accept the Cache-DiT settings below.
+Both `/v1/images/generations` (JSON) and `/v1/images/edits` (multipart form) accept `negative_prompt` as an optional string. It replaces the empty text in the negative CFG branches; editing preserves reference images in the text-negative branch. The default is omitted or empty text, and the parameter has no effect when guidance is disabled. Image control tokens are not allowed in the negative prompt. Both endpoints also accept the Cache-DiT settings below.
 
 ## Layerwise offload
 
@@ -62,6 +63,7 @@ The same server handles text-to-image requests at /v1/images/generations and edi
 curl http://localhost:30000/v1/images/edits \
   -F 'image=@reference.png' \
   -F 'prompt=Change the background to a snowy forest.' \
+  -F 'negative_prompt=watermark, blurry' \
   -F 'size=1024x1024' \
   -F 'seed=42' \
   -F 'num_inference_steps=50' \
