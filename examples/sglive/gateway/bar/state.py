@@ -20,6 +20,7 @@ from typing import BinaryIO, Literal, Protocol
 
 from gateway.bar.colors import COLORS
 
+BAR_WINDOW_NAME = "SGLive Floating Bar"
 LINE_CHARACTERS = 120
 # Why a task ended: the box shows it on several lines, and what to do comes last.
 NOTICE_CHARACTERS = 300
@@ -1787,7 +1788,6 @@ class BarProcess:
         self.process = process
         # In a virtual environment on Windows the started process is only a launcher, so the bar there sends the process that owns its windows.
         self.window_process_id = process.pid
-        self.display_id = 0
         self.lines: queue.Queue[bytes | None] = queue.Queue(maxsize=QUEUED_LINES)
         self.is_open = True
         self.control_loop = control_loop
@@ -1833,8 +1833,6 @@ class BarProcess:
             event_type = event.get("type")
             if event_type == "bar_process" and type(event.get("id")) is int:
                 self.window_process_id = event["id"]
-            elif event_type == "bar_display" and type(event.get("id")) is int:
-                self.display_id = event["id"]
             elif event_type == "bar_ack" and type(event.get("id")) is int:
                 self.control_loop.call_soon_threadsafe(self.acknowledge, event["id"])
             elif (

@@ -1821,8 +1821,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         gateway = Gateway()
         page = unfocused_page()
         page.manage_desktop.return_value = True
-        gateway.bar = MagicMock(display_id=9)
-        page.desktop_display = MagicMock(side_effect=lambda display: display)
+        page.desktop_display = MagicMock(return_value=9)
         gateway.tabs = Tabs([page])
         gateway.task_target = (MagicMock(display_id=7), object())
         gateway.executor = MagicMock()
@@ -1876,7 +1875,6 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         gateway = Gateway()
         page = unfocused_page()
         gateway.tabs = Tabs([page])
-        gateway.bar = MagicMock(display_id=9)
         gateway.task_target = (MagicMock(display_id=7), object())
         page.desktop_display = MagicMock(return_value=9)
         page.desktop_spaces = MagicMock()

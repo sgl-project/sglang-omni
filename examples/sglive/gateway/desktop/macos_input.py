@@ -412,7 +412,7 @@ def scroll(pixels: int) -> None:
 
 
 def window_frames(
-    pid: int, *, on_screen_only: bool = True
+    pid: int, *, on_screen_only: bool = True, title: str | None = None
 ) -> list[tuple[float, float, float, float]]:
     """Visible window frames, in the same Quartz coordinates as pointer events."""
     windows = Q.CGWindowListCopyWindowInfo(
@@ -428,6 +428,7 @@ def window_frames(
         if (
             window.get("kCGWindowOwnerPID") == pid
             and window.get("kCGWindowName") != "SGLive Agent Pointer"
+            and (title is None or window.get("kCGWindowName") == title)
         ):
             rect = window["kCGWindowBounds"]
             frames.append(

@@ -12871,8 +12871,6 @@ def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
         "unchanged",
         "stopped",
         "missing",
-        "single",
-        "ambiguous",
         "switch",
         "delete",
         "changed",
@@ -12903,7 +12901,7 @@ async def test_create_desktop_presses_once_and_checks_the_display(
         return True
 
     def press(element: Mock, action: str) -> int:
-        if outcome in ("added", "single"):
+        if outcome == "added":
             listing.AXChildren.append(2)
         return 0
 
@@ -12914,14 +12912,7 @@ async def test_create_desktop_presses_once_and_checks_the_display(
     monkeypatch.setattr(macos.ax, "attribute", getattr)
     monkeypatch.setattr(macos, "MISSION_CONTROL_TIMEOUT", 0.05)
     monkeypatch.setattr(macos, "MISSION_CONTROL_POLL", 0.01)
-    displays = {7: ()} if outcome == "single" else {7: (), 8: ()}
-    monkeypatch.setattr(macos, "active_displays", lambda: displays)
-    target = 0 if outcome in ("single", "ambiguous") else 7
-    if outcome == "ambiguous":
-        with pytest.raises(PlaywrightError, match="target display"):
-            macos.DesktopPage.desktop_display(Mock(), target)
-        return
-    display_id = macos.DesktopPage.desktop_display(Mock(), target)
+    display_id = 7
     snapshot = None
     action = {"action": "create_desktop"}
     if outcome in ("switch", "delete", "changed"):
@@ -12955,7 +12946,7 @@ async def test_create_desktop_presses_once_and_checks_the_display(
     task = macos.DesktopPage.manage_desktop(
         Mock(), display_id, action, snapshot, allowed, stopped
     )
-    if outcome in ("added", "single"):
+    if outcome == "added":
         assert await task
     elif outcome == "unchanged":
         with pytest.raises(macos.Unanswered):
@@ -12974,7 +12965,7 @@ async def test_create_desktop_presses_once_and_checks_the_display(
         return
     else:
         assert not await task
-    if outcome in ("added", "unchanged", "single"):
+    if outcome in ("added", "unchanged"):
         framework.AXUIElementPerformAction.assert_called_once_with(button, "AXPress")
     else:
         framework.AXUIElementPerformAction.assert_not_called()
@@ -13002,3 +12993,44 @@ async def test_delete_desktop_confirmation_survives_window_change(
     runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
     runner.may_act.set()
     assert await runner.allowed({"action": "delete_desktop", "desktop": 2}, 1, 2)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS window list")
+def test_desktop_display_tracks_only_the_bar(monkeypatch: pytest.MonkeyPatch) -> None:
+    displays = {7: (0, 0, 800, 600), 9: (-800, 0, 0, 600)}
+    monkeypatch.setattr(macos, "active_displays", lambda: displays)
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.pointer_bar = Mock()
+    page.pointer_bar.process.pid = 42
+    page.pointer_bar.process.poll.return_value = None
+
+    def window(pid: int, title: str, x: int) -> dict:
+        return {
+            "kCGWindowOwnerPID": pid,
+            "kCGWindowName": title,
+            "kCGWindowBounds": {"X": x, "Y": 20, "Width": 100, "Height": 40},
+        }
+
+    panel = window(42, macos.BAR_WINDOW_NAME, -80)
+    windows = [
+        window(42, "SGLive Request", 50),
+        window(42, "SGLive Task Box", 20),
+        window(43, macos.BAR_WINDOW_NAME, 30),
+        panel,
+    ]
+    query = Mock(return_value=windows)
+    monkeypatch.setattr(macos_input.Q, "CGWindowListCopyWindowInfo", query)
+    assert page.desktop_display() == 9
+    query.assert_called_once_with(Q.kCGWindowListOptionAll, Q.kCGNullWindowID)
+    panel["kCGWindowBounds"]["X"] = 40
+    assert page.desktop_display() == 7
+    for candidates in (
+        [panel, panel],
+        [window(42, macos.BAR_WINDOW_NAME, 900)],
+        windows[:-1],
+    ):
+        query.return_value = candidates
+        with pytest.raises(PlaywrightError, match="target display"):
+            page.desktop_display()
+    displays.pop(9)
+    assert page.desktop_display() == 7

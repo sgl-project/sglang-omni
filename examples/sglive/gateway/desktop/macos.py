@@ -22,7 +22,7 @@ import CoreMedia as CM
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
-from gateway.bar.state import BarProcess
+from gateway.bar.state import BAR_WINDOW_NAME, BarProcess
 from gateway.desktop import accessibility as ax
 from gateway.desktop.beside_user import wait_beside_user
 from gateway.desktop.macos_app_lookup import (
@@ -949,12 +949,20 @@ class DesktopPage:
         if system_asks(pid, on_screen_windows(), bundle_id):
             raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
 
-    def desktop_display(self, display_id: int) -> int:
+    def desktop_display(self) -> int:
         displays = active_displays()
-        if display_id in displays:
-            return display_id
-        if not display_id and len(displays) == 1:
+        if len(displays) == 1:
             return next(iter(displays))
+        bar = self.pointer_bar
+        if bar is not None and bar.process.poll() is None:
+            frames = window_frames(
+                bar.process.pid, on_screen_only=False, title=BAR_WINDOW_NAME
+            )
+            if len(frames) == 1:
+                frame = frames[0]
+                display_id = display_for_window(frame, displays)
+                if overlaps(frame, displays[display_id]):
+                    return display_id
         raise PlaywrightError("Cannot identify the floating bar's target display")
 
     def desktop_spaces(self, display_id: int) -> Spaces:

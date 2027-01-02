@@ -3110,7 +3110,7 @@ class Routing:
         )
         snapshot = None
         if desktop_action:
-            display_id = page.desktop_display(self.bar.display_id if self.bar else 0)
+            display_id = page.desktop_display()
             if kind != "create_desktop":
                 snapshot = page.desktop_spaces(display_id)
                 number = snapshot.resolve(action["desktop"], kind == "delete_desktop")
@@ -3150,9 +3150,7 @@ class Routing:
                 elif outcome != "done":
                     raise PlaywrightError(message)
             elif desktop_action:
-                if display_id != page.desktop_display(
-                    self.bar.display_id if self.bar else 0
-                ):
+                if display_id != page.desktop_display():
                     raise PlaywrightError("The floating bar changed displays")
                 if not await page.manage_desktop(
                     display_id,
