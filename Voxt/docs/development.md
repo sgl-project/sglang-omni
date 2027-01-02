@@ -69,6 +69,12 @@ scripts/mac.sh scripts/mac-regress.sh   # the real models on a Mac: runtimes, ev
 
 The store's tests use MyGo's SQLite plugin, which downloads its library once (checked against its SHA-256) or uses `MYGO_SQLITE_LIBRARY`. On Linux the overlay's pixel checks of Chinese text need a CJK font (Ubuntu: `fonts-noto-cjk`).
 
+Voxt CI runs the same tests on Windows too (`go-windows`), where the Windows helper's tests and the app's Windows branches run. Tests that still expect the Mac fail there, and `testdata/windows-known-failures.txt` lists them: the job fails on a failure the list does not name, and on a listed test that passes. When your change makes a listed test pass on Windows, remove its line and lower `windowsKnownFailuresSize` in `internal/archtest`; never add a line for a new failure. The list follows the CI runner, which may create symlinks: on a Windows without Developer Mode, the tests that make symlinks fail too. On Windows, run the same check from `Voxt/`:
+
+```sh
+CGO_ENABLED=0 go test -json -count=1 ./... > go-test.json; go run ./internal/tools/knownfailures testdata/windows-known-failures.txt < go-test.json
+```
+
 Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch` and `TestSignedHarnessBrowserRoute`
 with the signed DeepSeek Harness 0.3.0-rc.5 or later installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
