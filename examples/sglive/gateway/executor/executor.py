@@ -28,6 +28,7 @@ from gateway.executor.actions import (
     after_thinking,
     is_command,
     one_word,
+    presses_enter,
     presses_focused,
     same_action,
     split_shortcut,
@@ -240,10 +241,10 @@ SAYS_SENT = re.compile(
 SAYS_NOT_SENT = re.compile(
     r"(?:\b(?:not|never)|n['’]t)\s+(?:\w+\s+){0,2}(?:sent|submitted|replied)\b"
     # The object can stand between, as in "没有把报告发送给 Bob"; "未读邮件已发送" is a claim all the same.
-    r"|(?:[没沒]|未(?![读讀])|[无無]法|不能)[^，。；！？、,;!?\n已]{0,40}?(?:发|發|回复|回覆|提交)\S{0,3}"
+    r"|(?:[没沒]|未(?![读讀])|[无無]法|不能)[^，。；！？、,;!?\n已]{0,40}?(?:发|發|回复|回覆|提交)[^，。；！？、,;!?\s已]{0,3}"
     # Only these words may follow 不 and 别: "不小心发给了 Bob" and "分别发给了两人" are claims.
     r"|(?:不|(?<![分特])[别別]|勿|取消)(?:[会會要能再想必用可需直接立即马馬上打算准备準備应應该該]){0,6}(?:[把将將给給向][^，。；！？、,;!?\n已]{0,40}?)?"
-    r"(?:发|發|回复|回覆|提交)\S{0,3}",
+    r"(?:发|發|回复|回覆|提交)[^，。；！？、,;!?\s已]{0,3}",
     re.I,
 )
 # A bare done after this note confirms the answer before it.
@@ -257,6 +258,9 @@ REFRESHES = re.compile(
 )
 
 
+SHIFT_KEY = re.compile(r"\bshift\b", re.I)
+
+
 def may_have_sent(actions: list[dict]) -> bool:
     """False when no step is known to send. A control without a name may."""
     for action in actions:
@@ -265,7 +269,8 @@ def may_have_sent(actions: list[dict]) -> bool:
             # A Send that is greyed out does nothing.
             continue
         elif (
-            presses_focused(action)
+            # Space and Shift+Enter write in a text field. Where they did press Send, the question names them.
+            (presses_enter(action) and not SHIFT_KEY.search(action.get("key", "")))
             or (kind in ("type", "append") and action["text"].endswith("\n"))
             or (
                 kind in ("click", "double_click")
@@ -2795,7 +2800,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     * bool(step.action.get("disabled"))
                                     for step in self.metrics
                                     if step.action["action"]
-                                    in ("click", "double_click", "key")
+                                    in ("click", "double_click", "key", "hold")
                                 )
                                 doubt = (
                                     f"{SENT_DOUBT} you pressed only {pressed or 'nothing'}. If the user only asks whether it was "
