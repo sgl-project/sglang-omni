@@ -18,6 +18,12 @@ from safetensors.torch import save_file as save_safetensors
 from transformers import AutoTokenizer
 
 from sglang_omni.models.amphionlive.frontend_contract import FrontendContract
+from sglang_omni.models.amphionlive.prompt_profiles import (
+    CHINESE_PROMPTS_FILENAME,
+    DEFAULT_CHINESE_SYSTEM_PROMPTS,
+    DEFAULT_V5_1_DELEGATION_PROMPTS,
+    DELEGATION_PROMPTS_V5_1_FILENAME,
+)
 from sglang_omni.models.amphionlive.spec import (
     SUPPORTED_BACKBONE_MODEL_TYPES,
     AmphionLiveSpec,
@@ -418,6 +424,15 @@ def export_hf_bundle(
         metadata={"format": "pt"},
     )
     shutil.copy2(resolved_contract_path, output_dir / "frontend_contract.json")
+    # Note: the MLX runtime reads its Chinese and delegation prompts from here.
+    for filename, prompts in (
+        (CHINESE_PROMPTS_FILENAME, DEFAULT_CHINESE_SYSTEM_PROMPTS),
+        (DELEGATION_PROMPTS_V5_1_FILENAME, DEFAULT_V5_1_DELEGATION_PROMPTS),
+    ):
+        (output_dir / filename).write_text(
+            json.dumps(prompts, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
     link_or_copy(talker_dir, output_dir / "talker", copy_assets=copy_assets)
     link_or_copy(encoder_dir, output_dir / "encoder", copy_assets=copy_assets)

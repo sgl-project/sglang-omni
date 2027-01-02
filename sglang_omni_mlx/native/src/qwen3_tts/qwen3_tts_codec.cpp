@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 
 #include <mlx/memory.h>
 
@@ -163,13 +164,32 @@ mx::array SpeechDecoder::Snake(const mx::array &x,
                             checkpoint_.Weight(prefix + ".beta"), true);
 }
 
+mx::array SpeechDecoder::PrependTail(const mx::array &x,
+                                     const std::string &prefix, int length,
+                                     StreamState &state) {
+  const auto kept = state.conv_tails.find(prefix);
+  const mx::array joined = mx::concatenate(
+      {kept != state.conv_tails.end()
+           ? kept->second
+           : mx::zeros({x.shape(0), length, x.shape(2)}, x.dtype()),
+       x},
+      1);
+  state.conv_tails.insert_or_assign(
+      prefix, omni_common::SliceAxis(joined, 1, joined.shape(1) - length,
+                                     joined.shape(1)));
+  return joined;
+}
+
 mx::array SpeechDecoder::CausalConvolution(const mx::array &x,
                                            const std::string &prefix,
-                                           int dilation, int groups) const {
+                                           int dilation, int groups,
+                                           StreamState *state) const {
   const mx::array &weight = checkpoint_.Weight(prefix + ".weight");
   const int padding = (weight.shape(1) - 1) * dilation;
-  const mx::array padded =
-      padding > 0 ? mx::pad(x, {{0, 0}, {padding, 0}, {0, 0}}) : x;
+  const mx::array padded = padding == 0 ? x
+                           : state == nullptr
+                               ? mx::pad(x, {{0, 0}, {padding, 0}, {0, 0}})
+                               : PrependTail(x, prefix, padding, *state);
   const mx::array y = mx::conv1d(padded, weight, 1, 0, dilation, groups);
   if (checkpoint_.Has(prefix + ".bias")) {
     return mx::add(y, checkpoint_.Weight(prefix + ".bias"));
@@ -180,16 +200,24 @@ mx::array SpeechDecoder::CausalConvolution(const mx::array &x,
 
 mx::array SpeechDecoder::TransposedConvolution(const mx::array &x,
                                                const std::string &prefix,
-                                               int stride) const {
+                                               int stride,
+                                               StreamState *state) const {
   const mx::array &phases = checkpoint_.Weight(prefix + ".weight");
-  const mx::array y = omni_common::ConvolveTransposed(x, phases, stride,
-                                                      phases.shape(1) * stride);
-  return mx::add(
-      mx::slice(y, {0, 0, 0}, {y.shape(0), x.shape(1) * stride, y.shape(2)}),
-      checkpoint_.Weight(prefix + ".bias"));
+  const int taps = phases.shape(1);
+  const int length = x.shape(1) * stride;
+  const mx::array y =
+      state != nullptr && taps > 1
+          ? mx::reshape(
+                mx::conv1d(PrependTail(x, prefix, taps - 1, *state), phases),
+                {x.shape(0), length, -1})
+          : omni_common::SliceAxis(omni_common::ConvolveTransposed(
+                                       x, phases, stride, taps * stride),
+                                   1, 0, length);
+  return mx::add(y, checkpoint_.Weight(prefix + ".bias"));
 }
 
-mx::array SpeechDecoder::TransformerLayer(const mx::array &x, int layer) const {
+mx::array SpeechDecoder::TransformerLayer(const mx::array &x, int layer,
+                                          StreamState *state) const {
   const std::string prefix =
       std::string(kPrefix) + ".pre_transformer.layers." + std::to_string(layer);
   const int batch = x.shape(0);
@@ -204,13 +232,26 @@ mx::array SpeechDecoder::TransformerLayer(const mx::array &x, int layer) const {
         {0, 2, 1, 3});
   };
   const auto rotate = [&](const mx::array &projected) {
-    return mx::fast::rope(projected, head_dim_, false, rope_theta_, 1.0f, 0);
+    return mx::fast::rope(projected, head_dim_, false, rope_theta_, 1.0f,
+                          state == nullptr ? 0 : state->position);
   };
+  mx::array keys = rotate(heads("k_proj"));
+  mx::array values = heads("v_proj");
+  if (state != nullptr) {
+    std::tie(keys, values) =
+        state->transformer_caches[layer].UpdateAndFetch(keys, values);
+    // The frames the new ones' windows reach.
+    const int total = keys.shape(2);
+    const int reach = std::min(total, sliding_window_frames_ + length - 1);
+    keys = omni_common::SliceAxis(keys, 2, total - reach, total);
+    values = omni_common::SliceAxis(values, 2, total - reach, total);
+  } else {
+  }
   // Note (Jiaxin Deng): the decoder's attention is causal within its
   // sliding window, as the CUDA vocoder's; a full causal mask changes the
   // samples of chunks longer than the window.
   const mx::array attended = mx::fast::scaled_dot_product_attention(
-      rotate(heads("q_proj")), rotate(heads("k_proj")), heads("v_proj"),
+      rotate(heads("q_proj")), keys, values,
       static_cast<float>(std::pow(static_cast<double>(head_dim_), -0.5)),
       sliding_window_frames_, "causal");
   const mx::array attention_output = checkpoint_.Linear(
@@ -232,7 +273,7 @@ mx::array SpeechDecoder::TransformerLayer(const mx::array &x, int layer) const {
                                       mlp_output));
 }
 
-mx::array SpeechDecoder::Decode(const mx::array &codes) const {
+mx::array SpeechDecoder::Run(const mx::array &codes, StreamState *state) const {
   const std::string prefix = kPrefix;
   const int frame_count = codes.shape(0);
   // [1, frames] per codebook; each quantizer sums its codebooks' rows and
@@ -261,12 +302,12 @@ mx::array SpeechDecoder::Decode(const mx::array &codes) const {
                                   codebook_count_ - semantic_codebook_count_));
   } else {
   }
-  hidden = CausalConvolution(hidden, prefix + ".pre_conv.conv", 1, 1);
+  hidden = CausalConvolution(hidden, prefix + ".pre_conv.conv", 1, 1, state);
 
   const std::string transformer = prefix + ".pre_transformer";
   hidden = checkpoint_.Linear(hidden, transformer + ".input_proj");
   for (int layer = 0; layer < transformer_layer_count_; ++layer) {
-    hidden = TransformerLayer(hidden, layer);
+    hidden = TransformerLayer(hidden, layer, state);
   }
   hidden = checkpoint_.Linear(
       checkpoint_.RmsNorm(hidden, transformer + ".norm", rms_norm_eps_),
@@ -276,11 +317,11 @@ mx::array SpeechDecoder::Decode(const mx::array &codes) const {
     const std::string stage_prefix =
         prefix + ".upsample." + std::to_string(stage);
     hidden = TransposedConvolution(hidden, stage_prefix + ".0.conv",
-                                   upsampling_ratios_[stage]);
+                                   upsampling_ratios_[stage], state);
     const std::string block = stage_prefix + ".1";
     const mx::array residual = hidden;
-    mx::array x =
-        CausalConvolution(hidden, block + ".dwconv.conv", 1, hidden.shape(2));
+    mx::array x = CausalConvolution(hidden, block + ".dwconv.conv", 1,
+                                    hidden.shape(2), state);
     x = checkpoint_.LayerNorm(x, block + ".norm", kConvNextNormEps);
     x = omni_common::Gelu(checkpoint_.Linear(x, block + ".pwconv1"));
     x = checkpoint_.Linear(x, block + ".pwconv2");
@@ -289,35 +330,66 @@ mx::array SpeechDecoder::Decode(const mx::array &codes) const {
   }
 
   const std::string stack = prefix + ".decoder";
-  mx::array wave = CausalConvolution(hidden, stack + ".0.conv", 1, 1);
+  mx::array wave = CausalConvolution(hidden, stack + ".0.conv", 1, 1, state);
   for (size_t stage = 0; stage < upsample_rates_.size(); ++stage) {
     const std::string block =
         stack + "." + std::to_string(stage + 1) + ".block";
     wave = Snake(wave, block + ".0");
-    wave =
-        TransposedConvolution(wave, block + ".1.conv", upsample_rates_[stage]);
+    wave = TransposedConvolution(wave, block + ".1.conv",
+                                 upsample_rates_[stage], state);
     for (size_t unit = 0; unit < kResidualDilations.size(); ++unit) {
       const std::string unit_prefix = block + "." + std::to_string(unit + 2);
       mx::array x = Snake(wave, unit_prefix + ".act1");
       x = CausalConvolution(x, unit_prefix + ".conv1.conv",
-                            kResidualDilations[unit], 1);
+                            kResidualDilations[unit], 1, state);
       x = Snake(x, unit_prefix + ".act2");
-      x = CausalConvolution(x, unit_prefix + ".conv2.conv", 1, 1);
+      x = CausalConvolution(x, unit_prefix + ".conv2.conv", 1, 1, state);
       wave = mx::add(x, wave);
     }
     // Note (XXXXRT666): each stage's buffers are larger than the last's, so as
     // one graph the freed ones stay live until the end; evaluated per stage
     // and waited on, so the next stage reuses this one's buffers, a 19 s chunk
-    // peaks 1.5 GB lower.
-    mx::eval(wave);
+    // peaks 1.5 GB lower. A stream's few frames are one graph.
+    if (state == nullptr) {
+      mx::eval(wave);
+    } else {
+    }
   }
   const int output_stage = static_cast<int>(upsample_rates_.size()) + 1;
   wave = Snake(wave, stack + "." + std::to_string(output_stage));
   wave = CausalConvolution(
-      wave, stack + "." + std::to_string(output_stage + 1) + ".conv", 1, 1);
+      wave, stack + "." + std::to_string(output_stage + 1) + ".conv", 1, 1,
+      state);
   return mx::reshape(mx::clip(mx::astype(wave, mx::float32), mx::array(-1.0f),
                               mx::array(1.0f)),
                      {-1});
+}
+
+mx::array SpeechDecoder::Decode(const mx::array &codes) const {
+  return Run(codes, nullptr);
+}
+
+SpeechDecoder::StreamState SpeechDecoder::NewStreamState() const {
+  StreamState state;
+  state.transformer_caches.resize(transformer_layer_count_);
+  return state;
+}
+
+mx::array SpeechDecoder::DecodeStep(const mx::array &codes,
+                                    StreamState &state) const {
+  const mx::array audio = Run(codes, &state);
+  state.position += codes.shape(0);
+  std::vector<mx::array> outputs = {audio};
+  for (const auto &[prefix, tail] : state.conv_tails) {
+    outputs.push_back(tail);
+  }
+  for (const omni_common::KVCache &cache : state.transformer_caches) {
+    for (const mx::array &array : cache.Arrays()) {
+      outputs.push_back(array);
+    }
+  }
+  mx::eval(outputs);
+  return audio;
 }
 
 SpeechStream::SpeechStream(const SpeechDecoder &decoder, bool streamed,

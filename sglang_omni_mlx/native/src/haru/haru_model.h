@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "common/gated_delta.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "haru/haru_codec.h"
@@ -21,11 +22,10 @@ namespace haru {
 
 namespace mx = mlx::core;
 
-// One layer's state: a gated delta layer's convolution tail and recurrent
-// state, or an attention layer's keys and values.
+// One layer's state: a gated delta layer's, or an attention layer's keys and
+// values.
 struct LayerCache {
-  std::optional<mx::array> convolution_state; // [B, kernel - 1, conv_dim]
-  std::optional<mx::array> recurrent_state;   // [B, Hv, Dv, Dk] float32
+  std::optional<omni_common::GatedDeltaState> gated_delta;
   omni_common::KVCache attention;
 };
 
@@ -78,12 +78,6 @@ private:
   // RMS norm computed in float32 with the zero-centred float32 gain.
   mx::array Fp32Norm(const mx::array &x, const std::string &prefix,
                      float eps) const;
-  // Normalized input and the layer's states -> output, next convolution state
-  // and next recurrent state.
-  std::vector<mx::array>
-  GatedDeltaForward(const mx::array &x, const std::string &prefix,
-                    const mx::array &convolution_state,
-                    const mx::array &recurrent_state) const;
   // One Gated DeltaNet layer on {hidden, convolution state, recurrent state};
   // returns the same three.
   std::vector<mx::array> LinearLayer(const std::vector<mx::array> &inputs,
@@ -106,6 +100,7 @@ private:
   HaruConfig config_;
   omni_common::Checkpoint checkpoint_;
   int layer_count_;
+  omni_common::GatedDeltaConfig gated_delta_;
   std::vector<bool> linear_layers_; // per layer: Gated DeltaNet or attention
   // Per layer, compiled for one position; empty for the other layer kind.
   std::vector<CompiledGraph> compiled_linear_layers_;

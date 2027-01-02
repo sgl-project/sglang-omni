@@ -6,8 +6,10 @@
 
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "common/kv_cache.h"
 #include "common/layers.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
@@ -16,12 +18,24 @@ namespace qwen3_tts {
 
 class SpeechDecoder {
 public:
+  // What a stream keeps between steps: each causal convolution's last inputs
+  // and the transformer's keys and values.
+  struct StreamState {
+    int position = 0;
+    std::vector<omni_common::KVCache> transformer_caches;
+    std::unordered_map<std::string, mlx::core::array> conv_tails;
+  };
+
   // Reads speech_tokenizer/config.json and its safetensors.
   explicit SpeechDecoder(
       const std::filesystem::path &speech_tokenizer_directory);
 
   // Codes [frames, codebooks] to float32 samples [frames * samples_per_frame].
   mlx::core::array Decode(const mlx::core::array &codes) const;
+  StreamState NewStreamState() const;
+  // Decode for a stream's next frames; evaluates the samples and the state.
+  mlx::core::array DecodeStep(const mlx::core::array &codes,
+                              StreamState &state) const;
   int samples_per_frame() const { return samples_per_frame_; }
   int sample_rate() const { return sample_rate_; }
   int codebook_count() const { return codebook_count_; }
@@ -32,17 +46,25 @@ private:
   // MLX's layout, transposed ones as their stride-1 phases.
   static omni_common::WeightMap PrepareWeights(const nlohmann::json &config,
                                                omni_common::WeightMap weights);
-  mlx::core::array TransformerLayer(const mlx::core::array &x, int layer) const;
+  // The functions below continue the stream state belongs to; with none, x
+  // starts at the first frame.
+  mlx::core::array Run(const mlx::core::array &codes, StreamState *state) const;
+  mlx::core::array TransformerLayer(const mlx::core::array &x, int layer,
+                                    StreamState *state) const;
   mlx::core::array Snake(const mlx::core::array &x,
                          const std::string &prefix) const;
+  // x after the length inputs before it, whose last length are kept.
+  static mlx::core::array PrependTail(const mlx::core::array &x,
+                                      const std::string &prefix, int length,
+                                      StreamState &state);
   // A causal convolution: left padding of the dilated kernel's reach.
   mlx::core::array CausalConvolution(const mlx::core::array &x,
                                      const std::string &prefix, int dilation,
-                                     int groups) const;
+                                     int groups, StreamState *state) const;
   // A transposed convolution trimmed on the right to stride times its input.
   mlx::core::array TransposedConvolution(const mlx::core::array &x,
-                                         const std::string &prefix,
-                                         int stride) const;
+                                         const std::string &prefix, int stride,
+                                         StreamState *state) const;
 
   omni_common::Checkpoint checkpoint_;
   int codebook_count_;

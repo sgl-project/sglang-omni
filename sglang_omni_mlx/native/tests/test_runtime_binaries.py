@@ -33,6 +33,7 @@ SERVED_KINDS = {
     "gpt_sovits_server": ("gpt_sovits",),
     "haru_server": ("haru",),
     "firered_tts3_server": ("firered_tts3",),
+    "amphionlive_server": ("amphionlive",),
 }
 SYSTEM_LIBRARY_PREFIXES = ("/usr/lib/", "/System/Library/")
 
@@ -178,6 +179,13 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("firered_tts3_server", ("--max-queued-requests", "-1"), "--max-queued-requests must not be negative"),
         ("firered_tts3_server", ("--request-timeout-s", "0"), "--request-timeout-s must be above 0"),
         ("firered_tts3_server", ("--allowed-local-media-path", "does-not-exist"), "--allowed-local-media-path must be a directory"),
+        ("amphionlive_server", ("--max-context-tokens", "100"), "--max-context-tokens must be at least 4096"),
+        ("amphionlive_server", ("--idle-pause", "maybe"), "--idle-pause must be 0, 1, true or false"),
+        ("amphionlive_server", ("--vad-path", "does-not-exist"), "--vad-path must be an existing directory"),
+        ("amphionlive_server", ("--talker-model-path", "does-not-exist"), "--talker-model-path must be an existing directory"),
+        ("amphionlive_server", ("--output-sample-rate", "16000"), "--output-sample-rate must be 24000 or 48000"),
+        ("amphionlive_server", ("--mode", "chat"), "--mode must be qa or delegation"),
+        ("amphionlive_server", ("--language", "fr"), "--language must be en or zh"),
     ],
 )  # fmt: skip
 def test_invalid_server_flags_exit_before_the_load(

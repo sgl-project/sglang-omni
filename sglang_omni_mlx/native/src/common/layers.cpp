@@ -198,6 +198,18 @@ mx::array Scalar(float value, const mx::array &like) {
   return Scalar(value, like.dtype());
 }
 
+mx::array SliceLast(const mx::array &x, int begin, int end) {
+  return SliceAxis(x, static_cast<int>(x.ndim()) - 1, begin, end);
+}
+
+mx::array SliceAxis(const mx::array &x, int axis, int begin, int end) {
+  mx::Shape start(x.ndim(), 0);
+  mx::Shape stop = x.shape();
+  start[axis] = begin;
+  stop[axis] = end;
+  return mx::slice(x, start, stop);
+}
+
 // Note (Jiaxin Deng): compiled shapeless as mlx.nn does, so each activation
 // is one fused kernel instead of one per elementwise op.
 mx::array Gelu(const mx::array &x) {
