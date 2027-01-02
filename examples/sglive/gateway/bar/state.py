@@ -20,6 +20,7 @@ from typing import BinaryIO, Literal, Protocol
 
 from gateway.bar.colors import COLORS
 
+BAR_WINDOW_NAME = "SGLive Floating Bar"
 LINE_CHARACTERS = 120
 # Why a task ended: the box shows it on several lines, and what to do comes last.
 NOTICE_CHARACTERS = 300
@@ -657,6 +658,20 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
+    elif kind in ("switch_desktop", "delete_desktop"):
+        number = action["desktop"]
+        if kind == "delete_desktop":
+            description = (
+                f"删除悬浮栏所在屏幕的第 {number} 个桌面，窗口将移到其他桌面"
+                if chinese
+                else f"Remove desktop {number} on the bar's display and move its windows"
+            )
+        else:
+            description = (
+                f"切换到桌面 {number}" if chinese else f"Switch to desktop {number}"
+            )
+    elif kind == "create_desktop":
+        description = "新建桌面" if chinese else "create a desktop"
     elif kind == "set_system_volume":
         volume_percent = action["percent"]
         description = (

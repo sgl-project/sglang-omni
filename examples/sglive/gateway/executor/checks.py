@@ -98,6 +98,9 @@ PLAIN_BUTTONS = (
 UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
 # Actions that do the same whichever window is in front.
 WINDOWLESS_ACTIONS = (
+    "create_desktop",
+    "switch_desktop",
+    "delete_desktop",
     "open_app",
     "set_system_volume",
     "adjust_system_volume",

@@ -28,6 +28,7 @@ from gateway.bar.pointer import (
     user_pointer,
 )
 from gateway.bar.state import (
+    BAR_WINDOW_NAME,
     BOX_HEIGHT,
     BOX_WIDTH,
     GLASS_OPACITY,
@@ -552,6 +553,7 @@ def main() -> None:
         False,
     )
     last_layout = None
+    panel.setTitle_(BAR_WINDOW_NAME)
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
         AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces

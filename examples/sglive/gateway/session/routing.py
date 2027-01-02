@@ -3119,6 +3119,22 @@ class Routing:
     ) -> bool | None:
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
+        desktop_action = (
+            MACOS
+            and not CLIENT
+            and kind in ("create_desktop", "switch_desktop", "delete_desktop")
+        )
+        snapshot = None
+        if desktop_action:
+            display_id = page.desktop_display()
+            if kind != "create_desktop":
+                snapshot = page.desktop_spaces(display_id)
+                number = snapshot.resolve(action["desktop"], kind == "delete_desktop")
+                action = {**action, "desktop": number}
+            else:
+                pass
+        else:
+            pass
         self.fast_action_id += 1
         action_details = {
             "action_id": self.fast_action_id,
@@ -3149,6 +3165,32 @@ class Routing:
                     raise Unanswered(message)
                 elif outcome != "done":
                     raise PlaywrightError(message)
+            elif desktop_action:
+                if display_id != page.desktop_display():
+                    raise PlaywrightError("The floating bar changed displays")
+                if not await page.manage_desktop(
+                    display_id,
+                    action,
+                    snapshot,
+                    self.executor.may_act,
+                    self.executor.stopped,
+                ):
+                    return
+                chinese = CJK_CHARACTER.search(self.task_text or "")
+                if kind == "create_desktop":
+                    answer = "已新建一个桌面。" if chinese else "Created one desktop."
+                elif kind == "switch_desktop":
+                    answer = (
+                        f"已切换到桌面 {number}。"
+                        if chinese
+                        else f"Switched to desktop {number}."
+                    )
+                else:
+                    answer = (
+                        f"已删除桌面 {number}。"
+                        if chinese
+                        else f"Removed desktop {number}."
+                    )
             elif kind in ("set_system_volume", "adjust_system_volume"):
                 volume_percent = page.set_system_volume(
                     action["percent"], relative=kind == "adjust_system_volume"
