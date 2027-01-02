@@ -834,6 +834,7 @@ PART_SELECTED_JS = (
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
+    wait_after_action: bool = False
     dispatch_permission: asyncio.Event | None = None
 
     def native_observation(self, target, permission, is_current):
@@ -2451,7 +2452,13 @@ class BrowserActions:
         """no_effect's note, with what the click landed on where the screenshot does not tell. has_changed is for another tab or a noted page change."""
         if self.load_stopped and history:
             return STOPPED_NOTE
-        note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
+        note = no_effect(
+            sample,
+            previous,
+            history,
+            pixels=self.pixel_coordinates,
+            wait_after_action=self.wait_after_action,
+        )
         if note and self.tabs.has_new_download(or_ended=note == WAITED_NOTE):
             # A download shows nothing on the page, and dialog_note tells of it.
             return ""

@@ -434,6 +434,7 @@ def no_effect(
     history: list[str],
     *,
     pixels: bool = False,
+    wait_after_action: bool = False,
 ) -> str:
     """The note the last action gets when the screen did not change after it, or an empty string."""
     if history and history[-1] == UNSEEN_DONE:
@@ -458,8 +459,18 @@ def no_effect(
         return ""
     elif history[-1] == "wait":
         # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
-        moved = sample is not previous and small_change(sample, previous)
-        return "" if moved else WAITED_NOTE
+        moved = sample is not previous and small_change(sample, previous, pixels=pixels)
+        if not moved:
+            return WAITED_NOTE
+        if not wait_after_action:
+            return ""
+        left, top, _, right, bottom = moved.split()
+        return (
+            "SMALL CHANGE: the screen changed in the area between screen coordinates "
+            f"(x={left}, y={top}) and (x={right}, y={bottom}). "
+            "Look there: if the request is finished, write done. "
+            "If that area has nothing to do with your action, the action had no effect"
+        )
     elif sample is not previous and (
         area := small_change(sample, previous, pixels=pixels)
     ):
