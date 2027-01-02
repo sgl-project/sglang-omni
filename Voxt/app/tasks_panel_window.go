@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -44,7 +45,7 @@ func (a *app) showTaskCapsule() bool {
 		return true
 	}
 	for _, item := range a.panelTasks() {
-		if !item.background {
+		if !item.background || item.visibleSnapshot().State == harness.Asking {
 			return true
 		}
 	}

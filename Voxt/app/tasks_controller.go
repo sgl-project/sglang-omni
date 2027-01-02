@@ -243,6 +243,10 @@ func (a *app) talkToTask(id string) {
 	if id != a.tasks.to {
 		a.tasks.problem = nil // The previous destination's send error no longer applies.
 	}
+	if item := a.task(id); item != nil {
+		// Follow up on the Tasks page also selects the task for speech.
+		item.background = false
+	}
 	a.tasks.to = id
 	a.tasksUI.focusDraft = id != ""
 	if a.panelVisible() {

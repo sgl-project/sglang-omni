@@ -267,6 +267,8 @@ func (a *app) newPanelTask() {
 		a.showTaskDraft(waitingTaskDraft{})
 		a.tasks.to, a.tasks.problem = "", nil
 	}
+	// A manual new task may reuse words saved from a shortcut.
+	a.tasks.quick = false
 	a.panel.selected = true
 	a.panelDraft()
 }

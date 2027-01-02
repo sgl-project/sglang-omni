@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
 
 func TestTrayBackgroundTask(t *testing.T) {
@@ -105,5 +106,92 @@ func TestTaskDraftKeepsBackgroundResult(t *testing.T) {
 	frames(r.tt)
 	if len(a.panel.result.rows) != 0 || item.background || a.panel.current != item.id {
 		t.Fatal("opening result did not restore the conversation")
+	}
+}
+
+func TestQuickTaskFollowUp(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	r.speak("first report")
+	a.tasks.quick = true
+	r.key(0, ui.KeyEnter)
+	item := a.tasks.items[0]
+	if !item.background {
+		t.Fatal("expected background task")
+	}
+	a.talkToTask(item.id)
+	a.tasksUI.draft = "append a table"
+	a.sendTask()
+	frames(r.tt)
+	if item.background || a.taskListening() != item.id {
+		t.Fatal("Follow up did not restore the recording target")
+	}
+	r.speak("one more line")
+	if a.tasks.to != item.id {
+		t.Fatal("speech went to a new task")
+	}
+}
+
+func TestManualTaskAfterQuickDraft(t *testing.T) {
+	for _, fold := range []bool{false, true} {
+		r := newPanelRig(t)
+		a := r.a
+		r.speak("keep my draft")
+		a.tasks.quick = true
+		if fold {
+			a.panelFold()
+		}
+		a.newPanelTask()
+		frames(r.tt)
+		if a.tasksUI.draft != "keep my draft" || r.view().Quick {
+			t.Errorf("fold %v: manual task inherited shortcut mode or lost text", fold)
+		}
+		a.sendTask()
+		if len(a.tasks.items) != 1 || a.tasks.items[0].background || !a.panel.open {
+			t.Errorf("fold %v: manual send did not stay open", fold)
+		}
+	}
+}
+
+func TestFoldedQuickQuestion(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	r.speak("make a file")
+	a.tasks.quick = true
+	r.key(0, ui.KeyEnter)
+	item := a.tasks.items[0]
+	r.change(item, func(s *harness.Snapshot) {
+		s.State = harness.Asking
+		s.Asks = []harness.Ask{{ID: "q", Questions: []harness.Question{{ID: "name", Text: "Which name?"}}}}
+	})
+	a.panelFold()
+	if !a.panelVisible() || a.panel.current != item.id || !a.showTaskCapsule() {
+		t.Fatal("folded question has no capsule")
+	}
+	a.reopenTaskPanel()
+	frames(r.tt)
+	if !a.panel.open || a.panel.current != item.id || !r.has("Which name?") {
+		t.Fatal("question was not reachable")
+	}
+}
+
+func TestQuickTaskEnterAndClick(t *testing.T) {
+	for _, via := range []string{"Enter", "Send"} {
+		t.Run(via, func(t *testing.T) {
+			r := newPanelRig(t)
+			a := r.a
+			r.speak("prepare a report")
+			a.tasks.quick = true
+			frames(r.tt)
+			if via == "Enter" {
+				r.key(0, ui.KeyEnter)
+			} else {
+				click(t, r.tt, "Send")
+				frames(r.tt)
+			}
+			if len(a.tasks.items) != 1 || len(*r.runs) != 1 || len((*r.runs)[0].said) != 1 || (*r.runs)[0].said[0].words != "prepare a report" || !a.tasks.items[0].background || a.panel.open || a.tasksUI.draft != "" {
+				t.Fatalf("expected exactly one background send, draft %q", a.tasksUI.draft)
+			}
+		})
 	}
 }
