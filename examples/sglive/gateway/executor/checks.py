@@ -1115,7 +1115,20 @@ class PageChecks:
                 pass
         else:
             pressed = None
+        windows_focus_checked = False
+        windows_focus = None
         if sensitive:
+            if (
+                WINDOWS
+                and not hits
+                and action["action"]
+                in ("type", "type_text", "key", "press_key", "enter", "hold")
+                and hasattr(self.page, "hit_focused")
+            ):
+                windows_focus_checked = True
+                windows_focus = await self.page.hit_focused()
+            else:
+                pass
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if addresses := await self.addresses(action):
                 # Note (Wilson Zheng): Qwen made up an address and pressed Send, and the question only said "Send".
@@ -1262,6 +1275,12 @@ class PageChecks:
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
+        if windows_focus_checked and not self.page.same_hits(
+            target, (windows_focus,), (await self.page.hit_focused(),)
+        ):
+            raise PlaywrightError("Keyboard focus changed; action cancelled")
+        else:
+            pass
         # A person takes seconds to confirm, and the field can belong to another conversation by then.
         accept_rebuilt_field = not sensitive and action["action"] in (
             "type",

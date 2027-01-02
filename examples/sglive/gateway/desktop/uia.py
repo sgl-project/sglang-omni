@@ -216,6 +216,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
     chain: list[tuple[int, ...]] = []
     pressed: tuple[tuple[int, ...], str, bool] | None = None
     fallback: tuple[tuple[int, ...], str, bool] | None = None
+    fallback_depth = 0
     current = element
     for _ in range(MAX_HIT_DEPTH):
         if not current:
@@ -231,6 +232,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
             break
         if fallback is None and control_type in TOGGLE_CONTROL_TYPES:
             fallback = (current_id, _normalized_name(current), _is_disabled(current))
+            fallback_depth = len(chain)
         elif (
             fallback is None
             and control_type in CUSTOM_INVOKABLE_TYPES
@@ -241,6 +243,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
             invokable_name = _normalized_name(current)
             if invokable_name:
                 fallback = (current_id, invokable_name, _is_disabled(current))
+                fallback_depth = len(chain)
         current = walker.GetParentElement(current)
     if pressed is not None:
         control_id, control_name, control_disabled = pressed
@@ -261,7 +264,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
         )
         return {
             "runtime_id": control_id or leaf_id,
-            "chain": tuple(dict.fromkeys(chain)),
+            "chain": tuple(dict.fromkeys(chain[:fallback_depth])),
             "labels": labels,
             "disabled": control_disabled or leaf_disabled,
             "is_page": False,
@@ -271,14 +274,14 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
         if focus_name:
             return {
                 "runtime_id": leaf_id,
-                "chain": tuple(dict.fromkeys(chain)),
+                "chain": (leaf_id,) if leaf_id else (),
                 "labels": (focus_name,),
                 "disabled": leaf_disabled,
                 "is_page": False,
             }
     return {
         "runtime_id": leaf_id,
-        "chain": tuple(dict.fromkeys(chain)),
+        "chain": (leaf_id,) if leaf_id else (),
         "labels": (),
         "disabled": False,
         "is_page": False,
