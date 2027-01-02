@@ -27,7 +27,11 @@ from sglang_omni.model_runner.prefill_inputs import (
 )
 from sglang_omni.model_runner.sglang_model_runner import filter_weights_by_prefix
 from sglang_omni.models.llada3_live.adapter import LiveAdapter
-from sglang_omni.models.llada3_live.config import CONTEXT_LENGTH, component_path
+from sglang_omni.models.llada3_live.config import (
+    CONTEXT_LENGTH,
+    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
+    component_path,
+)
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -163,6 +167,7 @@ class ThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
     model_name = "LLaDA3.0-Live"
     model_arch_override = "BailingMoeV3ForCausalLM"
     context_length = CONTEXT_LENGTH
+    supports_breakable_prefill_cuda_graph = True
 
     def __init__(self, max_sessions: int, tp_rank: int, nccl_port: int | None) -> None:
         self.max_sessions = max_sessions
@@ -195,6 +200,7 @@ class ThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
             max_running_requests=self.max_sessions
             + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV,
             max_total_tokens=self.max_sessions * CONTEXT_LENGTH,
+            cuda_graph_bs_prefill=list(PREFILL_CUDA_GRAPH_TOKEN_COUNTS),
             trust_remote_code=False,
         )
 

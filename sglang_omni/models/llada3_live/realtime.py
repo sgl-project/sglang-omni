@@ -12,11 +12,13 @@ from sglang_omni.models.llada3_live.config import (
     BLOCK_MS,
     DECISION_FORMAT,
     OUTPUT_RATE_HZ,
+    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
     SAMPLE_RATE_HZ,
     SAMPLES_PER_BLOCK,
     TOOL_NAME,
     LLaDA3LivePipelineConfig,
 )
+from sglang_omni.models.llada3_live.engine import ThinkerBuilder
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
     CONTROL,
@@ -30,6 +32,9 @@ from sglang_omni.proto.streams import (
     SessionPorts,
 )
 from sglang_omni.proto.tools import ToolResponse, tool_response_chunk
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
@@ -151,7 +156,21 @@ class LiveSession(SessionBridge):
         return events
 
 
-async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
+def largest_prefill_graph(pipeline_config: LLaDA3LivePipelineConfig) -> int:
+    engine = pipeline_config.stage_named("thinker").engine
+    builder = ThinkerBuilder(pipeline_config.max_sessions, tp_rank=0, nccl_port=None)
+    resolved = build_generation_batch_overrides(
+        server_args_overrides=engine.overrides() if engine is not None else {},
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    return resolved.get("cuda_graph_max_bs_prefill") or max(
+        PREFILL_CUDA_GRAPH_TOKEN_COUNTS
+    )
+
+
+async def warmup(
+    client: Client, capacity: int, largest_graph: int, timeout_s: float
+) -> None:
     """Compile the SRT prompt and streaming kernels before admitting calls."""
 
     async def discard(event: OutputEvent, unit: Unit | None = None) -> None:
@@ -162,6 +181,24 @@ async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
 
     limits = SessionLimits(operation_timeout_s=timeout_s)
     audio = {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}}
+    # note (buffett0323): With prefill graphs on, only batches longer than every captured size run eagerly. Their kernels specialize by one or several new calls and by whether the token count divides by 16, so open 16 consecutive lengths and then a full batch.
+    words = largest_graph + 1
+    batches = [[words + n] for n in range(16)] + [[words] * capacity]
+    for n, batch in enumerate(batches):
+        opening = [LiveSession(client, limits) for _ in batch]
+        try:
+            await asyncio.gather(
+                *(
+                    session.open(
+                        f"llada-live-warmup-prompt-{n}-{i}",
+                        {"audio": audio, "instructions": " ".join(["hello"] * length)},
+                        discard,
+                    )
+                    for i, (session, length) in enumerate(zip(opening, batch))
+                )
+            )
+        finally:
+            await asyncio.gather(*(session.close() for session in opening))
     sessions = []
     pcm = bytes(SAMPLES_PER_BLOCK * 2)
     try:
@@ -203,5 +240,10 @@ def create_deployment(
         adapter_factory=partial(LiveSession, client),
         limits=runtime_limits_for_pipeline(pipeline_config),
         max_connections=pipeline_config.max_sessions,
-        warmup=partial(warmup, client, pipeline_config.max_sessions),
+        warmup=partial(
+            warmup,
+            client,
+            pipeline_config.max_sessions,
+            largest_prefill_graph(pipeline_config),
+        ),
     )

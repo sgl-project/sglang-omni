@@ -22,6 +22,8 @@ OUTPUT_RATE_HZ = 24000
 BLOCK_MS = 400
 SAMPLES_PER_BLOCK = SAMPLE_RATE_HZ * BLOCK_MS // 1000
 CONTEXT_LENGTH = 32768
+# note (buffett0323): An audio block prefills 17 to 19 tokens, so each size fits one more session's block. The last size also fits the default system prompt, and a longer prefill runs eagerly.
+PREFILL_CUDA_GRAPH_TOKEN_COUNTS = tuple(range(20, 181, 20))
 DECISION_FORMAT = "llada3_live_decision"
 TOOL_NAME = "start_task"
 
