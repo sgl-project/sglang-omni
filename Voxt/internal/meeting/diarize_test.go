@@ -422,3 +422,53 @@ func TestDiarizeTrackDropsOneLineRepeated(t *testing.T) {
 		}
 	}
 }
+
+// A window whose prompt carries the earlier lines can come back without
+// MOSS's timestamps, as one line without a speaker: it is asked again
+// without them, and keeps its speakers.
+func TestDiarizeTrackAsksAgainWithoutTheCarryWhenTheLabelsGo(t *testing.T) {
+	d := &seqDiarizer{results: []asr.Result{
+		{Segments: []asr.SpeakerSegment{{Start: 0, End: time.Second, Speaker: "S01", Text: "hello team"}}},
+		{Text: "[S01] still me [S02] and me", Segments: []asr.SpeakerSegment{{Start: 0, End: 80 * time.Second, Text: "[S01] still me [S02] and me"}}},
+		{Segments: []asr.SpeakerSegment{
+			{Start: time.Second, End: 2 * time.Second, Speaker: "S01", Text: "still me"},
+			{Start: 3 * time.Second, End: 4 * time.Second, Speaker: "S02", Text: "and me"},
+		}},
+	}}
+	rate := asr.SampleRate
+	pcm := make([]byte, rate*200*2) // 200 s: two chunks
+	speech := []vad.Segment{{Start: 0, End: rate * 200}}
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.requests) != 3 {
+		t.Fatalf("%d requests, want the second chunk asked twice", len(d.requests))
+	}
+	if !strings.Contains(d.requests[1].Prompt, "earlier part") || d.requests[2].Prompt != mossPrompt {
+		t.Errorf("prompts %q then %q", d.requests[1].Prompt, d.requests[2].Prompt)
+	}
+	if !slices.Equal(d.requests[1].Audio, d.requests[2].Audio) {
+		t.Error("the second ask sent other audio")
+	}
+	if len(segs) != 3 || segs[1].Text != "still me" || segs[2].Text != "and me" || segs[1].Speaker == "" || segs[2].Speaker == "" || segs[1].Speaker == segs[2].Speaker {
+		t.Fatalf("segments %+v", segs)
+	}
+}
+
+// An answer with speakers, or with nothing said, is not asked again.
+func TestUnlabeled(t *testing.T) {
+	for _, c := range []struct {
+		res  asr.Result
+		want bool
+	}{
+		{asr.Result{}, false},
+		{asr.Result{Text: "words"}, true},
+		{asr.Result{Segments: []asr.SpeakerSegment{{Text: "words"}}}, true},
+		{asr.Result{Segments: []asr.SpeakerSegment{{Text: "words"}, {Speaker: "S02", Text: "more"}}}, false},
+	} {
+		if got := unlabeled(c.res); got != c.want {
+			t.Errorf("unlabeled(%+v) = %v", c.res, got)
+		}
+	}
+}

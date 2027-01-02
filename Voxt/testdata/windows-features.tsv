@@ -145,8 +145,8 @@ Meeting audio speakers bypass blocked ASR	same	Shared code; TestCaptureFeedsSpea
 Meeting speaker queue bounds	same	Shared code; TestSpeakerQueueIsBoundedWhileModelLoads passes on Windows
 Meeting speaker process budgets	same	Shared code; TestClientFramesAndCancellation passes on Windows
 Meeting speaker names across numbering resets	same	Shared code; TestReprocessKeepsNamesWhenMOSSRestartsNumbering passes on Windows (still by hand on any system: A matching number alone cannot establish identity)
-Meeting voiceprint consent	missing	The voiceprint encoder (3D-Speaker CAM++) is now built for Windows (meeting_voice_encoder.exe, from #7052) and the switch shows once MOSS-Transcribe-Diarize is ready, but nobody has run it on Windows yet: missing until it is
-Meeting voiceprint matching	missing	The voiceprint encoder (3D-Speaker CAM++) is now built for Windows (meeting_voice_encoder.exe, from #7052) and the switch shows once MOSS-Transcribe-Diarize is ready, but nobody has run it on Windows yet: missing until it is
+Meeting voiceprint consent	same	The switch shows with Tell speakers apart after the meeting; the consent dialog and the model picker took the pinned CAM++ model (01-01), and the switch is off again after Voxt quits
+Meeting voiceprint matching	same	Ran in a 3-minute test meeting of five voices (01-01): MOSS's two windows kept one label per voice for four of them (26 of 30 lines); one voice whose clips were 0.57 alike stayed split, under the 0.60 threshold. Before the fix of MOSS's second window (01-01), that window came back as one line without a speaker
 Fill missing speaker labels in a saved recording	unchecked
 Review short speaker suggestions individually	unchecked
 Meeting voiceprint matching on track failure	missing	The voiceprint encoder (3D-Speaker CAM++) is now built for Windows (meeting_voice_encoder.exe, from #7052) and the switch shows once MOSS-Transcribe-Diarize is ready, but nobody has run it on Windows yet: missing until it is

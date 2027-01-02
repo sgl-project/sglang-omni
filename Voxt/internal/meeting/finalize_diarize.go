@@ -70,10 +70,22 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if req.Prompt != "" {
 			sub.Prompt += "\n" + req.Prompt
 		}
+		plain := sub.Prompt
 		if carry.Len() > 0 {
 			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + mossPromptTail(carry.String())
 		}
 		res, err := d.Diarize(ctx, sub)
+		if err == nil && sub.Prompt != plain && unlabeled(res) {
+			// 01-01: with the earlier lines in its prompt, MOSS wrote the
+			// window as "[S01] text", without the timestamps that split an
+			// answer into segments, so all of it came back as one line without
+			// a speaker (the native CUDA runtime, with the lines quoted with or
+			// without their timestamps). Asked without them it keeps its
+			// format; the overlap anchors and voice matching still tie its
+			// voices to the earlier ones.
+			sub.Prompt = plain
+			res, err = d.Diarize(ctx, sub)
+		}
 		var limit *asr.Error
 		if errors.As(err, &limit) && limit.Code == asr.CodeTokenLimit && ch.End-ch.Start >= 2*diarizeChunkMin*rate {
 			// The answer ran past its budget (a loop, or speech denser than
@@ -188,6 +200,16 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		onProgress(1)
 	}
 	return out, nil
+}
+
+// unlabeled reports an answer with words but no speaker on any of them.
+func unlabeled(res asr.Result) bool {
+	for _, part := range res.Segments {
+		if mtdSpeaker(part.Speaker) != "" {
+			return false
+		}
+	}
+	return strings.TrimSpace(res.Text) != "" || len(res.Segments) > 0
 }
 
 // trimIndependentOverlap handles unspaced Mandarin at a hard cut. Only
