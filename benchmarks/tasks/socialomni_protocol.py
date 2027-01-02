@@ -24,7 +24,7 @@ from pydantic import JsonValue
 
 from benchmarks.benchmarker.data import FinishReason, RequestResult
 from benchmarks.dataset.socialomni import SocialOmniLevel1Sample, SocialOmniLevel2Sample
-from benchmarks.metrics.socialomni import SOCIALOMNI_JUDGE_NAMES
+from benchmarks.metrics.socialomni import validate_judge_names
 
 RETRYABLE_STATUS = frozenset({408, 429})
 RETRY_BACKOFF_BASE_SECONDS: float = 2.0
@@ -47,6 +47,8 @@ class JudgeSpec:
     enable_thinking: bool | None = None
     temperature: float | None = 0.0
     max_tokens: int = JUDGE_MAX_TOKENS
+    reasoning_effort: str | None = None
+    include_modalities: bool | None = None
 
 
 def public_judge_record(judge: JudgeSpec) -> dict[str, JsonValue]:
@@ -82,6 +84,14 @@ def public_judge_record(judge: JudgeSpec) -> dict[str, JsonValue]:
         pass
     if judge.max_tokens != JUDGE_MAX_TOKENS:
         record["max_tokens"] = judge.max_tokens
+    else:
+        pass
+    if judge.reasoning_effort is not None:
+        record["reasoning_effort"] = judge.reasoning_effort
+    else:
+        pass
+    if judge.include_modalities is not None:
+        record["include_modalities"] = judge.include_modalities
     else:
         pass
     return record
@@ -122,7 +132,7 @@ def chat_completions_url(base_url: str) -> str:
 def load_judge_config(
     path: str | Path,
     *,
-    expected_names: tuple[str, ...] | None = SOCIALOMNI_JUDGE_NAMES,
+    expected_names: tuple[str, ...] | None = None,
     default_max_tokens: int = JUDGE_MAX_TOKENS,
     allow_extended_fields: bool = False,
 ) -> list[JudgeSpec]:
@@ -154,7 +164,7 @@ def load_judge_config(
             "max_tokens",
         }
     else:
-        pass
+        allowed |= {"enable_thinking", "reasoning_effort", "include_modalities"}
     judges: list[JudgeSpec] = []
     seen_names: set[str] = set()
     for index, row in enumerate(rows):
@@ -206,6 +216,24 @@ def load_judge_config(
             )
         else:
             pass
+        reasoning_effort = row.get("reasoning_effort")
+        if reasoning_effort is not None and (
+            not isinstance(reasoning_effort, str)
+            or not reasoning_effort.strip()
+            or reasoning_effort != reasoning_effort.strip()
+        ):
+            raise ValueError(
+                f"judges[{index}].reasoning_effort must be a non-empty string or null"
+            )
+        else:
+            pass
+        include_modalities = row.get("include_modalities")
+        if include_modalities is not None and type(include_modalities) is not bool:
+            raise ValueError(
+                f"judges[{index}].include_modalities must be boolean or null"
+            )
+        else:
+            pass
         temperature = row.get("temperature", 0.0)
         if temperature is not None and (
             type(temperature) not in (int, float)
@@ -233,16 +261,21 @@ def load_judge_config(
                     model_revision.strip() if isinstance(model_revision, str) else None
                 ),
                 enable_thinking=enable_thinking,
+                reasoning_effort=reasoning_effort,
+                include_modalities=include_modalities,
                 temperature=float(temperature) if temperature is not None else None,
                 max_tokens=max_tokens,
             )
         )
-    if expected_names is not None and {judge.name for judge in judges} != set(
+    if not allow_extended_fields and expected_names is None:
+        validate_judge_names([judge.name for judge in judges])
+    elif expected_names is not None and {judge.name for judge in judges} != set(
         expected_names
     ):
         raise ValueError(f"judge names must be exactly {expected_names}")
     else:
-        return judges
+        pass
+    return judges
 
 
 def _headers(api_key_env: str | None) -> dict[str, str]:
@@ -656,7 +689,11 @@ def model_payload(
 
 
 def judge_payload(
-    judge: JudgeSpec, prompt: str, *, system_prompt: str | None = None
+    judge: JudgeSpec,
+    prompt: str,
+    *,
+    system_prompt: str | None = None,
+    socialomni: bool = False,
 ) -> dict[str, JsonValue]:
     messages: list[dict[str, JsonValue]] = []
     if system_prompt is not None:
@@ -674,7 +711,21 @@ def judge_payload(
         payload["temperature"] = judge.temperature
     else:
         pass
-    if judge.enable_thinking is not None:
+    if socialomni:
+        payload["top_p"] = 1.0
+        if judge.include_modalities:
+            payload["modalities"] = ["text"]
+        else:
+            pass
+        if judge.reasoning_effort is not None:
+            payload["reasoning_effort"] = judge.reasoning_effort
+        else:
+            pass
+        if judge.enable_thinking is not None:
+            payload["enable_thinking"] = judge.enable_thinking
+        else:
+            pass
+    elif judge.enable_thinking is not None:
         payload["chat_template_kwargs"] = {"enable_thinking": judge.enable_thinking}
     else:
         pass

@@ -179,7 +179,9 @@ async def run_judges(
                     session,
                     api_url=chat_completions_url(judge.base_url),
                     payload=judge_payload(
-                        judge, build_judge_prompt(sample, str(record["gold_response"]))
+                        judge,
+                        build_judge_prompt(sample, str(record["gold_response"])),
+                        socialomni=True,
                     ),
                     request_id=f"{score_id}:attempt:{attempt + 1}",
                     api_key_env=judge.api_key_env,
