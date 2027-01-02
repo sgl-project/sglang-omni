@@ -15,6 +15,7 @@ Run `pre-commit run --files <changed-files>` before submitting, or `pre-commit r
 - Checks: the command and the real result.
 - Untested: what you did not run, or `none`.
 - Performance: `not applicable`, or the measurements below.
+- Developer Reference necessity (only when adding a new Developer Reference sidebar H2 entry or page): what concrete developer task it unblocks, why an existing Developer Reference section or page cannot cover it, and confirmation that the content is concise rather than redundant boilerplate.
 
 ### Performance measurements
 

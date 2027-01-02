@@ -82,6 +82,7 @@ def run_review(
         request.pull_request_number,
         request.pull_request_title,
         request.pull_request_text,
+        developer_reference=changes.developer_reference,
     )
     context = ReviewContext(
         changes=changes,
