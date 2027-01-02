@@ -104,6 +104,17 @@ def test_a_short_or_refused_text_is_one_action(
     )
 
 
+@pytest.mark.parametrize("command", ["type", "append"])
+@pytest.mark.parametrize("spaces", [" ", "   "])
+def test_a_leading_tab_never_types_in_the_first_cell(
+    monkeypatch: pytest.MonkeyPatch, command: str, spaces: str
+) -> None:
+    reply = f"{command}{spaces}\t{FIRST}{REST}\n"
+    [(action, _)] = read_reply(monkeypatch, reply, in_parts=True)
+    assert action["action"] == "unreadable"
+    assert f"{command}_json" in action["message"]
+
+
 def run_typing(
     monkeypatch: pytest.MonkeyPatch,
     replies: list[list[str]],
