@@ -484,6 +484,11 @@ class ThinkerAdapter(ARSessionAdapter):
             )
             refill_embedding_spans: list[EmbeddingSpan] = []
             for later_unit in state.reply_units[dropped_positions[0] + 1 :]:
+                # note (EddieTzy): FC already closes both slots in the forced listen tail.
+                if not is_fc and self.special.ai_spoken_slot_end is not None:
+                    refill_token_ids.append(self.special.ai_spoken_slot_end)
+                else:
+                    pass
                 refill_token_ids.append(self.special.unit_end)
                 refill_embedding_spans.extend(
                     EmbeddingSpan(
