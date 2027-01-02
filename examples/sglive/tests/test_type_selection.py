@@ -94,6 +94,23 @@ def test_type_replaces_only_the_selected_word(
     run_script(monkeypatch, [f"{WORD}\ntype Tuesday\n", "done"], check, content)
 
 
+def test_type_replaces_an_indented_word_with_a_backtick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backtick was dropped, or typing it erased the spaces before the selected word."""
+    content = (
+        STYLE
+        + '<div class=note contenteditable style="white-space:pre-wrap"><p>    Monday</p></div>'
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate(READ_LINES) == ["    `"]
+
+    run_script(monkeypatch, [f"{WORD}\ntype `\n", "done"], check, content)
+
+
 @pytest.mark.parametrize("content", [TEXTAREA, EDITOR], ids=["textarea", "editor"])
 def test_lines_typed_over_a_selected_line_leave_the_others(
     monkeypatch: pytest.MonkeyPatch, content: str
@@ -140,12 +157,54 @@ def execute_on(content: str, prepare, action: dict, read: str = READ_LINES):
     return asyncio.run(run())
 
 
+def test_pixel_drag_keeps_the_first_letter_of_a_selection() -> None:
+    """Rounding the drag end from 363 to 363.52 pixels left the r out of reply."""
+    content = STYLE + "<div class=note contenteditable>Send a reply</div>"
+
+    async def prepare(page: Page) -> None:
+        # Put the middle of the r between the requested endpoint and the rounded one.
+        await page.locator(".note").evaluate(
+            """e => {const r = document.createRange();
+            r.setStart(e.firstChild, 7); r.setEnd(e.firstChild, 8);
+            const box = r.getBoundingClientRect();
+            e.style.left = (363.25 - box.left - box.width / 2) + 'px'}"""
+        )
+
+    runner = Executor("", "kimi-k3", Tabs([]), None, None)
+    drag = runner.read_action("drag 487 20 363 20 reply")
+    assert execute_on(content, prepare, drag, "String(getSelection())") == (
+        "reply",
+        None,
+    )
+
+
 def test_a_triple_click_selects_the_last_paragraph_of_an_editor() -> None:
     async def triple_click(page: Page) -> None:
         await page.mouse.click(30, 100, click_count=3)
 
     found = execute_on(EDITOR, triple_click, {"action": "type", "text": "New"})
     assert found == (["Meet Monday at 10", "Bring the plan", "New"], None)
+
+
+def test_reformatting_the_selection_does_not_replace_the_whole_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redrawing the selected word in bold during the focus check erased the whole note."""
+    focused_kind = Executor.focused_kind
+
+    async def reformat(self: Executor) -> str:
+        focus = await focused_kind(self)
+        await self.page.evaluate(
+            """document.querySelector('.note p').innerHTML = 'Meet <strong>Monday</strong> at 10'"""
+        )
+        return focus
+
+    monkeypatch.setattr(Executor, "focused_kind", reformat)
+    lines, error = execute_on(
+        EDITOR, double_click, {"action": "type", "text": "Tuesday"}
+    )
+    assert lines == ["Meet Monday at 10", "Bring the plan", "Thanks"]
+    assert error
 
 
 async def select_all(page: Page) -> None:
@@ -190,6 +249,7 @@ async def clear_selection(page: Page) -> None:
         (TEXTAREA, only_click),
         (TEXTAREA, select_line_break),
         (EDITOR, select_all),
+        (EDITOR.replace("Thanks</p>", "Thanks<br></p>"), select_all),
         (EDITOR, select_all_paragraphs),
         (EDITOR, only_click),
         (EDITOR, clear_selection),
@@ -201,6 +261,7 @@ async def clear_selection(page: Page) -> None:
         "textarea-none",
         "textarea-line-break",
         "editor-all",
+        "editor-all-trailing-break",
         "editor-all-paragraphs",
         "editor-none",
         "editor-no-caret",
@@ -226,6 +287,31 @@ def test_type_still_replaces_the_whole_field_otherwise(content: str, prepare) ->
 
 
 PICTURE = '<img width=40 height=40 src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">'
+
+
+@pytest.mark.parametrize(
+    "selected", ["Meet</p><p>Monday", PICTURE], ids=["words", "picture"]
+)
+def test_typing_preserves_unselected_indentation(selected: str) -> None:
+    """Replacing the contents after four spaces also erased the spaces."""
+    content = (
+        STYLE
+        + f'<div class=note contenteditable style="white-space:pre-wrap"><p>    {selected}</p></div>'
+    )
+
+    async def select_after_spaces(page: Page) -> None:
+        await page.focus(".note")
+        await page.evaluate(
+            """() => {
+                const note = document.querySelector('.note'), last = note.lastChild;
+                getSelection().setBaseAndExtent(note.firstChild.firstChild, 4, last, last.childNodes.length);
+            }"""
+        )
+
+    found = execute_on(
+        content, select_after_spaces, {"action": "type", "text": "Tuesday"}
+    )
+    assert found == (["    Tuesday"], None)
 
 
 @pytest.mark.parametrize(

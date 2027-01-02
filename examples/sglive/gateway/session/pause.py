@@ -36,14 +36,14 @@ class UserPause:
         await self.broadcast({"type": "paused", "text": text})
         return True
 
-    async def resume_task(self, *, look_again: bool = True) -> None:
+    async def resume_task(self, *, look_again: bool = True, text: str = "") -> None:
         """Goes on where the task stood. The screen can have changed since, so a step that was decided before is not done."""
         if not self.user_paused:
             return
         self.user_paused = False
         self.executor.may_act.go_on(look_again=look_again)
         self.release()
-        await self.broadcast({"type": "resumed"})
+        await self.broadcast({"type": "resumed", "text": text.strip()})
 
     def asks_to_go_on(self, text: str) -> bool:
         return (
@@ -73,6 +73,10 @@ class UserPause:
         elif verdict == "progress":
             return None
         elif verdict in ("change", "other"):
+            if from_text:
+                self.task_words.append(text)
+            else:
+                pass
             record_transcript(self.executor.may_act.speech, text)
             await self.resume_task()
             return True

@@ -175,6 +175,12 @@ def names_sglive(text: str) -> bool:
     return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
 
 
+def is_called_first(text: str) -> bool:
+    """Whether the words begin with the name as a call, "SGLive，到哪了？", and not as in "SGLive 挺好用的"."""
+    called = CALLED_FIRST.match(in_simplified(text))
+    return bool(called) and called[0].strip()[-1] in ",，:：!！、.。"
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)

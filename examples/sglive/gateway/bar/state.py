@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import queue
 import re
 import signal
@@ -22,6 +23,12 @@ from gateway.bar.colors import COLORS
 LINE_CHARACTERS = 120
 # Why a task ended: the box shows it on several lines, and what to do comes last.
 NOTICE_CHARACTERS = 300
+# What the user is saying scrolls from this many lines on.
+PREVIEW_LINES = 6
+# The same for the request in the box under the capsule.
+REQUEST_LINES = 6
+# How long the capsule says that the last words were no request.
+SKIPPED_SECONDS = 5
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
@@ -33,8 +40,12 @@ READY = "Ready"
 VOICE_TITLE = "LIVE VOICE"
 # The look both windows draw, in points: a card for the voice above a capsule for the agent.
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
-# The box over the capsule scrolls instead of growing past this height until the user drags its edge, and the screen shows through both.
+# The screen shows through the boxes and the capsule.
 BOX_HEIGHT, GLASS_OPACITY = 256, 0.8
+# A box is as high as its text, up to this height and this part of the screen, and then scrolls.
+BOX_MOST_HEIGHT, BOX_SCREEN_SHARE = 640, 0.6
+# A reply comes whole and is typed out at this pace.
+TYPED_CHARACTERS_PER_SECOND = 100
 BOX_MIN_HEIGHT = 120
 # As wide and with the letters of the live text of Voxt, and the lines as far apart as in its long answers (Voxt/internal/overlay/layout).
 BOX_WIDTH, BOX_MIN_WIDTH = 508, 330
@@ -100,6 +111,11 @@ class BarView:
     phase: Phase
     # The state in a few fixed words, for the capsule.
     brief: str = ""
+    # What the capsule says in place of that until this time, when the last words were no request.
+    skipped: str = ""
+    skipped_until: float = 0.0
+    # What the user is saying, for as long as they say it.
+    preview: str = ""
     confirming: bool = False
     confirmation_action: str = ""
     assistant_text: str = ""
@@ -108,8 +124,9 @@ class BarView:
     assistant_revision: int = 0
     # What went wrong. It is no reply of the assistant.
     notice: str = ""
-    command: str = ""
     box_task: str = ""
+    # The last request that SGLive took, for the box under the capsule.
+    request: str = ""
     # Grows when a new task takes the box over from an earlier one.
     box_id: int = 0
     rows: tuple[str, ...] = ()
@@ -149,6 +166,11 @@ class BoxContent:
     # Where the reply or the failure begins in the text, or its end without one.
     reply_start: int
     needs: str
+
+
+def brief_at(view: BarView, now_seconds: float) -> str:
+    """What the capsule says at this time."""
+    return view.skipped if now_seconds < view.skipped_until else view.brief
 
 
 def box_content(view: BarView) -> BoxContent | None:
@@ -254,6 +276,63 @@ def clear_height(screen: Rectangle, capsule: Rectangle) -> float:
     under = capsule[1] - screen[1]
     over = screen[1] + screen[3] - capsule[1] - capsule[3]
     return min(screen[3], max(under, over)) - 2 * SCREEN_MARGIN
+
+
+def room_to_grow(
+    box: Rectangle,
+    screen: Rectangle,
+    bar: Rectangle,
+    bar_before: Rectangle,
+    is_y_down: bool = False,
+) -> Rectangle:
+    """The part of the screen that a box can grow in. One over the bar stays over it when either gets higher, because only the request of the user is under the bar. The user can still move the bar away from it."""
+    left, start, width, height = screen
+    end, bar_end = start + height, bar[1] + bar[3]
+    bar_end_before = bar_before[1] + bar_before[3]
+    is_moved = bar[0] != bar_before[0] or (
+        bar[1] != bar_before[1] and bar_end != bar_end_before
+    )
+    is_beside = box[0] >= bar[0] + bar[2] or box[0] + box[2] <= bar[0]
+    if is_y_down:
+        is_over = box[1] + box[3] <= bar_before[1]
+        over = left, start, width, bar[1] - GAP - start
+    else:
+        is_over = box[1] >= bar_end_before
+        over = left, bar_end + GAP, width, end - bar_end - GAP
+    has_room = over[3] >= 2 * PADDING + LINE_HEIGHT
+    return over if is_over and has_room and not is_beside and not is_moved else screen
+
+
+def caption_area(
+    point: tuple[float, float],
+    screen: Rectangle,
+    bar: Rectangle,
+    is_y_down: bool = False,
+) -> Rectangle | None:
+    """The part of the screen for the caption of a point lower than the bar. It stays lower than the bar and the input box, and a long text scrolls. Without room for a few lines there it is over the bar from the start, so that it does not change sides under the reader."""
+    left, start, width, height = screen
+    before = left, start, width, bar[1] - start
+    bar_end = bar[1] + bar[3]
+    after = left, bar_end, width, start + height - bar_end
+    under, over = (after, before) if is_y_down else (before, after)
+    middle = bar[1] + bar[3] / 2
+    is_lower = point[1] > middle if is_y_down else point[1] < middle
+    least = 2 * (PADDING + SCREEN_MARGIN) + 3 * LINE_HEIGHT
+    sides = (under, over) if is_lower else ()
+    return next((side for side in sides if side[3] >= least), None)
+
+
+def grown_box(
+    placed: Rectangle,
+    size: tuple[float, float],
+    point: tuple[float, float],
+    screen: Rectangle,
+) -> tuple[float, float]:
+    """Where a box that is open beside a point starts when its text gets longer: it grows away from the point and then moves, but never changes sides under the reader."""
+    x, start, _, height = placed
+    is_before = start + height / 2 < point[1]
+    wanted = start + height - size[1] if is_before else start
+    return inside_screen((x, wanted), size, screen)
 
 
 def beside_pointer(
@@ -390,6 +469,51 @@ class BoxDrag:
             keeps_start = far > 0 or (not far and is_y_down)
             start += 0 if keeps_start else height - size[1]
         return left, start
+
+
+def box_height_limit(chosen: float, screen_height: float) -> float:
+    """How high a box gets for a long text: what the user chose, or without a choice (infinity) a share of the screen."""
+    if math.isfinite(chosen):
+        return chosen
+    else:
+        return min(BOX_MOST_HEIGHT, BOX_SCREEN_SHARE * screen_height)
+
+
+def height_for_next_reply(chosen: float, before: float, screen_height: float) -> float:
+    """A box that was made lower stays so for its text only. One that was made higher keeps its height."""
+    return before if chosen <= box_height_limit(before, screen_height) else chosen
+
+
+class ReplyTyping:
+    """Types a reply out at a steady pace. A question shows at once, and so does an error, which is not in the typed text."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self.characters = 0.0
+        self.at_seconds = 0.0
+
+    @property
+    def is_typing(self) -> bool:
+        return self.characters < len(self.text)
+
+    def shown(self, view: BarView, now_seconds: float) -> BarView:
+        text = view.assistant_text
+        if text != self.text:
+            # An answer before the reply, or more of the same reply, leaves the text that is there.
+            kept = len(os.path.commonprefix((text, self.text)))
+            self.characters = min(self.characters, kept)
+            self.text, self.at_seconds = text, now_seconds
+        else:
+            pass
+        elapsed = now_seconds - self.at_seconds
+        self.at_seconds = now_seconds
+        self.characters += elapsed * TYPED_CHARACTERS_PER_SECOND
+        if view.question_id is not None:
+            self.characters = len(text)
+        else:
+            self.characters = min(len(text), max(1, self.characters))
+        # A line starts with its first letter.
+        return replace(view, assistant_text=text[: int(self.characters)].rstrip("\n"))
 
 
 class ReplyTimer:
@@ -583,6 +707,14 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     ) + description
 
 
+def join_sentences(sentences: list[str]) -> str:
+    text = ""
+    for sentence in sentences:
+        gap = " " if text and text[-1] not in "。！？" else ""
+        text += gap + sentence.strip()
+    return text
+
+
 def feedback_label(status: str, chinese: bool) -> str:
     return {
         "no_effect": "屏幕未发生变化" if chinese else "No visible change",
@@ -591,18 +723,19 @@ def feedback_label(status: str, chinese: bool) -> str:
     }.get(status, "正在检查操作" if chinese else "Checking the action")
 
 
-def panel_anchor(
-    origin: tuple[float, float],
-    panel_size: tuple[float, float],
-    visible_frame: tuple[float, float, float, float],
-) -> tuple[float, float]:
-    """Remember a manually dragged position as a fraction of the available screen space."""
-    left, bottom, width, height = visible_frame
-    available_width = width - panel_size[0]
-    available_height = height - panel_size[1]
-    x = (origin[0] - left) / available_width if available_width > 0 else 0.5
-    y = (origin[1] - bottom) / available_height if available_height > 0 else 0.5
-    return max(0, min(1, x)), max(0, min(1, y))
+def room_beside_bar(
+    screen_height: float, bar_height: float, line_height: float = LINE_HEIGHT
+) -> float:
+    """The height that is always free under the capsule, for the longest request, and as much over it, for a caption."""
+    wanted = GAP + 2 * PADDING + REQUEST_LINES * line_height
+    return min(wanted, max(0, (screen_height - bar_height) / 2))
+
+
+def bar_height_over_edge(
+    wanted: float, height: float, bar_height: float, screen_height: float, room: float
+) -> float:
+    """From the lower edge of the screen to the capsule, nearest to where the user puts it. Only a confirmation is higher than the room over the capsule, and pushes it down."""
+    return max(room, min(wanted, screen_height - max(height, bar_height + room)))
 
 
 def panel_origin(
@@ -668,10 +801,22 @@ class Bar:
         self.chinese = chinese
         self.heard = ""
         self.pending_status = ""
+        # The words of the speech that goes on, and whether the recognizer has read all of it.
+        self.live = ""
+        self.is_live_read = False
+        # The user has stopped, and the recognizer has still to read the end of it.
+        self.is_unread = False
+        # Until when the capsule says that the last words were no request.
+        self.skipped_until = 0.0
+        self.request = ""
+        # The one before, which comes back when the first look at the screen shows that this one is none.
+        self.earlier_request = ""
         self.is_hearing = False
         self.status = "等待指令" if chinese else READY
         self.phase = Phase.IDLE
         self.confirmation_action = ""
+        # What the user said to the open confirmation, until it is clear that it was the answer.
+        self.confirmation_reply = ""
         self.assistant_text = ""
         self.side_answer = ""
         self.notice = ""
@@ -767,6 +912,19 @@ class Bar:
             pass
         self.is_box_over = self.is_task_over()
 
+    def say(self, words: str) -> None:
+        """Finished words that nobody has judged yet."""
+        self.pending_command, self.is_unread = words, False
+        self.pending_status = self.pending_status and self.understanding()
+        self.skipped_until = 0.0
+
+    def understanding(self) -> str:
+        return "正在理解指令…" if self.chinese else "Understanding your request…"
+
+    def skip(self) -> None:
+        """Words for someone else change nothing but the capsule, and that only for a while."""
+        self.skipped_until = time.monotonic() + SKIPPED_SECONDS
+
     def tell_step(self, number: int, text: str) -> None:
         name = "步骤" if self.chinese else "Step"
         self.step = f"{name} {max(1, number)} · {text}" if self.is_looking else text
@@ -786,6 +944,7 @@ class Bar:
         # A key action waiting for permission also has a task and a Stop button.
         working = self.is_looking or was_running
         was_thinking = self.is_thinking()
+        unjudged = self.pending_command
         if kind in (
             "task",
             "done",
@@ -796,6 +955,25 @@ class Bar:
             "dictation",
         ) or (kind == "assistant_message" and event.get("requested")):
             self.pending_command = self.pending_status = ""
+            self.is_unread = False
+            if not self.is_hearing or kind == "assistant_message":
+                self.live = ""
+            else:
+                pass
+        else:
+            pass
+        if kind == "ignored" and event.get("reason") not in (
+            "stale_progress",
+            "stop_word",
+        ):
+            # The event has no words of another voice, but the bar may have shown them.
+            if (
+                str(event.get("text") or unjudged).strip()
+                or event.get("reason") == "other_voice"
+            ):
+                self.skip()
+            else:
+                pass
         else:
             pass
         if kind == "assistant_message":
@@ -868,6 +1046,11 @@ class Bar:
                     pass
         elif kind == "question_answered":
             if type(event.get("id")) is int and event["id"] == self.question_id:
+                self.pending_command = ""
+                answer = str(event.get("text") or "")
+                answer = answer.encode("utf-8", "ignore").decode().strip()
+                # It is the last thing the user said to SGLive.
+                self.request = self.earlier_request = answer or self.request
                 self.assistant_text, self.assistant_kind, self.question_id = (
                     "",
                     None,
@@ -906,6 +1089,9 @@ class Bar:
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
+                self.live = self.request = self.earlier_request = ""
+                self.is_unread = False
+                self.skipped_until = 0.0
                 self.command = self.pending_command = self.pending_status = ""
                 self.rows = {}
                 self.is_box_over = False
@@ -921,34 +1107,83 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
-            self.pending_command = ""
+            self.live, self.is_live_read = "", False
+            self.is_unread = False
+            if was_running:
+                # The task still judges the words before these.
+                pass
+            else:
+                self.pending_command = ""
+        elif kind == "speech_preview":
+            if (
+                self.is_hearing
+                and not self.is_dictating
+                and self.phase is not Phase.CONFIRMING
+            ):
+                self.live = event["text"].encode("utf-8", "ignore").decode().strip()
+                self.is_live_read = False
+                self.skipped_until = 0.0
+            else:
+                pass
         elif kind == "user_text":
             self.heard = event["text"]
             # Until the router accepts a task these words can still be side talk or a progress question.
-            if (
-                not self.is_dictating
-                and self.question_id is None
-                and self.phase is not Phase.CONFIRMING
-            ):
-                self.pending_command = (
-                    self.heard.encode("utf-8", "ignore").decode().strip()
-                )
-            else:
+            words = self.heard.encode("utf-8", "ignore").decode().strip()
+            if self.phase is Phase.CONFIRMING and not event.get("partial"):
+                self.confirmation_reply = words
+            elif self.is_dictating or self.phase is Phase.CONFIRMING:
                 pass
+            elif self.is_hearing and event.get("partial"):
+                self.live, self.is_live_read = words, True
+                self.skipped_until = 0.0
+            else:
+                self.say(words)
+                self.live = self.live if self.is_hearing else ""
         elif kind == "speech_stopped":
             self.is_hearing = False
             # Muting cancels a partial transcript. Otherwise keep it until the router answers.
             if event.get("discarded"):
                 self.pending_command = self.pending_status = ""
+            elif self.is_live_read:
+                self.say(self.live)
             else:
+                self.is_unread = bool(self.live)
+            self.live = ""
+        elif kind == "request":
+            # Words for SGLive that are no new task, such as a stop or a question to it.
+            words = str(event["text"]).encode("utf-8", "ignore").decode().strip()
+            self.request = self.earlier_request = words or self.request
+            self.skipped_until = 0.0
+        elif kind == "speech_verdict":
+            accepted, dismissed = event["accepted"], event["dismissed"]
+            if any(words in unjudged for words in (*accepted, *dismissed)):
+                self.pending_command = ""
+            else:
+                # These are newer words, which the task has not seen yet.
                 pass
+            if not was_running:
+                pass
+            elif accepted:
+                # The executor judges each sentence for itself.
+                if event.get("is_cleaning"):
+                    # The cleaned up words come with an event of their own.
+                    pass
+                else:
+                    self.request = self.earlier_request = join_sentences(accepted)
+                self.skipped_until = 0.0
+                # The task thinks about it before it goes on.
+                self.is_acting = False
+            else:
+                self.skip()
         elif kind == "task":
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
             )
-            self.task = self.command
+            self.earlier_request = self.request
+            self.task = self.request = self.command
+            self.skipped_until = 0.0
             self.has_acted = self.has_drawn = self.is_acting = False
-            self.is_drawing = self.is_paused = False
+            self.is_drawing = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -971,6 +1206,10 @@ class Bar:
             self.can_pause = True
         elif kind in ("paused", "resumed"):
             self.is_paused = kind == "paused"
+            if kind == "resumed" and event.get("text") == unjudged:
+                self.pending_command = ""
+            else:
+                pass
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):
@@ -1006,10 +1245,8 @@ class Bar:
         elif kind == "phase":
             phase = event.get("phase")
             label = {
-                "recognizing": "正在识别语音…" if chinese else "Recognizing speech…",
-                "routing": (
-                    "正在理解指令…" if chinese else "Understanding your request…"
-                ),
+                "recognizing": "正在转录…" if chinese else "Transcribing…",
+                "routing": self.understanding(),
                 "observing": "正在观察屏幕…" if chinese else "Looking at the screen…",
                 "verifying": "正在检查结果…" if chinese else "Checking the result…",
             }.get(phase)
@@ -1184,13 +1421,11 @@ class Bar:
         ):
             # Note (Yanchuan Tang): words the router ignores do not stop a screen task that is running, so they do not change what the bar says of it.
             self.is_looking = False
-            self.phase, self.status = (
-                Phase.IDLE,
-                "未识别为指令" if chinese else "Ignored: not a request",
-            )
-            self.outcome = self.status
-            if event.get("from_text"):
-                self.command = event["text"].encode("utf-8", "ignore").decode().strip()
+            # What the last task came to is said again after this.
+            self.phase = self.phase if self.is_task_over() else Phase.IDLE
+            self.status = "未识别为指令" if chinese else "Ignored: not a request"
+            if event.get("terminal"):
+                self.command = self.request = self.earlier_request
             else:
                 pass
         elif kind == "stopped":
@@ -1237,6 +1472,21 @@ class Bar:
             self.assistant_text, self.assistant_kind = "", None
         else:
             pass
+        if self.phase is not Phase.CONFIRMING or kind == "confirm_request":
+            # A stop by the button or a key is no answer, ignored words are none either, and a new task shows its own.
+            if self.confirmation_reply and (
+                event.get("reason") == "voice"
+                or kind not in ("ignored", "stopped", "task", "session_state")
+            ):
+                self.request = self.earlier_request = self.confirmation_reply
+            else:
+                pass
+            self.confirmation_reply = ""
+        elif kind == "ignored":
+            # The words were for someone else.
+            self.confirmation_reply = ""
+        else:
+            pass
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""
@@ -1245,6 +1495,7 @@ class Bar:
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
+            self.is_paused = False
             if (
                 kind == "stopped" or (kind == "session_state" and not self.connected)
             ) and self.annotations_json:
@@ -1306,20 +1557,24 @@ class Bar:
         else:
             pass
 
-    def brief(self, interruption: str) -> str:
-        """The state in a few fixed words, apart from new words of the user."""
+    def brief(self) -> str:
+        """The state in a few fixed words."""
         chinese = self.chinese
         if self.phase is Phase.CONFIRMING:
             return "等待确认" if chinese else "Waiting for your confirmation"
+        elif self.live:
+            return "正在听" if chinese else "Listening to you"
+        elif self.is_unread:
+            return "正在转录…" if chinese else "Transcribing…"
         elif self.question_id is not None:
             return "等待回复" if chinese else "Waiting for your reply"
-        elif interruption:
-            return interruption
         elif self.is_hearing and not (
             self.phase is Phase.WORKING and self.is_running()
         ):
             # Note (Jiaxin Deng): sound no longer holds a task, so its bar goes on saying what the task does.
             return "正在听" if chinese else "Listening to you"
+        elif self.pending_command or self.is_thinking():
+            return self.pending_status or self.understanding()
         elif self.is_dictating:
             return "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
         elif self.is_paused and self.is_running():
@@ -1332,7 +1587,7 @@ class Bar:
         elif self.phase is Phase.WORKING and self.is_acting:
             # Note (Jiaxin Deng): it does not go back to thinking between two actions, which changed it every second.
             return "正在执行" if chinese else "Working"
-        elif self.phase is Phase.WORKING or self.is_thinking():
+        elif self.phase is Phase.WORKING:
             return "正在思考" if chinese else "Thinking"
         elif self.phase is Phase.STOPPED:
             return "已停止" if chinese else "Stopped"
@@ -1363,19 +1618,19 @@ class Bar:
             else:
                 pass
         status = self.pending_status if self.is_thinking() else one_line(self.status)
-        # While a task runs, changing the width of its command would move Stop under the pointer.
         running = self.is_running()
-        command = self.command if running else self.pending_command or self.command
-        interruption = (
-            one_line(self.pending_command)
-            if running and self.phase is Phase.WORKING and self.question_id is None
-            else ""
-        )
         return BarView(
             voice=voice,
             status=status,
             phase=phase,
-            brief=self.brief(interruption),
+            brief=self.brief(),
+            skipped=(
+                "不是给 SGLive 的指令，跳过"
+                if self.chinese
+                else "Not a request for SGLive, skipped"
+            ),
+            skipped_until=self.skipped_until,
+            preview=self.live,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
             assistant_text="\n\n".join(
@@ -1385,9 +1640,9 @@ class Bar:
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
             notice=self.notice,
-            command="" if self.is_dictating else command,
             is_box_over=self.is_box_over,
-            box_task="" if self.box_task == command else one_line(self.box_task),
+            box_task="" if self.box_task == self.request else one_line(self.box_task),
+            request=self.request,
             box_id=self.box_id,
             rows=tuple(self.rows.values()),
             interactive=self.connected and self.pointer_lock_id is None,

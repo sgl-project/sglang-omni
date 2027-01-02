@@ -3707,3 +3707,79 @@ def test_decision_configuration_reaches_native_judgment_entry_points(
     assert "to_agent" not in judge.await_args_list[3].kwargs
     assert judge.await_args_list[-1].kwargs["resume_question"]
     assert route.await_args.args[1:3] == (routing.EXECUTOR_URL, routing.EXECUTOR_MODEL)
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (
+            ("帮我把前两份报告", "报告发给小林", "小林。谢谢"),
+            "帮我把前两份报告发给小林。谢谢",
+        ),
+        (("帮我整理报告。", "报告，发给小林"), "帮我整理报告，发给小林"),
+        (
+            ("Send the first", "first report", "Report to Ann"),
+            "Send the first Report to Ann",
+        ),
+        # Nothing that was heard is left out when the two do not agree.
+        (("先整理", "然后发送"), "先整理然后发送"),
+        (("Open the", "mail"), "Open the mail"),
+    ],
+)
+def test_the_bar_shows_the_words_at_a_cut_once(
+    parts: tuple[str, ...], expected: str
+) -> None:
+    """Long speech is transcribed in parts that overlap, and the stop checks still get all that was heard."""
+    shown: list[str] = []
+
+    async def broadcast(event: dict[str, str]) -> None:
+        shown.append(event["text"])
+
+    gateway = Mock(samples={}, broadcast=broadcast, locked_task=Mock(return_value=None))
+    source = first_words.FirstWords(gateway)
+    long_speech = bytes(int(source.longest_s * 2 * speech.MIC_RATE))
+
+    async def hear(part: str) -> None:
+        gateway.transcribe = AsyncMock(return_value=part)
+        source.job = asyncio.create_task(source.transcribe(long_speech))
+        await source.job
+
+    async def run() -> None:
+        for part in parts:
+            await hear(part)
+        assert shown[-1] == expected
+        assert gateway.hearing.partial == " ".join(parts)
+        # The next speech has none of these words.
+        source.reset()
+        await hear(parts[-1])
+        assert shown[-1] == parts[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("has_bar", [True, False])
+def test_the_bar_shows_the_words_of_a_request_while_they_are_said(
+    monkeypatch: pytest.MonkeyPatch, has_bar: bool
+) -> None:
+    """Without a task nothing was read before the first pause, so the bar said no more than that it listens."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            samples = []
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                samples.append(options.get("sample"))
+                return "check the first three"
+
+            gateway.transcribe = transcribe
+            gateway.bar = Mock() if has_bar else None
+            await keep_talking(gateway, seconds=2.0)
+            shown = [event["text"] for event in client.of("speech_preview")]
+            if has_bar:
+                assert shown and set(shown) == {"check the first three"}
+            else:
+                # Nobody would see it, so the recognizer is left alone.
+                assert shown == samples == []
+            assert not client.of("speech_stopped") and not client.of("user_text")
+
+    asyncio.run(run())

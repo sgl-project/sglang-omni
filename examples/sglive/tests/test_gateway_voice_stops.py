@@ -340,7 +340,7 @@ def test_calling_it_off_keeps_back_what_cannot_be_undone(
             final = asyncio.Event()
             final.set()
             route = await gateway.route_during_task("别发了", gateway.task, final)
-            assert route == {"action": "ignore"}
+            assert route == {"action": "ignore", "reason": "stop_word"}
             gateway.doubt.assert_called_once_with(gateway.routed)
 
     asyncio.run(run())

@@ -677,6 +677,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         )
         return await self.run(self.task, resumed=True)
 
+    async def tell_verdict(self, speech: TaskSpeech) -> None:
+        """Whether the model took what was said during the task as a correction."""
+        if speech.verdict is not None:
+            accepted, dismissed = speech.verdict
+            speech.verdict = None
+            await self.emit(
+                {
+                    "type": "speech_verdict",
+                    "accepted": accepted,
+                    "dismissed": dismissed,
+                }
+            )
+        else:
+            pass
+
     async def run(self, task: str, *, resumed: bool = False) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         speech = self.may_act.speech
@@ -1833,6 +1848,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 or not self.may_act.understood.is_set()
                             )
                             first_screen_action = len(calls) == communication_results
+                            dismissed = (
+                                not calls
+                                and bool(speech.shown)
+                                and action["action"] != "unreadable"
+                                and speech.remember(self.last_reply)
+                            )
+                            await self.tell_verdict(speech)
                             if not first_screen_action and (
                                 speech.pending or not self.may_act.understood.is_set()
                             ):
@@ -1847,10 +1869,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     pass
                                 break
                             elif (
-                                not calls
-                                and speech.shown
-                                and action["action"] != "unreadable"
-                                and speech.remember(self.last_reply)
+                                dismissed
                                 and not plan
                                 and action["action"] in ("click", "done")
                                 and step != retried_speech_step
