@@ -148,6 +148,10 @@ def load_voxcpm_tokenizer(checkpoint_dir: str) -> CJKSplitTokenizer:
 class VoxCPMSGLangRequestData(SGLangARRequestData):
     enforce_request_limits: bool = True
     state: VoxCPMState | None = None
+    target_text_token_count: int = 0
+    queue_entry_step: int | None = None
+    queue_entry_sequence: int | None = None
+    backfill_bypass_count: int = 0
     feat: torch.Tensor | None = None
     feat_mask: torch.Tensor | None = None
     initial_decode_context: torch.Tensor | None = None
@@ -506,8 +510,9 @@ def make_voxcpm_scheduler_adapters(
 
         stop_id = int(getattr(tokenizer, "eos_token_id", None) or 2)
         continue_id = int(config_value(config, "audio_start_token", 101))
+        target_token_count = len(tokenizer.encode(state.target_text))
         max_new_tokens = cap_generation_length(
-            len(tokenizer.encode(state.target_text)),
+            target_token_count,
             int(kwargs["max_new_tokens"]),
         )
         kwargs["max_new_tokens"] = max_new_tokens
@@ -542,6 +547,7 @@ def make_voxcpm_scheduler_adapters(
             output_ids=req.output_ids,
             req=req,
             state=state,
+            target_text_token_count=target_token_count,
             feat=feat,
             feat_mask=feat_mask,
             initial_decode_context=decode_context,
