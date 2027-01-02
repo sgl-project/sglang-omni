@@ -77,5 +77,121 @@ struct ConverterFixture {
         print(String(data: encoded, encoding: .utf8)!)
         let encodedRoutes = try encoder.encode(routes)
         print(String(data: encodedRoutes, encoding: .utf8)!)
+        let inputResults = NativeInputFixture.run()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let encodedInputs = try encoder.encode(inputResults)
+        print(String(data: encodedInputs, encoding: .utf8)!)
+    }
+}
+
+// MARK: Native input stubs
+
+/// An engine that never opens an input or output device. NativeMicrophone gets
+/// a separate input stub, so its real conversion and configuration code runs.
+final class NativeEngineStub: AVAudioEngine, @unchecked Sendable {
+    override func prepare() {}
+    override func start() throws {}
+    override func stop() {}
+}
+
+final class NativeInputStub: NativeMicrophoneInput {
+    let format: AVAudioFormat
+    var voiceProcessingRequests: [Bool] = []
+    var ducking: AVAudioVoiceProcessingOtherAudioDuckingConfiguration?
+    private var tap: AVAudioNodeTapBlock?
+
+    init(format: AVAudioFormat) {
+        self.format = format
+    }
+
+    var isVoiceProcessingEnabled: Bool { voiceProcessingRequests.last ?? false }
+
+    var voiceProcessingOtherAudioDuckingConfiguration: AVAudioVoiceProcessingOtherAudioDuckingConfiguration {
+        get { ducking ?? AVAudioVoiceProcessingOtherAudioDuckingConfiguration() }
+        set { ducking = newValue }
+    }
+
+    func setVoiceProcessingEnabled(_ enabled: Bool) throws {
+        voiceProcessingRequests.append(enabled)
+    }
+
+    func outputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat { format }
+
+    func installTap(onBus bus: AVAudioNodeBus, bufferSize: AVAudioFrameCount, format: AVAudioFormat?,
+                    block tapBlock: @escaping AVAudioNodeTapBlock) {
+        tap = tapBlock
+    }
+
+    func removeTap(onBus bus: AVAudioNodeBus) {
+        tap = nil
+    }
+
+    func emitSpeech() {
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1_024)!
+        buffer.frameLength = 1_024
+        for channel in 0 ..< Int(format.channelCount) {
+            let value: Float = channel == 0 ? 0.25 : 0
+            buffer.floatChannelData![channel].initialize(repeating: value, count: 1_024)
+        }
+        tap?(buffer, AVAudioTime(hostTime: 0))
+    }
+}
+
+final class NativePCMRecorder {
+    var frames: [Data] = []
+    var errorCodes: [Int32] = []
+    private let output = DispatchSemaphore(value: 0)
+
+    func write(_ data: Data) throws {
+        frames.append(data)
+        output.signal()
+    }
+
+    func terminate(_ code: Int32) {
+        if code != 0 { errorCodes.append(code) }
+    }
+
+    func waitForOutput() {
+        _ = output.wait(timeout: .now() + 2)
+    }
+}
+
+struct NativeInputFixture {
+    struct InputCase: Codable {
+        var voiceProcessing: Bool
+        var advancedDucking: Bool?
+        var minimumDucking: Bool?
+        var nonzeroPCM: Bool
+        var exitCodes: [Int32]
+    }
+
+    static func run() -> [String: InputCase] {
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 9)!
+        let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+            interleaved: false, channelLayout: layout
+        )
+        let input = NativeInputStub(format: format)
+        let recorder = NativePCMRecorder()
+        let microphone = NativeMicrophone(
+            engine: NativeEngineStub(), input: input,
+            voiceProcessing: shouldEnableVoiceProcessing(
+                requested: true, inputTransportType: kAudioDeviceTransportTypeBuiltIn
+            ),
+            write: recorder.write, terminate: recorder.terminate
+        )
+        microphone.start()
+        for _ in 0..<8 { input.emitSpeech() }
+        recorder.waitForOutput()
+        microphone.finish()
+        return [
+            "physical_vpio": InputCase(
+                voiceProcessing: input.voiceProcessingRequests == [true],
+                advancedDucking: input.ducking.map { $0.enableAdvancedDucking.boolValue },
+                minimumDucking: input.ducking.map { $0.duckingLevel == .min },
+                nonzeroPCM: recorder.frames.contains { $0.contains { $0 != 0 } },
+                exitCodes: recorder.errorCodes
+            )
+        ]
     }
 }

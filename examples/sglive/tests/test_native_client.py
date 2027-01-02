@@ -453,7 +453,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
 def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     tmp_path: Path,
 ) -> None:
-    """VPIO must preserve uplink speech and is not requested for virtual inputs."""
+    """VPIO conversion and native input stub must preserve physical-mic speech."""
     sglive = Path(__file__).resolve().parents[1]
     source = tmp_path / "main.swift"
     source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
@@ -486,7 +486,7 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         text=True,
         timeout=10,
     )
-    conversions, routes = map(json.loads, result.stdout.splitlines())
+    conversions, routes, inputs = map(json.loads, result.stdout.splitlines())
     assert all(case["frames"] > 0 for case in conversions.values())
     assert conversions["processed_microphone"]["channel_map"] == [0]
     assert 7_000 < conversions["processed_microphone"]["peak"] < 10_000
@@ -498,6 +498,12 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         "unknown_input": True,
         "virtual_input": False,
     }
+    physical = inputs["physical_vpio"]
+    assert physical["voice_processing"] is True
+    assert physical["advanced_ducking"] is True
+    assert physical["minimum_ducking"] is True
+    assert physical["nonzero_pcm"] is True
+    assert physical["exit_codes"] == []
 
 
 @pytest.mark.skipif(
