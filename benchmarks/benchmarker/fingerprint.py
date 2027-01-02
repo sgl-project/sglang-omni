@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -67,6 +69,39 @@ def _run_command(command: list[str]) -> str | None:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def _hygon_gpu_inventory() -> str | None:
+    """Match the index, name, driver and memory columns of the client GPU query."""
+    try:
+        inventory = _run_command(
+            ["hy-smi", "--showproductname", "--showmeminfo", "vram", "--json"]
+        )
+        cards = json.loads(inventory or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(cards, dict):
+        return None
+    else:
+        rows: list[str] = []
+    for card_key, card in cards.items():
+        card_index = re.fullmatch(r"card([0-9]+)", card_key)
+        if not card_index or not isinstance(card, dict):
+            continue
+        else:
+            series = card.get("Card Series")
+            memory_mib = str(card.get("vram Total Memory (MiB)"))
+        if (
+            not isinstance(series, str)
+            or not series.strip()
+            or not memory_mib.isdecimal()
+        ):
+            continue
+        else:
+            rows.append(
+                f"{card_index[1]}, Hygon {series.strip()}, N/A, {memory_mib} MiB"
+            )
+    return "\n".join(rows) or None
 
 
 def _installed_package_version(name: str) -> str | None:
@@ -146,7 +181,8 @@ def collect_environment_fingerprint(
                 "--query-gpu=index,name,driver_version,memory.total",
                 "--format=csv,noheader",
             ]
-        ),
+        )
+        or _hygon_gpu_inventory(),
         "env": {
             env_name: os.environ.get(env_name) for env_name in _FINGERPRINT_ENV_KEYS
         },
