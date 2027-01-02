@@ -240,7 +240,10 @@ SAYS_SENT = re.compile(
 SAYS_NOT_SENT = re.compile(
     r"(?:\b(?:not|never)|n['’]t)\s+(?:\w+\s+){0,2}(?:sent|submitted|replied)\b"
     # The object can stand between, as in "没有把报告发送给 Bob"; "未读邮件已发送" is a claim all the same.
-    r"|(?:[没沒]|未(?![读讀])|[无無]法|不能)[^，。；！？、,;!?\n已]{0,40}?(?:发|發|回复|回覆|提交)\S{0,3}",
+    r"|(?:[没沒]|未(?![读讀])|[无無]法|不能)[^，。；！？、,;!?\n已]{0,40}?(?:发|發|回复|回覆|提交)\S{0,3}"
+    # Only these words may follow 不 and 别: "不小心发给了 Bob" and "分别发给了两人" are claims.
+    r"|(?:不|(?<![分特])[别別]|勿|取消)(?:[会會要能再想必用可需直接立即马馬上打算准备準備应應该該]){0,6}(?:[把将將给給向][^，。；！？、,;!?\n已]{0,40}?)?"
+    r"(?:发|發|回复|回覆|提交)\S{0,3}",
     re.I,
 )
 # A bare done after this note confirms the answer before it.

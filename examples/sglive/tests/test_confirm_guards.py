@@ -1297,6 +1297,17 @@ def test_a_send_that_is_greyed_out_is_no_send(
         ("第 4 行已跳过，报告也已发给 Bob。", True),
         ("已归档，并点击了 Send report 发给 Bob。", True),
         ("报告还没有发给 Bob。", False),
+        ("草稿已保存，不会发送给 Bob。", False),
+        ("草稿已保存，不发送给 Bob。", False),
+        ("按你说的不要发送给 Bob，草稿已保存。", False),
+        ("不会把报告发给 Bob。", False),
+        ("先别发给 Bob，草稿已保存。", False),
+        ("已取消发送给 Bob。", False),
+        ("不小心发给了 Bob。", True),
+        ("已分别发给 Bob 和 Ann。", True),
+        ("不仅保存了，还发给了 Bob。", True),
+        ("不需要回复的邮件已发送给 Bob。", True),
+        ("草稿不再保留，报告已发送给 Bob。", True),
     ],
 )
 def test_an_answer_that_it_was_not_sent_is_no_claim(answer: str, claims: bool) -> None:
