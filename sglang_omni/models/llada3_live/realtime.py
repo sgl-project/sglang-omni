@@ -18,6 +18,7 @@ from sglang_omni.models.llada3_live.config import (
     TOOL_NAME,
     LLaDA3LivePipelineConfig,
 )
+from sglang_omni.models.llada3_live.engine import ThinkerBuilder
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
     CONTROL,
@@ -31,6 +32,9 @@ from sglang_omni.proto.streams import (
     SessionPorts,
 )
 from sglang_omni.proto.tools import ToolResponse, tool_response_chunk
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
@@ -154,11 +158,13 @@ class LiveSession(SessionBridge):
 
 def largest_prefill_graph(pipeline_config: LLaDA3LivePipelineConfig) -> int:
     engine = pipeline_config.stage_named("thinker").engine
-    overrides = engine.overrides() if engine is not None else {}
-    return max(
-        *PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
-        *(overrides.get("cuda_graph_bs_prefill") or ()),
-        overrides.get("cuda_graph_max_bs_prefill") or 0,
+    builder = ThinkerBuilder(pipeline_config.max_sessions, tp_rank=0, nccl_port=None)
+    resolved = build_generation_batch_overrides(
+        server_args_overrides=engine.overrides() if engine is not None else {},
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    return resolved.get("cuda_graph_max_bs_prefill") or max(
+        PREFILL_CUDA_GRAPH_TOKEN_COUNTS
     )
 
 

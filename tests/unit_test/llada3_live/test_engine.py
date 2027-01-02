@@ -73,12 +73,19 @@ def test_audio_blocks_of_every_batch_replay_a_graph(
         ({}, max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS)),
         ({"cuda_graph_bs_prefill": [20, 400]}, 400),
         ({"cuda_graph_max_bs_prefill": 300}, 300),
+        ({"cuda_graph_config": {"prefill": {"bs": [20, 400]}}}, 400),
+        ({"cuda_graph_config": {"prefill": {"max_bs": 300}}}, 300),
+        (
+            {"cuda_graph_backend_prefill": "breakable", "cuda_graph_bs_prefill": None},
+            512,
+        ),
+        ({"disable_cuda_graph": True}, max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS)),
     ],
 )
 @pytest.mark.asyncio
 async def test_warmup_compiles_every_kind_of_eager_prefill(
     monkeypatch: pytest.MonkeyPatch,
-    engine: dict[str, int | list[int]] | None,
+    engine: dict[str, object] | None,
     largest_graph: int,
 ) -> None:
     """With prefill graphs on, the first prompts longer than every captured size used to stall all calls while the eager kernels compiled."""
