@@ -38,7 +38,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | One ASR, TTS or Omni model | That model's label, listed under [ASR](#asr), [TTS](#tts) and [Omni](#omni) | PR Test and the jobs that test that model |
 | Several models of one kind, or code they share | `run-asr-ci`, `run-tts-ci` or `run-omni-ci` | PR Test and every job of that stage, on a random model unless a model label pins it |
 | CUDA MPS or weight sharing | `run-mps-ci` | PR Test and MPS |
-| Full duplex or realtime sessions | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` | PR Test and that Full-Duplex-Bench job, plus fdx for `run-native-duplex` |
+| Full duplex or realtime sessions | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` | PR Test and that Full-Duplex-Bench job, plus fdx for `run-native-duplex`; Cascade fdx runs when its playback mode is selected |
 | Code that only the unit tests cover | `run-unit-test-ci-only` | CPU unit tests on GitHub-hosted VMs and H100 accelerator unit tests. Not `intel-cpu-ci (unit_test/cpu)`. |
 | The Intel CPU or Intel GPU path | `run-intel-cpu-ci` or `run-intel-xpu-ci` | PR Test and that workflow's tests, when its paths match |
 | The Ascend NPU path | `run-npu-ci` | PR Test and the Qwen3-TTS and Qwen3-ASR jobs when the NPU paths match |
@@ -61,7 +61,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Omni CI: TTS | H100 | Voice cloning on SeedTTS with Higgs-TTS, MOSS-TTS, Qwen3-TTS or Fun-CosyVoice3: non-streaming and streaming speed, word error rate, speaker similarity and UTMOS, streaming consistency, first-audio latency for Qwen3-TTS, and a serving stress test on Higgs-TTS | `run-tts-ci` for every job, or a TTS model label for the jobs that test that model |
 | Omni CI: MPS | H100 | External CUDA MPS DP2 non-streaming validation, native MPS lifecycle validation, and native CUDA IPC weight-sharing lifecycle validation | `run-mps-ci` |
 | Omni CI: Omni | H100 | Qwen3-Omni or MiniCPM-o 4.5: thinker length limits, SeedTTS voice cloning, accuracy and speed on MMMU, MMSU, Video-MME and Video-AMME with text and spoken answers, a tensor parallel thinker, and Qwen3-Omni process replicas | `run-omni-ci`, or an Omni model label for that model |
-| Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline. Native full duplex also runs fdx, closed-loop interjections on MiniCPM-o 4.5 | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` |
+| Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline. Native full duplex also runs fdx, closed-loop interjections on MiniCPM-o 4.5. Cascade fdx calibration runs only when a playback mode is selected. | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` |
 | CPU CI | Intel Xeon (`intel-omni-spr`) | Job `intel-cpu-ci (unit_test/cpu)`: `pytest tests/unit_test/cpu/` | `run-intel-cpu-ci` |
 | XPU CI | Intel GPU (`intel-omni-bmg`) | Intel GPU device layer tests | `run-intel-xpu-ci` |
 | NPU CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS 1.7B Base and Qwen3-ASR serving tests | `run-npu-ci` |
@@ -199,10 +199,16 @@ Each Full-Duplex-Bench job runs a fixed selection on one interaction strategy, t
 | `run-native-duplex` | fdx - full duplex | MiniCPM-o 4.5, native full duplex, one server on one GPU |
 | `run-turn-based-duplex` | Full-Duplex-Bench - turn based | Qwen3-Omni with server VAD turn detection (`examples/qwen3_omni/session_h100.yaml`) |
 | `run-cascaded-duplex` | Full-Duplex-Bench - cascaded | Qwen3-ASR-1.7B, Inkling-2-Mini with DSpark speaking through a `tts_start` tool with its reasoning kept out of the speech, and Qwen3-TTS Base cloning one Vivian recording, with server VAD, on two GPUs (`examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool`) |
+| `run-cascaded-duplex` with a Cascade FDX mode selected | fdx - cascaded calibration | The same two-GPU Cascade deployment, with an explicit `legacy`, `priority` or `tentative` client playback mode. Reports outcomes without quality thresholds |
 
-The three Full-Duplex-Bench jobs share the pull request's assets, so they run one after another, and a failed job does not skip the next. The fdx job runs beside them. Each stage has one system and no model label.
+The three Full-Duplex-Bench jobs share the pull request's assets, so they run one after another, and a failed job does not skip the next. Native fdx runs beside them. Cascade fdx shares the FDB model environment and runs in the same serial group when a playback mode is selected. Each stage has one system and no model label.
 
 The fdx job runs [fdx](../../benchmarks/duplex/fdx/README.md) on 150 sessions: six [sets of recorded speech](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev) in five versions, each played five times. Once MiniCPM-o has been answering for a set time, the user interrupts, talks to somebody else, says "mm-hm", another person speaks, or nobody does. The job gates four counts: every session finishes, the model starts to answer, it stops after an interruption, and it keeps talking when nobody else does. The stops in the other three versions and the sets with every version right are reported but not gated. The bounds and the runs they come from are in `tests/utils/fdx_ci.py`.
+
+Cascade fdx reports coverage, interruptions, false stops and reply latency on the same pinned items. It saves traces for review. The MiniCPM-o thresholds apply only to native fdx. The Full-Duplex-Bench checks stay active.
+
+- **One run** — Select `run-cascaded-duplex` and choose a `cascade_fdx_playback` mode when dispatching Omni CI.
+- **Pull requests and default dispatches** — Set the repository variable `FDX_CASCADE_PLAYBACK` to enable calibration. An empty variable leaves it off.
 
 ## Hardware workflows
 

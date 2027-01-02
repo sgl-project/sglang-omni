@@ -14,7 +14,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import httpx
@@ -66,8 +66,18 @@ TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
 @dataclass
 class ModelTiming:
     started: float
+    record_stages: bool
     first_text_ms: float | None = None
     usage: dict | None = None
+    # Added to the record only with SGLIVE_STEP_TIMING=1.
+    stages: dict[str, float] = field(default_factory=dict)
+
+    def reached(self, stage: str) -> None:
+        """Notes when a stage of the reply was first reached."""
+        if self.record_stages and stage not in self.stages:
+            self.stages[stage] = (time.monotonic() - self.started) * 1000
+        else:
+            pass
 
     def text_received(self) -> None:
         if self.first_text_ms is None:
@@ -96,7 +106,9 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     sent_ns = time.time_ns()
     # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
     outcome = "returned"
-    timing = ModelTiming(time.monotonic())
+    timing = ModelTiming(
+        time.monotonic(), record_stages=os.environ.get("SGLIVE_STEP_TIMING") == "1"
+    )
     token = MODEL_TIMING.set(timing)
     try:
         yield call_id
@@ -123,6 +135,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,
+                    **timing.stages,
                 }
             )
         else:
@@ -339,7 +352,12 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     clock = asyncio.get_running_loop().time
     heard = [clock()]
     chunks = chunks_in_time(reply, heard)
+    timing = MODEL_TIMING.get()
+    if timing is not None:
+        timing.reached("response_ms")
     async for chunk in chunks:
+        if timing is not None:
+            timing.reached("first_chunk_ms")
         # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)

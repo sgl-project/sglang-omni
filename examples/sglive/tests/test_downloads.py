@@ -205,6 +205,33 @@ def test_the_same_download_three_times_in_a_row_ends_the_task(
     assert not is_saved or len(files(downloads)) == 3
 
 
+def test_a_late_failure_does_not_belong_to_the_repeated_download(
+    monkeypatch: pytest.MonkeyPatch, downloads: Path
+) -> None:
+    """A previous task's failed download made three saved copies look like three failed clicks."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (site, tabs, run):
+            site.rest.clear()
+            site.breaks = True
+            await run(GET)
+            assert tabs.downloading == ["report.pdf"]
+            await tabs.page.evaluate(
+                """() => {
+                    const link = document.querySelector("a")
+                    link.download = "table.csv"
+                    link.href = URL.createObjectURL(new Blob(["data"]))
+                }"""
+            )
+            _, events = await run(GET, GET, site.ending(tabs, GET))
+            assert files(downloads) == dict.fromkeys(
+                ["table.csv", "table (1).csv", "table (2).csv"], b"data"
+            )
+            assert events[-1]["reason"] == "same_download"
+
+    asyncio.run(scenario())
+
+
 def test_one_button_may_download_different_files(
     monkeypatch: pytest.MonkeyPatch, downloads: Path
 ) -> None:

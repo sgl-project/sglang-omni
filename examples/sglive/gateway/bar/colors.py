@@ -1,4 +1,4 @@
-"""The colors of the status bar, which are those of Voxt (Voxt/app/ui_tokens.go)."""
+"""The colors of SGLive's windows, which are those of Voxt (Voxt/app/ui_tokens.go)."""
 
 from __future__ import annotations
 
@@ -79,8 +79,8 @@ def legible(color: str, face: str, ink: str) -> str:
 def bar_colors(theme: BarTheme, accent: str | None = None) -> BarColors:
     is_dark = theme != "light"
     face, ink = {
-        "light": ("#ffffff", "#0e1c19"),
-        "dark": ("#162624", "#e3f0ed"),
+        "light": ("#ffffff", "#111111"),
+        "dark": ("#232323", "#f2f2f2"),
         "black": ("#121212", "#ffffff"),
     }[theme]
     default_accent = "#5df0ce" if is_dark else "#007e68"

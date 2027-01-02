@@ -37,8 +37,10 @@ from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     Qwen3TTSIncrementalCodecCudaGraphRunner,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
 from sglang_omni.utils import channels_last_conv, snake_beta
 from sglang_omni.utils.channels_last_conv import channels_last_weight
+from tests.unit_test.fixtures.accelerator import require_device_streams
 from tests.unit_test.fixtures.qwen3_tts_codec import (
     CausalConv,
     CausalTransConv,
@@ -918,6 +920,32 @@ def state_rows(
             for key, pool in state.transconv_overlaps.items()
         },
     )
+
+
+@pytest.mark.accelerator
+def test_codec_decodes_on_the_stream_priority_the_vocoder_resolves_on_xpu() -> None:
+    device = require_device_streams(frozenset({"xpu"}))
+    decode_priority = vocoder_decode_stream_priority(torch.xpu)
+
+    assert decode_priority == 0
+
+    torch.manual_seed(21)
+    incremental = Qwen3TTSIncrementalDecoder(Decoder().to(device).eval())
+    arena = Qwen3TTSCodecStateArena(
+        incremental, num_slots=2, device=device, dtype=torch.float32
+    )
+    codes = torch.randint(0, 16, (1, 2, 4), device=device)
+    expected_waveform = incremental.decode(codes, arena.gather([arena.acquire()]))
+    state = arena.gather([arena.acquire()])
+    decode_stream = torch.xpu.Stream(device=device, priority=decode_priority)
+    decode_stream.wait_stream(torch.xpu.current_stream(device))
+    with torch.xpu.stream(decode_stream):
+        waveform = incremental.decode(codes, state)
+    torch.xpu.synchronize(device)
+
+    assert waveform.device == device
+    assert bool(torch.isfinite(waveform).all())
+    torch.testing.assert_close(waveform, expected_waveform)
 
 
 def test_state_spec_covers_every_key_the_decode_creates() -> None:

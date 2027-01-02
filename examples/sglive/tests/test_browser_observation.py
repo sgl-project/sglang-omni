@@ -1780,6 +1780,39 @@ def test_zoomed_profile_lists_a_control_where_a_click_reaches_it(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("kind", ["checkbox", "radio"])
+def test_zoomed_list_keeps_a_box_separate_from_a_link_in_its_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    """Clicking the listed point for a hidden box followed the link in its label."""
+
+    async def run() -> None:
+        async with profile_page(monkeypatch, tmp_path) as (page, setting):
+            await setting.select_option(value="1.5", timeout=5000)
+            await page.wait_for_function("devicePixelRatio === 1.5", timeout=5000)
+            await page.set_content(
+                f"""<style>label {{display:inline-block;padding:8px}}
+                label::before {{content:'□ '}} input:checked + label::before {{content:'☑ '}}</style>
+                <div style="height:100px;overflow:auto;font:16px Arial">
+                <div style="height:200px"></div>
+                <input hidden id=weekly type={kind}>
+                <label for=weekly>Include <a href="#notes">project updates</a> weekly</label>
+                </div><script>document.querySelector('div').scrollTop=160</script>"""
+            )
+            runner = runner_for(page)
+            await runner.screenshot()
+            lines = (await runner.page_controls()).splitlines()
+            assert any('link "project updates"' in line for line in lines)
+            name = "Include project updates weekly"
+            row = next(line for line in lines if f'{kind} "{name}"' in line)
+            x, y = row.split()[:2]
+            await runner.execute(runner.read_action(f"click {x} {y} {name}"))
+            assert await page.locator("#weekly").is_checked()
+            assert not await page.evaluate("location.hash")
+
+    asyncio.run(run())
+
+
 def test_the_screenshot_after_a_scroll_shows_the_page_there():
     async def run():
         rows = "".join(

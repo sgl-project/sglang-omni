@@ -377,6 +377,49 @@ async def test_a_reused_service_is_not_held_to_the_callers_devices(
             [reused], service_startup_policy=policy
         ) as services:
             assert services.started == []
+        monkeypatch.setenv("SGLANG_OMNI_REQUIRE_FRESH_SERVICES", "1")
+        with pytest.raises(RuntimeError, match=f"Cannot start .* on :{port}"):
+            async with ServiceProcesses([reused], service_startup_policy=policy):
+                pytest.fail("calibration reused an unrelated service")
+        assert is_serving(port)
+
+
+@pytest.mark.asyncio
+async def test_a_warming_listener_cannot_pass_as_a_fresh_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = free_port()
+    async with ServiceProcesses([fake_service("warming", port)]):
+        monkeypatch.setenv("SGLANG_OMNI_REQUIRE_FRESH_SERVICES", "1")
+        readiness = iter([False, True])
+        monkeypatch.setattr(
+            services_module, "is_serving", lambda port: next(readiness, True)
+        )
+        with pytest.raises(RuntimeError, match=f"Cannot start .* on :{port}"):
+            async with ServiceProcesses([fake_service("new", port, delay_s=3)]):
+                pytest.fail("accepted a warming listener before the new child bound")
+
+
+@pytest.mark.asyncio
+async def test_a_listener_started_after_the_port_probe_is_not_our_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = free_port()
+    monkeypatch.setenv("SGLANG_OMNI_REQUIRE_FRESH_SERVICES", "1")
+    # Fresh launches can wait past the usual service deadline for graph capture.
+    monkeypatch.setattr(services_module, "READY_TIMEOUT_S", 0)
+    monkeypatch.setenv("SGLANG_OMNI_STARTUP_TIMEOUT", "1500")
+    loading = ServiceProcesses([fake_service("loading", port, delay_s=30)])
+    try:
+        async with asyncio.timeout(10), startup_task(loading) as startup:
+            while not loading.started:
+                await asyncio.sleep(0)
+            async with ServiceProcesses([fake_service("second", port)]):
+                with pytest.raises(RuntimeError, match="loading.*does not own"):
+                    await startup
+                assert is_serving(port)
+    finally:
+        await loading.stop()
 
 
 @pytest.mark.asyncio
@@ -764,6 +807,9 @@ async def test_service_processes_records_and_logs_sequential_startup_timings(
         fake_service("reused", 9600, env={"CUDA_VISIBLE_DEVICES": "0"}),
         fake_service("fresh", 9601, env={"CUDA_VISIBLE_DEVICES": "1"}),
     ]
+    # An enclosing launch deadline must not change normal service readiness.
+    monkeypatch.delenv("SGLANG_OMNI_REQUIRE_FRESH_SERVICES", raising=False)
+    monkeypatch.setenv("SGLANG_OMNI_STARTUP_TIMEOUT", "1")
     poll_counts = {9600: 0, 9601: 0}
     current_seconds = [10.0]
 
