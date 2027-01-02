@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -266,6 +267,63 @@ exit 0
 			t.Errorf("must not delete, rename, or edit when upload fails:\n%s", logText)
 		}
 	})
+}
+
+// TestCheckRollingBeta: after the rolling release is updated, Voxt Release
+// downloads the link of the docs and fails on a 404 or on another file.
+func TestCheckRollingBeta(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the release runs on macOS")
+	}
+	b, err := os.ReadFile("../.github/workflows/voxt-release.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"        id: rolling_beta\n",
+		"        if: ${{ !cancelled() && steps.rolling_beta.outcome == 'success' }}\n" +
+			`        run: scripts/check-rolling-beta.sh "$GITHUB_REPOSITORY" "$ARTIFACTS_DIR/Voxt-$VERSION-arm64.dmg"`,
+	} {
+		if !strings.Contains(strings.ReplaceAll(string(b), "\r\n", "\n"), want) {
+			t.Errorf("voxt-release.yaml lacks %q", want)
+		}
+	}
+
+	tmp := t.TempDir()
+	dmg := filepath.Join(tmp, "Voxt-2.2.1-arm64.dmg")
+	// A curl that serves $SERVED, or fails as it does on a 404 without one.
+	stub := `#!/usr/bin/env bash
+while (($#)); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    https://*) echo "$1" > "$ASKED" ;;
+  esac
+  shift
+done
+[[ -n "$SERVED" ]] || exit 22
+printf %s "$SERVED" > "$out"
+`
+	for name, data := range map[string]string{dmg: "this beta", filepath.Join(tmp, "curl"): stub} {
+		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ name, served, says string }{
+		{"this beta", "this beta", "downloads Voxt-2.2.1-arm64.dmg"},
+		{"an older beta", "the beta before", "gives another file"},
+		{"404", "", "does not download"},
+	} {
+		asked := filepath.Join(tmp, "asked")
+		cmd := exec.Command("bash", "scripts/check-rolling-beta.sh", "sgl-project/sglang-omni", dmg)
+		cmd.Env = append(os.Environ(), "PATH="+tmp+string(os.PathListSeparator)+os.Getenv("PATH"), "SERVED="+c.served, "ASKED="+asked)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (c.served == "this beta") || !strings.Contains(string(out), c.says) {
+			t.Errorf("%s: %v %s", c.name, err, out)
+		}
+		if url, err := os.ReadFile(asked); strings.TrimSpace(string(url)) != latestBetaDownloadURL {
+			t.Errorf("%s: asked for %q (%v)", c.name, url, err)
+		}
+	}
 }
 
 // TestDownloadLinks: every Voxt 2 download link in the docs downloads the
