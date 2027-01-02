@@ -191,7 +191,7 @@ class MiniCPMODuplexWindow(BaseModel):
     basic_window_high_tokens: int = Field(default=8000, ge=1)
     basic_window_low_tokens: int = Field(default=6000, ge=1)
     cut_strategy: Literal["kv_only", "replay"] = "kv_only"
-    """How a history cut or reply rewind rebuilds a hybrid thinker's history.
+    """How a window cut rebuilds a hybrid thinker's history.
 
     kv_only follows the checkpoint's window cut: it drops the cut units from the
     full-attention KV rows in place, re-encodes the retained keys at their new positions and
@@ -203,6 +203,8 @@ class MiniCPMODuplexWindow(BaseModel):
     re-prefills every retained token on the next unit. It is exact for the recurrent state
     but pays a full retained-history prefill after each cut; use it where that state
     approximation matters more than the latency.
+
+    A reply rewind after an interruption always re-prefills, whatever this setting is.
     """
 
     @model_validator(mode="after")

@@ -1676,8 +1676,11 @@ def test_ar_bridge_rewind_below_the_last_prompt_keeps_that_prefix_and_drops_the_
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == [FIRST_UNIT_AUDIO_SPAN]
 
 
-def test_ar_bridge_hybrid_rewind_releases_the_slot_for_re_prefill() -> None:
-    """A hybrid rewind cannot truncate linear-attention state, so it releases the slot and its record, and the next unit re-prefills the kept history with its media spans."""
+@pytest.mark.parametrize("cuts_in_place", [False, True], ids=["replay", "kv_only"])
+def test_ar_bridge_hybrid_rewind_releases_the_slot_for_re_prefill(
+    cuts_in_place: bool,
+) -> None:
+    """A hybrid rewind cannot truncate linear-attention state, so under either cut strategy it releases the slot and its record, and the next unit re-prefills the kept history with its media spans."""
     session, prompt_length = spoken_native_session()
     record = ReqKvInfo(
         req_pool_idx=0,
@@ -1691,6 +1694,7 @@ def test_ar_bridge_hybrid_rewind_releases_the_slot_for_re_prefill() -> None:
         [FIRST_UNIT_AUDIO_SPAN, SECOND_UNIT_AUDIO_SPAN],
     )
     bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+    bridge.adapter.cuts_hybrid_history_in_place = Mock(return_value=cuts_in_place)
 
     assert bridge.prepare_unit(unit, payload) is False
 
