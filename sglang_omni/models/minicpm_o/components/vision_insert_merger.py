@@ -50,13 +50,40 @@ def window_attention_layout(
     """
     window_h, window_w = window_kernel
     device = tgt_sizes.device
+    sizes = tgt_sizes.tolist()
+    if sizes and all(
+        height > 0 and width > 0 and height % window_h == 0 and width % window_w == 0
+        for height, width in sizes
+    ):
+        patch_counts = [height * width for height, width in sizes]
+        total_patches = sum(patch_counts)
+        patches = torch.arange(total_patches, device=device).split(patch_counts)
+        window_indices = torch.cat(
+            [
+                grid.view(height // window_h, window_h, width // window_w, window_w)
+                .transpose(1, 2)
+                .flatten()
+                for grid, (height, width) in zip(patches, sizes)
+            ]
+        )
+        window_area = window_h * window_w
+        window_lengths = torch.full(
+            (total_patches // window_area,),
+            window_area,
+            dtype=torch.int32,
+            device=device,
+        )
+        return window_indices, window_lengths, window_area
+    else:
+        pass
+
     indices: list[torch.Tensor] = []
     lengths: list[torch.Tensor] = []
     longest_window = 0
     offset = 0
     kernel_rows = torch.arange(window_h, device=device)
     kernel_cols = torch.arange(window_w, device=device)
-    for height, width in tgt_sizes.tolist():
+    for height, width in sizes:
         window_rows = (height + window_h - 1) // window_h
         window_cols = (width + window_w - 1) // window_w
         patch_rows = (torch.arange(window_rows, device=device) * window_h)[
@@ -68,13 +95,13 @@ def window_attention_layout(
         in_bounds = (patch_rows < height) & (patch_cols < width)
         patch_indices = offset + patch_rows * width + patch_cols
         indices.append(patch_indices[in_bounds])
-        window_lengths = in_bounds.sum(dim=(2, 3)).reshape(-1)
+        window_lengths = in_bounds.sum(dim=(2, 3), dtype=torch.int32).reshape(-1)
         lengths.append(window_lengths)
         longest_window = max(longest_window, int(window_lengths.max()))
         offset += height * width
     return (
         torch.cat(indices),
-        torch.cat(lengths).to(torch.int32),
+        torch.cat(lengths),
         longest_window,
     )
 
