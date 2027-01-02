@@ -10,9 +10,9 @@ import (
 const (
 	filterMergeGapMS     = 350
 	filterMinWinMS       = 450
-	filterSplitTurnMS    = 2400
-	filterWindowMS       = 1800
-	filterHopMS          = 900
+	filterSplitTurnMS    = 3600
+	filterWindowMS       = 2400
+	filterHopMS          = 1200
 	filterTailMinMS      = 600
 	filterTinyAttachMS   = 500
 	filterEdgePadMS      = 80
@@ -167,6 +167,29 @@ func FilterOwnerPCM(ctx context.Context, enc Encoder, p Profile, pcm []byte, thr
 	}
 	keptSpans = unionSpans(keptSpans)
 	rejectedOnly := subtractSpans(unionSpans(rejectedSpans), keptSpans)
+	if spansDuration(rejectedOnly) < MinSpeechDuration {
+		finalScore := bestScore
+		matched := bestScore >= th
+		if !matched {
+			res, err := VerifyPCM(ctx, enc, p, pcm, th)
+			if err != nil {
+				return FilterResult{}, err
+			}
+			finalScore = res.Score
+			matched = res.Matched
+		}
+		return FilterResult{
+			Matched:         matched,
+			Filtered:        false,
+			Score:           finalScore,
+			BestScore:       bestScore,
+			MinScore:        minScore,
+			Threshold:       th,
+			KeptSegments:    keptWins,
+			DroppedSegments: 0,
+			KeptDuration:    spansDuration(turns),
+		}, nil
+	}
 
 	// Attach tiny voiced fragments near kept owner spans when they do not overlap rejected speech.
 	attachGap := msToSamples(filterTinyAttachMS)
