@@ -280,6 +280,7 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
         self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
+        self.last_speech_mic_ms = 0.0
         self.hooks = front_hooks.load(self)
         self.http = ModelClient()
         self.connecting: asyncio.Task[None] | None = None

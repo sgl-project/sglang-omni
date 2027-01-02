@@ -1067,6 +1067,8 @@ class Speech:
                 pass
             self.speech.append(pcm)
             self.speech_generation += 1
+            # Use the front's audio clock. Silence sent after the answer must not invalidate it.
+            self.last_speech_mic_ms = self.mic_ms + seconds * 1000
             if self.screen and not self.screen_task:
                 self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0

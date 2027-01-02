@@ -717,12 +717,39 @@ class MiniCPMFront(SophonFront):
             await asyncio.wait([asked], timeout=wait_s)
         return self.talk_for()
 
-    async def refuse_yes(self) -> str | None:
-        """A yes to somebody else must not pay or delete, so it counts only when it is known to be for SGLive."""
+    async def refuse_yes(self, metadata: object = None) -> str | None:
+        """A spoken yes must cover the latest words addressed to SGLive."""
+        gateway = self.gateway
+        if isinstance(metadata, dict) and "media_time" in metadata:
+            media = metadata["media_time"]
+            if not isinstance(media, dict):
+                return YES_UNKNOWN
+            start, duration = media.get("t_start_ms"), media.get("duration_ms")
+            if not (
+                isinstance(start, (float, int))
+                and isinstance(duration, (float, int))
+                and start >= 0
+                and duration > 0
+                and gateway.last_speech_mic_ms <= start + duration < float("inf")
+            ):
+                return sophon.SPOKE_ON[self.task_lang]
         if not model_profile(VISION_MODEL).takes_sound:
             return None
+        generation = gateway.speech_generation
         whom = await self.words_for(YES_WAIT_S)
-        if whom == SGLIVE and not self.gateway.speech:
+        if gateway.speech_generation != generation:
+            return sophon.SPOKE_ON[self.task_lang]
+        elif whom == SGLIVE and not gateway.speech:
+            # The relevance check already transcribed the reply. A correction is task-related too.
+            written = self.written
+            if written is not None and (
+                not written.done()
+                or written.cancelled()
+                or written.exception() is not None
+                or not clear_yes(written.result())
+            ):
+                self.talk.clear()
+                return sophon.SPOKE_ON[self.task_lang]
             return None
         elif whom == OTHERS:
             return YES_FOR_OTHERS
