@@ -149,6 +149,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
                 native_page = page
                 page.pointer_bar = gateway.bar
+                page.has_task = (
+                    lambda: gateway.task is not None and not gateway.task.done()
+                )
                 gateway.tabs = Tabs([page])
             else:
                 page = DesktopPage()

@@ -30,15 +30,19 @@ from gateway.desktop.macos_app_lookup import (
     find_app_by_display_name,
 )
 from gateway.desktop.macos_input import (
+    DELIVERY,
     FAST_HOLD_S,
     FAST_HOVER_S,
     NATIVE_DISPATCH,
     PAGE_HOLD_S,
+    Delivery,
     InputMonitor,
     click,
+    delivers_to_windows,
     drag,
     hold,
     hover,
+    is_system_shortcut,
     keypress,
     mark_dispatch,
     modifier_flags,
@@ -47,6 +51,7 @@ from gateway.desktop.macos_input import (
     type_keys,
     user_holds_button,
     window_frames,
+    windows_at,
 )
 from gateway.desktop.macos_volume import set_muted, set_volume
 from gateway.desktop.observation import NativeCapture
@@ -103,6 +108,8 @@ IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
 APP_OPEN_TIMEOUT_S = 8
 APP_FRONT_TIMEOUT_S = 4
+# Note (Jiaxin Deng): an app that the user switches to may take this long to come to the front.
+USER_SWITCH_S = 1
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
@@ -149,6 +156,10 @@ CHROMIUM_PREFIXES = (
 PAGE_WAIT_S = 3
 # Long enough for the gateway to read a stop that is already in its socket.
 READ_STOP_S = 0.001
+USER_ELSEWHERE_MESSAGE = (
+    "The user is working in another app, and this cannot be done behind it, so nothing was done. "
+    "Do it another way, or ask the user to bring this app to the front"
+)
 # The fields that had the focus lately; an approval reads the focus again before the text is typed.
 FOCUSED_FIELDS = 8
 
@@ -353,6 +364,13 @@ def on_screen_windows() -> list[dict]:
     )
 
 
+def has_window(pid: int, windows: list[dict]) -> bool:
+    return any(
+        window["kCGWindowOwnerPID"] == pid and window["kCGWindowLayer"] == 0
+        for window in windows
+    )
+
+
 def active_displays() -> dict[int, ax.Rectangle]:
     error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
     if error or not ids:
@@ -475,6 +493,7 @@ def screenshot(
     quality: int,
     *,
     hidden_process_id: int | None,
+    only_process_id: int | None = None,
     timeout: float = 0,
     stream: ScreenStream | None = None,
     not_before: float = 0,
@@ -514,15 +533,26 @@ def screenshot(
         )
         if display is None:
             raise PlaywrightError("Display disconnected during capture")
-        hidden = [
-            w
-            for w in content.windows()
-            if w.owningApplication() is not None
-            and w.owningApplication().processID() == hidden_process_id
-        ]
-        capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
-            display, hidden
-        )
+        if only_process_id is not None:
+            shown = [
+                app
+                for app in content.applications()
+                if app.processID() == only_process_id
+            ]
+            # Note (Jiaxin Deng): the picture keeps the size of the display, so its coordinates stay the same.
+            capture = SC.SCContentFilter.alloc().initWithDisplay_includingApplications_exceptingWindows_(
+                display, shown, []
+            )
+        else:
+            hidden = [
+                w
+                for w in content.windows()
+                if w.owningApplication() is not None
+                and w.owningApplication().processID() == hidden_process_id
+            ]
+            capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
+                display, hidden
+            )
         config = SC.SCStreamConfiguration.new()
         width, height = target.image_size
         config.setWidth_(width)
@@ -546,7 +576,13 @@ def screenshot(
                     if w["kCGWindowOwnerPID"] == hidden_process_id
                 )
             )
-            key = target.display_id, target.display, target.image_size, hidden_ids
+            key = (
+                target.display_id,
+                target.display,
+                target.image_size,
+                only_process_id,
+                hidden_ids,
+            )
             # Leave time for a single screenshot fallback if stream startup or reading misses.
             stream_deadline = deadline - min(
                 0.25, max(0, deadline - time.monotonic()) / 2
@@ -666,7 +702,10 @@ def front_app() -> AppKit.NSRunningApplication:
     return app
 
 
-async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None:
+async def open_app(
+    name: str, still_ours: Callable[[], Awaitable[None]], *, behind: bool = False
+) -> int:
+    """Opens an app, or brings it to the front, and gives its process. behind: under the app that the user works in."""
     workspace = AppKit.NSWorkspace.sharedWorkspace()
     bundle = APP_IDS.get(name.casefold())
     url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
@@ -693,7 +732,7 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
         raise PlaywrightError(f"Application not found: {name!r}")
     result = Future()
     config = AppKit.NSWorkspaceOpenConfiguration.configuration()
-    config.setActivates_(True)
+    config.setActivates_(not behind)
     mark_dispatch()
     workspace.openApplicationAtURL_configuration_completionHandler_(
         url, config, lambda app, error: result.set_result((app, error))
@@ -709,8 +748,11 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
         raise PlaywrightError(str(error))
     deadline = time.monotonic() + APP_FRONT_TIMEOUT_S
     while time.monotonic() < deadline:
-        if front_app().processIdentifier() == app.processIdentifier():
-            return
+        pid = app.processIdentifier()
+        if front_app().processIdentifier() == pid or (
+            behind and has_window(pid, on_screen_windows())
+        ):
+            return pid
         if app.isTerminated():
             raise PlaywrightError(f"{name} quit right after it was opened")
         await asyncio.sleep(0.05)
@@ -754,6 +796,11 @@ class DesktopPage:
     typing_deadline: float = 0
     # The last web page that was seen to replace a control with an equal one.
     rebuilt_page: ax.WebPage | None = None
+    task_pid: int | None = None
+    front_pid: int | None = None
+    acting_since: float = 0
+    # Note (Jiaxin Deng): the pointer is the user's, so SGLive keeps the place of its own last click or scroll.
+    last_point: tuple[float, float] | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -777,6 +824,11 @@ class DesktopPage:
         if not hasattr(SC, "SCScreenshotManager"):
             raise RuntimeError("Desktop capture requires macOS 14 or later")
         AX.AXUIElementSetMessagingTimeout(AX.AXUIElementCreateSystemWide(), 0.15)
+
+    @staticmethod
+    def has_task() -> bool:
+        """Whether a task is running. The gateway sets it."""
+        return False
 
     def observation(
         self, target: Target, permission: int, is_current: Callable[[], bool]
@@ -819,12 +871,130 @@ class DesktopPage:
         return replace(target, generation=current.generation) == current
 
     async def wait_for_user(self, *, shares_keys: bool) -> None:
-        await wait_beside_user(self.monitor, user_holds_button, shares_keys=shares_keys)
+        self.followed_app(front_app().processIdentifier(), on_screen_windows())
+        # Note (Jiaxin Deng): in another app the user has the pointer and the keys to themselves.
+        if not self.is_behind:
+            await wait_beside_user(
+                self.monitor, user_holds_button, shares_keys=shares_keys
+            )
+        else:
+            pass
+
+    def followed_app(self, front: int, windows: list[dict]) -> int:
+        """The app in front, or that of the running task if the user has put another one in front of it."""
+        if not delivers_to_windows():
+            return front
+        else:
+            is_new = front != self.front_pid
+            self.front_pid = front
+        # Note (Jiaxin Deng): a click of SGLive can open another app, which the task goes on in. An app that comes to the
+        # front after input of the user is theirs.
+        is_opened = is_new and self.monitor.acted_at < self.acting_since - USER_SWITCH_S
+        if not self.has_task():
+            self.task_pid = None
+        elif (
+            self.task_pid is None or is_opened or not has_window(self.task_pid, windows)
+        ):
+            self.task_pid = front
+        else:
+            pass
+        pid = front if self.task_pid is None else self.task_pid
+        ax.hit_pid = self.monitor.task_process_id = pid if pid != front else None
+        return pid
+
+    @property
+    def is_behind(self) -> bool:
+        """Whether the user works in another app than the task."""
+        return self.task_pid is not None and self.front_pid != self.task_pid
+
+    def delivery_at(
+        self,
+        target: Target,
+        point: tuple[float, float],
+        flags: int = 0,
+        *,
+        is_drag: bool = False,
+    ) -> Delivery | None:
+        """Takes pointer events at a point to the window there. None: only the system pointer gets there, as to the Dock."""
+        if not delivers_to_windows():
+            return None
+        elif self.is_behind:
+            window = next(
+                (
+                    window
+                    for window in windows_at(*point)
+                    if window["kCGWindowOwnerPID"] == target.pid
+                ),
+                None,
+            )
+            if window is None:
+                raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
+            else:
+                pass
+        else:
+            window = next(windows_at(*point), None)
+            if window is None or (
+                window["kCGWindowOwnerPID"] != target.pid
+                and window["kCGWindowLayer"] != 0
+            ):
+                return None
+            else:
+                pass
+        rect = window["kCGWindowBounds"]
+        return Delivery(
+            window["kCGWindowOwnerPID"],
+            window["kCGWindowNumber"],
+            (rect["X"], rect["Y"]),
+            point,
+            flags,
+            is_drag,
+        )
+
+    @asynccontextmanager
+    async def key_delivery(self, target: Target, action: dict) -> AsyncIterator[None]:
+        """Keys go to the app of the target alone. One behind the user's app counts itself active meanwhile."""
+        if not delivers_to_windows() or action["action"] == "open_app":
+            yield
+            return
+        else:
+            # Note (Jiaxin Deng): the user may have switched apps since the last look.
+            self.foreground()
+            behind = self.is_behind
+        if action["action"] in ("key", "press_key") and is_system_shortcut(
+            action["key"]
+        ):
+            if behind:
+                raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
+            else:
+                yield
+                return
+        else:
+            delivery = Delivery(target.pid, target.window, target.bounds[:2])
+        takes_keys = behind and action["action"] not in (
+            "click",
+            "double_click",
+            "drag",
+            "scroll",
+        )
+        token = DELIVERY.set(delivery)
+        try:
+            if takes_keys:
+                await delivery.take_keys()
+            else:
+                pass
+            yield
+        finally:
+            DELIVERY.reset(token)
+            # Note (Jiaxin Deng): the user may have come back to the app, which is then active.
+            if takes_keys and front_app().processIdentifier() != target.pid:
+                delivery.release_keys()
+            else:
+                pass
 
     def foreground(self) -> Target:
         generation = self.monitor.generation
-        app = front_app()
-        pid = app.processIdentifier()
+        windows = on_screen_windows()
+        pid = self.followed_app(front_app().processIdentifier(), windows)
         if self.typing_target is not None and self.typing_target.pid != pid:
             # Coming back to the app does not tell where its focus is now.
             self.typing_target = None
@@ -837,7 +1007,6 @@ class DesktopPage:
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         displays = active_displays()
-        windows = on_screen_windows()
         window_id, bounds = front_window(
             windows,
             pid,
@@ -864,6 +1033,10 @@ class DesktopPage:
     def windows_on_screen(self, size: tuple[int, int]) -> str:
         """The windows that the last foreground() saw, with places in coordinates from 0 to size."""
         target, windows = self.last_look
+        if self.is_behind:
+            return "\nThe user is working in another app, so the screenshot shows only the windows of this one."
+        else:
+            pass
         regular = AppKit.NSApplicationActivationPolicyRegular
         apps = {
             app.processIdentifier(): app.localizedName()
@@ -913,12 +1086,21 @@ class DesktopPage:
         return True
 
     async def title(self) -> str:
-        app = front_app()
+        app, target = front_app(), self.foreground()
+        if self.is_behind:
+            app = (
+                AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                    target.pid
+                )
+                or app
+            )
+        else:
+            pass
         window = ax.attribute(
             AX.AXUIElementCreateApplication(app.processIdentifier()), "AXFocusedWindow"
         )
         title = ax.attribute(window, "AXTitle") if window else None
-        if not self.foreground().window:
+        if not target.window:
             return f"{app.localizedName()} (no window on screen)"
         return f"{app.localizedName()} — {title}" if title else app.localizedName()
 
@@ -975,6 +1157,7 @@ class DesktopPage:
                     target,
                     quality,
                     hidden_process_id=self.hidden_process_id,
+                    only_process_id=target.pid if self.is_behind else None,
                     timeout=timeout,
                     stream=self.screen_stream,
                     generation=generation,
@@ -1018,6 +1201,7 @@ class DesktopPage:
                     target,
                     70,
                     hidden_process_id=self.hidden_process_id,
+                    only_process_id=target.pid if self.is_behind else None,
                     stream=self.screen_stream,
                     not_before=max(self.last_dispatch, not_before),
                     deadline=deadline,
@@ -1166,8 +1350,15 @@ class DesktopPage:
         return float(x), float(y)
 
     def pointer_position(self, target: Target) -> tuple[float, float] | None:
-        """Return the actual pointer location only when the captured display contains it."""
-        point = self.pointer_location()
+        """Where a scroll without a place lands: at the pointer if the captured display contains it. SGLive that leaves
+        the pointer alone has its own last place, or else the middle of the window."""
+        if delivers_to_windows():
+            left, top, right, bottom = target.bounds
+            x, y = self.last_point or (left, top)
+            is_inside = left < x < right and top < y < bottom
+            return (x, y) if is_inside else ((left + right) / 2, (top + bottom) / 2)
+        else:
+            point = self.pointer_location()
         return point if point is not None and target.contains(point) else None
 
     def initial_pointer(self) -> dict[str, tuple[float, float]]:
@@ -1442,6 +1633,13 @@ class DesktopPage:
                 "Foreground window or display changed; action cancelled"
             )
 
+    def paste(self, target: Target, text: str) -> ax.Paste:
+        # Note (Jiaxin Deng): a menu takes no Command+V behind another app, and the user may copy or paste meanwhile.
+        if self.is_behind and not re.search(r"[\r\n]", text):
+            return ax.Paste(text, use_unicode=True)
+        else:
+            return ax.Paste(text)
+
     async def type_text(
         self,
         target: Target,
@@ -1577,7 +1775,7 @@ class DesktopPage:
             return element != approved_focus
         else:
             pass
-        with ax.Paste(text) as paste:
+        with self.paste(target, text) as paste:
             if pending_insert is not None:
                 await asyncio.sleep(READ_STOP_S)
                 check_input()
@@ -1653,7 +1851,7 @@ class DesktopPage:
             raise Unanswered("The app does not say whether the text was entered")
         else:
             pass
-        with ax.Paste(text) as paste:
+        with self.paste(target, text) as paste:
             check_typing()
             if not self.accepts_unseen_paste(target):
                 raise PlaywrightError("Text focus changed before paste")
@@ -1734,7 +1932,11 @@ class DesktopPage:
         if bar is None:
             return False
         if action["action"] == "scroll" and "x" not in action:
-            point = self.pointer_location()
+            point = (
+                self.pointer_position(target)
+                if delivers_to_windows()
+                else self.pointer_location()
+            )
             if point is None:
                 return False
             start = end = point
@@ -1976,7 +2178,7 @@ class DesktopPage:
 
         async def still_ours() -> None:
             check_target()
-            if kind != "open_app" and user_holds_button():
+            if kind != "open_app" and not self.is_behind and user_holds_button():
                 raise UserActed()
             else:
                 pass
@@ -2007,9 +2209,7 @@ class DesktopPage:
         def safari_answers_point(
             point: tuple[float, float], verb: str = "pressed"
         ) -> None:
-            error, _ = AX.AXUIElementCopyElementAtPosition(
-                AX.AXUIElementCreateSystemWide(), *point, None
-            )
+            error, _ = AX.AXUIElementCopyElementAtPosition(ax.hit_root(), *point, None)
             if error == AX.kAXErrorCannotComplete:
                 raise PlaywrightError(
                     f"Safari did not answer, so nothing was {verb}. Wait, then look again."
@@ -2218,10 +2418,20 @@ class DesktopPage:
                 pass
             return page if record_press else None
 
-        async with self.pointer_guard(target, action):
+        async with (
+            self.pointer_guard(target, action),
+            self.key_delivery(target, action),
+        ):
             await still_ours()
+            self.acting_since = time.monotonic()
             if kind == "open_app":
-                await open_app(action["name"], still_ours)
+                opened = await open_app(
+                    action["name"], still_ours, behind=self.is_behind
+                )
+                if self.task_pid is not None:
+                    self.task_pid = opened
+                else:
+                    pass
             elif is_unseen:
                 await self.paste_unseen(target, action["text"], check_input)
             elif is_typing:
@@ -2452,8 +2662,11 @@ class DesktopPage:
                             and ax.control_around(expected_hits[0][0])[1],
                         )
                     )
+                    point = target.point(action["x"], action["y"])
+                    delivery = self.delivery_at(target, point, modifier_flags(held))
+                    DELIVERY.set(delivery)
                     await click(
-                        *target.point(action["x"], action["y"]),
+                        *point,
                         double,
                         page_is_ours,
                         modifier_flags(held),
@@ -2471,6 +2684,13 @@ class DesktopPage:
                         ),
                     )
                     execution_method = "pointer"
+                    self.last_point = point
+                    if self.task_pid is not None and delivery is not None:
+                        # Note (Jiaxin Deng): the window of another app does not come to the front, so nothing else says that the
+                        # task goes on in it.
+                        self.task_pid = delivery.pid
+                    else:
+                        pass
                     # A click on a listed control or one that adds to a selection does not choose a place to type.
                     self.typing_target = (
                         target if control is None and not held else None
@@ -2491,15 +2711,30 @@ class DesktopPage:
                     else None
                 )
                 check_input()
+                start, end = (
+                    self.delivery_at(target, point, is_drag=True)
+                    for point in ((start_x, start_y), (end_x, end_y))
+                )
+                if start and end and start.window == end.window:
+                    DELIVERY.set(start)
+                elif self.is_behind:
+                    raise PlaywrightError(USER_ELSEWHERE_MESSAGE)
+                else:
+                    DELIVERY.set(None)
                 await drag(start_x, start_y, end_x, end_y, drag_is_ours)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
                 if "x" in action:
                     point = target.point(action["x"], action["y"])
-                    await hover(*point)
-                    await still_ours()
                 else:
                     point = self.pointer_position(target)
+                if "x" in action or delivers_to_windows():
+                    DELIVERY.set(self.delivery_at(target, point))
+                    await hover(*point)
+                    await still_ours()
+                    self.last_point = point
+                else:
+                    pass
                 scroll(action["dy"])
                 return {"execution_method": "pointer", "desktop_point": point}
             else:

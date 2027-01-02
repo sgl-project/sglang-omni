@@ -4777,6 +4777,14 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
 
         async with server.lifespan(server.app):
             bar_process = gateway.bar
+            if sys.platform == "darwin":
+                # While a task runs, the page stays with its app.
+                assert not desktop.has_task()
+                gateway.task = asyncio.current_task()
+                assert desktop.has_task()
+                gateway.task = None
+            else:
+                pass
             client = Mock(
                 client=Mock(host="127.0.0.1"),
                 headers={},
