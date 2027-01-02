@@ -37,9 +37,12 @@ from common_tasks.core import (  # noqa: E402
 )
 from common_tasks.session import (  # noqa: E402
     CLARIFY,
+    CORRECTIONS,
     RECALL,
+    CheckpointTask,
     Gateways,
     Job,
+    WhenPage,
     plan,
     release,
     take,
@@ -184,7 +187,9 @@ def note_usage(call: dict, usage: dict | None) -> None:
             pass
 
 
-def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
+def meter_model_calls(
+    library: ModuleType, calls: list[dict], utterances: list[str]
+) -> None:
     """Notes every model request this process sends through an HTTP library in calls."""
     send = library.AsyncClient.send
 
@@ -202,6 +207,18 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
         if has_image:
             kind = "prefill" if body.get("max_tokens") == 1 else "step"
         call = {"kind": kind, "model": body["model"], "started": time.perf_counter()}
+        if kind == "step" and utterances:
+            # Keep evidence of delivery without saving prompts or screenshots.
+            text = "\n".join(
+                part["text"]
+                for message in body["messages"]
+                if isinstance(message["content"], list)
+                for part in message["content"]
+                if part.get("type") == "text"
+            )
+            call["utterances"] = [
+                i for i, words in enumerate(utterances) if words in text
+            ]
         if kind == "step" and isinstance(body.get("rid"), str):
             call["rid"] = body["rid"]
         else:
@@ -249,6 +266,7 @@ class Client:
         # Set while the gateway has taken every message and waits for the next one.
         self.is_heard = asyncio.Event()
         self.has_frame = asyncio.Event()
+        self.prepared = asyncio.Event()
         self.has_acted = asyncio.Event()
         self.events: list[tuple[float, dict]] = []
         self.confirmations: list[dict] = []
@@ -354,24 +372,72 @@ async def idle(server: ModuleType) -> None:
         await asyncio.wait(active)
 
 
-async def converse(task: Task, server: ModuleType, client: Client) -> None:
+async def converse(task: Task, server: ModuleType, client: Client, env: Env) -> None:
     """Says the task's utterances at their moments and returns once the last request has ended."""
     said_at = 0
-    for utterance in task.utterances:
-        waits = [asyncio.create_task(idle(server))]
-        if utterance.after_actions is not None:
+    for index, utterance in enumerate(task.utterances):
+        finished = asyncio.create_task(idle(server))
+        waits = [finished]
+        if isinstance(utterance, WhenPage):
+            waits.append(asyncio.create_task(utterance.wait_for(env)))
+        elif utterance.after_actions is not None:
             count = said_at + utterance.after_actions
             waits.append(asyncio.create_task(client.acted(count)))
-        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
-        for wait in waits:
-            wait.cancel()
+        try:
+            done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            for completed in done:
+                completed.result()
+            if isinstance(utterance, WhenPage) and finished in done:
+                return
+        finally:
+            for wait in waits:
+                wait.cancel()
+            await asyncio.gather(*waits, return_exceptions=True)
         said_at = client.count_actions()
         client.events.append(
             (time.perf_counter(), {"type": "said", "text": utterance.text})
         )
         client.send({"type": "text", "text": utterance.text})
         await client.is_heard.wait()
+        if index == 0 and isinstance(task, CheckpointTask):
+            await client.prepared.wait()
     await idle(server)
+
+
+async def prepare_checkpoint(
+    task: CheckpointTask, server: ModuleType, client: Client, env: Env
+) -> None:
+    """Keep planning off the initial screen until the scripted prefix has taken effect."""
+    from gateway.session.memory import EventKind
+
+    gateway = server.gateway
+    started = asyncio.Event()
+
+    def observe(event: dict) -> None:
+        if event["type"] == "task" and not started.is_set():
+            gateway.executor.may_act.unpaused.clear()
+            started.set()
+        elif started.is_set() and event["type"] in ("task", "ignored", "declined"):
+            # A rejected change can leave the original executor in charge.
+            if event["type"] != "task" and gateway.executor:
+                gateway.executor.may_act.unpaused.set()
+            gateway.observer = None
+
+    gateway.observer = observe
+    await started.wait()
+    executor = gateway.executor
+    await task.prepare(env)
+    for line in task.prefix:
+        gateway.memory.record(EventKind.ACTION, line)
+        gateway.task_actions.append(line)
+        executor.history.append(line)
+    client.events.append(
+        (time.perf_counter(), {"type": "handoff", "actions": task.prefix})
+    )
+    if len(task.utterances) == 1:
+        gateway.observer = None
+        executor.may_act.unpaused.set()
+    client.prepared.set()
 
 
 async def run_once(
@@ -391,7 +457,16 @@ async def run_once(
         await env.context.set_offline(True)
         connection = asyncio.create_task(server.client_socket(client))
         await client.has_frame.wait()
-        talk = asyncio.create_task(converse(task, server, client))
+        talk = asyncio.create_task(converse(task, server, client, env))
+        if isinstance(task, CheckpointTask):
+            try:
+                async with asyncio.timeout(30):
+                    await prepare_checkpoint(task, server, client, env)
+            except Exception:
+                talk.cancel()
+                client.inbox.put_nowait({"type": "websocket.disconnect"})
+                await asyncio.gather(talk, connection, return_exceptions=True)
+                raise
         await asyncio.wait(
             [talk, connection],
             timeout=limit_s,
@@ -439,7 +514,22 @@ async def run_once(
 
     raised = [event["message"] for event in env.events if event["type"] == "error"]
     error = error or (raised[-1].splitlines()[0][:300] if raised else None)
-    return measured(task, client, events, calls, ended, error == "timeout") | {
+    row = measured(task, client, events, calls, ended, error == "timeout")
+    if any(isinstance(u, WhenPage) for u in task.utterances) or isinstance(
+        task, CheckpointTask
+    ):
+        heard = [
+            e["text"]
+            for e in env.events
+            if e["type"] == "user_text" and not e.get("partial")
+        ]
+        if len(row["requests"]) < len(task.utterances):
+            state_ok, note = False, f"page trigger not reached. {note}"
+        elif heard != [u.text for u in task.utterances]:
+            state_ok, note = False, f"missing user input. {note}"
+        elif row["ending"] != "completed":
+            state_ok, note = False, f"did not complete. {note}"
+    return row | {
         "ok": state_ok and error is None,
         "state_ok": state_ok,
         "identical_resubmits": env.identical_resubmits,
@@ -569,8 +659,9 @@ async def work() -> None:
     """A worker: imports the gateway once, then answers each job on stdin with one line on stdout."""
     replies, sys.stdout = sys.stdout, sys.stderr
     calls: list[dict] = []
+    utterances: list[str] = []
     for library in HTTP_LIBRARIES:
-        meter_model_calls(library, calls)
+        meter_model_calls(library, calls, utterances)
     sys.path.insert(0, str(gateway_root()))
     from gateway import config
 
@@ -595,10 +686,12 @@ async def work() -> None:
         job = json.loads(line)
         if job["task"] not in tasks:
             tasks |= {task.id: task for task in load_tasks([job["family"]])}
+        task = tasks[job["task"]]
+        utterances[:] = (
+            [u.text for u in task.utterances] if task.family == CORRECTIONS else []
+        )
         try:
-            row = await run_once(
-                gateways, tasks[job["task"]], job["limit_s"], calls, job["session"]
-            )
+            row = await run_once(gateways, task, job["limit_s"], calls, job["session"])
         except Exception as error:
             row = {"error": f"{type(error).__name__}: {error}"[:300]}
         print(
@@ -739,7 +832,14 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         "PYTHONIOENCODING": "utf-8",
     }
     if not (args.family or args.tasks):
-        tasks = [task for task in tasks if task.family not in (RECALL, CLARIFY)]
+        tasks = [
+            task for task in tasks if task.family not in (RECALL, CLARIFY, CORRECTIONS)
+        ]
+    elif any(task.family == CORRECTIONS for task in tasks):
+        if args.session or any(task.family != CORRECTIONS for task in tasks):
+            raise SystemExit("run corrections by itself, in fresh sessions")
+        # Planning before the initial request is adopted would use the screen before the checkpoint.
+        env["SPECULATE"] = "0"
     elif args.session and any(task.family == RECALL for task in tasks):
         raise SystemExit(f"--session is not for {RECALL}: its sessions are given")
     else:
