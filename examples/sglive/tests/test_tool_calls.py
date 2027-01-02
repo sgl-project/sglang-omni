@@ -1257,7 +1257,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
         """The next key could reach a different page after Return submitted a form."""
-        page = AsyncMock()
+        page = unfocused_page()
         calls = "".join(
             f"<function=key><parameter=key>{name}</parameter></function>"
             for name in ("Return", "ArrowLeft")

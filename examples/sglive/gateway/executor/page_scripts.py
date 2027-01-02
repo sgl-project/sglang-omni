@@ -271,6 +271,14 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+# Keep the value in the frame. Only the result of the check leaves it.
+FOCUSED_FIELD_JS = (
+    f"point=>{{const e=({INNERMOST_JS})(point);"
+    "if(!e||e.matches('iframe,frame'))return e;"
+    "const value=e.matches('textarea,input:not([type]),input[type=text],input[type=search]')?e.value:null;"
+    "return replace=>(e.isContentEditable||e.matches('input,textarea'))&&"
+    "(!e.matches(':focus')||(replace&&value!==null&&e.value!==value))}"
+)
 # Translate a viewport point into an iframe's inner viewport, accounting for scale, border, and CSS padding.
 FRAME_POINT_JS = (
     "(frame,[x,y])=>{const rect=frame.getBoundingClientRect(),style=getComputedStyle(frame);"
