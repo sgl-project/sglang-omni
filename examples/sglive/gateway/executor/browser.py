@@ -23,6 +23,7 @@ from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
     AREA_PLACES_JS,
+    CANVAS_STROKE_JS,
     CLICKED_CONTROL_JS,
     FRAME_POINT_JS,
     INNERMOST_JS,
@@ -1859,16 +1860,25 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
-                # A short native drag must still cross the browser's drag threshold.
                 delta_x, delta_y = end_x - start_x, end_y - start_y
                 distance = max(abs(delta_x), abs(delta_y))
-                scale = DRAG_START_PX / distance if distance else 0
                 await self.page.mouse.move(start_x, start_y)
+                short_stroke = (
+                    0 < distance < DRAG_START_PX
+                    and await self.page.evaluate(CANVAS_STROKE_JS, [start_x, start_y])
+                )
                 async with self.button_down():
-                    await self.page.mouse.move(
-                        start_x + delta_x * scale, start_y + delta_y * scale, steps=2
-                    )
-                    await self.page.mouse.move(end_x, end_y, steps=16)
+                    if short_stroke:
+                        await self.page.mouse.move(end_x, end_y, steps=18)
+                    else:
+                        # A short native drag must still cross the browser's drag threshold.
+                        scale = DRAG_START_PX / distance if distance else 0
+                        await self.page.mouse.move(
+                            start_x + delta_x * scale,
+                            start_y + delta_y * scale,
+                            steps=2,
+                        )
+                        await self.page.mouse.move(end_x, end_y, steps=16)
         elif kind == "annotate" and not DESKTOP:
             await self.page.evaluate(ANNOTATE_JS, action)
         elif kind == "annotate" and ANNOTATE:

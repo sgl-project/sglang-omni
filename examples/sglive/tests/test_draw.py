@@ -89,12 +89,25 @@ def test_drag_along_canvas_edge_leaves_a_continuous_line() -> None:
     on_page(check)
 
 
-def test_short_drag_from_a_narrow_handle_starts_native_drop() -> None:
+def test_short_canvas_stroke_stops_at_the_requested_point() -> None:
+    """Crossing the native drag threshold left ink beyond the end of a short line."""
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        executor = gateway.executor
+        await executor.execute(executor.read_action("drag 250 400 252 400 Pencil"))
+        assert await page.evaluate("pen.getImageData(321, 320, 1, 1).data[3]") > 0
+        assert await page.evaluate("pen.getImageData(323, 320, 1, 1).data[3]") == 0
+
+    on_page(check)
+
+
+@pytest.mark.parametrize("child", ["", '<canvas width="4" height="40"></canvas>'])
+def test_short_drag_from_a_narrow_handle_starts_native_drop(child: str) -> None:
     """Moving straight to a nearby drop target can miss the browser's drag threshold."""
 
     async def check(page: Page, gateway: Gateway) -> None:
         await page.set_content(
-            """<div id="handle" draggable="true" style="position:absolute;left:638px;top:380px;width:4px;height:40px"></div>
+            f"""<div id="handle" draggable="true" style="position:absolute;left:638px;top:380px;width:4px;height:40px">{child}</div>
             <div id="target" style="position:absolute;left:642px;top:380px;width:80px;height:40px"
                  ondragover="event.preventDefault()" ondrop="this.append(handle)"></div>"""
         )
