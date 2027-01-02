@@ -11667,6 +11667,56 @@ def test_small_change_is_noted_when_the_switch_renames_itself(
     assert "NO EFFECT" not in prompts[1]
 
 
+@pytest.mark.parametrize("same_reply", [True, False])
+def test_a_wait_only_reports_the_changed_area_of_an_action_in_its_reply(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, same_reply: bool
+) -> None:
+    class Counter(ButtonDesktop):
+        count = 0
+
+        async def elements(self, target):
+            return []
+
+        async def screenshot(self, *, target):
+            image = Image.new("RGB", target.image_size, "white")
+            draw = ImageDraw.Draw(image)
+            for index in range(self.count):
+                left = 634 + index * 20
+                draw.rectangle((left, 354, left + 12, 366), fill="black")
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.count += 1
+
+    page = Counter()
+    prompts = []
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if len(prompts) == 1:
+            yield (
+                "click 640 360 Start\nwait\n" if same_reply else "click 640 360 Start\n"
+            )
+        elif len(prompts) == 2:
+            page.count += 1
+            yield "wait\n"
+        else:
+            yield "done finished"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "deepseek-flash", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("click Start and wait"))
+    assert "SMALL CHANGE:" in prompts[1]
+    assert (
+        "screen coordinates (x=634, y=354) and (x=647, y=367)" in prompts[1]
+    ) is same_reply
+    assert "SMALL CHANGE:" not in prompts[2]
+
+
 @pytest.mark.parametrize("listed", [True, False])
 def test_a_count_in_the_name_of_another_control_is_not_stuck(
     monkeypatch: pytest.MonkeyPatch, desktop: Desktop, listed: bool

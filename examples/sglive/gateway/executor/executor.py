@@ -801,6 +801,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         settle_region = None
         settle_surface = None
         observed_wait_index = None
+        self.wait_after_action = False
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
         remaining: list[PlannedClick] = []
@@ -1927,6 +1928,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if self.first_prefill or self.used_draft is not None:
                     self.used_draft = False
                 calls, results = [], []
+                acted_this_reply = False
                 typed_text, unfinished, last_typed = "", False, False
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
@@ -3498,6 +3500,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and status == "succeeded"
                             and action["action"] not in ("wait", "annotate")
                         ):
+                            acted_this_reply = True
                             settle_origin = action_origin
                             settle_region = action_region(pixel, self.image_size)
                             started = monotonic()
@@ -3510,6 +3513,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             settle_until = monotonic() + browser.SETTLE_S
                         else:
                             pass
+                        self.wait_after_action = (
+                            acted_this_reply
+                            and status == "succeeded"
+                            and action["action"] == "wait"
+                        )
                         last_screen_result = results[-1]
                         last_screen_history_index = len(history) - 1
                         observed_wait_index = (
