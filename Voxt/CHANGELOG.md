@@ -162,6 +162,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribing a meeting again while it is being corrected**: when the language model finished correcting the transcript during the new transcription, the new transcript was thrown away and the meeting was marked as interrupted. The correction now waits for the new transcription to end.
 - **Retranscribing meetings with speaker labels**: Voxt keeps both original tracks if transcription fails or you change a speaker name or edit the text while it runs.
 - **Live meeting details**: Newly confirmed speakers appear in the transcript and the rename list without reopening the meeting.
+- **Voxt keeps all parts of a streamed answer** (#4795): with the Responses API, a later part sent all at once could disappear after the first part.
 - **Meeting speaker labels**: Voxt no longer suggests downloading MOSS when the transcript has only speaker numbers above four.
 - **Unlabeled diarized meeting transcripts no longer repeat a hallucinated phrase**: the final pass now collapses repetition loops when the speech model returns plain text without speaker segments, as it already does for plain and speaker-labeled results.
 - **A streamed refusal says why no answer came** (#4779): when a Chat Completions service refuses a request, Voxt now reports the refusal as it does without streaming, instead of saying the answer was empty.
@@ -331,6 +332,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **校对时重新转录会议**：重新转录还没结束时，如果语言模型先校对完了，新的转录稿会被丢掉，会议显示为中断。现在校对会等重新转录结束再保存。
 - **重新转录已标注说话人的会议**：如果转录失败，或你在转录期间改了姓名或正文，Voxt 会保留两条音轨原有的转录稿和你的修改。
 - **会议详情**：录制时，转录稿和改名列表会实时显示新确认的说话人，不用再关掉详情页重新打开。
+- **流式回答不再漏掉后面的段落**（#4795）：使用 Responses API 时，首段之后一次发来的整段文字也会显示。
 - **会议说话人标签**：转录稿里只有 5 号及以上的说话人时，Voxt 不再提示下载 MOSS。
 - **没有说话人标记的会议转写不再重复幻觉短语**：语音识别模型只返回纯文本、没有说话人片段时，最终转写现在也会折叠重复循环，与普通转写和带说话人标记的结果一致。
 - **流式拒答会说明没有回答的原因**（#4779）：Chat Completions 服务拒绝请求时，现在和非流式请求一样报告拒答，不再误报成空回答。
