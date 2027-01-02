@@ -251,6 +251,21 @@ func TestRewriteFromScratchAsksForATitledAnswer(t *testing.T) {
 	}
 }
 
+// TestRewriteFromScratchReadsABrokenAnswer: the text of a titled answer
+// whose JSON has a bare line break is read, not shown as JSON.
+func TestRewriteFromScratchReadsABrokenAnswer(t *testing.T) {
+	_, p := serveChat(t, "{\"title\":\"Leave request\",\"content\":\"Hello,\nI would like to take Friday off.\"}")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "rewrite", Instruction: "write a short leave request for friday", MainLanguage: "en", Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Title != "Leave request" || res.Text != "Hello,\nI would like to take Friday off." {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
 func TestRewriteOfTextIsPlain(t *testing.T) {
 	f, p := serveChat(t, "Could you send me the report by Friday?")
 	res, err := Process(context.Background(), ProcessRequest{

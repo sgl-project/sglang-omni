@@ -3,11 +3,13 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -207,6 +209,41 @@ func TestRewriteFallbackDropsTheFirstModelsTitle(t *testing.T) {
 	}
 	if es := h.hist.all(); len(es) != 1 || es[0].LLMProvider != "ollama" || es[0].Title != "" {
 		t.Errorf("entries %+v", es)
+	}
+}
+
+// TestRewriteReadsABrokenAnswer: an answer that is not whole JSON is
+// shown, inserted and kept in History as the text it holds, not as JSON.
+func TestRewriteReadsABrokenAnswer(t *testing.T) {
+	const want = "Day 1: arrive.\nDay 2: Fushimi Inari."
+	for _, tc := range []struct {
+		name, answer, finish string
+		pasted               []string
+	}{
+		{"cut off at the length limit", `{"title":"Kyoto","content":"Day 1: arrive.\nDay 2: Fushimi Inari.`, llm.FinishLength, nil},
+		{"without its last brace", `{"title":"Kyoto","content":"Day 1: arrive.\nDay 2: Fushimi Inari."`, "", []string{want}},
+		{"with a bare line break", "{\"title\":\"Kyoto\",\"content\":\"" + want + "\"}", "", []string{want}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, &fakeFile{text: "plan two days in Kyoto"}, &fakeLLM{text: tc.answer, finish: tc.finish}, func(c *Config, s *settings.Settings) {
+				c.Select = &fakeSelector{}
+				rewriteNoCard(s)
+			})
+			id, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.speak(id, 3)
+			if end := h.rec.wait(t); end.State != Done || end.Title != "Kyoto" || end.Result != want {
+				t.Errorf("end %s %q %q (problem %+v), want %q", end.State, end.Title, end.Result, end.Problem, want)
+			}
+			if pasted := h.text.pastes(); !slices.Equal(pasted, tc.pasted) {
+				t.Errorf("pasted %q, want %q", pasted, tc.pasted)
+			}
+			if es := h.hist.all(); len(es) != 1 || es[0].Result != want {
+				t.Errorf("entries %+v, want the text %q", es, want)
+			}
+		})
 	}
 }
 

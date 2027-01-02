@@ -33,6 +33,123 @@ func TestParseAnswer(t *testing.T) {
 	}
 }
 
+// TestParseBrokenAnswer: an answer that is not whole JSON (cut off at the
+// model's length limit, without its last brace, with a line break, a quote
+// or a backslash it did not escape) gives the text it holds. JSON of
+// another form may be what the user asked for and stays the text it is.
+func TestParseBrokenAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       Answer
+	}{
+		{"cut off", `{"title": "Kyoto", "content": "Day 1: arrive.\nDay 2: Fushimi`, Answer{"Kyoto", "Day 1: arrive.\nDay 2: Fushimi"}},
+		{"cut off in an escape", `{"title": "Kyoto", "content": "Day 1: \u4eac\u90`, Answer{"Kyoto", "Day 1: 京"}},
+		{"cut off after an object in the text", `{"title": "Kyoto", "content": "Fill {} in, then`, Answer{"Kyoto", "Fill {} in, then"}},
+		{"cut off before the title, which comes last", `{"content": "Day 1: arrive.\nDay 2: Fushimi`, Answer{"", "Day 1: arrive.\nDay 2: Fushimi"}},
+		{"cut off in the title, which comes last", `{"content": "Day 1: arrive.", "title": "Kyo`, Answer{"Kyo", "Day 1: arrive."}},
+		{"cut off after its thinking", "<think>Maybe\n{\"title\": \"A\", \"content\": \"B</think>{\"title\": \"Kyoto\", \"content\": \"Day 1", Answer{"Kyoto", "Day 1"}},
+		{"no last brace", `{"title": "Kyoto", "content": "Day 1: arrive."`, Answer{"Kyoto", "Day 1: arrive."}},
+		{"no last brace, in a code fence", "```json\n{\"title\": \"Kyoto\", \"content\": \"Day 1: arrive.\"\n```", Answer{"Kyoto", "Day 1: arrive."}},
+		{"no comma", "{\n  \"title\": \"Kyoto\"\n  \"content\": \"Day 1: arrive.\"\n}", Answer{"Kyoto", "Day 1: arrive."}},
+		{"a comma at the end", `{"title": "Kyoto", "content": "Day 1: arrive.",}`, Answer{"Kyoto", "Day 1: arrive."}},
+		{"a bare line break", "{\"title\": \"Kyoto\", \"content\": \"Day 1: arrive.\nDay 2: Fushimi.\"}", Answer{"Kyoto", "Day 1: arrive.\nDay 2: Fushimi."}},
+		{"bare quotes", `{"title": "Kyoto", "content": "Ask for the "omakase", then "pay"."}`, Answer{"Kyoto", `Ask for the "omakase", then "pay".`}},
+		{"bare quotes before a colon", `{"title": "Kyoto", "content": "Two gates, "in", "out": use both."}`, Answer{"Kyoto", `Two gates, "in", "out": use both.`}},
+		{"bare quotes in the title", `{"title": "The "omakase" menu", "content": "Ask for it."}`, Answer{`The "omakase" menu`, "Ask for it."}},
+		{"bare quotes, the title last", `{"content": "Ask for the "omakase", then "pay".", "title": "The "omakase" menu"}`, Answer{`The "omakase" menu`, `Ask for the "omakase", then "pay".`}},
+		{"JSON with a title in the text", `{"title": "Book", "content": "{"id": "1", "title": "Dune", "year": 1965}"}`, Answer{"Book", `{"id": "1", "title": "Dune", "year": 1965}`}},
+		{"JSON in the text, the title last", `{"content": "Save {"id": "1"} first.", "title": "Dune"}`, Answer{"Dune", `Save {"id": "1"} first.`}},
+		{"cut off after JSON in the text", `{"title": "Book", "content": "Up to the }, save {"id": "1", "title": "Dune"} as dune.json, then`, Answer{"Book", `Up to the }, save {"id": "1", "title": "Dune"} as dune.json, then`}},
+		{"bare backslashes", `{"title": "Kyoto", "content": "It\'s ^\d+$, \right) or \frac{1}{2} in C:\users."}`, Answer{"Kyoto", `It's ^\d+$, \right) or \frac{1}{2} in C:\users.`}},
+		{"words before it", "Here is the JSON:\n```json\n{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}\n```", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"words before it, the title last", "Here is the JSON:\n```json\n{\"content\": \"Day 1:\narrive.\", \"title\": \"Kyoto\"}\n```", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"} I hope this helps!", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"words after its last line", "{\n  \"title\": \"Kyoto\",\n  \"content\": \"Day 1:\narrive.\"\n}\n\nI hope this helps!", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"a brace too many and words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}} I hope this helps!", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"quotes in the words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"} Here is the \"requested\" plan.", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"quotes in the words after it, the title last", "{\"content\": \"Day 1:\narrive.\", \"title\": \"Kyoto\"}\n\nHere is the \"requested\" plan.", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"an object in the words after it", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"} It has {\"days\": \"1\"}.", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"written twice", "{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}\n{\"title\": \"Kyoto\", \"content\": \"Day 1:\narrive.\"}", Answer{"Kyoto", "Day 1:\narrive."}},
+		{"cut off before the title", `{"content": "Day 1: arrive.", "`, Answer{"", "Day 1: arrive."}},
+		{"cut off in the name of the title", `{"content": "Day 1: arrive.", "ti`, Answer{"", "Day 1: arrive."}},
+		{"cut off before the text of the title", `{"content": "Day 1: arrive.", "title": `, Answer{"", "Day 1: arrive."}},
+		{"cut off, an open brace in the content", `{"content": "Press { to start.", "title": "Ke`, Answer{"Ke", "Press { to start."}},
+		{"an open brace in the title", `{"title": "The { of "main" begins", "content": "Go on."}`, Answer{`The { of "main" begins`, "Go on."}},
+		{"cut off, an open brace in the title", `{"title": "The "{" key", "content": "Press { to`, Answer{`The "{" key`, "Press { to"}},
+		{"cut off in a quoted word", `{"title": "Names", "content": "Use "old", "ne`, Answer{"Names", `Use "old", "ne`}},
+		{"cut off in a quoted word that begins like title", `{"title": "Names", "content": "Use "old", "t`, Answer{"Names", `Use "old", "t`}},
+		{"cut off in a quoted word that goes on like title", `{"title": "Names", "content": "Use "old", "ti`, Answer{"Names", `Use "old", "ti`}},
+		{"cut off in a quoted word, the title last", `{"content": "Use "old", "ne`, Answer{"", `Use "old", "ne`}},
+		{"cut off after the word title", `{"title": "Names", "content": "Use "old", "title`, Answer{"Names", `Use "old", "title`}},
+		{"a quoted open brace, the title last", `{"content": "Press "{" to start.", "title": "Keys"}`, Answer{"Keys", `Press "{" to start.`}},
+		{"a quoted open brace before a colon, the title last", `{"content": "Type "{": it opens a block.", "title": "Keys"}`, Answer{"Keys", `Type "{": it opens a block.`}},
+		{"a quoted object, the title last", `{"content": "Send "{"id": "1", "title": "Dune"}" to it.", "title": "Book"}`, Answer{"Book", `Send "{"id": "1", "title": "Dune"}" to it.`}},
+		{"a quoted name in quoted braces in the text", `{"title": "Code", "content": "x = {"a": f"{"k" }", "b": 1}"}`, Answer{"Code", `x = {"a": f"{"k" }", "b": 1}`}},
+		{"JSON about braces in the text", `{"title": "Keys", "content": "{"{" : "open", "}" : "close", "a": "b"}"}`, Answer{"Keys", `{"{" : "open", "}" : "close", "a": "b"}`}},
+		{"an open brace before a quoted word, the title last", `{"content": "Type { "x" and go.", "title": "Keys"}`, Answer{"Keys", `Type { "x" and go.`}},
+		{"braces in JSON in the text", `{"title": "Book", "content": "{"path" : "{id}/x", "title" : "Dune"}"}`, Answer{"Book", `{"path" : "{id}/x", "title" : "Dune"}`}},
+		{"cut off after a list in braces in the text", `{"title": "Rows", "content": "{"a", "b"}, {"c", "d`, Answer{"Rows", `{"a", "b"}, {"c", "d`}},
+		{"JSON with bare keys in the text", `{"title": "Book", "content": "Save({ id: "1", "title": "Dune" }) it."}`, Answer{"Book", `Save({ id: "1", "title": "Dune" }) it.`}},
+		{"a quoted brace", "{\"title\": \"Keys\", \"content\": \"Add a line.\nEnd it with \"}\" and save.\"\n}", Answer{"Keys", "Add a line.\nEnd it with \"}\" and save."}},
+	} {
+		if got, ok := ParseAnswer(tc.text); !ok || got != tc.want {
+			t.Errorf("%s: ParseAnswer(%q) = %+v %v, want %+v", tc.name, tc.text, got, ok, tc.want)
+		}
+	}
+	for _, text := range []string{
+		`{"model": "m", "messages": [{"role": "user", "content": "Hi`,
+		`{"title": "T", "items": [{"content": "x"}]}`,
+		`{"title": "Kyoto", "days": [{"title": "Day 1", "content": "Arrive."}, {"title": "Day 2", "content": "Rest."}]}`,
+		`{"title": "Kyoto", "content": [{"day": "1", "content": "Arrive."}, {"day": "2", "content": "Rest."}]}`,
+		"[\n{\"title\": \"A\", \"content\": \"one\",},\n{\"title\": \"B\", \"content\": \"two\",},\n]",
+		"note = {\"title\": \"Hello\", \"content\": \"World\",}\nsave(note)",
+		`{"content": "Hi", "role": "us`,
+		`{"content": "Hi", "tags": ["a", "b`,
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"done\": true}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"done\": false}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"note\": null}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"score\": -1}",
+		"{\"title\": \"T\", \"content\": \"x\ny\", \"done\": True}",
+		`{"title": "T", "content": "x", "score": -`,
+		`{"title": "T", "content": "x", "done": tr`,
+		`{"title": "T", "content": "x", "done":`,
+		`{"title": "T", "content": "x", "title":`,
+		`{"title": "T", "content": "Say { "hi".", "done": true}`,
+		`{"title": "T", "content": "Send "id": "1", "content": "Hi" to it."}`,
+		`Send {"content": "x`,
+		"<think>Maybe\n{\"title\": \"A\", \"content\": \"B",
+	} {
+		if got, ok := ParseAnswer(text); ok {
+			t.Errorf("ParseAnswer(%q) = %+v, want no answer in it", text, got)
+		}
+	}
+}
+
+// TestParseAnswerKeepsBackslashes: a command whose backslash the model did
+// not escape stays as the card showed it, in whole JSON too, where \f, \b
+// and \r are escapes that no answer needs.
+func TestParseAnswerKeepsBackslashes(t *testing.T) {
+	for raw, want := range map[string]string{
+		`\frac{1}{2}`:       `\frac{1}{2}`,
+		`a \bmod \rho`:      `a \bmod \rho`,
+		`^\d+$ in C:\users`: `^\d+$ in C:\users`,
+		`It\'s \"so\"`:      `It's "so"`,
+		`\\frac{1}{2}`:      `\frac{1}{2}`,
+		`\\\\ \u4eac\/`:     `\\ 京/`,
+	} {
+		text := `{"title": "T", "content": "` + raw + `"}`
+		card := PartialAnswer(text)
+		if got, ok := ParseAnswer(text); !ok || got != (Answer{"T", want}) || got != card {
+			t.Errorf("%s: %+v %v, want %q; the card had %q", text, got, ok, want, card.Content)
+		}
+	}
+	// The line breaks of an old text are no commands.
+	got, _ := ParseAnswer(`{"title": "T", "content": "Dear all,\rThe plan\r\nis:\r1. go"}`)
+	if want := "Dear all,\rThe plan\r\nis:\r1. go"; got.Content != want {
+		t.Errorf("content = %q, want %q", got.Content, want)
+	}
+}
+
 func TestPartialAnswer(t *testing.T) {
 	full := `{"title": "周五发布", "content": "大家好：\n- VoxtNew \"0.1\" 周五发布 \ud83d\ude80 \u4f60"}`
 	var last Answer
