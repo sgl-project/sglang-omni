@@ -31,7 +31,7 @@ from sglang_omni.models.fun_cosyvoice3.packed_dit import (
     solve_flow_euler_packed,
     supports_ragged_attention,
 )
-from sglang_omni.models.fun_cosyvoice3.stages import solve_flow_euler
+from sglang_omni.models.fun_cosyvoice3.stages import patch_chunk_mask, solve_flow_euler
 
 cosyvoice_dit = pytest.importorskip("cosyvoice.flow.DiT.dit")
 cosyvoice_mask = pytest.importorskip("cosyvoice.utils.mask")
@@ -164,6 +164,62 @@ def test_chunk_causal_mask_matches_cosyvoice() -> None:
     expected = cosyvoice_mask.subsequent_chunk_mask(19, CHUNK, -1, CPU)
 
     assert torch.equal(chunk_causal_mask(19, CHUNK, CPU), expected)
+
+
+@pytest.mark.parametrize("left_chunks", [-1, 0, 2])
+def test_patch_chunk_mask_reuses_chunk_causal_mask_only_for_unbounded_left_chunks(
+    monkeypatch: pytest.MonkeyPatch, left_chunks: int
+) -> None:
+    """Unbounded left_chunks (< 0) avoids subsequent_chunk_mask's float truncation, while bounded windows keep it."""
+    original_subsequent_chunk_mask = cosyvoice_mask.subsequent_chunk_mask
+    subsequent_left_chunk_calls: list[int] = []
+
+    def tracking_subsequent_chunk_mask(
+        size: int,
+        chunk_size: int,
+        num_left_chunks: int = -1,
+        device: torch.device = CPU,
+    ) -> torch.Tensor:
+        subsequent_left_chunk_calls.append(num_left_chunks)
+        return original_subsequent_chunk_mask(size, chunk_size, num_left_chunks, device)
+
+    frames = torch.zeros((2, 19, CHANNELS), device=CPU)
+    padding_masks = torch.ones((2, 1, 19), dtype=torch.bool, device=CPU)
+    padding_masks[0, :, 15:] = False
+    padding_masks[1, :, :] = False
+    expected = cosyvoice_mask.add_optional_chunk_mask(
+        frames,
+        padding_masks.clone(),
+        False,
+        False,
+        0,
+        CHUNK,
+        left_chunks,
+    )
+    monkeypatch.setattr(
+        cosyvoice_dit, "add_optional_chunk_mask", cosyvoice_mask.add_optional_chunk_mask
+    )
+    monkeypatch.setattr(
+        cosyvoice_mask, "subsequent_chunk_mask", tracking_subsequent_chunk_mask
+    )
+
+    patch_chunk_mask()
+    actual = cosyvoice_dit.add_optional_chunk_mask(
+        frames,
+        padding_masks.clone(),
+        False,
+        False,
+        0,
+        CHUNK,
+        left_chunks,
+    )
+
+    assert torch.equal(actual, expected)
+    assert actual[1].all()
+    if left_chunks < 0:
+        assert subsequent_left_chunk_calls == []
+    else:
+        assert subsequent_left_chunk_calls == [left_chunks]
 
 
 @pytest.mark.parametrize("chunk_size", [CHUNK, None])
