@@ -37,15 +37,8 @@ class ToolHooks(SessionHooks):
         if chunk.format == TOOL_CALL:
             calls = tool_calls_of(chunk)
             responses = asyncio.run(self.runner.respond_all(calls))
-            for call, answered in zip(calls, responses):
-                logger.info(
-                    "tool %s %s(%s) -> %s turn=%s",
-                    call.id,
-                    call.name,
-                    call.arguments,
-                    answered.response,
-                    chunk.turn,
-                )
+            for call in calls:
+                logger.info(f"tool {call.id} {call.name} turn={chunk.turn}")
             response = tool_response_chunk(responses, chunk.turn)
             context.emit(
                 TimedChunk(
