@@ -431,6 +431,25 @@ def test_native_visual_comparison_does_not_encode(monkeypatch):
     assert "data" not in vars(first) and "data" not in vars(second)
 
 
+@native_only
+def test_a_kept_native_screen_drops_the_screenshot_and_is_found_again() -> None:
+    from gateway.desktop.macos import NativeSample
+    from gateway.executor.screen import RepeatedPath
+
+    def look(color: str) -> NativeSample:
+        sample = NativeSample(object(), 0, 70, "screen_frame")
+        sample.comparison_image = Image.new("RGB", (1280, 800), color)
+        sample.pacing_thumbnail = sample.comparison_image.resize((128, 80))
+        return sample
+
+    path, chat = RepeatedPath(), look("white")
+    screenshot = weakref.ref(chat)
+    assert [path.find(chat, None), path.find(look("navy"), None)] == [1, 2]
+    del chat
+    assert screenshot() is None
+    assert path.find(look("white"), None) == 1
+
+
 def test_duplicate_partial_keeps_speculation():
     from gateway.session.listen_ahead import ListenAhead
 

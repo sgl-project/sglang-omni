@@ -33,12 +33,14 @@ from gateway.executor.actions import (
     split_shortcut,
 )
 from gateway.executor.browser import (
+    PAGE_KEYS,
     BrowserActions,
     NativeObservationInvalidated,
     TextTooLong,
     UserActed,
     WaitCapture,
     changed_line,
+    normalize_shortcut,
     page_change,
     released_on_cancel,
     repeat_key,
@@ -93,10 +95,14 @@ from gateway.executor.prompts import (
 )
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
+    GOING_ROUND_LIMIT,
+    GOING_ROUND_PAUSE_S,
+    GOING_ROUND_TOLD,
     SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
     WAITED_NOTE,
+    RepeatedPath,
     ScreenSample,
     VisualChange,
     classify_wait_change,
@@ -247,6 +253,27 @@ REFRESHES = re.compile(
     r"\W*(?:重新(?:加载|加載|载入|載入|整理)|刷新)(?:此|本|这个|這個|网页|網頁|页面?|頁面?|按钮|按鈕)*){1,2}\W*",
     re.I,
 )
+
+
+# Note (Jiaxin Deng): the router passes on a count only for some requests, so the words of the user are read as well.
+ASKED_TIMES = re.compile(
+    r"(?:\d+|[二两兩三四五六七八九十百]+|[几幾]|多)\s*(?:次|遍|[下回](?![午来來周週]))"
+    r"|\b(?:twice|(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[a-z]+teen|(?:twen|thir|for|fif|six|seven|"
+    r"eigh|nine)ty(?:[- ][a-z]+)?|hundred|several|few|many)\s+(?:more\s+)?(?:times|clicks|rounds))\b",
+    re.I,
+)
+
+
+def is_refresh(action: dict) -> bool:
+    """Whether an action loads the page again, by its key or its button."""
+    if action["action"] in ("key", "press_key"):
+        shortcut = normalize_shortcut(str(action["key"]), desktop=False).lower()
+        return PAGE_KEYS.get(shortcut.replace("controlormeta", "meta")) == "reload"
+    else:
+        name = action.get("target") or action.get("element") or ""
+        return action["action"] == "reload" or bool(REFRESHES.fullmatch(one_word(name)))
+
+
 # The screenshot cannot show that a page is the one before, or that it was loaded again, and the model pressed the key once more.
 PAGE_STEP_NOTES = {
     "go_back": "   (the browser went back one page)",
@@ -827,7 +854,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             pass
         history = self.history
         screen_action_history_indices: list[int] = []
+        screen_actions: list[dict] = []
         failures_since_change = 0
+        path, walked, told, going_round = RepeatedPath(), 0, 0, 0
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = self.quiet_waits = 0
@@ -890,6 +919,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             steps_left = list(range(MAX_STEPS, start_step - 1, -1))
             while steps_left:
                 await self.drop_drawing()
+                if going_round >= GOING_ROUND_TOLD[0]:
+                    await asyncio.sleep(GOING_ROUND_PAUSE_S)
+                else:
+                    pass
                 await self.may_act.unpaused.wait()
                 pauses_over = self.may_act.resumed
                 step = self.step = steps_left.pop()
@@ -1414,6 +1447,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     last_context,
                     review,
                     review_enabled,
+                    path.copy(),
+                    walked,
+                    told,
                 )
                 noted_result = None
                 if MACOS or CLIENT:
@@ -1514,6 +1550,49 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     note = "   ".join(filter(None, (note, self.tabs.dialog_note())))
                 else:
                     pass
+                taken = tuple(
+                    history_parts(repeat_key(history[index]))[0]
+                    for index in screen_action_history_indices[walked:]
+                )
+                # A wait or a refresh looks for something that may come, such as a reply in one of two windows.
+                watches = any(
+                    action["action"] == "wait" or is_refresh(action)
+                    for action in screen_actions[walked:]
+                )
+                walked = len(screen_actions)
+                said = [answer for _, answer in self.clarifications]
+                said += speech.corrections if speech else ()
+                heard = len(said)
+                if heard != told:
+                    # What the user says may ask for the same steps once more.
+                    told, path = heard, RepeatedPath()
+                is_meant = (
+                    watches
+                    or self.click_count is not None
+                    or any(map(ASKED_TIMES.search, (task, *said)))
+                )
+                if is_meant:
+                    path.steps = []
+                # Note (Jiaxin Deng): reading the pixels of a whole screen would hold up the audio and a stop.
+                going_round = await asyncio.to_thread(
+                    path.arrive,
+                    sample,
+                    page_lines,
+                    # Once each: the same click is sent a different number of times in each reply.
+                    () if is_meant else tuple(dict.fromkeys(taken)),
+                )
+                if going_round in GOING_ROUND_TOLD:
+                    note = "   ".join(filter(None, (note, path.note())))
+                elif going_round >= GOING_ROUND_LIMIT:
+                    await self.emit(
+                        {
+                            "type": "done",
+                            "status": "stuck",
+                            "reason": "going_round",
+                            "answer": f"Stuck: {going_round} steps in a row only repeated earlier ones.",
+                        }
+                    )
+                    return None
                 feedback = "   ".join(filter(None, (note, change)))
                 # An observed wait may suppress its user-facing note, but an
                 # unchanged screen still counts toward a repeated click/wait round.
@@ -2203,6 +2282,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     screen_action_history_indices.append(
                                         last_screen_history_index
                                     )
+                                    screen_actions.append(done)
                                     last_screen_tool_id = (
                                         call["id"] if isinstance(call, dict) else None
                                     )
@@ -2219,6 +2299,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 screen_action_history_indices.append(
                                     last_screen_history_index
                                 )
+                                screen_actions.append(done)
                                 last_screen_tool_id = None
                                 results.append(
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
@@ -3516,6 +3597,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         screen_action_history_indices.append(last_screen_history_index)
+                        screen_actions.append(action)
                         if status != "failed":
                             failures_since_change = 0
                         elif not user_acted:
@@ -3747,6 +3829,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         last_context,
                         review,
                         review_enabled,
+                        path,
+                        walked,
+                        told,
                     ) = before_look
                     if self.tabs.dialogs is not dialogs:
                         self.tabs.dialogs = dialogs + self.tabs.dialogs

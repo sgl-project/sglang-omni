@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import re
+from collections import deque
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cached_property
@@ -102,6 +104,10 @@ class ScreenSample:
     def comparison_image(self) -> Image.Image:
         return self._original_image().convert("RGB")
 
+    def to_keep(self) -> ScreenSample:
+        """The same screen for later comparisons."""
+        return self
+
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
 
@@ -128,6 +134,12 @@ CHANGED_PIXELS = 20
 MOVING_BLOCK_PX = 16
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+# Steps in a row that only repeat earlier ones: when the model is told, and when the task ends.
+GOING_ROUND_TOLD = (3, 6, 12)
+GOING_ROUND_LIMIT = 20
+# A fast model that looks for a reply in two windows, without a wait, used up its steps in seconds.
+GOING_ROUND_PAUSE_S = 3.0
+GOING_ROUND_NOTE = "GOING ROUND IN CIRCLES, you already did these on the same screens"
 # Note (Jiaxin Deng): a page often writes "Sent" right under the button, so only the button's own height is left out.
 BUTTON_REACH = (120, 24)
 SEND_REACTION_PIXELS = 150
@@ -347,6 +359,75 @@ def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     return rgb_mean_difference(difference.crop(bounds)) >= max(
         MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
     )
+
+
+class KeptSample(ScreenSample):
+    """Only what a comparison reads. With its decoded images a native screenshot takes 8 MB."""
+
+    def __init__(self, sample: ScreenSample) -> None:
+        self.thumbnail = sample.thumbnail
+        self.pacing_thumbnail = sample.pacing_thumbnail
+        self.gray_image = sample.gray_image
+
+    def same_image(self, other: ScreenSample) -> bool:
+        return self is other
+
+
+class RepeatedPath:
+    """Count the steps in a row that only repeat what was done before on the same screens."""
+
+    def __init__(self) -> None:
+        # Only a loop over this many screens is found, so a long task keeps few of them.
+        self.screens: deque[tuple[int, ScreenSample, object]] = deque(maxlen=6)
+        self.seen = 0
+        self.here: int | None = None
+        self.taken: set[tuple[int, tuple[str, ...]]] = set()
+        self.steps: list[tuple[str, ...]] = []
+
+    def copy(self) -> RepeatedPath:
+        """This count, for a step that may be taken back."""
+        path = copy(self)
+        path.screens, path.taken = self.screens.copy(), self.taken.copy()
+        path.steps = self.steps.copy()
+        return path
+
+    def find(self, sample: ScreenSample, lines: object) -> int:
+        for number, known, known_lines in reversed(self.screens):
+            # A small change counts as another screen: one more row in a list is progress.
+            if (
+                lines == known_lines
+                and classify_wait_change(known, sample) is VisualChange.UNCHANGED
+            ):
+                return number
+        self.seen += 1
+        self.screens.append((self.seen, sample.to_keep(), lines))
+        return self.seen
+
+    def arrive(
+        self, sample: ScreenSample, lines: object, actions: tuple[str, ...]
+    ) -> int:
+        """Record where these actions led, and return how many steps in a row brought nothing new."""
+        before, known = self.here, self.seen
+        self.here = self.find(sample, lines)
+        # A step that changes nothing has its own rule (NO EFFECT).
+        if before is None or before == self.here or not actions:
+            return 0
+        if (before, actions) in self.taken and self.here <= known:
+            self.steps.append(actions)
+        else:
+            self.taken.add((before, actions))
+            self.steps = []
+        return len(self.steps)
+
+    def note(self) -> str:
+        """What the repeated steps were, for the model."""
+        lines = dict.fromkeys(line for actions in self.steps for line in actions)
+        return (
+            f"{GOING_ROUND_NOTE}: {'; '.join(lines)}. A target may be somewhere else than where you click. Look at the "
+            "screen again and take another way, such as another control, a key or a search. If there is none, write done "
+            "and say what you could not do. Only if you look for something that still has to come, write wait before you "
+            "look again."
+        )
 
 
 def structural_residual(before: ScreenSample, after: ScreenSample) -> Image.Image:
