@@ -201,6 +201,10 @@ func (a *app) setFeatureCleanWhen(when string) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.SetCleanWhen(when) })
 }
 
+func (a *app) setFeatureCleanRecheck(on bool) {
+	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.CleanAskOnPunctuation = on })
+}
+
 func (a *app) setFeatureEndWord(word string) {
 	a.setEndWord(normalizeFeatureEndWord(word))
 }

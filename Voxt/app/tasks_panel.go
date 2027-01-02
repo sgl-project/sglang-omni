@@ -461,6 +461,18 @@ func (a *app) taskMicrophone() {
 	a.recordTaskCard(hotkey.Task, "")
 }
 
+// sendTaskWhenHeard is Return while the card records or transcribes: the
+// recording ends and the draft goes once it has what was said.
+func (a *app) sendTaskWhenHeard() {
+	if !a.taskVoiceOnCard() {
+		return
+	}
+	a.tasks.sendHeard = a.sess.ID
+	if a.sess.State == session.Recording {
+		a.stopSession()
+	}
+}
+
 func (a *app) recordTaskCard(feature, hold string) {
 	if !a.panel.draft {
 		a.talkToTask(a.panel.current)

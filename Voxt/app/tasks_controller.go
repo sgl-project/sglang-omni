@@ -138,6 +138,7 @@ type tasksModel struct {
 	sending                bool
 	sendingTo              string            // A new task is not in items until its first send succeeds.
 	sendingDraft           string            // words in flight, empty for Continue and Retry
+	sendHeard              string            // the recording whose draft goes as it arrives
 	problem                *taskFixViewState // why the last Send did not go, and what solves it
 	keyVersion             uint64            // Reopen a conversation after its credential changes, between turns.
 	checkID                uint64            // Ignore checks superseded by a new check or a saved key.

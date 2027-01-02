@@ -229,7 +229,7 @@ func TestSGLiveMicStaysOff(t *testing.T) {
 	b.phase(sgliveOpen)
 	b.closeSGLive()
 	b.quit()
-	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"stop_or_mic":true}`}) {
+	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"started":true}`, `{"stop_or_mic":true}`, `{"started":true}`}) {
 		t.Errorf("said %q", said)
 	}
 }
@@ -252,8 +252,8 @@ func TestSGLiveInTheMenuBar(t *testing.T) {
 	click("Close SGLive")
 	b.phase(sgliveClosed)
 	b.quit()
-	if said := b.gateway.Said(t); len(said) > 0 {
-		t.Errorf("said %q", said)
+	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"started":true}`}) {
+		t.Errorf("said %q", said) // no word of the microphone
 	}
 	b.updateSettings(func(s *settings.Settings) { s.Features.SGLive.On = false })
 	for _, item := range b.trayItems() {

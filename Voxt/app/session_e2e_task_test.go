@@ -36,7 +36,7 @@ func TestSessionTask(t *testing.T) {
 	if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
 		t.Fatal("Return not bound during task recording")
 	}
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	tap(a, hotkey.Task, textEditApp) // the shortcut again ends the recording and sends nothing
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
 	if end := a.sess; end.State != session.Done || !end.Task || end.Inserted || end.Card {
 		t.Fatalf("end %+v", end)
@@ -483,4 +483,94 @@ func TestFocusedTaskShortcutsAppendSpeech(t *testing.T) {
 			}
 		})
 	}
+}
+
+// As in Rewrite, Return during the recording ends it and sends what was said.
+func TestTaskReturnSendsWhileRecording(t *testing.T) {
+	for _, via := range []string{"card", "global"} {
+		t.Run(via, func(t *testing.T) {
+			a, tt, runs := newVoiceTaskCard(t, "")
+			a.prefs.Features.ReturnFinishes = true
+			a.setTaskCapsule(true)
+			click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+			a.pump("opening task card", func() bool { return a.panel.open })
+			click(t, tt, "Record")
+			a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+			a.panelFocused(true)
+			a.speak()
+			frames(tt)
+			if via == "card" {
+				tt.Key(0, ui.KeyEnter)
+				frames(tt)
+			} else {
+				a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+			}
+			a.pump("the words to go", func() bool { return len((*runs)[0].said) == 2 })
+			if said := (*runs)[0].said[1].words; said != "More detail." || a.tasksUI.draft != "" {
+				t.Fatalf("sent %q, draft %q", said, a.tasksUI.draft)
+			}
+		})
+	}
+}
+
+// Return asks to send what was said. With the draft turned to another task
+// before the words arrive, what waits there is not sent in their place.
+func TestTaskReturnSendsNothingElse(t *testing.T) {
+	a, tt, runs := newVoiceTaskCard(t, "")
+	a.prefs.Features.ReturnFinishes = true
+	a.setTaskCapsule(true)
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	a.pump("opening task card", func() bool { return a.panel.open })
+	click(t, tt, "Record")
+	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+	a.panelFocused(true)
+	a.speak()
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	a.talkToTask("")
+	a.tasksUI.draft = "not said"
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	a.drain(200 * time.Millisecond)
+	if len((*runs)[0].said) != 1 || len(a.tasks.items) != 1 || a.tasksUI.draft != "not said" {
+		t.Fatalf("sent %d times, %d tasks, draft %q", len((*runs)[0].said), len(a.tasks.items), a.tasksUI.draft)
+	}
+}
+
+// With "Return ends recording" off, Return neither ends a recording nor
+// sends: in the field or out of it.
+func TestTaskReturnKeepsRecordingWhenSwitchedOff(t *testing.T) {
+	a, tt, runs := newVoiceTaskCard(t, "")
+	a.updateSettings(func(s *settings.Settings) { s.Features.ReturnFinishes = false })
+	a.pump("the setting", func() bool { return !a.prefs.Features.ReturnFinishes })
+	a.setTaskCapsule(true)
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	a.pump("opening task card", func() bool { return a.panel.open })
+	click(t, tt, "Record")
+	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+	a.panelFocused(true)
+	a.speak()
+	frames(tt)
+	said := func() (n int) {
+		for _, run := range *runs {
+			n += len(run.said)
+		}
+		return n
+	}
+	before := said()
+	for _, inField := range []bool{true, false} {
+		if !inField {
+			click(t, tt, "Working out how to do it…")
+			if tt.Focused("Task") {
+				t.Fatal("the field still has the keyboard")
+			}
+		}
+		tt.Key(0, ui.KeyEnter)
+		frames(tt)
+		a.drain(200 * time.Millisecond)
+		if a.sess.State != session.Recording || a.tasks.sendHeard != "" || said() != before {
+			t.Fatalf("in field %v: state %v, send asked %q", inField, a.sess.State, a.tasks.sendHeard)
+		}
+	}
+	tt.Key(ui.Cmd, ui.KeyEnter) // still sends, as on the Rewrite card
+	a.pump("the send", func() bool { return a.sess.State.Ended() && said() == before+1 })
 }

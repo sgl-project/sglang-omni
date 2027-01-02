@@ -75,6 +75,8 @@ class Command(BaseModel):
     stop_or_mic: bool | None = None
     vocode_notice: str | None = Field(None, min_length=1, max_length=4096)
     stop_keys: str | None = Field(None, max_length=100)
+    # The start is over, with the microphone open if the supervisor asked for it: the bar says so.
+    started: Literal[True] | None = None
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
@@ -382,6 +384,8 @@ class SupervisedServer(uvicorn.Server):
             await self.gateway.hold_microphone(command.hold)
         elif command.raw_mic is not None:
             self.gateway.raw_microphone = command.raw_mic
+        elif command.started:
+            self.gateway.show_started()
         else:
             self.wanted_mic = command.mic
         if self.wanted_mic is None or self.gateway.mic_pending:

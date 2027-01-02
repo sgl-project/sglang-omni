@@ -382,6 +382,8 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.boxShortcutStop(target)
 		} else if a.boxDictationAsk && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
 			a.boxSend()
+		} else if a.taskVoiceOnCard() && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
+			a.sendTaskWhenHeard()
 		} else {
 			a.stopSession()
 		}

@@ -101,6 +101,7 @@ type sessionNoticeViewState struct {
 	Action      string `json:"action,omitempty"`
 	ActionLabel string `json:"action_label,omitempty"`
 	Tone        string `json:"tone"`
+	Wide        bool   `json:"wide,omitempty"`
 }
 
 // sessionOverlayProjectionInput contains the controller values the projection
@@ -225,6 +226,7 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 		Action:      notice.action,
 		ActionLabel: noticeActionLabelFor(translator, notice.action),
 		Tone:        tone,
+		Wide:        notice.wide,
 	}
 }
 

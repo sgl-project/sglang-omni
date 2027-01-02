@@ -33,6 +33,7 @@ type tasksActions interface {
 	sendTask()
 	talkToTask(id string)
 	taskMicrophone()
+	sendTaskWhenHeard()
 	cancelSession()
 	dropTaskSelection()
 	pickDraftFolder()
