@@ -196,8 +196,11 @@ def test_a_disconnected_request_cancels_its_transcription(
         "/v1/audio/transcriptions", f"multipart/form-data; boundary={boundary}", body
     )
     asr_server.wait_for_request_states({"running": 1, "queued": 1})
-    client.close()
+    # The queued client leaves while the first still holds the worker.
+    queued.shutdown(socket.SHUT_WR)
+    assert queued.recv(65536) == b""
     queued.close()
+    client.close()
     asr_server.wait_for_request_states({})
     assert asr_server.post_form({}, silent_wav(FRAME_COUNT)).status == 200
 
