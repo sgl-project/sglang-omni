@@ -216,11 +216,16 @@ def test_the_bar_says_that_sglive_has_started(launch) -> None:
     """Chenyang chose this. test_approved_start.py locks the words."""
     gateway = launch()
     gateway.begin()
+    wait_for(lambda: '"native_controls": true' in gateway.read("bar.events"))
 
     def started() -> list[bool]:
         events = [json.loads(line) for line in gateway.read("bar.events").splitlines()]
         return [event["shown"] for event in events if event["type"] == "started"]
 
+    # Not before the supervisor says so: it knows whether the microphone is still to open.
+    time.sleep(0.5)
+    assert started() == []
+    gateway.send(started=True)
     wait_for(lambda: started() == [True], 1)
     wait_for(lambda: started() == [True, False], STARTED_S + 2)
 

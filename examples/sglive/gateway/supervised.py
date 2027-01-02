@@ -72,6 +72,8 @@ class Command(BaseModel):
     # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
     stop_or_mic: bool | None = None
     stop_keys: str | None = Field(None, max_length=100)
+    # The start is over, with the microphone open if the supervisor asked for it: the bar says so.
+    started: Literal[True] | None = None
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
@@ -345,7 +347,6 @@ class SupervisedServer(uvicorn.Server):
                 )
                 await self.bar_shown.wait()
             self.announce()
-            self.gateway.show_started()
             while True:
                 await self.perform(await self.commands.get())
         except Exception as error:
@@ -372,6 +373,8 @@ class SupervisedServer(uvicorn.Server):
             await self.gateway.hold_microphone(command.hold)
         elif command.raw_mic is not None:
             self.gateway.raw_microphone = command.raw_mic
+        elif command.started:
+            self.gateway.show_started()
         else:
             self.wanted_mic = command.mic
         if self.wanted_mic is None or self.gateway.mic_pending:

@@ -353,6 +353,11 @@ func TestSGLiveStartSounds(t *testing.T) {
 		}
 		b.press() // an impatient second press
 		b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
+		// The bar says so when the sound plays, once the microphone is open.
+		b.said(`{"started":true}`, 1)
+		if said := b.gateway.Said(t); slices.Index(said, `{"mic":true}`) > slices.Index(said, `{"started":true}`) {
+			t.Fatalf("%q", said)
+		}
 		if want := []played{press, ready}; !slices.Equal(*heard, want) {
 			t.Fatalf("started: %+v, want %+v", *heard, want)
 		}
@@ -361,6 +366,7 @@ func TestSGLiveStartSounds(t *testing.T) {
 	t.Run("without the microphone", func(t *testing.T) {
 		b, heard := start(t, "", false, keep)
 		b.phase(sgliveOpen)
+		b.said(`{"started":true}`, 1)
 		if want := []played{press, ready}; !slices.Equal(*heard, want) {
 			t.Fatalf("%+v, want %+v", *heard, want)
 		}
@@ -377,6 +383,7 @@ func TestSGLiveStartSounds(t *testing.T) {
 		b, heard := start(t, sglivetest.ModeDeaf, true, keep)
 		b.said(`{"mic":true}`, 1)
 		b.pump("the answer", func() bool { return !b.bar.wantMic })
+		b.said(`{"started":true}`, 0)
 		if !slices.Equal(*heard, []played{press}) {
 			t.Fatalf("%+v", *heard)
 		}

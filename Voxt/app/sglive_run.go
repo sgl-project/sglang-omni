@@ -179,7 +179,7 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 		a.setSGLiveMic(true)
 	}
 	if !b.wantMic {
-		a.sgliveReadySound()
+		a.sgliveReady()
 	}
 }
 
@@ -342,7 +342,7 @@ func (a *app) showSGLive(view sgliveView) {
 func (a *app) sgliveMicSound(on bool) {
 	switch {
 	case on && a.bar.saysReady:
-		a.sgliveReadySound()
+		a.sgliveReady()
 	case on:
 		a.sgliveSound(a.cueTarget(startCue))
 	default:
@@ -350,11 +350,15 @@ func (a *app) sgliveMicSound(on bool) {
 	}
 }
 
-// sgliveReadySound says that SGLive has started, and can hear the user if it was
-// asked to. It is another sound than the one at the press.
-func (a *app) sgliveReadySound() {
-	if a.bar.saysReady {
-		a.bar.saysReady = false
+// sgliveReady says that SGLive has started, and can hear the user if it was
+// asked to: in the bar, and with another sound than the one at the press.
+func (a *app) sgliveReady() {
+	b := &a.bar
+	if b.saysReady {
+		b.saysReady = false
+		if b.process != nil {
+			b.process.SayStarted()
+		}
 		a.sgliveSound(a.readyTarget())
 	}
 }
