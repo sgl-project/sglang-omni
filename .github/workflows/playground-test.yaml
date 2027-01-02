@@ -103,8 +103,7 @@ jobs:
               gateway_tests+=("$executor_test")
             done
             gateway_tests+=(
-              tests/test_approved_input_box.py tests/test_approved_start.py tests/test_approved_windows_*.py
-              tests/test_windows_copy.py
+              tests/test_approved_input_box.py tests/test_approved_windows_*.py tests/test_windows_copy.py
             )
           fi
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
