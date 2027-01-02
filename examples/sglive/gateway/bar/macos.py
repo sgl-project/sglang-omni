@@ -8,15 +8,16 @@ import os
 import queue
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Protocol
 
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import APPEARANCE, TaskBox, is_draggable
+from gateway.bar.box import APPEARANCE, BarGrip, RequestBox, TaskBox, is_draggable
 from gateway.bar.colors import COLORS, components
-from gateway.bar.confirmation import ConfirmationContent
+from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.fonts import BAR_SCALE, bar_font, bar_points
 from gateway.bar.input import LINE_POINTS, TextInput
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
@@ -31,21 +32,25 @@ from gateway.bar.state import (
     BOX_WIDTH,
     GLASS_OPACITY,
     INPUT_LINES,
-    INPUT_WIDTH,
     MAX_TEXT_CHARACTERS,
+    PADDING,
+    PREVIEW_LINES,
     READY,
     TEXT_SIZE,
     BarView,
     Phase,
     Rectangle,
     ReplyTimer,
+    ReplyTyping,
+    bar_height_over_edge,
     box_content,
+    brief_at,
     held_view,
     is_inside,
     overlap_area,
-    panel_anchor,
     panel_origin,
     reply_view,
+    room_beside_bar,
     start_reading,
 )
 
@@ -55,20 +60,15 @@ POINTER_HIDE_POLL_SECONDS = 0.005
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
-CAPSULE_INK = "#112941"
-CAPSULE_TINT = "#cbe3fa"
+# The bar has the colors of the box under it.
+CAPSULE_INK = COLORS.text
+CAPSULE_TINT = COLORS.face
 LARGE_BAR = BAR_SCALE > 1
-COMPACT_WIDTH_POINTS = 152 if LARGE_BAR else 96
-SPEECH_WIDTH_POINTS = bar_points(244)
-COMPACT_HEIGHT_POINTS = bar_points(32)
-SPEECH_HEIGHT_POINTS = bar_points(40)
-RESIZE_SECONDS = 0.24
 CARD_HEIGHT = 54
 GAP = 8
-WIDTH = bar_points(340)
-MAX_COMMAND_WIDTH_POINTS = 956
-COMMAND_FONT_POINTS = 17 if LARGE_BAR else 12
-BAR_HEIGHT = 64 if LARGE_BAR else 44
+# Match the default multiline transcription overlay in Voxt.
+WIDTH = bar_points(508)
+BAR_HEIGHT = 64 if LARGE_BAR else 48
 ACTION_SIZE = bar_points(28)
 STATUS_INSET_POINTS = ACTION_SIZE + bar_points(34)
 INPUT_INSET_POINTS = ACTION_SIZE + 38
@@ -78,33 +78,6 @@ ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
-
-
-def confirmation_panel_frame(
-    anchor: tuple[float, float],
-    width: float,
-    card_height: float,
-    screen_frame: tuple[float, float, float, float],
-    growth: float = 0,
-) -> Frame:
-    """The lower end of the capsule stays in place when a card or its own growth makes the panel higher."""
-    base_size = width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG
-    size = (
-        base_size[0],
-        (
-            max(base_size[1], BAR_HEIGHT + GAP + card_height)
-            if card_height
-            else base_size[1]
-        )
-        + growth,
-    )
-    preferred = panel_origin(anchor, base_size, screen_frame)
-    left, bottom, screen_width, screen_height = screen_frame
-    origin = (
-        max(left, min(preferred[0], left + max(0, screen_width - size[0]))),
-        max(bottom, min(preferred[1], bottom + max(0, screen_height - size[1]))),
-    )
-    return origin, size
 
 
 class PanelCallback(Protocol):
@@ -239,24 +212,28 @@ def edit_shortcut_action(event: AppKit.NSEvent) -> str | None:
 class FloatingPanel(AppKit.NSPanel):
     editing = False
     card: AppKit.NSView | None = None
-    drag_start: tuple[float, float] | None = None
+    preview: AppKit.NSView | None = None
+    grip: BarGrip
+    # The place nearest to the wanted one with room for the boxes at the bar.
+    nearest_place: Callable[[tuple[float, float]], tuple[float, float]]
 
     def performWindowDragWithEvent_(self, event: AppKit.NSEvent) -> None:
-        self.drag_start = tuple(self.frame().origin)
-        objc.super(FloatingPanel, self).performWindowDragWithEvent_(event)
+        # A drag by the system itself would go on past that place, and the bar would jump back at the release.
+        self.grip.take()
 
     @objc.python_method
-    def is_card_press(self, event: AppKit.NSEvent) -> bool:
-        return (
-            event.type() == AppKit.NSEventTypeLeftMouseDown
-            and self.card is not None
-            and is_draggable(self.contentView(), event, self.card)
+    def is_text_press(self, event: AppKit.NSEvent) -> bool:
+        return event.type() == AppKit.NSEventTypeLeftMouseDown and any(
+            part is not None and is_draggable(self.contentView(), event, part)
+            for part in (self.card, self.preview)
         )
 
     def sendEvent_(self, event: AppKit.NSEvent) -> None:
         # Note (Jiaxin Deng): the scrolled text of the card keeps the press to itself.
-        if self.is_card_press(event):
+        if self.is_text_press(event):
             self.performWindowDragWithEvent_(event)
+        elif self.grip.follow(event.type()):
+            pass
         else:
             objc.super(FloatingPanel, self).sendEvent_(event)
 
@@ -317,9 +294,6 @@ class StatusButton(ControlButton):
 
 class CapsuleBackground(AppKit.NSVisualEffectView):
     def acceptsFirstMouse_(self, event: AppKit.NSEvent) -> bool:
-        return True
-
-    def mouseDownCanMoveWindow(self) -> bool:
         return True
 
     def mouseDown_(self, event: AppKit.NSEvent) -> None:
@@ -560,20 +534,23 @@ def main() -> None:
     panel_height = (
         BAR_HEIGHT + CLOSE_OVERHANG if has_controls else BAR_HEIGHT + GAP + CARD_HEIGHT
     )
-    anchor = (0.5, min(1.0, MARGIN / max(1, screen_height - panel_height)))
-    placed = panel_origin(
+    if has_controls:
+        room = room_beside_bar(screen_height, BAR_HEIGHT, CAPTION_LINE_HEIGHT)
+        margin = room + MARGIN
+    else:
+        margin = MARGIN
+    anchor = (0.5, min(1.0, margin / max(1, screen_height - panel_height)))
+    start = panel_origin(
         anchor, (panel_width, panel_height), visible_frame(start_screen)
     )
     tracked_screen = screen_key(start_screen)
     checked_at = time.monotonic()
     panel = FloatingPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-        (placed, (panel_width, panel_height)),
+        (start, (panel_width, panel_height)),
         AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
         AppKit.NSBackingStoreBuffered,
         False,
     )
-    actual_origin = panel.frame().origin
-    placed = actual_origin.x, actual_origin.y
     last_layout = None
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
@@ -584,7 +561,7 @@ def main() -> None:
     )
     # Pointer locks temporarily return clicks to the underlying application.
     panel.setIgnoresMouseEvents_(True)
-    panel.setMovableByWindowBackground_(True)
+    panel.grip = BarGrip(panel)
     panel.setBecomesKeyOnlyIfNeeded_(True)
     panel.setHidesOnDeactivate_(False)
     panel.setOpaque_(False)
@@ -621,10 +598,14 @@ def main() -> None:
     bar.layer().setMasksToBounds_(True)
     bar.layer().setCornerRadius_(BAR_HEIGHT / 2)
     bar.setAppearance_(
-        AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantLight)
+        AppKit.NSAppearance.appearanceNamed_(
+            AppKit.NSAppearanceNameVibrantDark
+            if COLORS.is_dark
+            else AppKit.NSAppearanceNameVibrantLight
+        )
     )
     frost = FrostView.alloc().initWithFrame_(bar.bounds())
-    frost.setMaterial_(AppKit.NSVisualEffectMaterialPopover)
+    frost.setMaterial_(AppKit.NSVisualEffectMaterialHUDWindow)
     frost.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
     frost.setState_(AppKit.NSVisualEffectStateActive)
     frost.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
@@ -661,14 +642,13 @@ def main() -> None:
                 layer.addAnimation_forKey_(pulse, "speech")
             else:
                 pass
-        frost.setAlphaValue_(0 if opaque else 0.49)
-        color = "#badcfc" if speaking else CAPSULE_TINT
-        tint.layer().setBackgroundColor_(layer_color(color, 1 if opaque else 0.61))
+        frost.setAlphaValue_(0 if opaque else 1)
+        tint.layer().setBackgroundColor_(
+            layer_color(CAPSULE_TINT, 1 if opaque else GLASS_OPACITY)
+        )
         bar_outline.layer().setBorderWidth_(1 if contrast else 0.5)
         bar_outline.layer().setBorderColor_(
-            layer_color(
-                CAPSULE_INK if contrast else "#ffffff", 0.7 if contrast else 0.24
-            )
+            layer_color(CAPSULE_INK, 0.7) if contrast else layer_color(COLORS.edge)
         )
 
     bar.addSubview_(bar_outline)
@@ -686,19 +666,10 @@ def main() -> None:
         control_class=StatusButton,
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    command_button = button(
-        ((12, 5), (width - STATUS_INSET_POINTS, 20)),
-        controls,
-        "beginEditing:",
-        "",
-        None,
-        control_class=StatusButton,
-    )
-    command_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    # Rounding the corners of a button this low cuts into its first letter.
-    for line_button in (status_button, command_button):
-        line_button.layer().setCornerRadius_(0)
-    command_button.setHidden_(True)
+    status_button.layer().setCornerRadius_(0)
+    preview = TextInput(bar_font(14, True), text_color(CAPSULE_INK), None, lambda: None)
+    preview.view.setEditable_(False)
+    preview.view.setSelectable_(False)
     text_input = TextInput(
         AppKit.NSFont.systemFontOfSize_(bar_points(TEXT_SIZE)),
         text_color(CAPSULE_INK),
@@ -714,7 +685,7 @@ def main() -> None:
     )
     action_button.setImagePosition_(AppKit.NSImageOnly)
     action_button.setContentTintColor_(text_color(CAPSULE_INK))
-    action_button.layer().setBackgroundColor_(layer_color("#ffffff", 0.22))
+    action_button.layer().setBackgroundColor_(layer_color(COLORS.control))
     voice_button = button(
         ((0, 0), (bar_points(26), bar_points(26))), controls, "toggleMic:", "", None
     )
@@ -748,11 +719,11 @@ def main() -> None:
     end_button.setHidden_(True)
     for part in (
         status,
-        status_button,
-        command_button,
         # Under the text, so that a click reaches that.
         text_input.placeholder,
         text_input.scroll_view,
+        preview.scroll_view,
+        status_button,
         action_button,
     ):
         bar.addSubview_(part)
@@ -768,204 +739,129 @@ def main() -> None:
     current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
     refresh_material()
-    panel.drag_start = None
-    dock: float | None = None
-    resize_timer: AppKit.NSTimer | None = None
-    destination = width
+    panel.preview = preview.scroll_view
     dismissed_revision = -1
     reply_timer = ReplyTimer(sys.argv)
-    command_text = ""
-    bar_offset_points = command_offset = 0.0
-    # What the typed text adds to the height of the capsule.
-    growth_points = 0.0
-    command_font = bar_font(COMMAND_FONT_POINTS / BAR_SCALE, True)
+    typing = ReplyTyping()
+    growth_points = card_height = request_points = 0.0
+    # What the capsule says now.
+    shown_brief = ""
     editing_question_id: int | None = None
-
-    def remember_position() -> None:
-        nonlocal anchor, placed
-        screen = panel.screen() or AppKit.NSScreen.mainScreen()
-        frame = panel.frame()
-        placed = frame.origin.x, frame.origin.y
-        # Dragging the confirmation also moves the command that will replace it.
-        anchor = panel_anchor(
-            (placed[0], placed[1] + bar_offset_points - command_offset),
-            (
-                (
-                    width + CLOSE_OVERHANG,
-                    command_offset + BAR_HEIGHT + CLOSE_OVERHANG,
-                )
-                if has_controls
-                else (frame.size.width, frame.size.height)
-            ),
-            visible_frame(screen),
-        )
-
-    def place_status() -> None:
-        """The state moves up while there is a command to show under it."""
-        if destination != WIDTH:
-            inset = 8 if width < SPEECH_WIDTH_POINTS else 14
-            room = max(
-                0,
-                width
-                - inset
-                - bar_points(68 if destination == SPEECH_WIDTH_POINTS else 35),
-            )
-        else:
-            inset, room = (16 if LARGE_BAR else 12), width - STATUS_INSET_POINTS
-        height = bar.frame().size.height
-        line_height = 28 if LARGE_BAR else 26
-        status_button.setFrame_(
-            ((inset, 31 if LARGE_BAR else 24), (room, 28 if LARGE_BAR else 15))
-            if command_text
-            else ((inset, (height - line_height) / 2), (room, line_height))
-        )
-        command_button.setFrame_(((inset, 5), (room, 25 if LARGE_BAR else 20)))
-        command_button.setHidden_(panel.editing or not command_text)
 
     def dismiss_box() -> None:
         nonlocal dismissed_revision
         dismissed_revision = current_view.assistant_revision
 
-    def resize_capsule(
-        target_screen: AppKit.NSScreen | None = None,
-        animated_width: float | None = None,
-    ) -> None:
-        nonlocal resize_timer, destination
-        nonlocal placed, last_layout, width, bar_offset_points, command_offset
-        nonlocal growth_points
-        actual_origin = panel.frame().origin
-        if (actual_origin.x, actual_origin.y) != placed:
-            remember_position()
-        screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
-        screen_frame = visible_frame(screen)
-        command = "" if panel.editing else current_view.command
-        text = AppKit.NSString.stringWithString_(command)
-        size_points = text.sizeWithAttributes_(
-            {AppKit.NSFontAttributeName: command_font}
+    def is_dragged() -> bool:
+        return panel.grip.offset is not None or any(
+            box is not None and box.is_in_hand() for box in (task_box, request_box)
         )
-        desired_width = (
-            min(bar_points(INPUT_WIDTH), text_input.wanted_width()) + INPUT_INSET_POINTS
-            if panel.editing
-            else math.ceil(size_points.width) + STATUS_INSET_POINTS
-        )
-        # Preserve a deliberately offscreen position through ordinary status updates.
-        simple = (
-            screen_frame[0] - 1 <= placed[0]
-            and placed[0] + width <= screen_frame[0] + screen_frame[2]
-            and not (
-                panel.editing
-                or command
-                or current_view.confirming
-                or current_view.notice
-                or current_view.question_id is not None
-                or limit_notice_until
-                or current_view.mic_message
-                or current_view.assistant_text
-            )
-        )
-        target = WIDTH
-        if (
-            simple
-            and current_view.phase is Phase.HEARING
-            and current_view.brief in ("正在听", "Listening to you")
-        ):
-            target = SPEECH_WIDTH_POINTS
-        elif (
-            simple
-            and current_view.mic_active
-            and current_view.brief in ("正在监听", "Listening", "已停止", "Stopped")
-        ):
-            target = COMPACT_WIDTH_POINTS
-        else:
-            pass
-        if animated_width is None:
-            if resize_timer is not None and target != destination:
-                resize_timer.invalidate()
-                resize_timer = None
-            else:
-                pass
-            destination = target
-            if (
-                width <= SPEECH_WIDTH_POINTS
-                and target <= SPEECH_WIDTH_POINTS
-                and width != target
-                and panel.isVisible()
-                and target_screen is None
-                and panel.drag_start is None
-                and not workspace.accessibilityDisplayShouldReduceMotion()
-            ):
-                if resize_timer is not None:
-                    return
-                refresh_status()
-                start_width = width
-                started = time.monotonic()
 
-                def step(timer: AppKit.NSTimer) -> None:
-                    nonlocal resize_timer
-                    fraction = min(1.0, (time.monotonic() - started) / RESIZE_SECONDS)
-                    if (
-                        fraction >= 1
-                        or not panel.isVisible()
-                        or panel.drag_start is not None
-                    ):
-                        timer.invalidate()
-                        resize_timer = None
-                        fraction = 1
-                    else:
-                        pass
-                    resize_capsule(
-                        animated_width=round(
-                            target + (start_width - target) * (1 - fraction) ** 3
-                        )
-                    )
+    def capsule_frame() -> Rectangle:
+        """Without the room the window keeps for the end button."""
+        origin = panel.frame().origin
+        return origin.x, origin.y, width, BAR_HEIGHT + growth_points
 
-                resize_timer = (
-                    AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
-                        1 / 60, True, step
-                    )
-                )
-                return
-            elif resize_timer is not None:
-                resize_timer.invalidate()
-                resize_timer = None
-            else:
-                pass
-        else:
-            pass
-        width = min(
-            max(
-                animated_width if animated_width is not None else target, desired_width
+    def room_beside(screen_frame: Rectangle) -> float:
+        return room_beside_bar(screen_frame[3], BAR_HEIGHT, CAPTION_LINE_HEIGHT)
+
+    def nearest_place(
+        wanted: tuple[float, float], screen: AppKit.NSScreen | None = None
+    ) -> tuple[float, float]:
+        """Without a screen, on the one that the pointer drags the bar to."""
+        pointer = AppKit.NSEvent.mouseLocation()
+        screen = screen or next(
+            (
+                shown
+                for shown in AppKit.NSScreen.screens()
+                if AppKit.NSMouseInRect(pointer, shown.frame(), False)
             ),
-            MAX_COMMAND_WIDTH_POINTS,
-            screen_frame[2] - CLOSE_OVERHANG,
+            panel.screen() or AppKit.NSScreen.mainScreen(),
+        )
+        _, bottom, _, screen_height = screen_frame = visible_frame(screen)
+        card_points = GAP + card_height if card_height else 0
+        return wanted[0], bottom + bar_height_over_edge(
+            wanted[1] - bottom,
+            BAR_HEIGHT + growth_points + card_points,
+            BAR_HEIGHT,
+            screen_height,
+            room_beside(screen_frame),
+        )
+
+    panel.nearest_place = nearest_place
+
+    def resize_capsule() -> None:
+        nonlocal width, growth_points, card_height
+        screen = panel.screen() or AppKit.NSScreen.mainScreen()
+        screen_frame = visible_frame(screen)
+        width = min(WIDTH, screen_frame[2] - CLOSE_OVERHANG)
+        # The capsule grows upward only as far as it leaves a line of a caption over it.
+        least_caption = GAP + 2 * PADDING + CAPTION_LINE_HEIGHT
+        room_over = screen_frame[1] + screen_frame[3] - panel.frame().origin.y
+        most_lines = max(
+            1,
+            int(
+                (room_over - BAR_HEIGHT - bar_points(12) - least_caption) / LINE_POINTS
+            ),
+        )
+        words = (
+            current_view.preview
+            if not (panel.editing or current_view.confirming or limit_notice_until)
+            else ""
+        )
+        preview.scroll_view.setHidden_(not words)
+        shown = preview.scroll_view.contentView().bounds()
+        end = preview.view.frame().size.height
+        # More words arrive while the user reads the first ones.
+        is_reading = (
+            bool(words)
+            and words != preview.text()
+            and shown.origin.y + shown.size.height < end - 1
+        )
+        if words != preview.text():
+            preview.view.setString_(words)
+            preview.view.setAccessibilityLabel_(words)
+            preview.view.setSelectedRange_((preview.view.textStorage().length(), 0))
+        voice_button.setHidden_(
+            panel.editing or current_view.phase is not Phase.HEARING
+        )
+        inset = 16 if LARGE_BAR else 12
+        room = max(
+            1,
+            width
+            - STATUS_INSET_POINTS
+            - (bar_points(31) if not voice_button.isHidden() else 0),
         )
         if panel.editing:
-            half_screen = max(1, int(screen_frame[3] / 2 / LINE_POINTS))
             input_height = text_input.fit(
-                max(1, width - INPUT_INSET_POINTS), min(INPUT_LINES, half_screen)
+                max(1, width - INPUT_INSET_POINTS), min(INPUT_LINES, most_lines)
             )
             # On the line of a usual capsule, also when the outer frame stays as it is.
             text_input.move(16, (BAR_HEIGHT - LINE_POINTS) / 2)
             growth_points = input_height - LINE_POINTS
+        elif words:
+            padding = bar_points(12)
+            growth_points = (
+                preview.fit(max(1, width - 2 * inset), min(PREVIEW_LINES, most_lines))
+                + padding
+            )
+            preview.move(inset, padding)
+            if is_reading:
+                preview.view.scrollPoint_(shown.origin)
+            else:
+                pass
         else:
             growth_points = 0.0
-        # A confirmation replaces the command card. Keep the stop button where it was.
-        pin = (
-            current_view.confirming
-            and bool(command)
-            and last_layout is not None
-            and width == last_layout[0]
-            and screen_key(screen) == last_layout[-1]
-        )
-        bar_bottom = actual_origin.y + bar_offset_points
-        bar_offset_points = card_height = 0.0
+        row_bottom = growth_points if words else 0
+        status_button.setFrame_(((inset, row_bottom), (room, BAR_HEIGHT)))
+        card_height = 0.0
         if confirmation is not None and current_view.confirming:
-            below = bar_bottom - screen_frame[1] - GAP
-            above = screen_frame[1] + screen_frame[3] - bar_bottom - BAR_HEIGHT - GAP
             available = (
-                max(below, above)
-                if pin
-                else screen_frame[3] - BAR_HEIGHT - growth_points - GAP
+                screen_frame[3]
+                - BAR_HEIGHT
+                - growth_points
+                - GAP
+                - room_beside(screen_frame)
             )
             card_height = confirmation.layout(
                 current_view.confirmation_action,
@@ -977,129 +873,69 @@ def main() -> None:
                     else 'Say "confirm" or "cancel"'
                 ),
             )
-            if pin and below > above:
-                bar_offset_points = card_height + GAP
-            else:
-                pass
-        elif (
-            confirmation is not None
-            and command
-            and (desired_width > width or len(command.splitlines()) > 1)
-        ):
-            card_height = confirmation.layout(
-                command,
-                width,
-                min(
-                    BOX_HEIGHT,
-                    max(1, (screen_frame[3] - BAR_HEIGHT - GAP - CLOSE_OVERHANG) // 2),
-                ),
-                "",
-                first_character=len(command) - 1,
-            )
-            bar_offset_points = card_height + GAP
-        else:
-            pass
-        if not current_view.confirming:
-            command_offset = bar_offset_points
         else:
             pass
         card.setHidden_(not card_height)
         if card_height:
-            card.setFrameOrigin_(
-                (0, 0 if bar_offset_points else BAR_HEIGHT + growth_points + GAP)
-            )
+            card.setFrameOrigin_((0, BAR_HEIGHT + growth_points + GAP))
             card_outline.setFrameSize_((width, card_height))
         else:
             pass
-        if animated_width is None:
-            refresh_status()
-        else:
-            pass
-        layout = (
-            width,
-            card_height,
-            bool(bar_offset_points),
-            growth_points,
-            screen_key(screen),
+        refresh_status()
+        place_capsule(screen)
+
+    def place_capsule(screen: AppKit.NSScreen) -> None:
+        """Leaves the capsule where the user put it. Only a confirmation that does not fit over it, or a change of the display, moves it, and then it stays there."""
+        nonlocal last_layout
+        x, y = panel.frame().origin
+        left, _, screen_width, _ = visible_frame(screen)
+        size = (
+            width + CLOSE_OVERHANG,
+            BAR_HEIGHT
+            + growth_points
+            + max(CLOSE_OVERHANG, GAP + card_height if card_height else 0),
         )
-        # State updates must leave a manually parked capsule where the user put it.
+        if last_layout is not None and last_layout[-1] not in map(
+            screen_key, AppKit.NSScreen.screens()
+        ):
+            x = max(left, min(x, left + max(0, screen_width - size[0])))
+        else:
+            # The user can leave it past the side of the display, or over the edge to the next one.
+            pass
+        origin = nearest_place((x, y), screen)
+        layout = size, card_height, origin, screen_key(screen)
         if layout == last_layout:
             return
-        last_layout = layout
-        if pin:
-            size = (
-                width + CLOSE_OVERHANG,
-                BAR_HEIGHT
-                + GAP
-                + card_height
-                + (CLOSE_OVERHANG if bar_offset_points else 0),
-            )
-            placed = actual_origin.x, bar_bottom - bar_offset_points
-        elif bar_offset_points:
-            size = (
-                width + CLOSE_OVERHANG,
-                bar_offset_points + BAR_HEIGHT + CLOSE_OVERHANG,
-            )
-            placed = panel_origin(anchor, size, screen_frame)
         else:
-            placed, size = confirmation_panel_frame(
-                anchor, width, card_height, screen_frame, growth_points
-            )
-        if dock is not None and not pin:
-            room = max(0, screen_frame[2] - size[0])
-            inset = min(MARGIN, room / 2)
-            placed = screen_frame[0] + inset + dock * (room - 2 * inset), placed[1]
+            last_layout = layout
+        frame = panel.frame()
+        if (tuple(frame.origin), tuple(frame.size)) != (origin, size):
+            panel.setFrame_display_((origin, size), True)
         else:
             pass
-        frame = panel.frame()
-        if (frame.origin.x, frame.origin.y) != placed or (
-            frame.size.width,
-            frame.size.height,
-        ) != size:
-            panel.setFrame_display_((placed, size), True)
-        # AppKit may align fractional coordinates to whole points; this is not a drag.
-        actual_origin = panel.frame().origin
-        placed = actual_origin.x, actual_origin.y
-        blend = min(
-            1,
-            max(
-                0,
-                (width - COMPACT_WIDTH_POINTS)
-                / (SPEECH_WIDTH_POINTS - COMPACT_WIDTH_POINTS),
-            ),
-        )
-        height = (
-            COMPACT_HEIGHT_POINTS
-            + (SPEECH_HEIGHT_POINTS - COMPACT_HEIGHT_POINTS) * blend
-            if destination != WIDTH
-            else BAR_HEIGHT
-        )
-        side = bar_points(22) + 2 * blend if destination != WIDTH else ACTION_SIZE
+        height, side = BAR_HEIGHT, ACTION_SIZE
         bar.setFrame_(
             (
-                (0, bar_offset_points + (BAR_HEIGHT - height) / 2),
+                (0, 0),
                 (width, height + growth_points),
             )
         )
         bar_outline.setFrameSize_((width, height + growth_points))
         for part in (bar, bar_outline, tint):
             part.layer().setCornerRadius_(height / 2)
-        place_status()
+        row_bottom = status_button.frame().origin.y
         right = width - side - ACTION_RIGHT_INSET
-        action_button.setFrame_(((right, (height - side) / 2), (side, side)))
+        action_button.setFrame_(
+            ((right, row_bottom + (height - side) / 2), (side, side))
+        )
         action_button.layer().setCornerRadius_(side / 2)
         voice_button.setFrameOrigin_(
-            (right - bar_points(31), (height - bar_points(26)) / 2)
+            (right - bar_points(31), row_bottom + (height - bar_points(26)) / 2)
         )
-        voice_button.setHidden_(destination != SPEECH_WIDTH_POINTS or blend < 0.9)
         end_button.setFrameOrigin_(
             (
                 width - CLOSE_SIZE + CLOSE_OVERHANG,
-                bar_offset_points
-                + BAR_HEIGHT
-                + growth_points
-                - CLOSE_SIZE
-                + CLOSE_OVERHANG,
+                BAR_HEIGHT + growth_points - CLOSE_SIZE + CLOSE_OVERHANG,
             )
         )
 
@@ -1112,10 +948,21 @@ def main() -> None:
             Phase.CONFIRMING,
             Phase.HEARING,
             Phase.DICTATING,
+            Phase.PAUSED,
         )
         if panel.editing:
             symbol, description = "arrow.up", "发送指令" if chinese else "Send"
             controls.primary_action = controls.finish_editing
+            enabled = current_view.connected
+        elif current_view.is_paused:
+            symbol = "play.fill"
+            description = "继续当前任务" if chinese else "Go on with the task"
+            controls.primary_action = lambda: send_command("resume")
+            enabled = current_view.connected
+        elif current_view.can_pause:
+            symbol = "pause.fill"
+            description = "暂停当前任务" if chinese else "Pause the current task"
+            controls.primary_action = lambda: send_command("pause")
             enabled = current_view.connected
         elif active:
             symbol = "stop.fill"
@@ -1163,8 +1010,8 @@ def main() -> None:
                 "mic.slash", mic_label
             )
         )
-        if destination != WIDTH or BAR_SCALE > 1:
-            symbol_size = 13 if destination == WIDTH else 9 if active else 10.5
+        if LARGE_BAR:
+            symbol_size = 13
             config = (
                 AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
                     symbol_size * BAR_SCALE, AppKit.NSFontWeightMedium
@@ -1181,7 +1028,7 @@ def main() -> None:
     limit_notice_until = 0.0
 
     def refresh_status(now: float | None = None) -> None:
-        nonlocal limit_notice_until, command_text
+        nonlocal limit_notice_until, shown_brief
         if now is None:
             now = time.monotonic()
         else:
@@ -1195,20 +1042,7 @@ def main() -> None:
             limit_notice_until = 0.0
         else:
             pass
-        # A long command has the card under the capsule, unless a confirmation is there.
-        is_in_card = bool(bar_offset_points) and not current_view.confirming
-        command_text = "" if is_in_card else current_view.command
-        style_button(
-            command_button, command_text, None, COMMAND_FONT_POINTS, CAPSULE_INK
-        )
-        if LARGE_BAR:
-            brief_font, brief_color = 20, CAPSULE_INK
-        elif command_text:
-            brief_font, brief_color = 11, "#304d69"
-        else:
-            brief_font = 11 if destination == COMPACT_WIDTH_POINTS else 12
-            brief_color = CAPSULE_INK
-        place_status()
+        brief_font, brief_color = (20 if LARGE_BAR else 12), CAPSULE_INK
         if limit_notice_until:
             limit_notice = (
                 f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
@@ -1221,12 +1055,14 @@ def main() -> None:
             return
         else:
             pass
-        brief, command = current_view.brief, current_view.command
-        if destination == SPEECH_WIDTH_POINTS:
-            brief = "说话或输入" if chinese else "Speak or type"
-        else:
-            pass
-        style_button(status_button, brief, None, brief_font, brief_color)
+        brief = shown_brief = brief_at(current_view, now)
+        style_button(
+            status_button,
+            brief,
+            None,
+            brief_font,
+            brief_color,
+        )
         usage = (
             "点击输入指令，拖动背景移动"
             if chinese
@@ -1236,8 +1072,7 @@ def main() -> None:
             f"{current_view.confirmation_action or current_view.notice or current_view.assistant_text or brief} · {usage}"
         )
         status_button.setAccessibilityLabel_(
-            (f"{command} · {brief}" if command else brief)
-            + ("，点击输入指令" if chinese else ", click to type a command")
+            brief + ("，点击输入指令" if chinese else ", click to type a command")
         )
 
     def end_editing(submit: bool) -> None:
@@ -1356,11 +1191,25 @@ def main() -> None:
         )
 
     if has_controls:
+        request_glass = glass(((0, 0), (BOX_WIDTH, BOX_HEIGHT)), 16)
+        request_glass.layer().setBorderWidth_(0.5)
+        request_glass.layer().setBorderColor_(layer_color(COLORS.edge))
+        request_box = RequestBox(
+            panel.collectionBehavior(),
+            request_glass,
+            ConfirmationContent(
+                request_glass,
+                body,
+                text_color(COLORS.text),
+                text_color(COLORS.secondary),
+            ),
+            panel,
+        )
         task_box = make_box(False)
         reply_box = make_box(True)
         step_line = StepLine(panel.collectionBehavior())
     else:
-        task_box = reply_box = step_line = None
+        request_box = task_box = reply_box = step_line = None
 
     def reply_screen() -> Rectangle:
         """The usable part of the display that an open reply is on now."""
@@ -1386,8 +1235,8 @@ def main() -> None:
         )
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
-        nonlocal checked_at, current_view, limit_notice_until, anchor, dock, last_layout
+        nonlocal panel_visible, hidden_for_pointer_lock, tracked_screen
+        nonlocal checked_at, current_view, limit_notice_until, request_points
         now = time.monotonic()
         limit_notice_expired = bool(
             has_controls and limit_notice_until and now >= limit_notice_until
@@ -1406,48 +1255,33 @@ def main() -> None:
             end_button.setHidden_(not hovered)
 
         if (
-            has_controls
-            and panel.drag_start is not None
+            panel.grip.offset is not None
             and not AppKit.NSEvent.pressedMouseButtons() & 1
         ):
-            start = panel.drag_start
-            panel.drag_start = None
-            remember_position()
-            if math.dist(start, placed) >= DRAG_THRESHOLD_POINTS:
-                screen = panel.screen() or AppKit.NSScreen.mainScreen()
-                room = max(1, visible_frame(screen)[3] - BAR_HEIGHT - CLOSE_OVERHANG)
-                x, y = anchor
-                if min(y, 1 - y) * room <= min(2 * BAR_HEIGHT, room * 0.22):
-                    dock = 0.0 if x < 1 / 3 else 1.0 if x > 2 / 3 else 0.5
-                    margin = min(0.5, MARGIN / room)
-                    anchor = dock, margin if y < 0.5 else 1 - margin
-                    last_layout = None
-                    resize_capsule(screen)
-                else:
-                    dock = None
-            else:
-                pass
+            # The release went to no window, as the bar was hidden.
+            panel.grip.offset = None
         else:
             pass
-        if panel.drag_start is None and now - checked_at >= SCREEN_POLL_SECONDS:
+        if now - checked_at >= SCREEN_POLL_SECONDS:
             refresh_material()
             checked_at = now
-            actual_origin = panel.frame().origin
-            if (actual_origin.x, actual_origin.y) != placed:
-                remember_position()
-            screen = screen_in_use()
+            screen = None if has_controls else screen_in_use()
             if screen is not None and screen_key(screen) != tracked_screen:
+                # Without controls the user cannot move the bar, so it goes along.
                 tracked_screen = screen_key(screen)
-                if has_controls:
-                    resize_capsule(screen)
-                else:
-                    size = panel.frame().size
-                    placed = panel_origin(
+                size = panel.frame().size
+                panel.setFrameOrigin_(
+                    panel_origin(
                         anchor, (size.width, size.height), visible_frame(screen)
                     )
-                    panel.setFrameOrigin_(placed)
-                    actual_origin = panel.frame().origin
-                    placed = actual_origin.x, actual_origin.y
+                )
+            elif last_layout is not None and last_layout[-1] != screen_key(
+                panel.screen() or AppKit.NSScreen.mainScreen()
+            ):
+                # The bar fits the display it is on now.
+                resize_capsule()
+            else:
+                pass
             if pointer is not None:
                 pointer.refresh_display()
         got_controls_view = False
@@ -1469,9 +1303,10 @@ def main() -> None:
                 status.setStringValue_(view.status)
                 status.setTextColor_(
                     text_color(
-                        {Phase.CONFIRMING: "#784508", Phase.FAILED: "#9a2534"}.get(
-                            view.phase, CAPSULE_INK
-                        )
+                        {
+                            Phase.CONFIRMING: COLORS.warning,
+                            Phase.FAILED: COLORS.danger,
+                        }.get(view.phase, CAPSULE_INK)
                     )
                 )
                 continue
@@ -1513,6 +1348,7 @@ def main() -> None:
             schedule_ack_flush()
             chinese = current_view.chinese
             for box in (task_box, reply_box):
+                box.chinese = chinese
                 box.close_button.setToolTip_("关闭" if chinese else "Close")
                 box.close_button.setAccessibilityLabel_(
                     "关闭进展和回复" if chinese else "Close the progress and the reply"
@@ -1532,31 +1368,31 @@ def main() -> None:
                 pass
         elif limit_notice_expired:
             resize_capsule()
+        elif has_controls and brief_at(current_view, now) != shown_brief:
+            refresh_status(now)
         else:
             pass
 
         if pointer is not None:
             pointer.refresh()
         if task_box is not None:
-            frame = panel.frame()
-            capsule = (
-                frame.origin.x,
-                frame.origin.y,
-                # Without the room the window keeps for the end button.
-                frame.size.width - CLOSE_OVERHANG,
-                bar_offset_points + BAR_HEIGHT + growth_points,
-            )
-            if reply_timer.is_over(current_view, now, is_reading):
+            typed_view = typing.shown(current_view, now)
+            if reply_timer.is_over(
+                current_view, now, lambda: typing.is_typing or is_reading()
+            ):
                 dismiss_box()
             else:
                 pass
             is_question = current_view.question_id is not None
-            is_open = current_view.interactive and (
-                is_question or current_view.assistant_revision != dismissed_revision
-            )
+            is_open = current_view.interactive
             # Note (Jiaxin Deng): hiding the window under the pointer would end the drag.
             view = held_view(
-                current_view,
+                (
+                    replace(typed_view, rows=(), assistant_text="", notice="")
+                    if current_view.assistant_revision == dismissed_revision
+                    and not is_question
+                    else typed_view
+                ),
                 task_box.is_in_hand(),
                 reply_box.placed[0] if reply_box.is_in_hand() else None,
             )
@@ -1578,6 +1414,24 @@ def main() -> None:
                     pass
             else:
                 pass
+            screen = panel.screen() or AppKit.NSScreen.mainScreen()
+            screen_frame = visible_frame(screen)
+            request = current_view.request
+            if not is_open:
+                # The bar and the boxes come back where they were.
+                request_box.hide()
+            elif request:
+                request_points = GAP + request_box.lay_out(
+                    request, width, room_beside(screen_frame) - GAP
+                )
+            else:
+                request_box.hide()
+                request_points = 0.0
+            if not is_dragged():
+                place_capsule(screen)
+            else:
+                pass
+            capsule = capsule_frame()
             content = box_content(view) if is_open else None
             if content is not None:
                 task_box.show(
@@ -1585,10 +1439,21 @@ def main() -> None:
                     current_view.assistant_revision,
                     not is_question,
                     capsule,
-                    visible_frame(panel.screen() or AppKit.NSScreen.mainScreen()),
+                    screen_frame,
                 )
             else:
                 task_box.hide()
+            if is_open and request:
+                request_box.show(capsule)
+                # Nothing is put over either of them.
+                capsule = (
+                    capsule[0],
+                    capsule[1] - request_points,
+                    capsule[2],
+                    capsule[3] + request_points,
+                )
+            else:
+                pass
             reply_content = box_content(reply) if place is not None else None
             if reply_content is not None:
                 point, reply_area = place
@@ -1604,6 +1469,8 @@ def main() -> None:
                 )
             else:
                 reply_box.hide()
+            for box in (task_box, reply_box):
+                box.refresh_copy_button(now)
             if not current_view.has_acted:
                 step_point = user_pointer() if current_view.step else None
             elif pointer is not None:

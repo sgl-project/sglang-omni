@@ -162,6 +162,12 @@ def names_sglive(text: str) -> bool:
     return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
 
 
+def is_called_first(text: str) -> bool:
+    """Whether the words begin with the name as a call, "SGLive，到哪了？", and not as in "SGLive 挺好用的"."""
+    called = CALLED_FIRST.match(in_simplified(text))
+    return bool(called) and called[0].strip()[-1] in ",，:：!！、.。"
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
@@ -195,6 +201,14 @@ def says_stop(sentence: str) -> bool:
 RESUME_PREVIOUS_TASK = re.compile(
     r"(?:resume (?:the )?(?:previous|original) task|continue (?:the )?(?:previous|original) task|"
     r"继续(?:原来|之前|刚才)的任务|继续原任务)[.!?。！？ ]*",
+    re.IGNORECASE,
+)
+
+# What goes on with a task that the user paused. Only then is it read so.
+CONTINUES = re.compile(
+    rf"(?!.*[?？]\s*$)\W*(?:{OWN_NAME}\W*)?(?:(?:好[了的]?|嗯|可以了?|行了?|那|ok(?:ay)?|please|请|你)\W*)*"
+    r"(?:(?:继续|恢复|接着)(?:吧|做|弄|执行|来|干|任务|(?:做|执行)?(?:原来|之前|刚才|这个)的?任务)*(?:吧|了|啊|呀)?"
+    r"|(?:continue|resume|go on|carry on|keep going)(?: (?:the|this|that|previous|original|it|with|task|please)\b)*)\W*",
     re.IGNORECASE,
 )
 

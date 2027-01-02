@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Adapted from HiFi-GAN, ParallelWaveGAN, BigVGAN, and Edward Dixon's Snake.
-# Original notices are distributed in THIRD_PARTY_NOTICES.md and licenses/.
-# Modifications: retain MiniCPM-o inference only; local imports and typing.
-"""Hift layers for MiniCPM-o."""
+# Original notices: sglang_omni/models/minicpm_o/components/token2wav/THIRD_PARTY_NOTICES.md
+# Modifications: retain inference only; local imports and typing.
+"""Shared HiFT layers."""
 
 from __future__ import annotations
 
@@ -137,7 +137,9 @@ class SineGen2(torch.nn.Module):
         self.upsample_scale = upsample_scale
         self.register_buffer(
             "harmonic_multipliers",
-            torch.arange(1, self.harmonic_num + 2, dtype=torch.float32)[None, None, :],
+            torch.arange(1, self.harmonic_num + 2, dtype=torch.float32, device="cpu")[
+                None, None, :
+            ],
             persistent=False,
         )
 

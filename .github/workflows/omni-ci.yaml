@@ -46,6 +46,11 @@ on:
         description: "Space-separated CI labels, resolved like PR labels (e.g. 'run-tts-ci run-moss-tts-local-transformer-v1.5')."
         required: true
         type: string
+      cascade_fdx_playback:
+        description: "Optional one-run Cascade FDX mode with run-cascaded-duplex. Default follows the repository setting."
+        type: choice
+        default: default
+        options: [default, legacy, priority, tentative]
 
 concurrency:
   group: omni-ci-${{ github.event.pull_request.number || github.ref }}
@@ -452,6 +457,9 @@ jobs:
       run_full_duplex: ${{ needs.preflight.outputs.run_full_duplex == 'true' }}
       run_turn_based: ${{ needs.preflight.outputs.run_turn_based == 'true' }}
       run_cascaded: ${{ needs.preflight.outputs.run_cascaded == 'true' }}
+      cascade_fdx_playback: >-
+        ${{ github.event_name == 'workflow_dispatch' && inputs.cascade_fdx_playback != 'default'
+            && inputs.cascade_fdx_playback || vars.FDX_CASCADE_PLAYBACK || '' }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
       omni_ci_home: >-
         ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')

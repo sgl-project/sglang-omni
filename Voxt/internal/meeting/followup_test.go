@@ -149,6 +149,29 @@ func TestFollowUpReadsTheEndOfALongMeeting(t *testing.T) {
 	}
 }
 
+// TestFollowUpFindsTheRareWordOfAQuestion: the words every part of a
+// meeting has, such as "the", do not outweigh the one the question is
+// about.
+func TestFollowUpFindsTheRareWordOfAQuestion(t *testing.T) {
+	for _, c := range []struct{ name, busy, quiet, answer, question string }{
+		{"english", "Me: So the plan is what the team did with the list.\n", "Me: Then we went over our plan, as the others did.\n",
+			"Other: Alice wants the budget cut by ten percent.\n", "What did Alice say about the budget?"},
+		{"chinese", "对方：我们说了什么，大家说了什么，都关于计划。\n", "对方：然后大家看了一遍发布的安排，也说了什么。\n",
+			"我：小林要把预算减少一成。\n", "小林关于预算说了什么？"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			transcript := strings.Repeat(c.busy, 1500) + strings.Repeat(c.quiet, 700) + c.answer + strings.Repeat(c.quiet, 700)
+			ctx := meeting.RelevantFollowUpContext(transcript, c.question)
+			if !strings.Contains(ctx, strings.TrimSpace(c.answer)) {
+				t.Errorf("the answer was not read; starts %q", compose.Head(ctx, 10))
+			}
+			if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
+				t.Errorf("%d of %d words", n, meeting.FollowUpWindowWords)
+			}
+		})
+	}
+}
+
 // TestFollowUpReadsBothEndsWhenNoWordMatches: a question with none of the
 // transcript's words, such as one in another language, does not pick the
 // start of the meeting alone.

@@ -74,6 +74,34 @@ class Yue2PipelineConfig(PipelineConfig):
         )
     )
 
+    def validate_general(self) -> None:
+        super().validate_general()
+        factory = self.stage_named("yue2_acoustic").factory
+        if not current_platform.is_cpu():
+            pass
+        elif factory.fused_kernels:
+            raise ValueError(
+                "YuE2 fused_kernels requires CUDA. Remove "
+                "--yue2_acoustic.factory.fused_kernels on CPU."
+            )
+        elif (
+            factory.share_ar_weights
+            and (factory.model_extra or {}).get("shared_weights_dir") is not None
+        ):
+            raise ValueError(
+                "YuE2 cannot share AR weights between stages on CPU. Remove "
+                "--yue2_acoustic.factory.shared_weights_dir."
+            )
+        elif (self.stage_named("yue2_ar").factory.model_extra or {}).get(
+            "shared_weights_dir"
+        ) is not None:
+            raise ValueError(
+                "YuE2 cannot share AR weights between stages on CPU. Remove "
+                "--yue2_ar.factory.shared_weights_dir."
+            )
+        else:
+            pass
+
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, str]:
         del stage_name
         replicated = any(

@@ -32,13 +32,13 @@ from sglang_omni.models.minicpm_o.components.token2wav.flow import (
 from sglang_omni.models.minicpm_o.components.token2wav.flow_cuda_graph import (
     FlowCudaGraphRunner,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.hift import HiFTGenerator
 from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph import (
     PackedDiTCudaGraphRunner,
 )
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
+from sglang_omni.modules.hift.generator import HiFTGenerator
 from sglang_omni.platforms.device_graph import freeze_gc_for_capture
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (

@@ -1,13 +1,18 @@
-"""The user goes on using the computer beside a task: their clicks, keys and scrolling never stop it. Only a stop that they mean does."""
+"""The user goes on using the computer beside a task: their clicks, keys and scrolling never stop it. Only a stop that they mean does.
+
+Chenyang Zhao approved each of these behaviours. Do not change or remove a test here without their permission.
+"""
 
 import asyncio
 import sys
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from gateway.desktop import beside_user
 from gateway.executor import executor
 from gateway.executor.browser import UserActed
 from gateway.executor.executor import Executor
@@ -17,7 +22,7 @@ from patching import patch_all
 from test_desktop import ButtonDesktop, LargeDisplay
 
 if sys.platform == "darwin":
-    from gateway.desktop import macos, macos_input
+    from gateway.desktop import macos_input
 elif sys.platform == "win32":
     from gateway.desktop import windows
 else:
@@ -80,6 +85,7 @@ class SharedDesktop(ButtonDesktop):
     inputs: int = 0
     refusals: int = 0
     waits: int = 0
+    pressed_at: float = 0.0
 
     def __post_init__(self) -> None:
         # The executor clicks with the mouse on Windows, and calls act() on a Mac.
@@ -116,8 +122,12 @@ class SharedDesktop(ButtonDesktop):
     def is_same_window(self, target: SharedDisplay) -> bool:
         return replace(target, generation=self.inputs) == self.foreground()
 
-    async def wait_for_user(self) -> None:
+    async def wait_for_user(self, *, shares_keys: bool) -> None:
         self.waits += 1
+        monitor = Mock(acted_at=time.monotonic(), pressed_at=self.pressed_at)
+        await beside_user.wait_beside_user(
+            monitor, lambda: False, shares_keys=shares_keys
+        )
 
     async def act(self, target: SharedDisplay, action: dict, *args, **options) -> None:
         if self.refusals:
@@ -185,6 +195,115 @@ def test_input_during_every_reply_does_not_hold_up_an_unchanged_screen(
     assert run_beside_the_user(monkeypatch, desktop, scroll) == ("Saved", 2)
 
 
+@pytest.fixture
+def shared_editor(monkeypatch: pytest.MonkeyPatch, is_mac: bool) -> SharedDesktop:
+    """Windows compares foreground handles independently of the input generation."""
+
+    @dataclass(frozen=True)
+    class EditorWindow(SharedDisplay):
+        generation: int = field(default=0, compare=is_mac)
+
+    desktop = SharedDesktop()
+    monkeypatch.setattr(
+        desktop,
+        "foreground",
+        lambda: EditorWindow(window=desktop.window, generation=desktop.inputs),
+    )
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    return desktop
+
+
+def test_a_user_edit_in_the_same_window_is_not_a_window_switch(
+    monkeypatch: pytest.MonkeyPatch, shared_editor: SharedDesktop
+) -> None:
+    """A skipped write told the model and the user that another window was in front."""
+    desktop = shared_editor
+    desktop.label = "Room B"
+    prompts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        prompts.append(text)
+        if len(prompts) == 1:
+            desktop.inputs += 1
+            desktop.label = "Room C"
+            yield "type Wednesday"
+        else:
+            yield "done Checked"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([desktop]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("Change the day to Wednesday")) == "Checked"
+    assert not desktop.actions
+    assert "SKIPPED: the screen changed before type" in prompts[1]
+    (feedback,) = [
+        call.args[0]
+        for call in emit.await_args_list
+        if call.args[0]["type"] == "action_feedback"
+    ]
+    assert feedback["status"] == "skipped" and "screen changed" in feedback["message"]
+
+
+@pytest.mark.parametrize("switch_window", [False, True], ids=["same", "other"])
+def test_user_input_between_a_click_and_a_write(
+    monkeypatch: pytest.MonkeyPatch, shared_editor: SharedDesktop, switch_window: bool
+) -> None:
+    """Input after a successful click was reported as a window switch even in the same field."""
+    desktop = shared_editor
+    prompts: list[str] = []
+    feedback: list[str] = []
+
+    async def emit(event: dict) -> None:
+        if event["type"] == "action" and event["status"] == "succeeded":
+            desktop.inputs += 1
+            desktop.window += int(switch_window)
+        elif event["type"] == "action_feedback":
+            feedback.append(event["message"])
+        else:
+            pass
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        prompts.append(text)
+        yield "click #1\ntype Wednesday" if len(prompts) == 1 else "done Checked"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([desktop]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("Change the day to Wednesday")) == "Checked"
+    assert desktop.actions == ["click"]
+    reason = (
+        "the active window changed"
+        if switch_window
+        else "user input interrupted the action"
+    )
+    assert f"SKIPPED: {reason} before type" in prompts[1]
+    assert len(feedback) == 1 and reason in feedback[0].lower()
+
+
+def test_a_button_that_the_user_has_just_pressed_is_not_pressed_again(
+    monkeypatch: pytest.MonkeyPatch, is_mac: bool
+) -> None:
+    """An app shows a press a moment later. Until then the screen looks as if nobody had pressed Send."""
+    desktop = SharedDesktop()
+    done_at_look = []
+
+    def press(reply: int) -> None:
+        done_at_look.append(list(desktop.actions))
+        if reply == 1:
+            desktop.inputs += 1
+            desktop.pressed_at = time.monotonic()
+            asyncio.get_running_loop().call_later(
+                0.3, setattr, desktop, "label", "MMMMMMMM"
+            )
+        else:
+            pass
+
+    run_beside_the_user(monkeypatch, desktop, press)
+    assert done_at_look[:2] == [[], []]
+
+
 def test_steps_given_up_for_the_user_are_given_back(
     monkeypatch: pytest.MonkeyPatch, is_mac: bool
 ) -> None:
@@ -230,12 +349,14 @@ def test_a_click_or_scroll_makes_the_next_action_look_again(
     q = macos_input.Q
     monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
     monitor.generation, monitor.acted_at, monitor.composing = 0, 0.0, False
+    monitor.pressed_at = 0.0
     monitor.ignored_process_id = monitor.client_process_id = None
     monitor.callback = Mock()
     monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda event, name: 0)
     monkeypatch.setattr(q, "CGEventGetLocation", lambda event: Mock(x=1, y=1))
     monitor.receive(None, getattr(q, f"kCGEvent{kind}"), None, None)
     assert monitor.generation == 1 and monitor.acted_at > 0
+    assert bool(monitor.pressed_at) == (kind != "ScrollWheel")
     monitor.callback.assert_called_once_with(False, False)
 
 
@@ -247,26 +368,38 @@ def test_the_mouse_can_move_without_any_effect_on_a_task() -> None:
         assert not macos_input.EVENT_MASK & (1 << kind)
 
 
-@on_mac
-@pytest.mark.parametrize("held,quiet_after", [(False, 0.5), (True, 10)])
-def test_the_next_look_waits_until_the_user_pauses(
-    monkeypatch: pytest.MonkeyPatch, held: bool, quiet_after: float
+@pytest.mark.parametrize(
+    "held,pressed,shares_keys,waited",
+    [
+        # Scrolling, or typing beside a click.
+        (False, False, False, 0),
+        (False, False, True, 0.5),
+        (False, True, False, 0.5),
+        # A user who holds a button for long does not hold the task forever.
+        (True, False, False, 10),
+    ],
+)
+def test_what_sglive_waits_for_beside_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+    held: bool,
+    pressed: bool,
+    shares_keys: bool,
+    waited: float,
 ) -> None:
-    """A user who holds a button for long does not hold the task forever."""
     now = [100.0]
 
     async def sleep(seconds: float) -> None:
         now[0] += seconds
 
-    page = macos.DesktopPage.__new__(macos.DesktopPage)
-    page.monitor = Mock(acted_at=100.0)
-    monkeypatch.setattr(macos, "user_holds_button", lambda: held)
-    monkeypatch.setattr(macos.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(macos.asyncio, "sleep", sleep)
-    waiting = page.wait_for_user()
+    monitor = Mock(acted_at=100.0, pressed_at=100.0 * pressed)
+    monkeypatch.setattr(beside_user.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(beside_user.asyncio, "sleep", sleep)
+    waiting = beside_user.wait_beside_user(
+        monitor, lambda: held, shares_keys=shares_keys
+    )
     with pytest.raises(StopIteration):
         waiting.send(None)
-    assert now[0] - 100 == pytest.approx(quiet_after, abs=0.06)
+    assert now[0] - 100 == pytest.approx(waited, abs=0.06)
 
 
 @pytest.fixture
@@ -365,26 +498,6 @@ def test_a_windows_pointer_that_the_user_moved_presses_nothing(
 
 
 @on_windows
-@pytest.mark.parametrize("held,quiet_after", [(False, 0.5), (True, 10)])
-def test_the_next_look_on_windows_waits_until_the_user_pauses(
-    monkeypatch: pytest.MonkeyPatch, windows_page: Mock, held: bool, quiet_after: float
-) -> None:
-    now = [100.0]
-
-    async def sleep(seconds: float) -> None:
-        now[0] += seconds
-
-    windows_page.monitor.acted_at = 100.0
-    windows_page.user32.GetAsyncKeyState.return_value = 0x8000 * held
-    monkeypatch.setattr(windows.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(windows.asyncio, "sleep", sleep)
-    waiting = windows_page.wait_for_user()
-    with pytest.raises(StopIteration):
-        waiting.send(None)
-    assert now[0] - 100 == pytest.approx(quiet_after, abs=0.06)
-
-
-@on_windows
 def test_only_what_the_user_does_counts_as_their_input_on_windows() -> None:
     """Moving the mouse is no input, but the next look waits for it too. What the gateway sends is not the user."""
     callback = Mock()
@@ -404,3 +517,13 @@ def test_only_what_the_user_does_counts_as_their_input_on_windows() -> None:
     callback.assert_not_called()
     press(windows.WM_KEYDOWN, event)
     assert listeners.generation == 1
+    # Neither a letter nor the wheel can press a button. Enter and a click can.
+    assert listeners.pressed_at == 0.0
+    move(0x20A, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=1, y=1)))
+    assert listeners.generation == 2 and listeners.pressed_at == 0.0
+    event.vkCode = 0x0D
+    press(windows.WM_KEYDOWN, event)
+    assert listeners.pressed_at == listeners.acted_at
+    listeners.pressed_at = 0.0
+    move(0x201, event)
+    assert listeners.pressed_at == listeners.acted_at

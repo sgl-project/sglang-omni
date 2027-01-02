@@ -185,6 +185,7 @@ class Speech:
     input_generation: int
     conversation_generation: int
     paused_change: bool
+    user_paused: bool
     speakers: Speakers
 
     def notify_speech_change(self) -> None:
@@ -330,7 +331,7 @@ class Speech:
             pass
         else:
             self.executor.may_act.clear()
-            if MACOS:
+            if MACOS and not self.is_running():
                 asyncio.create_task(self.tabs.page.stop_capture())
             else:
                 pass
@@ -652,15 +653,19 @@ class Speech:
             self.executor
             and not self.composing
             and not self.paused_change
+            and not self.user_paused
             and self.held_change is None
             and self.hooks.may_release()
         )
 
-    def resume_paused(self) -> None:
-        """The user has answered, so a task that was paused after a failed change goes on."""
+    async def resume_paused(self) -> None:
+        """The user has answered, so a task that was paused goes on."""
         # A response to the pending confirmation or clarification is explicit.
         self.paused_change = False
-        self.release()
+        if self.user_paused:
+            await self.resume_task(look_again=False)
+        else:
+            self.release()
 
     def open_screen(self) -> None:
         if (
@@ -825,6 +830,7 @@ class Speech:
         if ends_task(text):
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
             self.mark_speech_consumed("Task stopped (voice).")
+            self.show_request(text)
             await self.stop("voice", since)
         else:
             self.held_transcription = None
@@ -975,7 +981,13 @@ class Speech:
             is_judged = self.locked_task() is not None and not self.hooks.hears_user
             before, rest, begun = None, [], None
             spoken_s = len(self.speech) * seconds
-            if not is_judged or spoken_s < SEGMENT_FROM_S:
+            answering_question = (
+                self.speech_question_id is not None
+                and self.speech_question_id == self.current_question_id()
+                and not self.resume_question
+            )
+            split_after_s = SEGMENT_S if answering_question else SEGMENT_FROM_S
+            if not is_judged or spoken_s < split_after_s:
                 pass
             elif self.silence_s >= VAD_EARLY_S:
                 # The job begun in this pause has heard all of the part, so it is not cut off.
@@ -1074,6 +1086,14 @@ class Speech:
                 self.first_words.feed(
                     self.speech, len(self.speech) * seconds, starting=starting
                 )
+            elif (
+                self.bar is not None
+                and self.partials is None
+                and not self.hooks.hears_user
+                and not self.dictating
+            ):
+                # Nothing judges these words yet. The bar shows them while the user speaks.
+                self.first_words.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
             utterance = self.speech
