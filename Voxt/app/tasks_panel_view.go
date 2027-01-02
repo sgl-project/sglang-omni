@@ -289,8 +289,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 
 // taskDraftField is the one draft, wherever it shows: the words, what
 // keeps them from going, what goes along, and Send. Enter sends, Shift
-// Enter breaks the line. left is what stands beside Send.
-func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) {
+// Enter breaks the line. left is what stands beside Send. The return
+// value reports editor focus in this window, excluding the buttons.
+func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) bool {
 	t := c.Theme()
 	k := tok(t)
 	if draft.Folder != "" {
@@ -348,7 +349,6 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			local.draftSel = nil // it took: the user's own moves from now on
 		}
 	}
-	local.draftFocused = field.Focused()
 	taskInputsRow(c, draft.Inputs, actions, draft.Sending)
 	if draft.Selection != "" {
 		ui.Row(c.Key("selection")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {
@@ -389,6 +389,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		actions.leaveTaskDraft()
 	}
 	*was = focused
+	return field.Focused()
 }
 
 func taskStopButton(c *ui.Context) bool {

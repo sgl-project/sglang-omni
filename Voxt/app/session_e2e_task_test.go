@@ -60,7 +60,29 @@ func TestSessionTask(t *testing.T) {
 	// The user sends it: the selection goes along as context.
 	runs := fakeTasks(t, a.app)
 	a.tasks.missing, a.tasks.noKey = false, false
-	a.tasksUI.draftFocused = true
+	// The main window can redraw the same draft after the compact editor
+	// takes focus. Only the compact editor controls the send shortcut.
+	panel := hudTester(func(c *ui.Context) {
+		state := a.taskPanelModel(time.Now())
+		taskPanelView(c, &state, a.app, &a.tasksUI, a.taskPanelLook())
+	}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
+	panel.SetFocused(true)
+	frames(panel)
+	if !a.tasksUI.draftFocused {
+		t.Fatal("the preview editor did not take focus")
+	}
+	page := ui.NewTester(func(c *ui.Context) {
+		state := a.tasksPageModel(time.Now())
+		if state.InPanel || state.To != "" {
+			t.Fatal("expected a main-window editor")
+		}
+		tasksPage(c, &state, a.app, &a.tasksUI)
+	}, windowWidth, 900)
+	page.SetFocused(false)
+	frames(page)
+	if !a.tasksUI.draftFocused {
+		t.Fatal("the main window cleared the preview editor focus")
+	}
 	tap(a, hotkey.Task, proto.App{BundleID: selfBundleID})
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })
 	task := (*runs)[0]

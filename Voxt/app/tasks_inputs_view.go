@@ -84,5 +84,5 @@ func quickTaskView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		}
 	})
 	d.Folder, d.Inputs.Folder = "", ""
-	taskDraftField(c, &d, i18n.T("What should it do?"), actions, local, func() { taskFollowUpControls(c, &d, actions, local.draft) })
+	local.draftFocused = taskDraftField(c, &d, i18n.T("What should it do?"), actions, local, func() { taskFollowUpControls(c, &d, actions, local.draft) })
 }
