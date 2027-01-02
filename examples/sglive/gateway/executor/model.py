@@ -77,7 +77,6 @@ from gateway.executor.requests import (
     look_message,
     model_call,
     screen_upload,
-    sse_lines,
     sse_payload,
     with_call_id,
     with_more_room,
@@ -85,6 +84,7 @@ from gateway.executor.requests import (
 )
 from gateway.executor.screen import ScreenSample
 from gateway.executor.speculation import Speculation, Usage
+from gateway.executor.step_reply import step_lines
 from gateway.model_profiles import model_profile
 from gateway.tool_calls import ToolCall, ToolCallDelta, action_choices
 from playwright.async_api import Error as PlaywrightError
@@ -798,16 +798,18 @@ class ModelCalls:
         async with (
             self.visual_request(),
             model_call("step") as call_id,
-            client.stream(
-                "POST",
-                f"{self.base_url}/chat/completions",
-                json=with_call_id(self.request(body), call_id, self.base_url),
-                headers=executor_headers(self.key_variable),
-            ) as reply,
+            aclosing(
+                step_lines(
+                    client,
+                    self.base_url,
+                    self.request(body),
+                    call_id,
+                    self.key_variable,
+                )
+            ) as lines,
         ):
-            reply.raise_for_status()
             timing = MODEL_TIMING.get()
-            async for raw in sse_lines(reply):
+            async for raw in lines:
                 payload = sse_payload(raw)
                 if not payload:
                     continue
@@ -1636,15 +1638,17 @@ class ModelCalls:
         async with (
             self.visual_request(),
             model_call("step") as call_id,
-            client.stream(
-                "POST",
-                f"{self.base_url}/chat/completions",
-                json=with_call_id(body, call_id, self.base_url),
-                headers=executor_headers(self.key_variable),
-            ) as reply,
+            aclosing(
+                step_lines(
+                    client,
+                    self.base_url,
+                    body,
+                    call_id,
+                    self.key_variable,
+                )
+            ) as lines,
         ):
-            reply.raise_for_status()
-            async for raw in sse_lines(reply):
+            async for raw in lines:
                 for content in self.read_chunk(raw):
                     timing = MODEL_TIMING.get()
                     if content and timing is not None:

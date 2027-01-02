@@ -6,7 +6,7 @@ import asyncio
 import collections
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import nullcontext
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, field
 
 import httpx
@@ -17,10 +17,10 @@ from gateway.executor.requests import (
     model_call,
     request_key,
     screen_upload,
-    sse_lines,
     sse_payload,
     with_call_id,
 )
+from gateway.executor.step_reply import request_lines, step_lines
 from gateway.tool_calls import action_choices
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
@@ -263,7 +263,6 @@ class FramePrefill:
                     return
             else:
                 pass
-            # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
                 screen_upload(self.emit),
                 (
@@ -280,22 +279,29 @@ class FramePrefill:
                 self.sent += 1
                 if self.drafts or origin == "listen_prefill":
                     draft.report("sent")
-                async with self.client.stream(
-                    "POST",
-                    f"{self.base_url}/chat/completions",
-                    json=(
-                        with_call_id(
-                            body if self.drafts else {**body, "max_tokens": 1},
-                            call_id,
-                            self.base_url,
-                        )
-                        if call_id is not None
-                        else {**body, "max_tokens": 1}
-                    ),
-                    headers=executor_headers(self.key_variable),
-                ) as reply:
-                    reply.raise_for_status()
-                    async for raw in sse_lines(reply):
+                if self.drafts:
+                    reply = step_lines(
+                        self.client,
+                        self.base_url,
+                        body,
+                        call_id,
+                        self.key_variable,
+                    )
+                else:
+                    prefill_body = {**body, "max_tokens": 1}
+                    reply = request_lines(
+                        self.client,
+                        self.base_url,
+                        (
+                            with_call_id(prefill_body, call_id, self.base_url)
+                            if call_id is not None
+                            else prefill_body
+                        ),
+                        self.key_variable,
+                    )
+                # Streamed, so closing the connection aborts a cancelled prefill on the server.
+                async with aclosing(reply) as lines:
+                    async for raw in lines:
                         draft.add(raw)
                         timing = MODEL_TIMING.get()
                         if timing is not None and carries_text(raw):

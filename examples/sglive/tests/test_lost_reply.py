@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from gateway.executor import requests
+from gateway.executor import requests, step_reply
 from gateway.executor.model import ModelCalls, wait_after
 from patching import patch_all
 from test_executor_dialogue import line_executor
@@ -194,6 +194,25 @@ def test_wait_follows_the_server(
 def test_slow_reply_is_not_asked_for_again() -> None:
     """The user has already waited the full 60 s."""
     assert wait_after(httpx.ReadTimeout("slow"), 0) is None
+
+
+def test_a_task_goes_on_when_a_silent_model_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(step_reply, "ASK_AGAIN_SECONDS", 5)
+
+    class Silent(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b": waiting\n\n"
+            loop = asyncio.get_running_loop()
+            loop.time = lambda clock=loop.time: clock() + 10
+            await asyncio.Event().wait()
+
+    silent = httpx.Response(200, stream=Silent())
+    replies = [reply("key ArrowRight\n"), silent, reply("done Finished\n")]
+    ended, sent, keys = run_task(monkeypatch, replies)
+    assert (ended, keys) == ("Finished", 1)
+    assert sent[1] == sent[2]
 
 
 @pytest.mark.parametrize("part", [b": waiting\n\n", b" "], ids=["comment", "space"])

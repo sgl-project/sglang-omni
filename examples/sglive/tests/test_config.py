@@ -224,6 +224,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--vad-rms", "nan"], "vad_rms"),
         (["--vad-rms", "inf"], "vad_rms"),
         (["--vad-rms=-inf"], "vad_rms"),
+        (["--ask-again-seconds", "0"], "ask_again_seconds"),
     ],
 )
 def test_invalid_numeric_arguments_are_rejected(
@@ -261,6 +262,7 @@ def test_invalid_numeric_arguments_are_rejected(
         ("vad_rms: true", "vad_rms"),
         ("vad_rms: yes", "vad_rms"),
         ("reply_seconds: true", "reply_seconds"),
+        ("ask_again_seconds: on", "ask_again_seconds"),
         ("tts_barge_in_min_seconds: off", "tts_barge_in_min_seconds"),
     ],
 )
