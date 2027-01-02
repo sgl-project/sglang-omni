@@ -39,12 +39,7 @@ from gateway.executor.options import (
     STYLE,
     dump,
 )
-from gateway.executor.page_scripts import (
-    BEYOND_JS,
-    LIST_CONTROLS_JS,
-    OFFERS_JS,
-    UNSEEN_JS,
-)
+from gateway.executor.page_scripts import BEYOND_JS, OFFERS_JS, PAGE_LIST_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
     CONTROLS_HELP,
@@ -1367,11 +1362,12 @@ class ModelCalls:
 
     async def list_page(self) -> str:
         page = self.page
-        found, (below, above, *_), unseen = await asyncio.wait_for(
+        (found, unseen), (below, above, *_) = await asyncio.wait_for(
             asyncio.gather(
-                page.evaluate(LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS]),
+                page.evaluate(
+                    PAGE_LIST_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS, UNSEEN_CHARS]
+                ),
                 page.evaluate(BEYOND_JS),
-                page.evaluate(UNSEEN_JS),
             ),
             timeout=1,
         )
