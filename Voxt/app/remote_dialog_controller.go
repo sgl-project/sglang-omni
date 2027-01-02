@@ -68,7 +68,7 @@ func (a *app) openProviderDialog(kind local.Kind, id string) {
 		d.model, d.customModel = otherModel(), d.model
 	}
 	if kind == local.LLM {
-		d.gen.fit(providers.Capabilities(id, setupModel(kind, d.setup())))
+		d.fitGeneration()
 	}
 	d.was = d.setup()
 	a.provDlg = d

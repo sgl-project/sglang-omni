@@ -264,6 +264,16 @@ func ratioText(r float64) string {
 	return strconv.FormatFloat(r, 'f', -1, 64)
 }
 
+// fitGeneration keeps the dialog and the request in sync when a saved
+// effort is unavailable on a newly selected model.
+func (d *providerDialog) fitGeneration() {
+	model := setupModel(d.kind, d.setup())
+	if d.id == "xai" {
+		d.gen.effort = llm.XAIEffort(model, d.gen.effort)
+	}
+	d.gen.fit(providers.Capabilities(d.id, model))
+}
+
 // fit makes f's Think, and its effort, ones that caps offers, as the
 // dialog shows them: opening the dialog must not count as a change.
 func (f *genForm) fit(caps providers.GenCaps) {

@@ -35,8 +35,7 @@ func (a *app) prepareRemoteDialog() {
 		return
 	}
 	if a.provDlg.kind == local.LLM {
-		setup := a.provDlg.setup()
-		a.provDlg.gen.fit(providers.Capabilities(a.provDlg.id, setupModel(a.provDlg.kind, setup)))
+		a.provDlg.fitGeneration()
 	}
 }
 

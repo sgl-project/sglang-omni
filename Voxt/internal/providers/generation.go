@@ -100,8 +100,12 @@ func Capabilities(id, model string) GenCaps {
 		effort, budget, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true, true
 		c.Efforts = effortsOpenAI
 	case "xai":
-		effort, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true
-		c.Efforts = effortsOpenAI
+		c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true
+		c.Efforts = llm.XAIEfforts(model)
+		if c.Efforts == nil {
+			c.Efforts = effortsOpenAI
+		}
+		effort = len(c.Efforts) > 0
 	case "minimax":
 		c.Penalties, c.ResponseFormat = true, true
 	}
