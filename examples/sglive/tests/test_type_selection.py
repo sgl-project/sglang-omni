@@ -3,9 +3,12 @@
 import asyncio
 import html
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
-from gateway.executor import model, options
+from gateway.executor import actions, model, options
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from playwright.async_api import Error as PlaywrightError
@@ -437,3 +440,110 @@ def test_a_long_text_over_a_selected_word_is_typed_in_one_go(
 
     pieces = [f"{WORD}\n", line[:75], line[75:] + "\n"]
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check, content)
+
+
+SELECTED = "()=>[String(getSelection()),document.querySelector('.note').innerText]"
+
+
+@pytest.mark.parametrize(
+    "line,selected,error",
+    [
+        ('select "the plan"', "the plan", None),
+        ('select "n"', "", "times"),
+        ('select "Thanks\u00a0Saved"', "", "not in the editor"),
+    ],
+)
+def test_select_text_selects_only_a_unique_match(
+    monkeypatch: pytest.MonkeyPatch, line: str, selected: str, error: str | None
+) -> None:
+    """Counting arrow keys, the model marked the wrong span."""
+    monkeypatch.setattr(actions, "SELECT_TEXT", True)
+
+    async def nothing(page: Page) -> None:
+        pass
+
+    (found, text), message = execute_on(
+        EDITOR, nothing, actions.parse_action(line), SELECTED
+    )
+    assert found == selected
+    assert "Bring the plan" in text
+    assert message is None if error is None else error in message
+
+
+# A page that makes each line an editor of its own.
+BLOCKS = (
+    STYLE
+    + """<div class=note><p contenteditable>Meet Monday at 10</p><p contenteditable>Bring the plan</p>
+<p contenteditable>Thanks</p></div>"""
+)
+
+
+@pytest.mark.parametrize(
+    "focused,text,selected",
+    [
+        (True, "plan", "plan"),
+        (False, "plan", "plan"),
+        (True, "n", "n"),
+        (True, "an", "an"),
+    ],
+)
+def test_select_text_finds_the_text_in_another_line_editor(
+    monkeypatch: pytest.MonkeyPatch, focused: bool, text: str, selected: str
+) -> None:
+    """The focus stayed on the line just typed into, and the text of the next line was not found."""
+    monkeypatch.setattr(actions, "SELECT_TEXT", True)
+
+    async def focus(page: Page) -> None:
+        if focused:
+            await page.focus("p >> nth=2")
+
+    action = actions.parse_action(f'select "{text}"')
+    (found, _), message = execute_on(BLOCKS, focus, action, SELECTED)
+    assert (found, message) == (selected, None)
+
+
+def test_select_text_never_finds_text_in_a_private_editor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answers of select would tell what a private field holds, one guess at a time."""
+    monkeypatch.setattr(actions, "SELECT_TEXT", True)
+    content = STYLE + (
+        "<div class=note><p contenteditable aria-label=Password>hunter2</p>"
+        "<p contenteditable>Thanks</p></div>"
+    )
+
+    async def focus(page: Page) -> None:
+        await page.focus("[aria-label=Password]")
+
+    action = actions.parse_action('select "hunter"')
+    (found, _), message = execute_on(content, focus, action, SELECTED)
+    assert found == ""
+    assert "not in the editor" in message
+
+
+def test_select_text_is_offered_only_with_its_option() -> None:
+    probe = """
+import sys
+from gateway import config
+config.settings = config.from_command_line(sys.argv[1:])
+from gateway.executor import actions, prompts
+try:
+    actions.parse_action('select "a"')
+except ValueError:
+    print("refused")
+print(prompts.SYSTEM_PROMPT)
+"""
+
+    def run(*flags: str) -> str:
+        return subprocess.check_output(
+            [sys.executable, "-c", probe, *flags],
+            cwd=Path(__file__).resolve().parent.parent,
+            text=True,
+        )
+
+    off, on = run(), run("--executor-select-text")
+    assert off.startswith("refused\n")
+    assert 'select "TEXT"' not in off
+    added = [row for row in on.splitlines() if row not in off.splitlines()]
+    assert len(added) == 1 and added[0].startswith('select "TEXT"')
+    assert on.replace(f"{added[0]}\n", "") == off.removeprefix("refused\n")

@@ -31,6 +31,8 @@ class ModelProfile:
     kept_screens: int = 0
     # Whether a speech recognition model takes the vocabulary as its prompt.
     vocabulary_prompt: bool = False
+    # Whether low screenshot reasoning, select "TEXT" and the fresh verifier were measured to help, and are so on unless set.
+    faster_defaults: bool = False
 
 
 # The first pattern that matches the start of the name wins; a name that matches none gets the defaults.
@@ -75,6 +77,7 @@ PROFILES = (
             custom_temperature=False,
             thinking_switch=False,
             kept_screens=12,
+            faster_defaults=True,
         ),
     ),
     (
