@@ -186,6 +186,16 @@ def patch_github(
     )
 
 
+def test_stale_duplex_labels_cannot_schedule_gpu_work(resolver: ModuleType) -> None:
+    """Existing PRs can retain labels after their stages have been retired."""
+    stale = frozenset({"run-native-duplex", "run-turn-based-duplex"})
+    assert not resolver.select_workflows(stale)
+    with pytest.raises(ValueError, match="No CI label found"):
+        resolver.resolve_ci_plan(stale, seed="1")
+    plan = resolver.resolve_ci_plan(stale | {"run-cascaded-duplex"}, seed="1")
+    assert plan.enabled_stage_names == {"cascaded"}
+
+
 def test_the_handler_accepts_the_command_and_it_makes_every_stage_test_the_model(
     resolver: ModuleType,
 ) -> None:
@@ -331,7 +341,7 @@ def test_an_unchanged_suggestion_is_not_written_again(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert "`run-minicpm-o-4.5`" in written_body
-    assert "`run-native-duplex`" in written_body
+    assert "`run-native-duplex`" not in written_body
     assert "/tag-and-rerun-ci" not in written_body
     assert second_run.writes == []
 

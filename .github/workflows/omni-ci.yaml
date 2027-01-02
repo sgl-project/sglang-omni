@@ -112,8 +112,6 @@ jobs:
       run_tts_serving: ${{ steps.plan.outputs.run_tts_serving }}
       run_mps: ${{ steps.plan.outputs.run_mps }}
       run_omni: ${{ steps.plan.outputs.run_omni }}
-      run_full_duplex: ${{ steps.plan.outputs.run_full_duplex }}
-      run_turn_based: ${{ steps.plan.outputs.run_turn_based }}
       run_cascaded: ${{ steps.plan.outputs.run_cascaded }}
       asr_seedtts_ci_model: ${{ steps.plan.outputs.asr_seedtts_ci_model }}
       asr_realtime_ci_model: ${{ steps.plan.outputs.asr_realtime_ci_model }}
@@ -251,8 +249,6 @@ jobs:
           OMNI_CI_MODEL: ${{ needs.preflight.outputs.omni_ci_model }}
           ASR_CI_MODEL: ${{ needs.preflight.outputs.asr_seedtts_ci_model }}
           RUN_OMNI: ${{ needs.preflight.outputs.run_omni }}
-          RUN_FULL_DUPLEX: ${{ needs.preflight.outputs.run_full_duplex }}
-          RUN_TURN_BASED: ${{ needs.preflight.outputs.run_turn_based }}
           RUN_CASCADED: ${{ needs.preflight.outputs.run_cascaded }}
         run: |
           # Qwen3-ASR-1.7B, MOSS-TD, Fun-ASR-Nano and Fun-CosyVoice3 serve their drafts by default, at the revisions sglang_omni/speculative/draft_registry.py pins.
@@ -279,7 +275,7 @@ jobs:
               wilsonzheng0327/ARK-ASR-3B-dflash@b0789bb314fab990e0f2377054c4b1947d204273
           fi
 
-          if [[ "${OMNI_CI_MODEL}" == "minicpmo" || "${RUN_FULL_DUPLEX}" == "true" ]]; then
+          if [[ "${OMNI_CI_MODEL}" == "minicpmo" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-4_5
           fi
           if [[ "${OMNI_CI_MODEL}" == "minicpmo5" ]]; then
@@ -289,13 +285,10 @@ jobs:
           if [[ "${RUN_OMNI}" == "true" && "${OMNI_CI_MODEL}" == "minicpmo" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm@88fb37bbc8f1e8e150119e87b7d4e1016a03d03a
           fi
-          # Every duplex strategy is judged by Qwen3.8-27B and uses the gated CANDOR dataset.
-          if [[ "${RUN_FULL_DUPLEX}" == "true" || "${RUN_TURN_BASED}" == "true" || "${RUN_CASCADED}" == "true" ]]; then
+          if [[ "${RUN_CASCADED}" == "true" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 \
               Qwen/Qwen3.8-27B \
               "dataset:betterup/candor-full-duplex-bench@e6ad443be50c779edf1900af22bc39687733719a:candor_pause_handling/*,candor_turn_taking/*"
-          fi
-          if [[ "${RUN_CASCADED}" == "true" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qwen/Qwen3-ForcedAligner-0.6B
           fi
 
@@ -449,13 +442,9 @@ jobs:
     if: >-
       always() && !cancelled() &&
       needs.setup.result == 'success' &&
-      (needs.preflight.outputs.run_full_duplex == 'true' ||
-       needs.preflight.outputs.run_turn_based == 'true' ||
-       needs.preflight.outputs.run_cascaded == 'true')
+      needs.preflight.outputs.run_cascaded == 'true'
     uses: ./.github/workflows/test-duplex-ci.yaml
     with:
-      run_full_duplex: ${{ needs.preflight.outputs.run_full_duplex == 'true' }}
-      run_turn_based: ${{ needs.preflight.outputs.run_turn_based == 'true' }}
       run_cascaded: ${{ needs.preflight.outputs.run_cascaded == 'true' }}
       cascade_fdx_playback: >-
         ${{ github.event_name == 'workflow_dispatch' && inputs.cascade_fdx_playback != 'default'

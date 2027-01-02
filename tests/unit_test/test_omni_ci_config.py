@@ -90,14 +90,10 @@ def test_minicpmo_labels_are_exclusive_and_a_target_replaces_the_other(
         frozenset({"run-minicpm-o-4.5"}),
         frozenset({MINICPMO5_LABEL}),
     ) == frozenset({MINICPMO5_LABEL})
-    # The model label covers the Omni stage only; Duplex still needs its own target.
-    suggestions = resolver.suggest_stage_targets(
+    assert not resolver.suggest_stage_targets(
         ["sglang_omni/models/minicpm_o/config.py"],
         frozenset({MINICPMO5_LABEL}),
     )
-    assert [
-        (suggestion.model_directory, suggestion.targets) for suggestion in suggestions
-    ] == [("minicpm_o", ("full-duplex",))]
 
 
 def dotted_pairs(args: list[str]) -> list[tuple[str, str]]:

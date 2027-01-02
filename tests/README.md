@@ -15,7 +15,8 @@ tests/
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_asr_ci_realtime.py
-│   ├── test_fdx_ci.py
+│   ├── test_fdb_ci.py
+│   ├── test_fdx_cascade_ci.py
 │   ├── test_fun_asr_realtime.py
 │   ├── test_haru_realtime.py
 │   └── test_amphionlive_realtime.py
@@ -387,9 +388,9 @@ Relevant model CI ownership:
   `moss_transcribe_diarize_googletime_results.json`, and enforces calibrated
   accuracy/speed thresholds generated with the private maintainer
   [`calibrate-h100-ci` skill](https://github.com/zhaochenyang20/sglang-omni-calibration/tree/main/skills/calibrate-h100-ci).
-- `test_fdx_ci.py`: closed-loop interjections on MiniCPM-o 4.5 with six contrast
-  sets of recorded speech. Gates finished sessions, the trigger, stops after an
-  interruption and replies that go on with nobody talking.
+- `test_fdb_ci.py` gates Cascade against its Full-Duplex-Bench baseline.
+- `test_fdx_cascade_ci.py` checks interjection coverage and reports playback
+  outcomes when a [Cascade playback mode](../docs/developer_reference/ci_labels.md#duplex) is selected.
 - `test_asr_ci_seedtts.py`: SeedTTS ASR correctness + speed via SGLang Omni
   router (`/v1/audio/transcriptions`) for the model preset selected through
   `ASR_CI_MODEL` (or `--asr-ci-model`; presets and thresholds live in
@@ -596,9 +597,9 @@ that happened to contain an older version of the test.
     protocol oracle, scoring and runbook. The fake peers, traces, datasets and
     scoring trees they share live in `fixtures/duplex_fakes.py`; test files do
     not import each other.
-  - `test_duplex_fdx.py` and `test_fdx_ci_thresholds.py`: closed-loop
-    interjections against a mock realtime endpoint, their scoring, and the gate
-    of `test_model/test_fdx_ci.py`. No GPU or server.
+  - `test_duplex_fdx.py` and `test_fdx_ci_thresholds.py` cover closed-loop
+    interjections against a mock realtime endpoint, scoring and Cascade
+    calibration checks without a GPU or server.
 - `unit_test/utils/`: Shared utility tests:
   - audio loading helpers for data URIs, file URIs, HTTP URLs, timeout fallback,
     and mono/channel preservation, plus the 8 kHz telephony fixtures under

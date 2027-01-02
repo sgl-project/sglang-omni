@@ -38,7 +38,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | One ASR, TTS or Omni model | That model's label, listed under [ASR](#asr), [TTS](#tts) and [Omni](#omni) | PR Test and the jobs that test that model |
 | Several models of one kind, or code they share | `run-asr-ci`, `run-tts-ci` or `run-omni-ci` | PR Test and every job of that stage, on a random model unless a model label pins it |
 | CUDA MPS or weight sharing | `run-mps-ci` | PR Test and MPS |
-| Full duplex or realtime sessions | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` | PR Test and that Full-Duplex-Bench job, plus fdx for `run-native-duplex`; Cascade fdx runs when its playback mode is selected |
+| Cascade or realtime sessions | `run-cascaded-duplex` | PR Test and Full-Duplex-Bench on Cascade, plus FDX calibration when a playback mode is selected |
 | Code that only the unit tests cover | `run-unit-test-ci-only` | CPU unit tests on GitHub-hosted VMs and H100 accelerator unit tests. Not `intel-cpu-ci (unit_test/cpu)`. |
 | The Intel CPU or Intel GPU path | `run-intel-cpu-ci` or `run-intel-xpu-ci` | PR Test and that workflow's tests, when its paths match |
 | The Ascend NPU path | `run-npu-ci` | PR Test and the Qwen3-TTS and Qwen3-ASR jobs when the NPU paths match |
@@ -61,7 +61,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Omni CI: TTS | H100 | Voice cloning on SeedTTS with Higgs-TTS, MOSS-TTS, Qwen3-TTS or Fun-CosyVoice3: non-streaming and streaming speed, word error rate, speaker similarity and UTMOS, streaming consistency, first-audio latency for Qwen3-TTS, and a serving stress test on Higgs-TTS | `run-tts-ci` for every job, or a TTS model label for the jobs that test that model |
 | Omni CI: MPS | H100 | External CUDA MPS DP2 non-streaming validation, native MPS lifecycle validation, and native CUDA IPC weight-sharing lifecycle validation | `run-mps-ci` |
 | Omni CI: Omni | H100 | Qwen3-Omni or MiniCPM-o 4.5: thinker length limits, SeedTTS voice cloning, accuracy and speed on MMMU, MMSU, Video-MME and Video-AMME with text and spoken answers, a tensor parallel thinker, and Qwen3-Omni process replicas | `run-omni-ci`, or an Omni model label for that model |
-| Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline. Native full duplex also runs fdx, closed-loop interjections on MiniCPM-o 4.5. Cascade fdx calibration runs only when a playback mode is selected. | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` |
+| Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on Cascade gate turn taking, overlap behavior, latency and listening quality. FDX calibration is opt-in. | `run-cascaded-duplex` |
 | CPU CI | Intel Xeon (`intel-omni-spr`) | Job `intel-cpu-ci (unit_test/cpu)`: `pytest tests/unit_test/cpu/` | `run-intel-cpu-ci` |
 | XPU CI | Intel GPU (`intel-omni-bmg`) | Intel GPU device layer tests | `run-intel-xpu-ci` |
 | NPU CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS 1.7B Base and Qwen3-ASR serving tests | `run-npu-ci` |
@@ -179,7 +179,7 @@ Every job runs the selected model unless noted otherwise. A job named "Talker" a
 | stage 10 - Video-AMME Talker | Video with audio and spoken answers, with the thinker on both GPUs: tensor parallel size 2 for Qwen3-Omni and MiniCPM-o 5.5, and two data-parallel workers for MiniCPM-o 4.5. |
 | stage 11 - process replicas | A two-GPU deployment with one code2wav replica on each GPU; checks that both replicas start, register and receive requests. Runs only for Qwen3-Omni. |
 
-`run-omni-ci` runs these jobs on a model drawn at random unless a model label pins it. An Omni model label alone runs them on its model. Neither runs Duplex, whose jobs each have their own stage label (see [Duplex](#duplex)).
+`run-omni-ci` runs these jobs on a model drawn at random unless a model label pins it. An Omni model label alone runs them on its model. Use `run-cascaded-duplex` separately for [Duplex](#duplex).
 
 | Model label | Checkpoint | In the random pool |
 | --- | --- | --- |
@@ -191,21 +191,22 @@ MiniCPM-o 4.5 runs as two one-GPU data-parallel workers behind the router. MiniC
 
 ### Duplex
 
-Each Full-Duplex-Bench job runs a fixed selection on one interaction strategy, the first samples of every v1.5 category and v1.0 subset, then scores it with the [runbook](full_duplex_guide.md#full-duplex-bench-runbook): Parakeet transcripts, the official timing, unified v1.0 metrics, listening quality, and the Qwen3.8-27B behavior and semantic judges. The three strategies behave differently by design, so each job gates only regressions from its own baseline, calibrated on H100. A run must first exercise the v1.5 overlaps: the model has to be speaking when the event begins in at least three of the five pairs of every category and fifteen of the twenty in all, or the overlap scores say nothing about the model. The seven behavior and v1.0 rates score five cases each and are gated together: the run fails when a rate scored fewer than five cases, when it has more than five fewer cases on target than the baseline in all, or when a rate whose baseline met three or more of its five cases meets none. A baseline rate is the mean count over repeated runs, so it may stand for a fraction of a case. The latency metrics, UTMOS and voice similarity each have their own bound. The listening omission rate and the semantic judge's two rates are reported but not gated.
+`run-cascaded-duplex` runs the [Full-Duplex-Bench runbook](full_duplex_guide.md#full-duplex-bench-runbook) on Cascade. It scores a fixed sample with Parakeet transcripts, official timing, unified v1.0 metrics, listening quality and the Qwen3.8-27B behavior and semantic judges.
 
-| Stage label | Job | System |
+The H100 baseline sets these checks.
+
+- **Overlaps** — The model must be speaking when the event begins in at least 3 of 5 pairs per v1.5 category and 15 of 20 overall.
+- **Behavior and v1.0 rates** — Each of the seven rates needs five scored cases. Together they can fall at most five cases short of the baseline. A rate averaging at least three successes in calibration must still pass at least one case.
+- **Latency and listening** — Each latency mean, UTMOS and voice similarity has its own bound. The omission rate and both semantic judge rates are reported only.
+
+| Label | Job | System |
 | --- | --- | --- |
-| `run-native-duplex` | Full-Duplex-Bench - full duplex | MiniCPM-o 4.5, native full duplex, one server on each of two GPUs |
-| `run-native-duplex` | fdx - full duplex | MiniCPM-o 4.5, native full duplex, one server on one GPU |
-| `run-turn-based-duplex` | Full-Duplex-Bench - turn based | Qwen3-Omni with server VAD turn detection (`examples/qwen3_omni/session_h100.yaml`) |
 | `run-cascaded-duplex` | Full-Duplex-Bench - cascaded | Qwen3-ASR-1.7B, Inkling-2-Mini with DSpark speaking through a `tts_start` tool with its reasoning kept out of the speech, and Qwen3-TTS Base cloning one Vivian recording, with server VAD, on two GPUs (`examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool`) |
 | `run-cascaded-duplex` with a Cascade FDX mode selected | fdx - cascaded calibration | The same two-GPU Cascade deployment, with an explicit `legacy`, `priority` or `tentative` client playback mode. Reports outcomes without quality thresholds |
 
-The three Full-Duplex-Bench jobs share the pull request's assets, so they run one after another, and a failed job does not skip the next. Native fdx runs beside them. Cascade fdx shares the FDB model environment and runs in the same serial group when a playback mode is selected. Each stage has one system and no model label.
+Full-Duplex-Bench and optional [FDX calibration](../../benchmarks/duplex/fdx/README.md#cascade-calibration) share the model environment, so they run one at a time. Neither needs a model label.
 
-The fdx job runs [fdx](../../benchmarks/duplex/fdx/README.md) on 150 sessions: six [sets of recorded speech](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev) in five versions, each played five times. Once MiniCPM-o has been answering for a set time, the user interrupts, talks to somebody else, says "mm-hm", another person speaks, or nobody does. The job gates four counts: every session finishes, the model starts to answer, it stops after an interruption, and it keeps talking when nobody else does. The stops in the other three versions and the sets with every version right are reported but not gated. The bounds and the runs they come from are in `tests/utils/fdx_ci.py`.
-
-Cascade fdx reports coverage, interruptions, false stops and reply latency on the same pinned items. It saves traces for review. The MiniCPM-o thresholds apply only to native fdx. The Full-Duplex-Bench checks stay active.
+FDX plays five versions of each of six [recorded sets](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev) five times each, for 150 sessions. It checks coverage and saves traces, interruption outcomes, false stops and reply latency for review. The Full-Duplex-Bench gates still apply.
 
 - **One run** — Select `run-cascaded-duplex` and choose a `cascade_fdx_playback` mode when dispatching Omni CI.
 - **Pull requests and default dispatches** — Set the repository variable `FDX_CASCADE_PLAYBACK` to enable calibration. An empty variable leaves it off.
@@ -245,7 +246,7 @@ The stage label is `run-mac-ci`. Use it for any change on the MLX path: the SGLa
 ## Label rules
 
 1. A stage runs only when its stage label is on the pull request. The ASR, TTS and Omni jobs also run with a label for the model they test.
-2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-npu-ci` and `run-mac-ci`, subject to the path filters for each workflow.
+2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-npu-ci` and `run-mac-ci`, subject to the path filters for each workflow.
 3. Self-hosted CI needs a stage label, a model label or `run-lint-only`. Without one, the Omni CI gate fails with `No CI label found`, and so does the Mac CI gate when Mac CI starts; CPU CI, XPU CI and NPU CI skip their tests without failing. An MLX-only pull request does not start Omni CI, so only the Mac CI gate fails.
 4. `run-lint-only` satisfies the gates and runs no self-hosted job. It does not turn off a stage label that is also present.
 5. Any stage label except `run-mac-ci`, and any model label, also runs PR Test.
@@ -312,7 +313,7 @@ Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more
 | Target | Labels it adds |
 | --- | --- |
 | `lint` | `run-lint-only` |
-| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac` | That stage's label |
+| `unit-test`, `asr`, `tts`, `mps`, `omni`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac` | That stage's label |
 | `moss-td-asr`, `ark-asr`, `fun-asr`, `qwen3-asr`, `whisper-asr` | That ASR model's label |
 | `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3` | That TTS model's label |
 | `qwen3-omni`, `minicpmo`, `minicpmo5` | That Omni model's label |
