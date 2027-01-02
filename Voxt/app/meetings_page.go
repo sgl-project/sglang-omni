@@ -47,9 +47,6 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 		scrollTo = current
 	}
 	topBar(c, i18n.T("Meetings"), i18n.T("Records both sides of a call, then writes the summary"), func() {
-		if state.MeetingCount == 0 && local.query == "" && local.page == 0 && !state.Active {
-			return // the empty page has Start meeting
-		}
 		if state.MeetingCount > 0 || local.query != "" || local.page > 0 {
 			if hits[len(state.Items)] > 0 {
 				local.find.count(c, query, hits[len(state.Items)])
@@ -57,6 +54,15 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 			if local.find.field(c, "meetings-search", &local.query, i18n.T("Search meetings"), px(t, 190)).Changed() {
 				actions.searchMeetings(local.query)
 			}
+		}
+		if state.MeetingCount == 0 && local.query == "" && local.page == 0 && !state.Active {
+			if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Shrink(0).Clicked() {
+				actions.startMeeting()
+			}
+			if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.Tuning2, i18n.T("Meeting settings")).Shrink(0).Clicked() {
+				actions.navigate("/settings/meetings")
+			}
+			return
 		}
 		if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.Tuning2, i18n.T("Meeting settings")).Shrink(0).Clicked() {
 			actions.navigate("/settings/meetings")
