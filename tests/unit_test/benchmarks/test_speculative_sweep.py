@@ -92,6 +92,60 @@ def test_server_log_gives_the_pool_usage_retractions_acceptance_and_cached_share
     )
 
 
+# SGLang 1.0.0 on H800, Ming-3.0-asr-tiny with DSpark in cap-accept mode and a 0.25 verify budget fraction.
+CAP_ACCEPT_SERVER_LOG = """\
+2026-12-26 15:12:57,636 [INFO] sglang.srt.managers.scheduler_components.metrics_reporter: Decode batch, #running-req: 1, #full token: 162, full token usage: 0.00, mamba num: 1, mamba usage: 0.12, accept len: 3.00, accept rate: 0.25, cap len: 3.00, block accept len: 9.00, cuda graph: True, gen throughput (token/s): 0.05, #queue-req: 0
+"""
+# SGLang 1.0.0 on H800, Ming-3.0-asr-tiny without a draft and with SGLANG_LOG_FORWARD_ITERS enabled.
+NUMBERED_DECODE_SERVER_LOG = """\
+2026-12-26 14:58:23,880 [INFO] sglang.srt.managers.scheduler_components.metrics_reporter: Decode batch [2], #running-req: 1, #full token: 145, full token usage: 0.00, mamba num: 1, mamba usage: 0.12, cuda graph: True, gen throughput (token/s): 0.02, #queue-req: 0
+2026-12-26 14:58:23,996 [INFO] sglang.srt.managers.scheduler_components.metrics_reporter: Decode batch [10], #running-req: 1, #full token: 153, full token usage: 0.00, mamba num: 1, mamba usage: 0.12, cuda graph: True, gen throughput (token/s): 325.92, #queue-req: 0
+"""
+# SGLang 1.0.0 on H800, MOSS-Transcribe-Diarize without a draft after graph capture.
+POST_CAPTURE_KV_SERVER_LOG = """\
+2026-12-26 14:59:10,682 [INFO] sglang.srt.mem_cache.memory_pool: KV Cache VA upper bound. dtype: torch.bfloat16, #tokens: 533230, K size: 28.48 GB, V size: 28.48 GB
+2026-12-26 15:00:33,064 [INFO] sglang.srt.model_executor.model_runner_components.kv_pool_runtime: Post-capture KV sizing: KV cache allocated. dtype: torch.bfloat16, #tokens: 527250, KV size: 56.33 GB, avail mem=19.74 GB
+"""
+
+
+@pytest.mark.parametrize(
+    "server_log",
+    [
+        CAP_ACCEPT_SERVER_LOG,
+        CAP_ACCEPT_SERVER_LOG.replace("Decode batch,", "Decode batch [10],"),
+    ],
+    ids=["captured", "with-iteration-number"],
+)
+def test_cap_accept_reports_committed_length_only(server_log: str) -> None:
+    """The summary and the decode row should both report the committed length."""
+    (batch,) = read_decode_batches(server_log)
+    assert batch.accept_length == 3.0
+    assert read_server_log(server_log).accept_length_mean == 3.0
+
+
+def test_post_capture_pool_reports_backed_target_tokens() -> None:
+    """The target pool size disappeared when the server resized it after capture."""
+    assert read_server_log(POST_CAPTURE_KV_SERVER_LOG).kv_pool_tokens == 527250
+
+
+def test_decode_batches_with_forward_iteration_numbers() -> None:
+    """Logging forward iterations dropped every decode batch from the report."""
+    assert read_decode_batches(NUMBERED_DECODE_SERVER_LOG) == [
+        DecodeBatchLine(
+            running_requests=1,
+            accept_length=None,
+            used_cuda_graph=True,
+            gen_throughput_tokens_per_s=0.02,
+        ),
+        DecodeBatchLine(
+            running_requests=1,
+            accept_length=None,
+            used_cuda_graph=True,
+            gen_throughput_tokens_per_s=325.92,
+        ),
+    ]
+
+
 BASELINE_DECODE_LOG = """\
 2026-11-02 18:59:10,100 [INFO] sglang.srt.managers.scheduler_components.metrics_reporter: Decode batch, #running-req: 14, #token: 425966, token usage: 8.80, cuda graph: True, gen throughput (token/s): 2000.00, #queue-req: 2
 2026-11-02 18:59:12,100 [INFO] sglang.srt.managers.scheduler_components.metrics_reporter: Decode batch, #running-req: 14, #token: 431312, token usage: 8.90, cuda graph: False, gen throughput (token/s): 2200.00, #queue-req: 2
@@ -440,7 +494,14 @@ def test_a_config_without_a_draft_is_refused(tmp_path: Path) -> None:
             {
                 "config_cls": "Qwen3ASRPipelineConfig",
                 "model_path": "Qwen/Qwen3-ASR-0.6B",
-                "stages": {"asr": {"engine": {"mem_fraction_static": 0.7}}},
+                "stages": {
+                    "asr": {
+                        "engine": {
+                            "mem_fraction_static": 0.7,
+                            "disable_speculative_decoding": True,
+                        }
+                    }
+                },
             }
         )
     )
