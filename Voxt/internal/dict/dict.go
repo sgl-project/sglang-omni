@@ -135,7 +135,7 @@ func Export(terms []store.Term, format string) []byte {
 		b.WriteString("# Voxt dictionary: a term per line, \"Term = alias, alias\" for what speech recognition hears instead.\n")
 		for _, t := range terms {
 			line := t.Term
-			if isComment(line) {
+			if likeComment(line) {
 				line = `\` + line
 			}
 			if len(t.Aliases) > 0 {
@@ -161,6 +161,12 @@ func Export(terms []store.Term, format string) []byte {
 // isComment reports whether a line of a text dictionary is a comment.
 func isComment(line string) bool {
 	return strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//")
+}
+
+// likeComment reports whether a line is a comment once any leading
+// backslashes are off: a term that a text dictionary writes with one more.
+func likeComment(line string) bool {
+	return isComment(strings.TrimLeft(line, `\`))
 }
 
 // ErrFormat: the file is not a dictionary Import reads.
@@ -189,7 +195,7 @@ func Import(data []byte, format string) (terms []store.Term, skipped int, err er
 			if line == "" || isComment(line) {
 				continue
 			}
-			if rest, ok := strings.CutPrefix(line, `\`); ok && isComment(rest) {
+			if rest, ok := strings.CutPrefix(line, `\`); ok && likeComment(rest) {
 				line = rest // a term that starts like a comment
 			}
 			term, aliases, _ := strings.Cut(line, " = ")

@@ -74,7 +74,7 @@ func TestExportImport(t *testing.T) {
 		t.Errorf("txt round trip %+v %v", back, err)
 	}
 	// A term that starts like a comment comes back as a term.
-	marked := []store.Term{{Term: "#voxt-dev", Aliases: []string{"vox dev"}, Enabled: true}, {Term: "//nolint", Enabled: true}}
+	marked := []store.Term{{Term: "#voxt-dev", Aliases: []string{"vox dev"}, Enabled: true}, {Term: "//nolint", Enabled: true}, {Term: `\#x`, Enabled: true}, {Term: `\\//x`, Enabled: true}}
 	back, _, err = Import(Export(marked, Text), Text)
 	if err != nil || !reflect.DeepEqual(back, marked) {
 		t.Errorf("txt round trip of %+v: %+v %v", marked, back, err)
