@@ -75,6 +75,47 @@ def test_compute_diarization_metrics_includes_timestamp_der_for_exact_match() ->
     assert result.samples[0].speaker_timestamp_der == pytest.approx(0.0)
 
 
+def test_timestamp_der_ignores_repeated_turn_when_matching_speakers() -> None:
+    """Repeating a prediction used to change the speaker assignment and inflate DER."""
+    result = compute_diarization_metrics(
+        [
+            DiarizationRow(
+                sample_id="repeated-turn",
+                audio_path="repeated.wav",
+                reference_text="[0][S1]ab[5][5][S2]c[8]",
+                prediction_text="[0][S7]a[3][0][S07]a[3][3][S8]b[5][5][S7]c[8]",
+            )
+        ]
+    )
+
+    sample = result.samples[0]
+    assert sample.speaker_timestamp_pred_segments == 4
+    assert sample.speaker_timestamp_der_confusion == pytest.approx(3.0)
+    assert result.metrics["speaker_timestamp_der"] == pytest.approx(3 / 8)
+
+
+def test_timestamp_der_counts_overlapping_reference_turns_once_per_speaker() -> None:
+    """Overlapping turns used to favor the speaker with less active time."""
+    result = compute_diarization_metrics(
+        [
+            DiarizationRow(
+                sample_id="overlapping-turns",
+                audio_path="overlapping.wav",
+                reference_text="[0][S1]a[4][2][S1]b[6][5][S2]c[12]",
+                prediction_text="[0][S7]abc[13]",
+            )
+        ]
+    )
+
+    sample = result.samples[0]
+    assert sample.speaker_timestamp_ref_segments == 3
+    assert sample.speaker_timestamp_der_total_seconds == pytest.approx(13.0)
+    assert sample.speaker_timestamp_der_missed_detection == pytest.approx(1.0)
+    assert sample.speaker_timestamp_der_false_alarm == pytest.approx(1.0)
+    assert sample.speaker_timestamp_der_confusion == pytest.approx(5.0)
+    assert sample.speaker_timestamp_der == pytest.approx(7 / 13)
+
+
 def test_compute_diarization_metrics_marks_missing_timestamp_prediction_invalid() -> (
     None
 ):
