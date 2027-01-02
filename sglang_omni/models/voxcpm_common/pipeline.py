@@ -39,6 +39,15 @@ class VoxCPMPipelineBase(PipelineConfig):
     }
     requires_model_capabilities: ClassVar[bool] = True
 
+    def model_post_init(self, context: object = None) -> None:
+        if any(stage.tp_size != 1 for stage in self.stages):
+            raise ValueError(
+                "VoxCPM supports tp_size=1 only. For multi-GPU deployment, set "
+                "processes.pipeline.num_replicas and processes.pipeline.replica_devices."
+            )
+        else:
+            super().model_post_init(context)
+
     @classmethod
     def mem_fraction_role_to_stage(cls) -> dict[str, str]:
         return {"talker": "tts_engine"}

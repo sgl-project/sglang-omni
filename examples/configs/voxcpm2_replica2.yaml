@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# pipeline@r0: CPU preprocessing and tts_engine on GPU 0
+# pipeline@r1: CPU preprocessing and tts_engine on GPU 1
+#
+# unset MASTER_PORT
+# CUDA_VISIBLE_DEVICES=0,1 sgl-omni serve --config examples/configs/voxcpm2_replica2.yaml
+
+config_cls: VoxCPM2PipelineConfig
+name: voxcpm2-replica2
+model_path: openbmb/VoxCPM2
+
+processes:
+  pipeline:
+    num_replicas: 2
+    replica_devices: [0, 1]

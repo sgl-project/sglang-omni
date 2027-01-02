@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import torch
 
+from sglang_omni.utils.device import device_guard
+
 try:
     import triton
     import triton.language as tl
@@ -121,15 +123,16 @@ def apply_fused_snake1d(
     else:
         block_size = 1024
     grid = (batch_size * channel_count, triton.cdiv(frame_count, block_size))
-    snake1d_forward_kernel[grid](
-        contiguous_states,
-        output_states,
-        alpha_values,
-        reciprocal_alpha_values,
-        channel_count,
-        frame_count,
-        BLOCK_SIZE=block_size,
-    )
+    with device_guard(contiguous_states.device):
+        snake1d_forward_kernel[grid](
+            contiguous_states,
+            output_states,
+            alpha_values,
+            reciprocal_alpha_values,
+            channel_count,
+            frame_count,
+            BLOCK_SIZE=block_size,
+        )
     return output_states
 
 
@@ -159,22 +162,23 @@ def apply_fused_causal_rotary_embedding(
         dtype=key_states.dtype,
     )
     flat_positions = positions.reshape(-1).contiguous()
-    causal_rotary_embedding_kernel[(token_count, num_heads + num_kv_heads)](
-        query_matrix,
-        key_matrix,
-        flat_positions,
-        cos_table,
-        sin_table,
-        query_output,
-        key_output,
-        query_matrix.stride(0),
-        key_matrix.stride(0),
-        cos_table.stride(0),
-        NUM_HEADS=num_heads,
-        NUM_KV_HEADS=num_kv_heads,
-        HEAD_DIM=head_dim,
-        HALF_HEAD_DIM=head_dim // 2,
-    )
+    with device_guard(query_states.device):
+        causal_rotary_embedding_kernel[(token_count, num_heads + num_kv_heads)](
+            query_matrix,
+            key_matrix,
+            flat_positions,
+            cos_table,
+            sin_table,
+            query_output,
+            key_output,
+            query_matrix.stride(0),
+            key_matrix.stride(0),
+            cos_table.stride(0),
+            NUM_HEADS=num_heads,
+            NUM_KV_HEADS=num_kv_heads,
+            HEAD_DIM=head_dim,
+            HALF_HEAD_DIM=head_dim // 2,
+        )
     return (
         query_output.reshape(query_states.shape),
         key_output.reshape(key_states.shape),

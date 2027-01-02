@@ -35,9 +35,11 @@ from sglang_omni.models.voxcpm_common.hf_config import (
 )
 from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
 from sglang_omni.models.voxcpm_common.model_runner import VoxCPMModelRunner
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.utils.device import device_guard
 from sglang_omni.utils.json import JsonValue
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -154,6 +156,12 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             )
         )
 
+    def infra_kwargs(self) -> InfrastructureOptions:
+        if self.total_gpu_memory_fraction is None:
+            return {}
+        else:
+            return {"total_gpu_memory_fraction": self.total_gpu_memory_fraction}
+
     def generation_defaults(self, *, dtype: str) -> dict[str, JsonValue]:
         defaults = {
             "max_running_requests": 8,
@@ -256,34 +264,35 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             "zero_context" if self.variant == "voxcpm2" else "window"
         )
         if device.startswith(("cuda", "xpu")):
-            # note (koppx): The 16 kHz VoxCPM 1.0 checkpoint repeats short prompts with fused inference.
-            if self.variant == "voxcpm2" or self.vae.out_sample_rate != 16000:
-                model.model.prepare_for_inference(compile_local=True)
-                self.vae.optimize_for_inference(
-                    cast_decoder_bf16=self.variant == "voxcpm2"
-                )
-            elif device.startswith("xpu"):
-                # note (siju-samuel): folding weight_norm stops XPU recomputing the AudioVAE weights on every decode.
-                self.vae.optimize_for_inference()
-            else:
-                pass
-            if self.variant == "voxcpm2":
-                model.model.attach_audio_vae_arena()
-                self.has_audio_vae_arena = True
-            else:
-                pass
-            decoder_frames = int(model.model.patch_size)
-            with torch.inference_mode():
-                self.vae.decode(
-                    torch.zeros(
-                        1,
-                        int(self.vae.latent_dim),
-                        decoder_frames,
-                        device=device,
-                        dtype=torch.float32,
+            with device_guard(torch.device(device)):
+                # note (koppx): The 16 kHz VoxCPM 1.0 checkpoint repeats short prompts with fused inference.
+                if self.variant == "voxcpm2" or self.vae.out_sample_rate != 16000:
+                    model.model.prepare_for_inference(compile_local=True)
+                    self.vae.optimize_for_inference(
+                        cast_decoder_bf16=self.variant == "voxcpm2"
                     )
-                )
-            torch.get_device_module(device).synchronize()
+                elif device.startswith("xpu"):
+                    # note (siju-samuel): folding weight_norm stops XPU recomputing the AudioVAE weights on every decode.
+                    self.vae.optimize_for_inference()
+                else:
+                    pass
+                if self.variant == "voxcpm2":
+                    model.model.attach_audio_vae_arena()
+                    self.has_audio_vae_arena = True
+                else:
+                    pass
+                decoder_frames = int(model.model.patch_size)
+                with torch.inference_mode():
+                    self.vae.decode(
+                        torch.zeros(
+                            1,
+                            int(self.vae.latent_dim),
+                            decoder_frames,
+                            device=device,
+                            dtype=torch.float32,
+                        )
+                    )
+                torch.get_device_module(device).synchronize(device)
         else:
             pass
 
