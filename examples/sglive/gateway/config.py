@@ -188,6 +188,11 @@ class Settings(BaseModel):
         "executor",
         "write the next reply while a click settles",
     )
+    batch_click_check: bool = option(
+        False,
+        "executor",
+        "recheck the screen when a later click in one browser reply points at the wrong target",
+    )
     executor_check: bool = option(
         False,
         "executor",

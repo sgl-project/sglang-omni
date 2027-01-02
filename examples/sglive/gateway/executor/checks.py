@@ -9,7 +9,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Awaitable, Sequence
+from typing import Awaitable, Literal, Sequence
 
 from gateway.config import settings
 from gateway.executor.actions import (
@@ -111,6 +111,9 @@ DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
 
 APPROVE_ALL = settings.approve_all
+BATCH_CLICK_CHECK = (
+    settings.batch_click_check and STYLE == "line" and not (DESKTOP or CLIENT)
+)
 # A step that cannot be undone but neither sends, deletes nor pays waits at most this long.
 CAREFUL_WAIT_S = 1.5
 
@@ -1450,13 +1453,22 @@ class PageChecks:
         *,
         check_context: bool = False,
         repeat_words: list[str] | None = None,
-    ) -> tuple[bool | None, bool]:
+        batch_click: tuple[str, str, tuple[float, float] | None] | None = None,
+    ) -> tuple[bool | None | Literal["batch_target_mismatch"], bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
             return None, False
-        arguments = [layout, points, again or acted, again, check_context, repeat_words]
+        arguments = [
+            layout,
+            points,
+            again or acted,
+            again,
+            check_context,
+            repeat_words,
+            batch_click,
+        ]
         try:
             result = await self.answered(self.page.evaluate(IN_PLACE_JS, arguments))
             return result if check_context else (result, False)
@@ -1555,6 +1567,26 @@ class PageChecks:
                         )
                     else:
                         repeat_words = None
+                    batch_click = None
+                    if (
+                        BATCH_CLICK_CHECK
+                        and previous is not None
+                        and action["action"] == "click"
+                        and action.get("element")
+                        and not action.get("modifiers")
+                    ):
+                        previous_point = (
+                            self.pixel(previous)
+                            if previous["action"] == "click" and "x" in previous
+                            else None
+                        )
+                        batch_click = (
+                            action["element"],
+                            action.get("target") or "",
+                            previous_point,
+                        )
+                    else:
+                        pass
                     place, context_changed = await self.place(
                         layout,
                         list(zip([aim, *points[1:]], points)),
@@ -1564,6 +1596,7 @@ class PageChecks:
                         and not spatial
                         and (not changed or again),
                         repeat_words=repeat_words,
+                        batch_click=batch_click,
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
@@ -1573,6 +1606,7 @@ class PageChecks:
                     for reason, applies in (
                         ("zoom_changed", self.browser_zoom != zoom),
                         ("control_changed", place is False),
+                        ("batch_target_mismatch", place == "batch_target_mismatch"),
                         ("target_pixels_changed", pixels_changed),
                         ("layout_changed", spatial),
                         ("context_changed", context_changed),
