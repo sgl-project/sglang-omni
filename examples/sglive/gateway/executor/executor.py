@@ -28,6 +28,7 @@ from gateway.executor.actions import (
     after_thinking,
     is_command,
     one_word,
+    presses_enter,
     presses_focused,
     same_action,
     split_shortcut,
@@ -234,13 +235,20 @@ class ScreenPrefill(FramePrefill):
 
 SENT_NOTE = "   (it happened and cannot be undone)"
 SAYS_SENT = re.compile(
-    r"\b(?:sent|submitted|replied)\b|已经?(?:发送|发出|回复|提交|發送|回覆)|(?:发送|發送|提交)(?:了|成功)",
+    r"\b(?:sent|submitted|replied)\b|已经?(?:发送|发出|回复|提交|發送|回覆)|(?:发送|發送|提交)(?:了|成功)|[发發]送?[给給]",
     re.I,
 )
 SAYS_NOT_SENT = re.compile(
-    r"(?:\b(?:not|never)|n['’]t)\s+(?:\w+\s+){0,2}(?:sent|submitted|replied)\b|[没沒未]\S{0,3}(?:发|發|回复|回覆|提交)\S{0,3}",
+    r"(?:\b(?:not|never)|n['’]t)\s+(?:\w+\s+){0,2}(?:sent|submitted|replied)\b"
+    # The object can stand between, as in "没有把报告发送给 Bob"; "未读邮件已发送" is a claim all the same.
+    r"|(?:[没沒]|未(?![读讀])|[无無]法|不能)[^，。；！？、,;!?\n已]{0,40}?(?:发|發|回复|回覆|提交)[^，。；！？、,;!?\s已]{0,3}"
+    # Only these words may follow 不 and 别: "不小心发给了 Bob" and "分别发给了两人" are claims.
+    r"|(?:不|(?<![分特])[别別]|勿|取消)(?:[会會要能再想必用可需直接立即马馬上打算准备準備应應该該]){0,6}(?:[把将將给給向][^，。；！？、,;!?\n已]{0,40}?)?"
+    r"(?:发|發|回复|回覆|提交)[^，。；！？、,;!?\s已]{0,3}",
     re.I,
 )
+# A bare done after this note confirms the answer before it.
+SENT_DOUBT = "done   NOT CONFIRMED:"
 # note (Yanchuan Tang): a refresh that shows nothing new is another look at what the task waits for, not a click that missed.
 REFRESHES = re.compile(
     # Twice, as a button can show one name and announce another ("Reload Reload this page").
@@ -248,6 +256,33 @@ REFRESHES = re.compile(
     r"\W*(?:重新(?:加载|加載|载入|載入|整理)|刷新)(?:此|本|这个|這個|网页|網頁|页面?|頁面?|按钮|按鈕)*){1,2}\W*",
     re.I,
 )
+
+
+SHIFT_KEY = re.compile(r"\bshift\b", re.I)
+
+
+def may_have_sent(actions: list[dict]) -> bool:
+    """False when no step is known to send. A control without a name may."""
+    for action in actions:
+        kind, name = action["action"], action.get("element") or ""
+        if action.get("disabled"):
+            # A Send that is greyed out does nothing.
+            continue
+        elif (
+            # Space and Shift+Enter write in a text field. Where they did press Send, the question names them.
+            (presses_enter(action) and not SHIFT_KEY.search(action.get("key", "")))
+            or (kind in ("type", "append") and action["text"].endswith("\n"))
+            or (
+                kind in ("click", "double_click")
+                and (not name or SENDS.fullmatch(one_word(name)))
+            )
+        ):
+            return True
+        else:
+            pass
+    return False
+
+
 # The screenshot cannot show that a page is the one before, or that it was loaded again, and the model pressed the key once more.
 PAGE_STEP_NOTES = {
     "go_back": "   (the browser went back one page)",
@@ -292,6 +327,8 @@ class StepMetric:
     prefilled: bool | None = None
     # Whether this step used a drafted reply; None, and not emitted, when drafting is off.
     drafted: bool | None = None
+    # Whether the action raised; not emitted, as the event has its own status.
+    raised: bool = False
 
 
 class ActionPermission(asyncio.Event):
@@ -849,6 +886,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         list_asked_again = False
         questioned_sent = False
         questioned_unsaved = False
+        questioned_idle = False
         clicked_at = None
         outcome = ""
         guessed = ""
@@ -2358,7 +2396,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             else:
                                 pass
                             if action["action"] == "done" and (
-                                action.get("answer") or listed
+                                action.get("answer")
+                                or listed
+                                or history[-1].startswith(SENT_DOUBT)
                             ):
                                 # Only a new answer can tell the user that the page does not give a fact.
                                 if missing_rows(
@@ -2642,11 +2682,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             guessed = action.get("answer") or guessed
                             last_screen_history_index = len(history) - 1
                             break
-                        typed = [
+                        acted = [
                             metric.action
                             for metric in self.metrics
                             if metric.action["action"] != "wait"
-                        ][-1:]
+                        ]
                         send_seen_late = (
                             action["action"] == "done"
                             and send_needs_check
@@ -2691,7 +2731,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # A previous request in this session may have sent
                             # the same reply. On this reset page, no action has
                             # run yet, so that claim is not evidence of success.
-                            if questioned_sent:
+                            if questioned_idle:
                                 answer = action.get("answer") or guessed
                                 prefix = (
                                     "本次没有执行任何操作。"
@@ -2713,7 +2753,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "已经发过或用户只是在问就照实回答"
                             )
                             communication_history_count += 1
-                            questioned_sent = True
+                            questioned_idle = True
                             guessed = ""
                             last_screen_history_index = len(history) - 1
                             break
@@ -2723,18 +2763,56 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
                             )
-                            and typed
-                            and typed[0]["action"] in ("type", "append")
-                            and not typed[0]["text"].endswith("\n")
-                        ):
-                            # Without the confirmation a 35B Qwen typed a reply and reported it as sent.
-                            history.append(
-                                "done   NOT SENT YET: the last thing you did was type. If the request asks to send it, press Send "
-                                "now. If not, write done and say only what you did"
+                            and acted
+                            and (
+                                not may_have_sent(
+                                    [
+                                        step.action
+                                        for step in self.metrics
+                                        if not step.raised
+                                        and step.action["action"] != "wait"
+                                    ]
+                                )
+                                or (
+                                    acted[-1]["action"] in ("type", "append")
+                                    and not acted[-1]["text"].endswith("\n")
+                                )
                             )
+                        ):
+                            # Without the confirmation a 35B Qwen typed a reply and reported it as sent, and a 27B one
+                            # did so after the last click of a list, with Send still to press.
+                            if acted[-1]["action"] in ("type", "append"):
+                                doubt = (
+                                    "done   NOT SENT YET: the last thing you did was type. If the request asks to send it, press "
+                                    "Send now. If not, write done and say only what you did"
+                                )
+                                guessed = ""
+                            else:
+                                # The name of a control does not always tell that it sends.
+                                pressed = ", ".join(
+                                    json.dumps(
+                                        step.action.get("element")
+                                        or step.action.get("key", ""),
+                                        ensure_ascii=False,
+                                    )
+                                    + " (failed)" * step.raised
+                                    + " (greyed out)"
+                                    * bool(step.action.get("disabled"))
+                                    for step in self.metrics
+                                    if step.action["action"]
+                                    in ("click", "double_click", "key", "hold")
+                                )
+                                doubt = (
+                                    f"{SENT_DOUBT} you pressed only {pressed or 'nothing'}. If the user only asks whether it was "
+                                    "sent or answered, or somebody else did it, answer from the screen. If none of these sends, nothing was sent in this request: press "
+                                    "Send now if the request asks for it, or write done and say that it was not sent. If one of "
+                                    "them sends, write done again. If one marked (failed) should have sent it, check the screen first"
+                                )
+                                # A bare done confirms this answer.
+                                guessed = action.get("answer") or guessed
+                            history.append(doubt)
                             communication_history_count += 1
                             questioned_sent = True
-                            guessed = ""
                             last_screen_history_index = len(history) - 1
                             break
                         if (
@@ -3208,7 +3286,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if not CLIENT:
                             started = time.perf_counter()
                         clicked_at = None
-                        status, user_acted = "succeeded", False
+                        status, user_acted, raised = "succeeded", False, False
                         message = ""
                         execution_method = None
                         typed_in_rebuilt_field = False
@@ -3437,6 +3515,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(history[-1])
                         except PlaywrightError as exc:
                             self.forget_press(action)
+                            raised = True
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]
@@ -3564,6 +3643,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             action,
                             prefilled,
                             self.used_draft,
+                            raised,
                         )
                         self.metrics.append(metric)
                         if action["action"] != "wait":
@@ -3593,7 +3673,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 **{
                                     key: value
                                     for key, value in metric.__dict__.items()
-                                    if key != "drafted" or value is not None
+                                    if key != "raised"
+                                    and (key != "drafted" or value is not None)
                                 },
                             }
                         )

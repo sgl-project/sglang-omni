@@ -61,6 +61,23 @@ def test_a_done_after_actions_is_compared_in_the_look_that_follows(
     )
 
 
+def test_a_bare_done_confirms_a_doubted_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check asked for its list once more and then ended the finished task as stuck."""
+    claim = "- archive it | Archived | yes\ndone The report was sent."
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NOT CONFIRMED: you pressed only" in texts[-1]
+        assert answer == "The report was sent."
+
+    run_script(
+        monkeypatch,
+        ["click 500 500 Archive\n", "done The report was sent.", claim, "done"],
+        check,
+        '<button style="position:fixed;inset:0" '
+        "onclick=\"this.textContent='Archived'\">Archive</button>",
+    )
+
+
 def test_lines_from_before_the_guess_do_not_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -25,7 +25,13 @@ from gateway.executor.actions import (
     presses_focused,
     risky_control,
 )
-from gateway.executor.executor import ActionPermission, Executor
+from gateway.executor.executor import (
+    SAYS_NOT_SENT,
+    SAYS_SENT,
+    ActionPermission,
+    Executor,
+    may_have_sent,
+)
 from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
 from gateway.session.first_words import record_transcript
@@ -1051,6 +1057,298 @@ def test_typing_is_not_reported_as_sent(
         '<input style="position:fixed;top:0;left:0;width:100%;height:20%">'
         '<button style="position:fixed;top:30%;left:0;width:100%;height:60%" '
         "onclick=\"document.title='sent'\">Send</button>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("skipped_send", [True, False])
+@pytest.mark.parametrize(
+    "claim",
+    ["Archived, and the report was sent.", "已归档，并点击 Send report 发送给 Bob。"],
+)
+def test_a_list_is_not_reported_as_sent_before_send_is_pressed(
+    monkeypatch: pytest.MonkeyPatch, skipped_send: bool, claim: str
+) -> None:
+    texts: list[str] = []
+    send = ["click 500 800 Send\n"]
+    replies = (
+        ["click 250 150 Archive\n"]
+        + send * (not skipped_send)
+        + [f"done {claim}"]
+        + (send + ["done The report was sent."]) * skipped_send
+        + ["done The report was sent."] * 2
+    )
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        answer = await runner.run("archive it and send the report")
+        assert answer == ("The report was sent." if skipped_send else claim)
+        assert any("NOT CONFIRMED" in text for text in texts) is skipped_send
+        assert await page.title() == "sent 1"
+
+    run_on_page(
+        "<script>let sent=0</script>"
+        '<button style="position:fixed;top:0;left:0;width:50%;height:30%" '
+        'onclick="this.hidden=true">Archive</button>'
+        '<button style="position:fixed;top:60%;left:0;width:100%;height:40%" '
+        "onclick=\"document.title='sent '+ ++sent\">Send</button>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("breaks_off", [False, True])
+def test_a_send_that_failed_is_no_send(
+    monkeypatch: pytest.MonkeyPatch, breaks_off: bool
+) -> None:
+    texts: list[str] = []
+    replies = ["click 500 800 Send report\n", "click 250 150 Archive\n"]
+    replies += [""] * breaks_off + ["done The report was sent."] * 2
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        reply = replies.pop(0)
+        if not reply:
+            raise RuntimeError("The model went away")
+        else:
+            yield reply
+
+    act = Executor.execute
+
+    async def fail_to_send(self, action: dict):
+        if action.get("element") == "Send report":
+            raise PlaywrightError("The button did not take the click")
+        else:
+            return await act(self, action)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(Executor, "execute", fail_to_send)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        if breaks_off:
+            with pytest.raises(RuntimeError, match="went away"):
+                await runner.run("send the report and archive it")
+            assert runner.can_resume()
+            await runner.resume()
+        else:
+            await runner.run("send the report and archive it")
+        assert 'pressed only "Send report" (failed), "Archive"' in texts[-1]
+        assert await page.title() == ""
+
+    run_on_page(
+        '<button style="position:fixed;top:0;left:0;width:50%;height:30%" '
+        'onclick="this.hidden=true">Archive</button>'
+        '<button style="position:fixed;top:60%;left:0;width:100%;height:40%" '
+        "onclick=\"document.title='sent'\">Send report</button>",
+        check,
+    )
+
+
+def test_a_list_is_questioned_after_an_idle_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    texts: list[str] = []
+    claim = "done The report was sent."
+    replies = [claim, "click 500 500 Archive\n", claim, claim]
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        await runner.run("archive the report and send it")
+        assert "这次请求还没有动作成功" in texts[1]
+        assert 'NOT CONFIRMED: you pressed only "Archive"' in texts[-1]
+        assert not replies
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" '
+        "onclick=\"this.textContent='Archived'\">Archive</button>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("repeats", [True, False])
+def test_a_question_about_an_earlier_message_is_answered_from_the_screen(
+    monkeypatch: pytest.MonkeyPatch, repeats: bool
+) -> None:
+    """Also when the model confirms its answer with a bare done."""
+    texts: list[str] = []
+    answer = "Yes, the report was sent to Bob yesterday."
+    replies = ["click 500 500 Outbox\n", f"done {answer}"]
+    replies.append(f"done {answer}" if repeats else "done\n")
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        assert await runner.run("was the report sent to Bob?") == answer
+        assert "only asks whether it was sent or answered" in texts[-1]
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" '
+        "onclick=\"this.textContent='Report, to Bob, sent yesterday'\">Outbox</button>",
+        check,
+    )
+
+
+def test_the_question_names_all_that_was_pressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alt+s sends in some mail apps, so the model has to see that it pressed it."""
+    texts: list[str] = []
+    replies = ["click 500 500 Archive\n", "key Alt+s\n"]
+    replies += ["done The report was sent."] * 2
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        assert await runner.run("archive it and send it") == "The report was sent."
+        assert 'pressed only "Archive", "Alt+s".' in texts[-1]
+        assert "somebody else did it, answer from the screen" in texts[-1]
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" '
+        "onclick=\"this.textContent='Archived'\">Archive</button>",
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "actions, sends",
+    [
+        ([{"action": "click", "element": "Archive row 3"}], False),
+        ([{"action": "click", "element": "Send report"}], False),
+        ([{"action": "click", "element": "Send message"}], True),
+        ([{"action": "click", "element": "发 送"}], True),
+        ([{"action": "click", "element": "Send", "disabled": True}], False),
+        ([{"action": "click", "element": "发送记录"}], False),
+        ([{"action": "click", "element": ""}], True),
+        ([{"action": "enter"}], True),
+        ([{"action": "hold", "key": "Enter"}], True),
+        ([{"action": "key", "key": "Control+Enter"}], True),
+        ([{"action": "key", "key": "Shift+Enter"}], False),
+        ([{"action": "key", "key": "Space"}], False),
+        ([{"action": "key", "key": "Backspace"}], False),
+        ([{"action": "type", "text": "hi\n"}], True),
+        ([{"action": "type", "text": "hi"}], False),
+    ],
+)
+def test_what_may_have_sent(actions: list[dict], sends: bool) -> None:
+    assert may_have_sent(actions) is sends
+
+
+def test_a_send_that_is_greyed_out_is_no_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    texts: list[str] = []
+    replies = ["click 500 500 Send\n"] + ["done The report was sent."] * 2
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        await runner.run("send the report")
+        assert 'pressed only "Send" (greyed out)' in texts[-1]
+
+    run_on_page('<button disabled style="position:fixed;inset:0">Send</button>', check)
+
+
+@pytest.mark.parametrize(
+    "answer, claims",
+    [
+        ("没有把报告发送给 Bob。", False),
+        ("没有点击“Send report”发送给 Bob。", False),
+        ("发送按钮是灰色的，无法发送给 Bob。", False),
+        ("报告没有发送给 Bob。", False),
+        ("未读邮件已发送给 Bob。", True),
+        ("没有问题，报告发送给了 Bob。", True),
+        ("第 4 行已跳过，报告也已发给 Bob。", True),
+        ("已归档，并点击了 Send report 发给 Bob。", True),
+        ("报告还没有发给 Bob。", False),
+        ("草稿已保存，不会发送给 Bob。", False),
+        ("草稿已保存，不发送给 Bob。", False),
+        ("按你说的不要发送给 Bob，草稿已保存。", False),
+        ("不会把报告发给 Bob。", False),
+        ("先别发给 Bob，草稿已保存。", False),
+        ("已取消发送给 Bob。", False),
+        ("无法直接发送，已发送。", True),
+        ("不能直接发送，改用网页版发送给了 Bob。", True),
+        ("不用回复，已发给 Bob。", True),
+        ("不小心发给了 Bob。", True),
+        ("已分别发给 Bob 和 Ann。", True),
+        ("不仅保存了，还发给了 Bob。", True),
+        ("不需要回复的邮件已发送给 Bob。", True),
+        ("草稿不再保留，报告已发送给 Bob。", True),
+    ],
+)
+def test_an_answer_that_it_was_not_sent_is_no_claim(answer: str, claims: bool) -> None:
+    assert bool(SAYS_SENT.search(SAYS_NOT_SENT.sub("", answer))) is claims
+
+
+@pytest.mark.parametrize("button", ["key Enter", "click 500 800 Done"])
+def test_what_was_sent_goes_out_once(
+    monkeypatch: pytest.MonkeyPatch, button: str
+) -> None:
+    texts: list[str] = []
+    replies = ["click 500 150 Message\ntype hi\n", f"{button}\n"]
+    replies += ["done It was submitted."] * 2
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, AsyncMock())
+        runner.may_act.set()
+        assert await runner.run("submit hi") == "It was submitted."
+        assert await page.title() == "sent 1"
+        assert not any("NOT SENT YET" in text for text in texts)
+        assert any("NOT CONFIRMED" in text for text in texts) is (button != "key Enter")
+
+    run_on_page(
+        "<script>let sent=0;const go=()=>{document.title='sent '+ ++sent}</script>"
+        '<input style="position:fixed;top:0;left:0;width:100%;height:30%" '
+        "onkeydown=\"if(event.key==='Enter')go()\">"
+        '<button style="position:fixed;top:60%;left:0;width:100%;height:40%" '
+        'onclick="go()">Done</button>',
         check,
     )
 
