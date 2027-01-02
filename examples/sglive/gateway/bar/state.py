@@ -710,7 +710,7 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
 def join_sentences(sentences: list[str]) -> str:
     text = ""
     for sentence in sentences:
-        gap = " " if text and text[-1] not in "。！？" else ""
+        gap = " " if text and text[-1] not in "。！？，、；：" else ""
         text += gap + sentence.strip()
     return text
 
