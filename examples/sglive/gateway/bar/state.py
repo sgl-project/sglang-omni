@@ -303,6 +303,25 @@ def room_to_grow(
     return over if is_over and has_room and not is_beside and not is_moved else screen
 
 
+def caption_area(
+    point: tuple[float, float],
+    screen: Rectangle,
+    bar: Rectangle,
+    is_y_down: bool = False,
+) -> Rectangle | None:
+    """The part of the screen for the caption of a point lower than the bar. It stays lower than the bar and the input box, and a long text scrolls. Without room for a few lines there it is over the bar from the start, so that it does not change sides under the reader."""
+    left, start, width, height = screen
+    before = left, start, width, bar[1] - start
+    bar_end = bar[1] + bar[3]
+    after = left, bar_end, width, start + height - bar_end
+    under, over = (after, before) if is_y_down else (before, after)
+    middle = bar[1] + bar[3] / 2
+    is_lower = point[1] > middle if is_y_down else point[1] < middle
+    least = 2 * (PADDING + SCREEN_MARGIN) + 3 * LINE_HEIGHT
+    sides = (under, over) if is_lower else ()
+    return next((side for side in sides if side[3] >= least), None)
+
+
 def grown_box(
     placed: Rectangle,
     size: tuple[float, float],
@@ -1164,7 +1183,7 @@ class Bar:
             self.task = self.request = self.command
             self.skipped_until = 0.0
             self.has_acted = self.has_drawn = self.is_acting = False
-            self.is_drawing = self.is_paused = False
+            self.is_drawing = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -1187,6 +1206,10 @@ class Bar:
             self.can_pause = True
         elif kind in ("paused", "resumed"):
             self.is_paused = kind == "paused"
+            if kind == "resumed" and event.get("text") == unjudged:
+                self.pending_command = ""
+            else:
+                pass
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):
@@ -1472,6 +1495,7 @@ class Bar:
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
+            self.is_paused = False
             if (
                 kind == "stopped" or (kind == "session_state" and not self.connected)
             ) and self.annotations_json:

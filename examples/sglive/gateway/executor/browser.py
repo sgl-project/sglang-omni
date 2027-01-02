@@ -804,14 +804,17 @@ EMPTY_DRAFT = (
 # around the paragraphs, which a selection of everything leaves out. A double click beside a line of a textarea selects
 # only its line break. Pictures and the like are no text, so they are counted.
 PART_SELECTED_JS = (
-    "(e=>{let part='',all='',chosen=0,held=0;"
+    "(e=>{let part='',all='',chosen=0,held=0,s;"
     "if(e?.matches('textarea'))[part,all]=[e.value.slice(e.selectionStart,e.selectionEnd),e.value];"
-    "else if(e?.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
+    "else if(e?.isContentEditable){s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
     "if(e.contains(s.anchorNode)&&e.contains(s.focusNode)){"
     "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`];"
     "const things=[...e.querySelectorAll('img,svg,video,audio,canvas,iframe,object,embed,hr,input')];"
     "held=things.length;chosen=things.filter(n=>s.getRangeAt(0).intersectsNode(n)).length}}"
-    "return !!(part.trim()||chosen)&&(part.trim()!==all.trim()||chosen!==held)})"
+    "if(!part.trim()&&!chosen)return false;"
+    "if(part.trim()!==all.trim()||chosen!==held)return true;"
+    # A full selection can omit a trailing line break in innerText, but includes visible indentation.
+    "return !!s&&part!==all&&s.toString().replaceAll('\\n','')!==e.innerText.replaceAll('\\n','')})"
 )
 
 
@@ -1285,9 +1288,16 @@ class BrowserActions:
                 pass
         else:
             pass
+        # Rows written with tabs into a grid: inserted at once they would all land in the focused cell.
+        text_rows = text.replace("\r\n", "\n").rstrip("\n").split("\n")
+        cell = None
+        if not DESKTOP and "\t" in text_rows[0]:
+            cell = await self.grid_cell()
         check_dispatch(self.dispatch_permission)
         self.untyped_dictation = None
-        if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
+        if cell:
+            await self.type_cells(text_rows, cell, text.endswith("\n"))
+        elif DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
@@ -1313,13 +1323,60 @@ class BrowserActions:
         else:
             pass
 
-    async def focused_kind(self) -> str:
-        """What FOCUS_JS reads; "text" while the page cannot say, as it still takes keystrokes then."""
+    async def grid_cell(self) -> list[int] | None:
+        """[row, column] of the focused cell of a grid, or None. A grid is role=grid, or a table of at least three rows
+        and columns; never one inside a form, where Enter sends."""
         try:
             focused = await self.answered(self.innermost())
-            return (
-                await self.answered(focused.evaluate(FOCUS_JS)) if focused else "text"
+            if focused is None:
+                return None
+            return await self.answered(
+                focused.evaluate(
+                    """e => {
+                        const cell = e.matches("input,[role=gridcell]") && !e.closest("form") && e.closest("td,[role=gridcell]");
+                        const grid = cell && cell.closest("table,[role=grid]"), row = cell && cell.closest("tr,[role=row]");
+                        if (!grid || !row) return null;
+                        const rows = [...grid.querySelectorAll("tr,[role=row]")];
+                        if (!grid.matches("[role=grid]") && (rows.length < 3 || row.children.length < 3)) return null;
+                        return [rows.indexOf(row), [...row.children].indexOf(cell)];
+                    }"""
+                )
             )
+        except PlaywrightError:
+            return None
+
+    async def type_cells(
+        self, text_rows: list[str], start: list[int], commit: bool
+    ) -> None:
+        """Presses Tab and Enter between cells, and stops as soon as the focus is not where the key should have led.
+        The first Tab comes before any Enter, so a page that does not move between cells gets no Enter.
+        """
+        for down, line in enumerate(text_rows):
+            for right, value in enumerate(line.split("\t")):
+                if down or right:
+                    check_dispatch(self.dispatch_permission)
+                    await self.page.keyboard.press("Tab" if right else "Enter")
+                    if await self.grid_cell() != [start[0] + down, start[1] + right]:
+                        raise PlaywrightError(
+                            f"Typed {down} rows and {right} cells, then the focus did not move to the next cell. "
+                            "Check the cells and type the rest one at a time"
+                        )
+                await self.page.keyboard.type(value)
+        if commit:
+            await self.page.keyboard.press("Enter")
+
+    async def focused_kind(self) -> str:
+        """Read the selection with the focus, before a rich editor can redraw the selected text."""
+        try:
+            focused = await self.answered(self.innermost())
+            if not focused:
+                return "text"
+            else:
+                return await self.answered(
+                    focused.evaluate(
+                        f"e=>e.isContentEditable&&{PART_SELECTED_JS}(e)?'part':({FOCUS_JS})(e)"
+                    )
+                )
         except PlaywrightError:
             return "text"
 
@@ -1766,9 +1823,9 @@ class BrowserActions:
                 generation = permission.generation
                 draft = press is not None and not permission.is_careful
             focus = "text" if DESKTOP else await self.focused_kind()
-            if focus != "text":
+            if focus not in ("text", "part"):
                 while (
-                    focus != "text"
+                    focus not in ("text", "part")
                     and time.perf_counter() < self.acted_at_s + REACTION_S
                 ):
                     await asyncio.sleep(0.05)
@@ -1776,7 +1833,7 @@ class BrowserActions:
                 self.check_uninterrupted()
             else:
                 pass
-            if draft and focus != "text":
+            if draft and focus not in ("text", "part"):
                 raise PlaywrightError("The empty field lost focus")
             elif focus == "press":
                 raise PlaywrightError(
@@ -1811,7 +1868,9 @@ class BrowserActions:
                     action["text"], mode="dictate" if over_part else kind
                 )
                 self.check_typing(page, generation)
-                if not over_part:
+                if kind == "type" and focus == "part" and not over_part:
+                    raise PlaywrightError("The selection was lost before typing")
+                elif not over_part:
                     await page.keyboard.press("ControlOrMeta+a")
                 else:
                     pass

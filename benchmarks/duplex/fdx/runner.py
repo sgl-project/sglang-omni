@@ -37,7 +37,9 @@ LOOPBACK_AMPLITUDE = 6000
 LOOPBACK_ONSET_TIMEOUT_S = 5
 LOOPBACK_TAIL_S = 0.5
 # note (luojiaxuan): these may differ between the legs of one resumed run, such as after a server restart; every other argument defines the run.
-RESUMABLE_ARGV_KEYS = frozenset({"output", "served_config", "endpoint", "warmup"})
+RESUMABLE_ARGV_KEYS = frozenset(
+    {"output", "served_config", "endpoint", "warmup", "warmup_timeout_s"}
+)
 
 
 def git_commit() -> str | None:

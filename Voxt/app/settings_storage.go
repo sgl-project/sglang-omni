@@ -15,7 +15,6 @@ type settingsStorageLocalUI struct {
 	resetAsk         string // the confirmation shown
 	libraryKeys      bool
 	resetText        string // typed confirmation
-	open             string // the row whose part shows: "data", "models", "library"
 }
 
 func storageSettings(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI, clearHistory func()) {
@@ -55,17 +54,12 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		}
 		settingRowNote(c, "st-space", i18n.T("Space used"), free, func() { caption(c, size) })
 		title := i18n.T("Data folder")
-		navRow(c, "st-data", title, "", state.DataPath, func() { local.toggle("data") })
-		if local.shows("data", title) {
-			groupBlock(c, func() {
-				ui.Row(c).Gap(px(t, sp2)).Children(func() {
-					open("st-open-data", title, state.DataDirectory)
-					if ui.Button(c.Key("st-move"), i18n.T("Move…")).Disabled(state.Moving).Clicked() {
-						actions.chooseStorageDataFolder()
-					}
-				})
-			})
-		}
+		settingRowNote(c, "st-data", title, state.DataPath, func() {
+			open("st-open-data", title, state.DataDirectory)
+			if ui.Button(c.Key("st-move"), i18n.T("Move")).Disabled(state.Moving).Clicked() {
+				actions.chooseStorageDataFolder()
+			}
+		})
 		recordings := state.RecordingsPath
 		if recordings == "" {
 			recordings = i18n.T("In the data folder")
@@ -75,20 +69,15 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		networkRows(c, state.Network, actions)
 	})
 	settingGroup(c, i18n.Platform("Another Mac", "Another PC"), func() {
-		title := i18n.T("Library")
-		navRow(c, "st-library", title, i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Not encrypted"), "", func() { local.toggle("library") })
-		if local.shows("library", title) {
-			groupBlock(c, func() {
-				ui.Row(c).Gap(px(t, sp2)).Children(func() {
-					if ui.Button(c.Key("st-export"), i18n.T("Export…")).Label(i18n.T("Export library")).Clicked() {
-						local.resetAsk, local.libraryKeys = "export", false
-					}
-					if ui.Button(c.Key("st-import"), i18n.T("Import…")).Label(i18n.T("Import library")).Clicked() {
-						local.resetAsk, local.libraryKeys = "import", false
-					}
-				})
-			})
-		}
+		note := i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Not encrypted")
+		settingRowNote(c, "st-library", i18n.T("Library"), note, func() {
+			if ui.Button(c.Key("st-import"), i18n.T("Import")).Label(i18n.T("Import library")).Clicked() {
+				local.resetAsk, local.libraryKeys = "import", false
+			}
+			if ui.Button(c.Key("st-export"), i18n.T("Export")).Label(i18n.T("Export library")).Clicked() {
+				local.resetAsk, local.libraryKeys = "export", false
+			}
+		})
 		if canTransfer && state.Transfer != nil {
 			transferSettings(c, state.Transfer, transfers, local)
 		}
@@ -96,7 +85,7 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 	settingGroup(c, "", func() {
 		clearHistory()
 		settingRow(c, "st-reset", i18n.T("Reset Voxt"), i18n.T("The look, all settings, or everything"), func() {
-			ui.Button(c.Key("st-reset"), i18n.T("Reset Voxt…")).TextColor(t.Danger).Disabled(state.Erasing).Menu(func(m *ui.Menu) {
+			ui.Button(c.Key("st-reset"), i18n.T("Reset Voxt")).TextColor(t.Danger).Disabled(state.Erasing).Menu(func(m *ui.Menu) {
 				if m.Item(i18n.T("The look")).Chosen() {
 					actions.resetLook()
 				}
@@ -110,19 +99,6 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		})
 	})
 	storageDialogs(c, state, actions, local)
-}
-
-// toggle opens or folds the row id's part, one at a time.
-func (local *settingsStorageLocalUI) toggle(id string) {
-	if local.open == id {
-		id = ""
-	}
-	local.open = id
-}
-
-// shows reports whether the part of the row id, named title, is open.
-func (local *settingsStorageLocalUI) shows(id, title string) bool {
-	return local.open == id && settingsTextMatches(settingsSearchQuery, title)
 }
 
 // networkRows are how models are downloaded.

@@ -1749,6 +1749,8 @@ class ModelCalls:
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning
+                if timing := MODEL_TIMING.get():
+                    timing.reached("first_reasoning_ms")
             else:
                 pass
             for tool_call in delta.get("tool_calls") or []:
@@ -1851,20 +1853,20 @@ class ModelCalls:
 
     def from_pixels(self, action: dict) -> dict:
         if self.pixel_coordinates:
-            if "x" in action:
-                action.update(
-                    x=pixel_to_grid(action["x"], self.image_size[0]),
-                    y=pixel_to_grid(action["y"], self.image_size[1]),
-                )
-            else:
-                pass
-            if "to_x" in action:
-                action.update(
-                    to_x=pixel_to_grid(action["to_x"], self.image_size[0]),
-                    to_y=pixel_to_grid(action["to_y"], self.image_size[1]),
-                )
-            else:
-                pass
+            width, height = self.image_size
+            for axis, span in (
+                ("x", width),
+                ("y", height),
+                ("to_x", width),
+                ("to_y", height),
+            ):
+                if axis not in action:
+                    continue
+                elif action["action"] == "drag" and 0 <= action[axis] <= span:
+                    # Rounding either end of a text selection can move it across the middle of a letter.
+                    action[axis] = action[axis] * 1000 / span
+                else:
+                    action[axis] = pixel_to_grid(action[axis], span)
         elif not DESKTOP and any(
             not 0 <= action[axis] <= 1000
             for axis in ("x", "y", "to_x", "to_y")

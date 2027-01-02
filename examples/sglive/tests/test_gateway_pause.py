@@ -6,7 +6,7 @@ import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway.bar.state import Bar, button_command
+from gateway.bar.state import Bar, Phase, button_command
 from gateway.executor.executor import ActionPermission
 from gateway.executor.task_speech import TaskSpeech
 from gateway.session import first_words, routing
@@ -118,6 +118,9 @@ def test_continue_goes_on(
             await hear(gateway, text, from_text=from_text)
             assert gateway.executor.may_act.is_set()
             assert events(gateway)[-1] == "resumed"
+            bar = shown(*(call.args[0] for call in gateway.broadcast.await_args_list))
+            assert bar.view().brief == "正在思考"
+            assert bar.apply({"type": "paused"}).brief == "任务已暂停，等待恢复"
             routing.judge_for_task.assert_not_called()
 
     asyncio.run(run())
@@ -137,7 +140,97 @@ def test_a_new_request_goes_on_with_the_same_task(
             await hear(gateway, "继续，但是跳过第三条", from_text=from_text)
             assert speech.pending == ["继续，但是跳过第三条"]
             assert executor.may_act.is_set()
+            bar = shown(*(call.args[0] for call in gateway.broadcast.await_args_list))
+            assert bar.view().brief == "正在理解指令…"
             assert (gateway.task, gateway.executor) == (task, executor)
+
+    asyncio.run(run())
+
+
+def test_the_next_typed_change_keeps_the_request_that_resumed_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second edit before the next step lost the instruction to skip the third post."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            gateway.executor.may_act.speech = TaskSpeech()
+            await gateway.pause_task()
+            correction = "继续，但是跳过第三条"
+            followup = "最后再看第四条"
+            for text in (correction, followup):
+                gateway.submit_bar_text(text)
+                await asyncio.wait_for(gateway.pending, 2)
+            routing.judge_for_task.assert_awaited_once()
+            words, earlier = routing.judge_for_task.await_args.args[3:5]
+            assert words == followup
+            assert earlier == ["Like the posts", correction]
+            assert events(gateway).count("resumed") == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("paused, typed", [(False, False), (True, False), (True, True)])
+def test_next_edit_keeps_only_retained_corrections_once(
+    monkeypatch: pytest.MonkeyPatch, paused: bool, typed: bool
+) -> None:
+    async def run() -> None:
+        async with working_gateway(monkeypatch, "change") as gateway:
+            executor = gateway.executor = gateway.make_executor(
+                True, gateway.on_executor_event
+            )
+            speech = executor.may_act.speech
+            assert speech is not None
+            if paused:
+                await gateway.pause_task()
+            else:
+                pass
+            correction = "Skip the third post."
+            words = correction if typed else correction + " Sam, get lunch."
+            await hear(gateway, words, from_text=typed)
+            speech.observe()
+            speech.remember('retain ["Skip the third"]')
+            await executor.tell_verdict(speech)
+
+            routing.judge_for_task.return_value = "ignore"
+            gateway.submit_bar_text("Finish with the blue post.")
+            await asyncio.wait_for(gateway.pending, 2)
+            assert routing.judge_for_task.await_args.args[4] == [
+                "Like the posts",
+                correction,
+            ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "reply", ["retain none", 'retain ["blue post"]', 'retain ["blue post", "draft"]']
+)
+def test_a_verdict_leaves_a_newer_typed_request_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+    reply: str,
+) -> None:
+    async def run() -> None:
+        async with working_gateway(monkeypatch, "change") as gateway:
+            executor = gateway.executor = gateway.make_executor(
+                True, gateway.on_executor_event
+            )
+            speech = executor.may_act.speech
+            assert speech is not None
+            await hear(gateway, "Skip the third post.")
+            speech.observe()
+            await gateway.pause_task()
+            typed = "Finish with the blue post. Leave the draft open."
+            await hear(gateway, typed, from_text=True)
+            speech.remember('retain ["Skip the third"]')
+            await executor.tell_verdict(speech)
+            expected = ["Like the posts", "Skip the third post.", typed]
+            assert gateway.task_words == expected
+            await hear(gateway, "Sam, get lunch.")
+            speech.observe()
+            speech.remember(reply)
+            await executor.tell_verdict(speech)
+            assert gateway.task_words == expected
 
     asyncio.run(run())
 
@@ -336,6 +429,17 @@ def test_a_task_that_ends_leaves_no_pause() -> None:
     view = shown({"type": "paused"}, {"type": "stopped", "reason": "key"}).view()
     assert view.brief == "已停止"
     assert button_command(view) == "toggle_mic"
+
+
+def test_routing_after_disconnect_during_a_pause() -> None:
+    """The Windows bar said PAUSED while interpreting the next session's first request."""
+    bar = shown(
+        {"type": "paused"},
+        {"type": "stopped", "reason": "disconnect"},
+        {"type": "session_state", "connected": False},
+        {"type": "session_state", "connected": True},
+    )
+    assert bar.apply({"type": "phase", "phase": "routing"}).phase is Phase.WORKING
 
 
 def test_the_bar_outside_voxt_still_stops() -> None:

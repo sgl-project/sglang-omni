@@ -733,16 +733,15 @@ def test_a_reply_is_typed_out_beside_the_pointer_without_a_jump(
 
     windows.run(script)
     heights = [frame[3] for frame in frames]
-    assert heights[0] < 100 and heights[-1] == pytest.approx(480, abs=LINE_HEIGHT)
+    # Under the bar it scrolls in the room that is there.
+    most = 116 if y == 640 else 480
+    assert heights[0] < 100 and heights[-1] == pytest.approx(most, abs=LINE_HEIGHT)
     # One line at a time, and the box moves only as far as it has grown.
-    hops = 0
     for (left, top, _, height), (next_left, next_top, _, next_height) in zip(
         frames, frames[1:]
     ):
         assert 0 <= next_height - height <= LINE_HEIGHT and next_left == left
-        hops += abs(next_top - top) > LINE_HEIGHT
-    # There is no room for it under the bar, so it goes over the bar once.
-    assert hops == (y == 640)
+        assert abs(next_top - top) <= LINE_HEIGHT
 
 
 @pytest.mark.parametrize("edge_offset", [-2, -60])

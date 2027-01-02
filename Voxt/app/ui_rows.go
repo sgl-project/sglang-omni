@@ -53,8 +53,9 @@ func settingRowNoteTip(c *ui.Context, key, title, tip, note string, control func
 }
 
 // settingRowWith is settingRowNoteTip with what under builds below the note.
-func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func()) {
-	if !settingsSearchShowsWith([]string{tip}, title, note) {
+// underText are texts of it that a search finds.
+func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func(), underText ...string) {
+	if !settingsSearchShowsWith([]string{tip}, append([]string{title, note}, underText...)...) {
 		return
 	}
 	t := c.Theme()
@@ -98,9 +99,23 @@ func navRow(c *ui.Context, key, title, note, value string, open func()) {
 	navRowMark(c, key, title, note, value, nil, open)
 }
 
+// navRowTip is navRow with an ⓘ after the title that explains it.
+func navRowTip(c *ui.Context, key, title, tip, value string, open func()) {
+	navRowWith(c, key, title, "", value, func() { infoTip(c.Key(key+"-tip"), tip).Shrink(0) }, open, tip)
+}
+
 // navRowMark is navRow with mark, when it is set, after the title. extra holds
 // search-only texts, such as a model family name. It reports whether the row shows.
 func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func(), extra ...string) bool {
+	return navRowWith(c, key, title, note, value, func() {
+		if mark != nil {
+			statusDot(c, *mark)
+		}
+	}, open, extra...)
+}
+
+// navRowWith is navRow with what after draws behind the title.
+func navRowWith(c *ui.Context, key, title, note, value string, after, open func(), extra ...string) bool {
 	if !settingsSearchShowsWith(extra, title, note, value) {
 		return false
 	}
@@ -114,9 +129,7 @@ func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, o
 		rowText(c).Grow(1).Gap(px(t, 2)).Children(func() {
 			ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).MinWidth(0).Children(func() {
 				settingsName(c, title).SingleLine().Ellipsis("…").MinWidth(0)
-				if mark != nil {
-					statusDot(c, *mark)
-				}
+				after()
 			})
 			if note != "" {
 				settingsCaption(c, note)
