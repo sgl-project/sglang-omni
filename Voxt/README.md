@@ -153,6 +153,7 @@ A model on your Mac and an external API are two paths for your data. You choose 
 - **Change settings with a script or an agent**: [every setting, where it is stored and how to edit it safely](docs/settings.md).
 - **Transcribe recordings and videos to subtitles**: [`Voxt transcribe`](docs/transcribe.md) turns a local audio or video file into SRT or text with your speech model.
 - **Import dictionary terms from a script**: [`Voxt dictionary import`](docs/dictionary-import.md) merges a CSV, text or Voxt 1.x file into your dictionary, as Dictionary → Import… does, with `--dry-run` to see the counts first. `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it, both while Voxt runs.
+- **Update App enhancement rules from a script or an agent**: [`Voxt app-enhancement rules`](docs/app-enhancement-cli.md) prints your App enhancement groups as JSON, and `Voxt app-enhancement rules set [--merge] FILE` replaces or merges them while Voxt runs.
 
 ## For developers
 

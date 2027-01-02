@@ -8,6 +8,7 @@ actnow settings
 appctx helper/proto
 appctx hotkey
 appctx settings
+appctxapi historyapi
 appicons helper/proto
 asr core
 asr lang

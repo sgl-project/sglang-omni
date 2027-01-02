@@ -20,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 	fammodels "github.com/hehehai/actnowkit/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/appctxapi"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/recordings"
@@ -237,6 +238,8 @@ func (a *app) startMove(dir string) {
 				a.moving = false
 				if existed != nil && to != home { // created by the move: roll back
 					os.RemoveAll(to)
+				} else if filepath.Clean(to) == filepath.Clean(home) {
+					datadir.RemoveExcept(to, appctxapi.SocketName)
 				} else {
 					datadir.RemoveExcept(to)
 				}
@@ -259,7 +262,7 @@ func (a *app) removePrevious() {
 	a.async(func() {
 		var err error
 		if filepath.Clean(loc.Previous) == filepath.Clean(home) {
-			err = datadir.RemoveExcept(home)
+			err = datadir.RemoveExcept(home, appctxapi.SocketName)
 		} else {
 			err = os.RemoveAll(loc.Previous)
 		}

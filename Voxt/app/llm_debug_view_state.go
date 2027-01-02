@@ -11,25 +11,27 @@ import (
 )
 
 type llmDebugViewState struct {
-	Ready        bool                      `json:"ready"`
-	Models       []string                  `json:"models,omitempty"`
-	Presets      []string                  `json:"presets,omitempty"`
-	PresetStates []llmDebugPresetViewState `json:"preset_states,omitempty"`
-	SavedPrompt  string                    `json:"saved_prompt,omitempty"`
-	PromptLabel  string                    `json:"prompt_label,omitempty"`
-	InputLabel   string                    `json:"input_label,omitempty"`
-	Instruction  bool                      `json:"instruction,omitempty"`
-	Edited       bool                      `json:"edited"`
-	CanRun       bool                      `json:"can_run"`
-	Running      bool                      `json:"running"`
-	Result       *llmDebugResultViewState  `json:"result,omitempty"`
-	Form         llmDebugFormViewState     `json:"form"`
+	Ready         bool                      `json:"ready"`
+	Models        []string                  `json:"models,omitempty"`
+	Presets       []string                  `json:"presets,omitempty"`
+	PresetStates  []llmDebugPresetViewState `json:"preset_states,omitempty"`
+	SavedPrompt   string                    `json:"saved_prompt,omitempty"`
+	PromptLabel   string                    `json:"prompt_label,omitempty"`
+	InputLabel    string                    `json:"input_label,omitempty"`
+	Instruction   bool                      `json:"instruction,omitempty"`
+	Edited        bool                      `json:"edited"`
+	TargetRemoved bool                      `json:"target_removed,omitempty"`
+	CanRun        bool                      `json:"can_run"`
+	Running       bool                      `json:"running"`
+	Result        *llmDebugResultViewState  `json:"result,omitempty"`
+	Form          llmDebugFormViewState     `json:"form"`
 }
 
 type llmDebugPresetViewState struct {
 	Title       string `json:"title"`
 	Feature     string `json:"feature"`
 	Group       string `json:"group,omitempty"`
+	Removed     bool   `json:"removed,omitempty"`
 	SavedPrompt string `json:"saved_prompt"`
 	PromptLabel string `json:"prompt_label"`
 	InputLabel  string `json:"input_label"`
@@ -70,8 +72,9 @@ func buildLLMDebugViewState(translator *i18n.Translator, input llmDebugStateInpu
 	ui := input.UI
 	state := llmDebugViewState{
 		Ready: len(input.ModelNames) > 0, Models: input.ModelNames, SavedPrompt: input.SavedPrompt,
-		Edited:  ui.prompt != input.SavedPrompt,
-		Running: ui.running, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognised text"),
+		Edited:        ui.prompt != input.SavedPrompt,
+		TargetRemoved: input.Selected.removed,
+		Running:       ui.running, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognised text"),
 		Form: llmDebugFormViewState{Model: ui.model, Preset: ui.preset, Filled: ui.filled, Prompt: ui.prompt, Input: ui.input, Instruction: ui.instruction},
 	}
 	for _, preset := range input.Presets {
@@ -79,7 +82,7 @@ func buildLLMDebugViewState(translator *i18n.Translator, input llmDebugStateInpu
 		saved := input.SavedPrompts[llmDebugPresetKey(preset)]
 		presetState := llmDebugPresetViewStateFor(translator, preset, saved)
 		state.PresetStates = append(state.PresetStates, presetState)
-		if preset.title == input.Selected.title {
+		if preset.title == input.Selected.title && llmDebugPresetKey(preset) == llmDebugPresetKey(input.Selected) && preset.removed == input.Selected.removed {
 			state.PromptLabel, state.InputLabel, state.Instruction = presetState.PromptLabel, presetState.InputLabel, presetState.Instruction
 		}
 	}
@@ -97,7 +100,7 @@ func buildLLMDebugViewState(translator *i18n.Translator, input llmDebugStateInpu
 }
 
 func llmDebugPresetViewStateFor(translator *i18n.Translator, preset llmDebugPreset, saved string) llmDebugPresetViewState {
-	state := llmDebugPresetViewState{Title: preset.title, Feature: preset.feature, Group: preset.group,
+	state := llmDebugPresetViewState{Title: preset.title, Feature: preset.feature, Group: preset.group, Removed: preset.removed,
 		SavedPrompt: saved, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognised text")}
 	if preset.group != "" {
 		state.PromptLabel = translator.T("App rule")
@@ -134,6 +137,7 @@ func llmDebugStateForLocal(state llmDebugViewState, local *llmDebugUI) llmDebugV
 			state.Result = nil
 		}
 		state.SavedPrompt = preset.SavedPrompt
+		state.TargetRemoved = preset.Removed
 		state.PromptLabel, state.InputLabel, state.Instruction = preset.PromptLabel, preset.InputLabel, preset.Instruction
 		controller := llmDebugState{llmDebugUI: *local, running: state.Running}
 		state.CanRun = llmDebugCanRun(preset.Feature, &controller)
