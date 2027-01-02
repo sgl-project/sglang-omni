@@ -6,8 +6,25 @@ from __future__ import annotations
 import logging
 
 import torch
+import torch.nn.functional as F
+
+from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
+
+# Triton is CUDA-only; other devices run the same math with native torch ops.
+_TRITON_ACTIVE: bool | None = None
+
+
+def use_triton_kernels() -> bool:
+    """Whether the Triton implementations below are the ones to launch."""
+    global _TRITON_ACTIVE
+    if _TRITON_ACTIVE is None:
+        _TRITON_ACTIVE = HAS_TRITON and current_platform.is_cuda()
+    else:
+        pass
+    return _TRITON_ACTIVE
+
 
 try:
     import triton
@@ -193,10 +210,59 @@ else:
     pass
 
 
+def rotary_attention_bsnd(
+    qkv: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, heads: int
+) -> torch.Tensor:
+    """Ascend rotary attention on once-expanded [1, tokens, 1, head_dim] angles."""
+    import torch_npu
+
+    batch_size, sequence_length, packed_width = qkv.shape
+    width = packed_width // 3
+    head_dim = width // heads
+    query, key, value = qkv.split(width, dim=-1)
+    layout = (batch_size, sequence_length, heads, head_dim)
+    query = query.reshape(layout).contiguous()
+    key = key.reshape(layout).contiguous()
+    value = value.reshape(layout).contiguous()
+    query = torch_npu.npu_rotary_mul(query, cos, sin, "interleave")
+    key = torch_npu.npu_rotary_mul(key, cos, sin, "interleave")
+    # note (guomangmang): SDPA's own entry, minus the wrapper; exact and graph-safe.
+    fused = getattr(torch_npu, "npu_fusion_attention_v3", None)
+    if fused is not None:
+        attended = fused(
+            query,
+            key,
+            value,
+            heads,
+            "BSND",
+            scale=head_dim**-0.5,
+            keep_prob=1.0,
+            sparse_mode=0,
+        )[0]
+    else:
+        attended = F.scaled_dot_product_attention(
+            query.transpose(1, 2),
+            key.transpose(1, 2),
+            value.transpose(1, 2),
+            dropout_p=0.0,
+            is_causal=False,
+        ).transpose(1, 2)
+    attended = attended.reshape(batch_size, sequence_length, width)
+    return attended.to(qkv.dtype)
+
+
 def rotary_attention(
-    qkv: torch.Tensor, cos_sin_cache: torch.Tensor, heads: int
+    qkv: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    heads: int,
+    cos: torch.Tensor | None = None,
+    sin: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Attention of packed [batch, tokens, 3 * width] bfloat16 q, k, v rows."""
+    if cos is not None:
+        return rotary_attention_bsnd(qkv, cos, sin, heads)
+    else:
+        pass
     batch_size, sequence_length, packed_width = qkv.shape
     width = packed_width // 3
     head_dim = width // heads
@@ -220,6 +286,13 @@ def add_rmsnorm(
     states: torch.Tensor, update: torch.Tensor, weight: torch.Tensor, eps: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return states + update and its RMSNorm, both bfloat16 like the eager ops."""
+    if current_platform.is_npu():
+        # note (guomangmang): one fused op does the residual add and the RMSNorm.
+        fused = current_platform.get_add_rmsnorm()
+        normed, total = fused(states, update, weight, eps)
+        return total, normed
+    else:
+        pass
     total = torch.empty_like(states)
     normed = torch.empty_like(states)
     width = states.shape[-1]
@@ -242,6 +315,17 @@ def assemble_flow_states(
     states = torch.empty(
         (rows, 3, width), device=token_rows.device, dtype=token_rows.dtype
     )
+    if not use_triton_kernels():
+        # note (guomangmang): row copies fill the shared buffer; both halves reuse rows.
+        batch_size = history_rows.shape[0]
+        states[:, 0].copy_(token_rows[:, 0])
+        states[:batch_size, 1].copy_(history_rows[:, 0])
+        states[batch_size:, 1].copy_(history_rows[:, 0])
+        states[:batch_size, 2].copy_(sample_rows[:, 0])
+        states[batch_size:, 2].copy_(sample_rows[:, 0])
+        return states
+    else:
+        pass
     block_width = 1024
     assemble_flow_states_kernel[(rows, 3, triton.cdiv(width, block_width))](
         token_rows,
@@ -267,6 +351,19 @@ def cfg_solver_step(
 ) -> torch.Tensor:
     """The next [B, 1, latent] sample from [2B, 1, latent] guided and unguided velocities."""
     batch_size, _tokens, latent_dim = sample.shape
+    if not use_triton_kernels():
+        return cfg_solver_step_torch(
+            velocity,
+            sample,
+            guidance,
+            noise_scale,
+            step_size,
+            noise_step_scale,
+            solver_noise,
+            add_noise,
+        )
+    else:
+        pass
     next_sample = torch.empty_like(sample)
     cfg_solver_step_kernel[(batch_size,)](
         velocity,
@@ -282,3 +379,28 @@ def cfg_solver_step(
         add_noise=add_noise,
     )
     return next_sample
+
+
+def cfg_solver_step_torch(
+    velocity: torch.Tensor,
+    sample: torch.Tensor,
+    guidance: torch.Tensor,
+    noise_scale: torch.Tensor,
+    step_size: torch.Tensor,
+    noise_step_scale: torch.Tensor,
+    solver_noise: torch.Tensor,
+    add_noise: bool,
+) -> torch.Tensor:
+    """The solver step in fp32 with the same rounding order as the fused kernel."""
+    batch_size = sample.shape[0]
+    conditional = velocity[:batch_size].float()
+    unconditional = velocity[batch_size:].float()
+    difference = (conditional - unconditional).to(velocity.dtype).float()
+    drift = conditional + difference * guidance.float()
+    stepped = sample.float() + drift * step_size.float()
+    if add_noise:
+        scale = noise_scale.float() * noise_step_scale.float()
+        stepped = stepped + scale * solver_noise.float()
+    else:
+        pass
+    return stepped.to(sample.dtype)

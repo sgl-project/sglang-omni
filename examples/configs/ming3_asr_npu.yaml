@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Ascend NPU variant of the Ming-3.0 ASR pipeline. Stage topology and factory
+# defaults come from Ming3ASRPipelineConfig; this file only sets placement and
+# the engine knobs that differ from the CUDA defaults.
+# Pass the checkpoint with --model-path.
+config_cls: Ming3ASRPipelineConfig
+model_path: inclusionAI/Ming-3.0-asr-tiny
+name: ming3-asr
+stages:
+  thinker:
+    gpu: 0
+    engine:
+      attention_backend: ascend
+      sampling_backend: pytorch
+      # DSpark drafts are CUDA-only, so the Ascend stage runs without one.
+      disable_speculative_decoding: true
+      # Decode graphs replay correctly on Ascend. Prefill graph capture stays
+      # off: a multi-request prefill replay reuses one request's batch
+      # metadata, so only single-request batches stay correct.
+      disable_cuda_graph: false
+      disable_prefill_cuda_graph: true
+      enable_torch_compile: false
+      max_running_requests: 32
+      mem_fraction_static: 0.55
