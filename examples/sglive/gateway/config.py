@@ -204,6 +204,11 @@ class Settings(BaseModel):
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    background_window: bool = option(
+        False,
+        "screen",
+        "work in a Windows task window behind other apps with UIA, PostMessage, and SendInput fallback",
+    )
     annotate: bool = option(
         False,
         "screen",

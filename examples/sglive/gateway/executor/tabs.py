@@ -11,7 +11,13 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import urldefrag
 
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
+from gateway.executor.options import (
+    BACKGROUND_WINDOW,
+    CLIENT,
+    DESKTOP,
+    MACOS,
+    VIEWPORT,
+)
 from playwright.async_api import BrowserContext, Dialog, Download
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, Request
@@ -449,7 +455,11 @@ class Tabs:
         there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
         described = await self.describe()
         # The title in describe() has just read the windows.
-        windows = self.page.windows_on_screen(size) if MACOS else ""
+        windows = (
+            self.page.windows_on_screen(size)
+            if MACOS or (BACKGROUND_WINDOW and self.page.background_window)
+            else ""
+        )
         # Also before the first action of a request, which has no line that could take a note.
         downloads = [dialog for dialog in self.dialogs if dialog[0] in DOWNLOAD_ENDS]
         downloads += [("downloading", name) for name in self.downloading]
