@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.13"
 dependencies = [
     # Core dependencies
+    "psutil>=6.0.0",
     "pyzmq>=25.0.0",          # ZMQ messaging for control plane
     "msgpack>=1.0.0",         # Message serialization
     "msgspec",                # msgspec.Struct support
