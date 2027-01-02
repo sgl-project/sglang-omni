@@ -82,6 +82,13 @@ func TestTranscribeCLIWritesSRTAndText(t *testing.T) {
 	if code != exitOK || stdout != "你好 Voxt\n" {
 		t.Fatalf("code %d, text %q", code, stdout)
 	}
+	for _, args := range [][]string{{"talk.mp4"}, {"talk.mp4", "--format", "txt", "-o", "-"}} {
+		var failure strings.Builder
+		code := transcribeCLI(args, dictionaryErrorWriter{}, &failure, sock, decode)
+		if code != exitInterrupted || !strings.Contains(failure.String(), "Cannot write stdout: output stopped") {
+			t.Errorf("%v: code %d, stderr %q, want exit 4 and the write error", args, code, failure.String())
+		}
+	}
 }
 
 func TestTranscribeCLIFailures(t *testing.T) {

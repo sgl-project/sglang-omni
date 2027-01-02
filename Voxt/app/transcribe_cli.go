@@ -100,15 +100,18 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 	case len(segs) == 0:
 		fmt.Fprintln(stderr, "No speech was found.")
 	}
-	// Written only now: a failed run leaves no half file behind.
-	var b bytes.Buffer
-	fileasr.Write(&b, segs, *format)
-	if *out == "-" {
-		stdout.Write(b.Bytes())
-		return exitOK
+	// Written only now: a failed transcription leaves no half file behind.
+	destination := *out
+	if destination == "-" {
+		destination = "stdout"
+		err = fileasr.Write(stdout, segs, *format)
+	} else {
+		var b bytes.Buffer
+		_ = fileasr.Write(&b, segs, *format) // bytes.Buffer writes never fail.
+		err = os.WriteFile(destination, b.Bytes(), 0o644)
 	}
-	if err := os.WriteFile(*out, b.Bytes(), 0o644); err != nil {
-		fmt.Fprintf(stderr, "Cannot write %s: %v\n", *out, err)
+	if err != nil {
+		fmt.Fprintf(stderr, "Cannot write %s: %v\n", destination, err)
 		return exitInterrupted
 	}
 	return exitOK
