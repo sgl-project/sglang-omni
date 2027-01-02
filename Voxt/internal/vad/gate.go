@@ -80,8 +80,9 @@ func (g *Gate) Push(pcm []byte) []byte {
 // Hear lets a second detector listen to another version of the stream
 // (the recording before a filter, when Push gets it filtered): call it
 // with each chunk just before Push gets that chunk's other version, of
-// the same length. The gate opens when either detector hears speech, and
-// Heard is either's: a filter can only make it open earlier.
+// the same length. The gate opens when the main detector hears speech,
+// or when it never heard anything and this one does: the raw stream's
+// noise bursts alone must not open it (#7275).
 func (g *Gate) Hear(pcm []byte) {
 	if g.aux == nil {
 		g.aux = NewDetector(g.d.rate, g.d.p)
@@ -108,17 +109,18 @@ func (g *Gate) ModelErr() error {
 	return g.m.err
 }
 
-// first is the start of the first speech either detector heard; -1
-// before any.
+// first is the start of the first speech the detector that hears it at all
+// prefers: the main (filtered) one when it heard, and the raw one only
+// when it heard nothing (#7275).
 func (g *Gate) first() int {
 	if g.m != nil && g.m.err == nil {
 		return g.m.first
 	}
 	f := g.d.first
-	if g.aux != nil && g.aux.first >= 0 && (f < 0 || g.aux.first < f) {
-		f = g.aux.first
+	if g.aux == nil || f >= 0 {
+		return f
 	}
-	return f
+	return g.aux.first
 }
 
 // Open reports whether the gate has opened.
