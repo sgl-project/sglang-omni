@@ -209,6 +209,10 @@ class ListenAhead:
                 source.reset()
             self.pending_partial = None
             return await self.settle(text)
+        gateway = self.gateway
+        # The bar shows the words while the user speaks.
+        if gateway.bar is not None and not gateway.dictating:
+            await gateway.broadcast({"type": "speech_preview", "text": text})
         await self.partial(text)
         return None
 

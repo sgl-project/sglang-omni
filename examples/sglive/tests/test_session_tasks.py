@@ -4190,7 +4190,8 @@ def test_a_change_holds_the_task_before_the_sentence_is_over(
 async def keep_talking(gateway: Gateway, seconds: float = 0.7) -> None:
     for _ in range(round(seconds * 10)):
         await gateway.on_mic(array("h", [20000] * (speech.MIC_RATE // 10)).tobytes())
-    for task in (gateway.first_words.job, gateway.first_words.judging):
+    ahead = gateway.partials and gateway.partials.job
+    for task in (gateway.first_words.job, gateway.first_words.judging, ahead):
         if task:
             await asyncio.wait([task], timeout=1)
         else:

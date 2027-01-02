@@ -3754,8 +3754,8 @@ def test_the_bar_shows_the_words_of_a_request_while_they_are_said(
             if has_bar:
                 assert shown and set(shown) == {"check the first three"}
             else:
-                # Nobody would see it, so the recognizer is left alone.
-                assert shown == samples == []
+                # Nobody would see it, so the recognizer is left alone, unless a draft is made from the words.
+                assert shown == [] and (gateway.partials is not None or samples == [])
             assert not client.of("speech_stopped") and not client.of("user_text")
 
     asyncio.run(run())

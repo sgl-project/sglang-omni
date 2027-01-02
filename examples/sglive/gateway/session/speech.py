@@ -1075,7 +1075,9 @@ class Speech:
             if self.partials:
                 if starting:
                     self.listen_ahead.start_utterance()
-                self.partials.feed(self.speech, len(self.speech) * seconds)
+                # Nothing is drafted during a task, whose own transcripts the recognizer has to serve.
+                if self.locked_task() is None:
+                    self.partials.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
             if starting:
