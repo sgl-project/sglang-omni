@@ -156,6 +156,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Translate each line**: switching a voice memo or subtitles to Meeting no longer turns it off.
 - **Continue processing**: Clicking again while Voxt is finishing a meeting no longer starts a second transcription.
 - **Transcribing a meeting again while it is being corrected**: when the language model finished correcting the transcript during the new transcription, the new transcript was thrown away and the meeting was marked as interrupted. The correction now waits for the new transcription to end.
+- **Voxt reads more streaming replies** (#4796): a service that starts a reply with a UTF-8 byte order mark or separates lines with a carriage return alone no longer loses the first words or the whole answer.
 - **Retranscribing meetings with speaker labels**: Voxt keeps both original tracks if transcription fails or you change a speaker name or edit the text while it runs.
 - **Live meeting details**: Newly confirmed speakers appear in the transcript and the rename list without reopening the meeting.
 - **Meeting speaker labels**: Voxt no longer suggests downloading MOSS when the transcript has only speaker numbers above four.
@@ -321,6 +322,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **逐句翻译**：把语音备忘或字幕切换成会议时，不再把它关掉。
 - **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。
 - **校对时重新转录会议**：重新转录还没结束时，如果语言模型先校对完了，新的转录稿会被丢掉，会议显示为中断。现在校对会等重新转录结束再保存。
+- **流式回答不再丢失开头或整段文字**（#4796）：Voxt 现在能读懂以 UTF-8 字节顺序标记开头、或只用回车换行的回复。
 - **重新转录已标注说话人的会议**：如果转录失败，或你在转录期间改了姓名或正文，Voxt 会保留两条音轨原有的转录稿和你的修改。
 - **会议详情**：录制时，转录稿和改名列表会实时显示新确认的说话人，不用再关掉详情页重新打开。
 - **会议说话人标签**：转录稿里只有 5 号及以上的说话人时，Voxt 不再提示下载 MOSS。
