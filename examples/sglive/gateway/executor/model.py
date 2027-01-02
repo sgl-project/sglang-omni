@@ -805,7 +805,6 @@ class ModelCalls:
                     self.request(body),
                     call_id,
                     self.key_variable,
-                    "step",
                 )
             ) as lines,
         ):
@@ -1646,7 +1645,6 @@ class ModelCalls:
                     body,
                     call_id,
                     self.key_variable,
-                    "step",
                 )
             ) as lines,
         ):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -10,8 +11,8 @@ from dataclasses import dataclass
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
+    MODEL_TIMING,
     executor_headers,
-    model_call,
     sse_lines,
     sse_payload,
     with_call_id,
@@ -54,7 +55,6 @@ async def step_lines(
     body: dict[str, JsonValue],
     call_id: str,
     key_variable: str,
-    kind: str,
 ) -> AsyncIterator[str]:
     """The lines of a step's reply. After ASK_AGAIN_SECONDS without data the same request is sent once more, and the reply that begins first is read."""
     first_body = with_call_id(body, call_id, base_url)
@@ -67,6 +67,8 @@ async def step_lines(
         return
     else:
         parts: asyncio.Queue[ReplyPart] = asyncio.Queue()
+        timing = MODEL_TIMING.get()
+        assert timing is not None
 
     async def _read(request_index: int, request_body: dict[str, JsonValue]) -> None:
         try:
@@ -80,46 +82,64 @@ async def step_lines(
         else:
             parts.put_nowait(ReplyPart(request_index=request_index))
 
-    async def _read_second() -> None:
-        # note (Haoling Pu): SGLang refuses an id that is in use, so the second request gets its own.
-        async with model_call(kind) as second_call_id:
-            await _read(1, with_call_id(body, second_call_id, base_url))
-
     readers = [asyncio.create_task(_read(0, first_body))]
     ask_again_at: float | None = asyncio.get_running_loop().time() + ASK_AGAIN_SECONDS
-    ended_requests = 0
-    is_decided = False
+    failures: dict[int, ReplyPart] = {}
+    begun_part: ReplyPart | None = None
     try:
-        while not is_decided:
+        while begun_part is None and len(failures) < len(readers):
             try:
                 async with asyncio.timeout_at(ask_again_at):
                     part = await parts.get()
             except TimeoutError:
-                # note (Haoling Pu): the first request goes on, as it can still answer before the second.
-                readers.append(asyncio.create_task(_read_second()))
+                # note (Haoling Pu): SGLang refuses an id that is in use. The first request goes on, as it can still answer before the second.
+                second_body = with_call_id(body, f"{call_id}-second", base_url)
+                readers.append(asyncio.create_task(_read(1, second_body)))
+                timing.second_request = "unused"
                 ask_again_at = None
             else:
-                if part.line is None:
-                    ended_requests += 1
-                    is_decided = ended_requests == len(readers)
+                payload = sse_payload(part.line or "")
+                if part.request_index in failures:
+                    # note (Haoling Pu): a server also sends [DONE] after an error.
+                    pass
+                elif part.line is None or (
+                    payload.startswith("{") and json.loads(payload).get("error")
+                ):
+                    failures[part.request_index] = part
+                elif payload:
+                    begun_part = part
                 else:
-                    # Comments only keep the connection open.
-                    is_decided = bool(sse_payload(part.line))
-        chosen_index = part.request_index
-        for request_index, reader in enumerate(readers):
-            if request_index != chosen_index:
-                reader.cancel()
+                    pass
+        if begun_part is None:
+            explained_failures = [
+                part for part in failures.values() if part.line or part.error
+            ]
+            if not explained_failures:
+                pass
+            elif explained_failures[-1].error is None:
+                yield explained_failures[-1].line
+            else:
+                raise explained_failures[-1].error
+        else:
+            if begun_part.request_index == 1:
+                timing.second_request = "used"
             else:
                 pass
-        while part.line is not None:
-            yield part.line
-            part = await parts.get()
-            while part.request_index != chosen_index:
+            for request_index, reader in enumerate(readers):
+                if request_index != begun_part.request_index:
+                    reader.cancel()
+                else:
+                    pass
+            part = begun_part
+            while part.line is not None:
+                yield part.line
                 part = await parts.get()
-        if part.error is not None:
-            raise part.error
-        else:
-            pass
+                while part.request_index != begun_part.request_index:
+                    part = await parts.get()
+            if part.error is not None:
+                raise part.error
+            else:
+                pass
     finally:
         for reader in readers:
             reader.cancel()

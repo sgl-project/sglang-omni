@@ -3,191 +3,228 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway.executor import step_reply
 from gateway.executor.prefill import HostedDraft
-from gateway.executor.requests import start_turn
-from test_lost_reply import DROPPED, run_task, sse
+from gateway.executor.requests import model_call, start_turn
+from pydantic import JsonValue
 
-BODY = {"model": "test", "messages": []}
+ASK_AGAIN_SECONDS = 5
+LONGER_THAN_THAT = 10.0
+# More than the clock jumps in any test, so that a request that hangs fails the test.
+TEST_LIMIT_SECONDS = 25
+BODY: dict[str, JsonValue] = {"model": "test", "messages": []}
 KEEP_ALIVE = b": keep-alive\n\n"
-OWN_SERVER = "http://127.0.0.1:1/v1"
+SERVER_ERROR = b'data: {"error": {"message": "overloaded"}}\n\n'
+DONE = b"data: [DONE]\n\n"
+DROPPED = httpx.RemoteProtocolError("closed without a complete message")
 
 
-class TimedReply(httpx.AsyncByteStream):
-    """Sends each part after its delay in seconds, or breaks with it."""
+def text_event(text: str) -> bytes:
+    event = {"choices": [{"index": 0, "delta": {"content": text}}]}
+    return f"data: {json.dumps(event)}\n\n".encode()
 
-    def __init__(self, *parts: tuple[float, bytes | httpx.HTTPError]) -> None:
+
+KEY_A, KEY_B, KEY_C = (text_event(f"key {name}\n") for name in "abc")
+
+
+def data_lines(*events: bytes) -> list[str]:
+    return [event.decode().strip() for event in events]
+
+
+class ScriptedReply(httpx.AsyncByteStream):
+    """Sends its bytes in order. It waits at an event, breaks at an error, and at a number the loop's clock jumps by these seconds."""
+
+    def __init__(
+        self, *parts: bytes | asyncio.Event | httpx.HTTPError | float, status: int = 200
+    ) -> None:
         self.parts = parts
-        self.sent_parts = 0
-        self.is_closed = False
+        self.status = status
+        self.has_begun = asyncio.Event()
+        self.is_closed = asyncio.Event()
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        for delay_seconds, part in self.parts:
-            await asyncio.sleep(delay_seconds)
-            if isinstance(part, httpx.HTTPError):
+        self.has_begun.set()
+        for part in self.parts:
+            if isinstance(part, asyncio.Event):
+                await part.wait()
+            elif isinstance(part, httpx.HTTPError):
                 raise part
+            elif isinstance(part, float):
+                loop = asyncio.get_running_loop()
+                loop.time = lambda clock=loop.time, seconds=part: clock() + seconds
             else:
-                self.sent_parts += 1
                 yield part
 
     async def aclose(self) -> None:
-        self.is_closed = True
+        self.is_closed.set()
 
 
-def silent() -> TimedReply:
-    return TimedReply(*[(0.01, KEEP_ALIVE)] * 200)
+def silent_until(
+    event: asyncio.Event, *parts: bytes | httpx.HTTPError
+) -> ScriptedReply:
+    """Only keeps the connection open for longer than a step waits, and goes on after the event."""
+    return ScriptedReply(KEEP_ALIVE, LONGER_THAN_THAT, event, *parts)
+
+
+class ScriptedServer:
+    """Answers the requests in order and keeps their bodies and the records of the model calls."""
+
+    def __init__(self, *replies: ScriptedReply) -> None:
+        self.replies = replies
+        self.request_bodies: list[dict[str, JsonValue]] = []
+        self.records: list[dict[str, JsonValue]] = []
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        self.request_bodies.append(json.loads(request.content))
+        reply = self.replies[len(self.request_bodies) - 1]
+        return httpx.Response(reply.status, stream=reply)
+
+    async def record(self, event: dict[str, JsonValue]) -> None:
+        self.records.append(event)
+
+    @asynccontextmanager
+    async def step(self) -> AsyncIterator[AsyncIterator[str]]:
+        start_turn(self.record, "turn")
+        transport = httpx.MockTransport(self.answer)
+        async with (
+            asyncio.timeout(TEST_LIMIT_SECONDS),
+            httpx.AsyncClient(transport=transport) as client,
+            model_call("step") as call_id,
+            aclosing(
+                step_reply.step_lines(
+                    client, "http://127.0.0.1:1/v1", BODY, call_id, "EXECUTOR_API_KEY"
+                )
+            ) as lines,
+        ):
+            yield lines
+
+    async def step_data_lines(self) -> list[str]:
+        async with self.step() as lines:
+            return [line async for line in lines if line.startswith("data:")]
 
 
 @pytest.fixture(autouse=True)
-def ask_again_soon(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(step_reply, "ASK_AGAIN_SECONDS", 0.1)
-
-
-class Server:
-    """Answers the requests in order and keeps their bodies."""
-
-    def __init__(self, *replies: TimedReply | int) -> None:
-        self.replies = replies
-        self.bodies: list[dict] = []
-        self.events: list[dict] = []
-
-    async def answer(self, request: httpx.Request) -> httpx.Response:
-        self.bodies.append(json.loads(request.content))
-        reply = self.replies[len(self.bodies) - 1]
-        if isinstance(reply, int):
-            return httpx.Response(reply)
-        else:
-            return httpx.Response(200, stream=reply)
-
-    async def emit(self, event: dict) -> None:
-        self.events.append(event)
-
-    async def data(self) -> list[str]:
-        """The data lines that a step reads."""
-        start_turn(self.emit, "turn")
-        transport = httpx.MockTransport(self.answer)
-        async with httpx.AsyncClient(transport=transport) as client:
-            reply = step_reply.step_lines(
-                client, OWN_SERVER, BODY, "first", "EXECUTOR_API_KEY", "step"
-            )
-            async with aclosing(reply) as lines:
-                return [line async for line in lines if line.startswith("data:")]
-
-
-def data(text: str) -> str:
-    return sse(text).decode().strip()
+def ask_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(step_reply, "ASK_AGAIN_SECONDS", ASK_AGAIN_SECONDS)
 
 
 def test_the_second_reply_is_read_when_the_first_stays_silent() -> None:
-    first = silent()
-    server = Server(first, TimedReply((0, sse("key a\n")), (0.01, sse("key b\n"))))
-    assert asyncio.run(server.data()) == [data("key a\n"), data("key b\n")]
-    assert first.is_closed
-    assert server.bodies[0].pop("rid") == "first"
-    [record] = server.events
-    assert server.bodies[1].pop("rid") == record["id"]
-    assert (record["kind"], record["outcome"]) == ("step", "returned")
-    assert server.bodies == [BODY, BODY]
+    """The first request is closed as soon as the second reply begins."""
+    first = silent_until(asyncio.Event())
+    server = ScriptedServer(first, ScriptedReply(KEY_A, first.is_closed, KEY_B))
+    assert asyncio.run(server.step_data_lines()) == data_lines(KEY_A, KEY_B)
+    [record] = server.records
+    assert (record["outcome"], record["second_request"]) == ("returned", "used")
+    request_ids = [body.pop("rid") for body in server.request_bodies]
+    assert request_ids == [record["id"], f"{record['id']}-second"]
+    assert server.request_bodies == [BODY, BODY]
 
 
 def test_the_first_reply_is_read_when_it_still_begins_sooner() -> None:
-    first = TimedReply((0.15, sse("key a\n")), (0.1, sse("key b\n")))
-    second = TimedReply((0.1, sse("key c\n")))
-    server = Server(first, second)
-    assert asyncio.run(server.data()) == [data("key a\n"), data("key b\n")]
-    assert second.is_closed and second.sent_parts == 0
-    assert [event["outcome"] for event in server.events] == ["cancelled"]
+    second = ScriptedReply(asyncio.Event())
+    server = ScriptedServer(silent_until(second.has_begun, KEY_A, KEY_B), second)
+    assert asyncio.run(server.step_data_lines()) == data_lines(KEY_A, KEY_B)
+    assert second.is_closed.is_set()
+    assert [record["second_request"] for record in server.records] == ["unused"]
 
 
 def test_a_reply_that_has_begun_is_not_asked_for_again() -> None:
-    server = Server(TimedReply((0, sse("key a\n")), (0.2, sse("key b\n"))))
-    assert asyncio.run(server.data()) == [data("key a\n"), data("key b\n")]
-    assert len(server.bodies) == 1
+    server = ScriptedServer(ScriptedReply(KEY_A, LONGER_THAN_THAT, KEY_B))
+    assert asyncio.run(server.step_data_lines()) == data_lines(KEY_A, KEY_B)
+    assert len(server.request_bodies) == 1
 
 
-@pytest.mark.parametrize("second", [429, TimedReply()], ids=["refused", "empty"])
+@pytest.mark.parametrize(
+    "second",
+    [
+        ScriptedReply(status=429),
+        ScriptedReply(),
+        ScriptedReply(SERVER_ERROR, DONE),
+    ],
+    ids=["refused", "empty", "error event"],
+)
 def test_the_first_reply_is_awaited_when_the_second_fails(
-    second: TimedReply | int,
+    second: ScriptedReply,
 ) -> None:
-    server = Server(TimedReply((0.2, sse("key a\n"))), second)
-    assert asyncio.run(server.data()) == [data("key a\n")]
+    """An error event in the second reply ended the step while the first could still answer."""
+    server = ScriptedServer(silent_until(second.is_closed, KEY_A), second)
+    assert asyncio.run(server.step_data_lines()) == data_lines(KEY_A)
 
 
 def test_a_request_that_fails_at_once_is_not_hidden() -> None:
     """The step has its own waits before it asks a busy server again."""
-    server = Server(503)
+    server = ScriptedServer(ScriptedReply(status=503))
     with pytest.raises(httpx.HTTPStatusError, match="503"):
-        asyncio.run(server.data())
-    assert len(server.bodies) == 1
+        asyncio.run(server.step_data_lines())
+    assert len(server.request_bodies) == 1
 
 
-def test_the_last_error_is_raised_when_both_requests_fail() -> None:
-    server = Server(TimedReply((0.2, DROPPED)), 503)
+def test_the_error_of_the_first_request_is_raised_when_the_second_is_empty() -> None:
+    """The step took the empty reply for the model's answer and did not ask again."""
+    second = ScriptedReply()
+    first = silent_until(second.has_begun, DROPPED)
+    second.parts = (first.is_closed,)
     with pytest.raises(httpx.RemoteProtocolError):
-        asyncio.run(server.data())
-    assert [event["outcome"] for event in server.events] == ["raised"]
+        asyncio.run(ScriptedServer(first, second).step_data_lines())
+
+
+def test_the_error_event_is_read_when_the_second_reply_is_empty() -> None:
+    second = ScriptedReply()
+    first = silent_until(second.has_begun, SERVER_ERROR, DONE)
+    second.parts = (first.is_closed,)
+    server = ScriptedServer(first, second)
+    assert asyncio.run(server.step_data_lines()) == data_lines(SERVER_ERROR)
 
 
 def test_leaving_the_step_closes_both_requests() -> None:
-    first, second = silent(), silent()
-    server = Server(first, second)
+    second = ScriptedReply(asyncio.Event())
+    first = silent_until(asyncio.Event())
 
     async def run() -> None:
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.2):
-                await server.data()
+        step = asyncio.create_task(ScriptedServer(first, second).step_data_lines())
+        await asyncio.wait_for(second.has_begun.wait(), TEST_LIMIT_SECONDS)
+        step.cancel()
+        await asyncio.gather(step, return_exceptions=True)
+        assert first.is_closed.is_set() and second.is_closed.is_set()
 
     asyncio.run(run())
-    assert first.is_closed and second.is_closed
 
 
-@pytest.mark.parametrize("ask_again_seconds", [None, 1])
+@pytest.mark.parametrize("ask_again_seconds", [None, ASK_AGAIN_SECONDS])
 def test_leaving_a_reply_closes_its_request_at_once(
     monkeypatch: pytest.MonkeyPatch, ask_again_seconds: float | None
 ) -> None:
     """A server goes on writing, and charging, until the connection closes."""
     monkeypatch.setattr(step_reply, "ASK_AGAIN_SECONDS", ask_again_seconds)
-    only = TimedReply((0, sse("key a\n")), (60, sse("key b\n")))
+    only = ScriptedReply(KEY_A, asyncio.Event())
 
-    async def run() -> bool:
-        transport = httpx.MockTransport(Server(only).answer)
-        async with httpx.AsyncClient(transport=transport) as client:
-            reply = step_reply.step_lines(
-                client, OWN_SERVER, BODY, "first", "EXECUTOR_API_KEY", "step"
-            )
-            async with aclosing(reply) as lines:
-                await anext(lines)
-            return only.is_closed
+    async def run() -> None:
+        async with ScriptedServer(only).step() as lines:
+            await anext(lines)
+            await lines.aclose()
+            assert only.is_closed.is_set()
 
-    assert asyncio.run(run())
+    asyncio.run(run())
 
 
 def test_a_silent_draft_is_asked_for_again() -> None:
-    server = Server(silent(), TimedReply((0, sse("key a\n"))))
+    server = ScriptedServer(silent_until(asyncio.Event()), ScriptedReply(KEY_C))
 
     async def run() -> list[str]:
         transport = httpx.MockTransport(server.answer)
-        async with httpx.AsyncClient(transport=transport) as client:
+        async with (
+            asyncio.timeout(TEST_LIMIT_SECONDS),
+            httpx.AsyncClient(transport=transport) as client,
+        ):
             drafts = HostedDraft("https://example.test/v1", client, AsyncMock())
             drafts.warm(BODY)
             await asyncio.sleep(0)
             assert await drafts.claim(BODY)
             return [line async for line in drafts.take(BODY).read()]
 
-    assert asyncio.run(run()) == [data("key a\n")]
-
-
-def test_a_task_goes_on_after_a_silent_reply(monkeypatch: pytest.MonkeyPatch) -> None:
-    replies = [
-        httpx.Response(200, stream=TimedReply((0, sse("key ArrowRight\n")))),
-        httpx.Response(200, stream=silent()),
-        httpx.Response(200, stream=TimedReply((0, sse("done Finished\n")))),
-    ]
-    ended, sent, keys = run_task(monkeypatch, replies)
-    assert (ended, keys) == ("Finished", 1)
-    assert sent[1] == sent[2]
+    assert asyncio.run(run()) == data_lines(KEY_C)

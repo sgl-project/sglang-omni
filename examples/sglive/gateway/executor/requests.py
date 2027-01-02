@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -69,6 +70,8 @@ class ModelTiming:
     record_stages: bool
     first_text_ms: float | None = None
     usage: dict | None = None
+    # Set when --ask-again-seconds sent the request a second time: whether the step read that reply.
+    second_request: Literal["unused", "used"] | None = None
     # Added to the record only with SGLIVE_STEP_TIMING=1.
     stages: dict[str, float] = field(default_factory=dict)
 
@@ -135,6 +138,11 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,
+                    **(
+                        {"second_request": timing.second_request}
+                        if timing.second_request is not None
+                        else {}
+                    ),
                     **timing.stages,
                 }
             )

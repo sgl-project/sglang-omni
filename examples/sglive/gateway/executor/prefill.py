@@ -263,16 +263,14 @@ class FramePrefill:
                     return
             else:
                 pass
-            if not self.drafts:
-                kind = "listen_prefill"
-            elif origin == "post_action":
-                kind = "draft"
-            else:
-                kind = origin
             async with (
                 screen_upload(self.emit),
                 (
-                    model_call(kind)
+                    model_call(
+                        ("draft" if origin == "post_action" else origin)
+                        if self.drafts
+                        else "listen_prefill"
+                    )
                     if self.drafts or origin == "listen_prefill"
                     else nullcontext()
                 ) as call_id,
@@ -288,7 +286,6 @@ class FramePrefill:
                         body,
                         call_id,
                         self.key_variable,
-                        kind,
                     )
                 else:
                     prefill_body = {**body, "max_tokens": 1}
