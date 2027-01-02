@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 from sglang_omni.models.irodori_tts import kernels
 from sglang_omni.models.irodori_tts.attention import (
+    FlashKernels,
     PagedContext,
     flash_kernels,
     varlen_attention_reference,
@@ -17,10 +18,16 @@ from sglang_omni.models.irodori_tts.attention import (
 from sglang_omni.models.irodori_tts.checkpoint import parse_config
 from sglang_omni.models.irodori_tts.layers import rotary_tables
 from sglang_omni.models.irodori_tts.model import JointAttention
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.irodori_tts.tiny import tiny_config_fields
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+pytestmark = pytest.mark.accelerator
 EPS = 1e-6
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_cuda_for_kernel_tests() -> None:
+    require_cuda()
 
 
 def test_modulated_rms_norm() -> None:
@@ -170,15 +177,9 @@ def test_half_rotary_matches_its_fallback_on_a_projection_view() -> None:
         )
 
 
-@pytest.mark.skipif(
-    (
-        not kernels.fp8_supported(torch.device("cuda"))
-        if torch.cuda.is_available()
-        else True
-    ),
-    reason="needs FP8 tensor cores and sgl_kernel",
-)
 def test_fp8_rows_from_the_fused_kernels() -> None:
+    if not kernels.fp8_supported(torch.device("cuda")):
+        pytest.skip("needs FP8 tensor cores and sgl_kernel")
     torch.manual_seed(0)
     tokens, dim, hidden = 1024, 1280, 3680
 
@@ -231,20 +232,18 @@ def test_snake() -> None:
     )
 
 
-def cuda_flash_kernels() -> object:
-    if torch.cuda.is_available():
-        return flash_kernels(torch.device("cuda"), torch.bfloat16)
+@pytest.fixture
+def cuda_flash_kernels() -> FlashKernels:
+    selected = flash_kernels(torch.device("cuda"), torch.bfloat16)
+    if selected is None:
+        pytest.skip("needs FlashAttention on this GPU")
     else:
-        return None
+        return selected
 
 
-needs_flash = pytest.mark.skipif(
-    cuda_flash_kernels() is None, reason="needs FlashAttention on this GPU"
-)
-
-
-@needs_flash
-def test_paged_flash_attention_matches_the_gathered_reference() -> None:
+def test_paged_flash_attention_matches_the_gathered_reference(
+    cuda_flash_kernels: FlashKernels,
+) -> None:
     torch.manual_seed(0)
     config = parse_config({**tiny_config_fields(), "model_dim": 128, "num_heads": 2})
     attention = JointAttention(config).to("cuda", torch.bfloat16)
@@ -283,7 +282,7 @@ def test_paged_flash_attention_matches_the_gathered_reference() -> None:
         max_frames, heads, head_dim, torch.bfloat16, torch.device("cuda")
     )
     outputs = []
-    for paged_kernels in (cuda_flash_kernels(), None):
+    for paged_kernels in (cuda_flash_kernels, None):
         context = PagedContext(
             key_pool=pool.clone(),
             value_pool=pool.flip(0).contiguous(),
@@ -303,10 +302,10 @@ def test_paged_flash_attention_matches_the_gathered_reference() -> None:
     torch.testing.assert_close(outputs[0], outputs[1], atol=2e-2, rtol=2e-2)
 
 
-@needs_flash
 @pytest.mark.parametrize("window", [None, 3])
 def test_varlen_flash_attention_matches_the_masked_reference(
     window: int | None,
+    cuda_flash_kernels: FlashKernels,
 ) -> None:
     torch.manual_seed(0)
     lengths = [5, 0, 12, 1]
@@ -314,9 +313,8 @@ def test_varlen_flash_attention_matches_the_masked_reference(
     queries, keys, values = torch.randn(
         3, sum(lengths), 2, 64, device="cuda", dtype=torch.bfloat16
     ).unbind(0)
-    kernels = cuda_flash_kernels()
-    assert kernels is not None
-    actual = kernels.varlen(
+    assert cuda_flash_kernels is not None
+    actual = cuda_flash_kernels.varlen(
         q=queries,
         k=keys,
         v=values,
@@ -326,7 +324,7 @@ def test_varlen_flash_attention_matches_the_masked_reference(
         max_seqlen_k=layout.max_length,
         causal=False,
         window_size=(-1, -1) if window is None else (window, window),
-        num_splits=kernels.num_splits,
+        num_splits=cuda_flash_kernels.num_splits,
     )
     expected = varlen_attention_reference(queries, keys, values, layout, window, None)
     torch.testing.assert_close(actual, expected, atol=2e-2, rtol=2e-2)

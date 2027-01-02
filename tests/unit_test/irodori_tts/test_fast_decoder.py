@@ -30,13 +30,11 @@ def test_the_decoder_writes_hop_length_samples_per_frame_at_its_own_rate() -> No
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(
-    torch.version.cuda is None or not torch.cuda.is_available(),
-    reason="needs NVIDIA CUDA",
-)
 def test_decoder_pcm_matches_client_encoding_for_single_and_joined_clips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    if torch.version.cuda is None or not torch.cuda.is_available():
+        pytest.skip("needs NVIDIA CUDA")
     decoder = FastDecoder.from_payload(tiny_payload()).cuda()
     monkeypatch.setattr(stages, "load_clip_decoder", lambda *args: decoder)
     monkeypatch.setattr(stages, "warm_up_decoder", lambda *args: None)
@@ -155,8 +153,10 @@ def test_warmed_lengths_pad_like_graphs_and_decode_as_each_clip_alone() -> None:
                 )
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a GPU")
+@pytest.mark.accelerator
 def test_graph_replays_and_the_eager_fallback_decode_as_each_clip_alone() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA graphs need a GPU")
     decoder = FastDecoder.from_payload(tiny_payload()).cuda()
     torch.manual_seed(2)
     batches = [
