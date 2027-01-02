@@ -12,6 +12,7 @@ from sglang_omni.serve.transcription_adapters import (  # noqa: F401
     index_echo,
     minicpm_o,
     moss_transcribe_diarize,
+    vibevoice_asr,
     whisper,
     whisper_asr,
 )

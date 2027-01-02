@@ -25,6 +25,8 @@ from sglang_omni.serve.protocol import (
 class TranscriptionAdapter(ABC):
     """Abstract base for model-specific transcription output handling."""
 
+    raw_verbose_input = False
+
     @property
     def supports_segment_timestamps(self) -> bool:
         """Whether segments carry model-derived timestamps."""

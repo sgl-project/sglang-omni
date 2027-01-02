@@ -617,7 +617,7 @@ def assemble_speech_to_text_response(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         else:
             response = adapter.build_verbose_response(
-                text=text,
+                text=raw_text if adapter.raw_verbose_input else text,
                 language=language,
                 audio_duration_s=duration_s,
             )
