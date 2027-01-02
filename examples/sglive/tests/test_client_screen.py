@@ -946,7 +946,7 @@ def test_follow_up_preserves_or_replaces_the_live_task(
             return events, screen.acts
 
     first = [f"click #{number}" for number in range(1, 5)]
-    rest = [f"click #{number}" for number in range(5, 11)] + ["done Sent."]
+    rest = [f"click #{number}" for number in range(5, 11)] + ["done Checked."]
     if mode == "replace":
         replies = first + ["click #10", "done Corrected."]
     elif mode == "executor-ignore":
@@ -977,7 +977,7 @@ def test_follow_up_preserves_or_replaces_the_live_task(
     assert [event["answer"] for event in events if event["type"] == "done"] == (
         ["Corrected."]
         if mode == "replace"
-        else [] if mode == "failure-decline" else ["Sent."]
+        else [] if mode == "failure-decline" else ["Checked."]
     )
     assert [event["reason"] for event in events if event["type"] == "stopped"] == (
         ["superseded"]
