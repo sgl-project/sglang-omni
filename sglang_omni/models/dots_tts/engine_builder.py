@@ -45,6 +45,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.step_scheduler import ShutdownCallback
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             and int(cfg.max_running_requests) == 1
             and not self.enable_streaming_session
             and not current_platform.is_npu()
+            and not current_platform.is_cpu()
         ):
             with KERNEL_CONFIGURATION_LOCK:
                 configure_optimized_kernels()
@@ -199,6 +201,14 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         self.max_running_requests = requested
         overrides["disable_radix_cache"] = True
         overrides["chunked_prefill_size"] = 0
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = requested * self.context_length
+        else:
+            pass
         if bool(overrides.get("enable_torch_compile", False)):
             raise ValueError(
                 "dots.tts uses its DiT compile path; SGLang backbone compile is disabled"
@@ -306,7 +316,11 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         else:
             pass
         if self.acoustic_tail is None:
-            if model.flow.optimize and not current_platform.is_npu():
+            if (
+                model.flow.optimize
+                and not current_platform.is_npu()
+                and not current_platform.is_cpu()
+            ):
                 tail_backend = "compiled single-request DiT/semantic encoder"
             elif model.flow.optimize:
                 tail_backend = "cached single-request DiT/semantic encoder"
