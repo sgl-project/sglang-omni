@@ -3412,7 +3412,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             self.dispatch_permission = None
                                         line += PAGE_STEP_NOTES.get(self.page_step, "")
                                         if self.chosen_before is not None:
-                                            line += f'   (was "{self.chosen_before}")'
+                                            # Two spaces: three start a note, and a noted line gets no SMALL CHANGE.
+                                            line += f'  (was "{self.chosen_before}")'
                                         else:
                                             pass
                             if any(done is action for done in self.irreversible):

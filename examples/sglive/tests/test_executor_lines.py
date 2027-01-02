@@ -5278,6 +5278,7 @@ def test_the_next_step_is_told_what_a_dropdown_held_before_a_select(
     async def check(page, runner, answer, texts) -> None:
         history = texts[1].split("Actions already done")[1]
         assert '(was "Choose a track")' in history
+        assert "SMALL CHANGE:" in history
 
     line = f"select {round(200 / 1.28)} {round(110 / 0.8)} Training\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
