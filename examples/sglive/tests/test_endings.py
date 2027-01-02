@@ -21,7 +21,7 @@ from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
-from test_executor_dialogue import line_executor
+from test_executor_dialogue import fake_browser_executor, line_executor
 from test_lost_reply import reply, run_task, sse
 
 CLICK = {"action": "click", "x": 5, "y": 5, "element": "Save"}
@@ -520,8 +520,54 @@ def test_a_task_goes_on_with_its_count_and_action_ids_after_half_a_reply(
     )
     assert of_type(events, "done")[0]["answer"] == "Finished"
     assert [event["action_id"] for event in of_type(events, "action")] == [1, 2]
+    assert [event["step"] for event in of_type(events, "action")] == [0, 1]
     for count, prompt in enumerate(prompts[1:], 1):
         assert f"Successful inputs so far: {count}." in prompt
+
+
+@pytest.mark.parametrize("last", ["key F7\n", "done Finished\n"])
+@pytest.mark.parametrize("capture_fails", [False, True])
+def test_a_partial_reply_cannot_spend_the_last_step_twice(
+    monkeypatch: pytest.MonkeyPatch, last: str, capture_fails: bool
+) -> None:
+    """A broken reply spent the step twice, and a failed screenshot then lost the read-only look."""
+    agent, prompts, _ = fake_browser_executor(
+        monkeypatch,
+        [
+            "note Geology 9 credits\nkey F6\n",
+            last,
+            "Geology 9 credits.",
+            "Geology 9 credits.",
+        ],
+    )
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 1)
+    monkeypatch.setattr(routing, "TASK_RETRY_PAUSES_S", (0, 0))
+    if capture_fails:
+        shot = agent.screenshot.return_value
+        agent.screenshot.side_effect = [shot, CAPTURE_FAILED, shot, shot]
+    else:
+        pass
+    reply_breaks_off(agent)
+    agent.may_act.set()
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.task = asyncio.current_task()
+        try:
+            await gateway.run_task(agent, agent.run("Check the course catalog"))
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+    assert agent.execute.await_count == 1
+    assert all("Geology 9 credits" in text and "key F6" in text for text in prompts[1:])
+    event = agent.emit.await_args.args[0]
+    if last.startswith("done"):
+        assert len(prompts) == 2
+        assert event["status"] == "completed"
+    else:
+        assert len(prompts) == 3
+        assert event["partial_result"] == "Geology 9 credits."
 
 
 def test_a_task_that_has_acted_cannot_be_ignored_after_an_error(

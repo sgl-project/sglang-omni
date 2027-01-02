@@ -463,6 +463,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     task: str = field(default="", init=False)
     history: list[str] = field(default_factory=list, init=False)
     step: int = field(default=0, init=False)
+    resume_final_look: bool = field(default=False, init=False)
     action_id: int = field(default=0, init=False)
     successful_actions: int = field(default=0, init=False)
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
@@ -818,6 +819,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
         self.seen_lines = {}
+        resume_final_look = resumed and self.resume_final_look
         if not resumed:
             self.task, self.history = task, []
             self.step = self.action_id = self.successful_actions = 0
@@ -888,6 +890,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 step = self.step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
+                    terminal_eligible |= resume_final_look
+                    self.resume_final_look = terminal_eligible
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
                         break
                     await self.may_act.wait()
@@ -1914,6 +1918,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 pending_question = None
                 self.usage = {}
                 if terminal_only:
+                    # A failed capture has not used the read-only request yet.
+                    self.resume_final_look = False
                     response = self.ask_model(
                         client,
                         task,
@@ -3439,6 +3445,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 results[-1] = history[-1]
                         self.cut_off_action = None
                         if status == "succeeded" and action["action"] != "wait":
+                            # The reply can break off after this input. Its step is spent even if more lines were coming.
+                            self.step = step + 1
+                            self.resume_final_look = self.step == MAX_STEPS
                             self.successful_actions += 1
                             terminal_result_count = len(results)
                         if (
