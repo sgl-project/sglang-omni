@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import ClassVar, Literal
 
 from pydantic import Field, model_validator
@@ -22,10 +23,15 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexPipelineConfig,
     resolve_thread_defaults,
 )
+from sglang_omni.utils.checkpoint import names_hub_repo
 
 PKG = "sglang_omni.models.minicpm_o"
 THINKER_STAGE = "thinker"
 AUDIO_ENCODER_STAGE = "audio_encoder"
+VL_ONLY_DSPARK_DRAFT = "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
+VL_ONLY_DSPARK_AUDIO_INPUT_ERROR = (
+    "audio input is not supported with the MiniCPM-o 5.5 VL-only DSpark draft"
+)
 # PyTorch gives a smaller value higher priority, so this runs ahead of the default stream.
 CODE2WAV_DECODE_STREAM_PRIORITY = -1
 # note (ericligit05): the speech thinker and talker load in two processes on one GPU. Without a budget each
@@ -293,6 +299,29 @@ class MiniCPMOPipelineConfig(PipelineConfig):
         else:
             pass
         return kwargs
+
+    def supports_beam_search(self) -> bool:
+        """The thinker request builder decodes beam_width > 1."""
+        return True
+
+    def audio_input_error(self) -> str | None:
+        stage = next(
+            (stage for stage in self.stages if stage.name == THINKER_STAGE), None
+        )
+        engine = getattr(stage, "engine", None)
+        if engine is None:
+            return None
+        else:
+            pass
+        draft_model_path = engine.overrides().get("speculative_draft_model_path")
+        if isinstance(draft_model_path, str) and (
+            names_hub_repo(draft_model_path, VL_ONLY_DSPARK_DRAFT)
+            or Path(draft_model_path).name == Path(VL_ONLY_DSPARK_DRAFT).name
+        ):
+            return VL_ONLY_DSPARK_AUDIO_INPUT_ERROR
+        else:
+            pass
+        return None
 
 
 class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):

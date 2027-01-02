@@ -62,6 +62,10 @@ class WhisperASRPipelineConfig(PipelineConfig):
         """Multilingual non-turbo Whisper checkpoints translate speech to English."""
         return True
 
+    def supports_beam_search(self) -> bool:
+        """The ASR request builder decodes beam_width > 1."""
+        return True
+
     model_path: str
     entry_stage: str = "asr"
     stages: list[StageConfig] = [
