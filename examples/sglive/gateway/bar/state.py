@@ -140,6 +140,7 @@ class BarView:
     mic_pending: bool = False
     mic_message: str = ""
     pointer_lock_id: int | None = None
+    pointer_passes: bool = False
     pointer_ack_id: int | None = None
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
@@ -848,6 +849,8 @@ class Bar:
         # Whether the bar still says that SGLive has just started.
         self.is_new = False
         self.pointer_lock_id: int | None = None
+        # A lock under which the windows stay on screen and let the pointer through.
+        self.pointer_passes = False
         self.last_pointer_lock_id = -1
         self.cursor_point: tuple[float, float] | None = None
         # Whether the task has put the pointer anywhere, as it can have a place from before.
@@ -1074,6 +1077,7 @@ class Bar:
             if lock_id > self.last_pointer_lock_id:
                 self.last_pointer_lock_id = lock_id
                 self.pointer_lock_id = lock_id
+                self.pointer_passes = bool(event.get("pass_through"))
                 return self.view(pointer_ack_id=lock_id)
         elif kind == "pointer_unlock":
             if event["id"] == self.pointer_lock_id:
@@ -1654,7 +1658,9 @@ class Bar:
             request=self.request,
             box_id=self.box_id,
             rows=tuple(self.rows.values()),
-            interactive=self.connected and self.pointer_lock_id is None,
+            interactive=self.connected
+            and (self.pointer_lock_id is None or self.pointer_passes),
+            pointer_passes=self.pointer_lock_id is not None and self.pointer_passes,
             connected=self.connected,
             mic_active=self.mic_active,
             mic_pending=self.mic_pending,
@@ -1878,7 +1884,7 @@ class BarProcess:
         if pending is not None and not pending.done():
             pending.set_result(None)
 
-    async def lock_pointer(self) -> int:
+    async def lock_pointer(self, *, pass_through: bool = False) -> int:
         """Wait for the panel to become click-through before a model pointer action."""
         if not self.is_open or self.control_loop is None:
             raise TimeoutError("Desktop control panel unavailable")
@@ -1888,7 +1894,8 @@ class BarProcess:
         self.pending_acks[pointer_id] = pending
         locked = False
         try:
-            self.send({"type": "pointer_lock", "id": pointer_id})
+            lock = {"type": "pointer_lock", "id": pointer_id}
+            self.send(lock | {"pass_through": True} if pass_through else lock)
             await asyncio.wait_for(pending, timeout=POINTER_ACK_SECONDS)
             locked = True
         finally:

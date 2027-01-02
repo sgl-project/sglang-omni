@@ -1773,8 +1773,13 @@ class DesktopPage:
             return
         self.check(target)
         focus_before_lock = self.focus(target)
+        # A scroll only has to pass through the windows. Hiding them for each one made them flash.
+        passes = action["action"] == "scroll"
         try:
-            pointer_id = await bar.lock_pointer()
+            if passes:
+                pointer_id = await bar.lock_pointer(pass_through=True)
+            else:
+                pointer_id = await bar.lock_pointer()
         except TimeoutError as exc:
             raise PlaywrightError(
                 "Desktop panel did not release pointer control"
@@ -1783,7 +1788,7 @@ class DesktopPage:
             self.check(target)
             if self.focus(target) != focus_before_lock:
                 raise PlaywrightError("Focused control or action target changed")
-            if self.panel_overlaps(target, action, on_screen_only=True):
+            if not passes and self.panel_overlaps(target, action, on_screen_only=True):
                 raise PlaywrightError("Desktop panel is still visible")
             yield
         finally:

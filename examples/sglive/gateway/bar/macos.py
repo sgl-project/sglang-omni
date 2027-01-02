@@ -57,6 +57,7 @@ from gateway.bar.state import (
 MARGIN = 12
 POLL_SECONDS = 0.05
 POINTER_HIDE_POLL_SECONDS = 0.005
+PASS_THROUGH_SECONDS = 0.03
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
@@ -1162,6 +1163,12 @@ def main() -> None:
                 POINTER_HIDE_POLL_SECONDS, False, schedule_ack_flush
             )
 
+    def acknowledge_passing(ack_id: int) -> None:
+        # Not at once: the window server has to hear first that the windows let the pointer through.
+        AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+            PASS_THROUGH_SECONDS, False, lambda timer: ack_gate.send_ack(ack_id)
+        )
+
     pointer = (
         AgentPointerOverlay(panel.collectionBehavior())
         if "--cursor" in sys.argv
@@ -1326,7 +1333,10 @@ def main() -> None:
             else:
                 pass
             resize_capsule()
-            panel.setIgnoresMouseEvents_(not current_view.interactive)
+            passes = current_view.pointer_passes
+            panel.setIgnoresMouseEvents_(passes or not current_view.interactive)
+            for box in (request_box, task_box, reply_box):
+                box.panel.setIgnoresMouseEvents_(passes)
             should_show = current_view.connected and current_view.interactive
             if should_show != panel_visible:
                 panel_visible = should_show
@@ -1345,7 +1355,10 @@ def main() -> None:
             elif disconnected or not current_view.connected:
                 hidden_for_pointer_lock = False
             ack_gate.set_visible(panel_visible)
-            schedule_ack_flush()
+            if passes and current_view.pointer_ack_id is not None:
+                acknowledge_passing(current_view.pointer_ack_id)
+            else:
+                schedule_ack_flush()
             chinese = current_view.chinese
             for box in (task_box, reply_box):
                 box.chinese = chinese
