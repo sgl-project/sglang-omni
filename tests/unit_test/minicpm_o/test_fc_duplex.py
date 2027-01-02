@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 import torch
 
 from sglang_omni.audio.vad import StatelessVAD
@@ -280,6 +281,42 @@ def test_build_fc_increments_the_seeded_noise_unit_index() -> None:
     assert first.noise_unit_index == 0
     assert second.noise_unit_index == 1
     assert adapter.states[SESSION].built_unit_count == 2
+
+
+@pytest.mark.parametrize("hit_budget", [False, True])
+def test_fc_result_waits_until_only_forced_markers_remain(hit_budget: bool) -> None:
+    adapter, request, _ = adapter_and_request(
+        greedy=True, non_spoken_budget_while_listening=1
+    )
+    unit = adapter.build(
+        SESSION, TimedChunk("audio", 0, 1000, 0, b""), plan_payload(request)
+    )
+    state = unit.thinker_state
+    fc = SPECIAL_TOKENS.fc
+    assert fc is not None
+    for token_id in (
+        SPECIAL_TOKENS.listen,
+        SPECIAL_TOKENS.ai_spoken_slot_end,
+        fc.ai_non_spoken_slot_start,
+        fc.tool_call_start if hit_budget else fc.no_action,
+    ):
+        assert adapter.early_result(SESSION, unit) is None
+        logits = logits_for(**{str(token_id): 10.0})
+        assert fc_sample_step(logits, state, SPECIAL_TOKENS) == token_id
+
+    result = adapter.early_result(SESSION, unit)
+    assert result is not None and result.data["is_listen"] is True
+    assert result.data["tool_calls"] == []
+    tail = (
+        (fc.non_spoken_budget_reached, fc.ai_non_spoken_slot_end)
+        if hit_budget
+        else (fc.ai_non_spoken_slot_end,)
+    )
+    for token_id in tail:
+        with pytest.raises(RuntimeError, match="before the non-spoken slot closed"):
+            adapter.finish_continuation(unit)
+        assert fc_sample_step(torch.empty(0), state, SPECIAL_TOKENS) == token_id
+    adapter.finish_continuation(unit)
 
 
 def test_fc_result_only_changes_is_turn_ended_when_the_unit_says_so() -> None:

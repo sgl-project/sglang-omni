@@ -852,6 +852,24 @@ class ThinkerAdapter(ARSessionAdapter):
         else:
             return shifted
 
+    def early_result(
+        self, session_identity: SessionIdentity, request_data: DuplexUnitRequestData
+    ) -> StagePayload | None:
+        state = request_data.thinker_state
+        if state.fc_phase != "non_spoken" or not state.fc_close_queue:
+            return None
+        else:
+            # note (YzXiao101): Only protocol markers remain. The talker can start while the thinker commits them to the session.
+            return self.fc_result(session_identity, request_data)
+
+    def finish_continuation(self, request_data: DuplexUnitRequestData) -> None:
+        if request_data.thinker_state.fc_phase != "done":
+            raise RuntimeError(
+                "MiniCPM-o FC continuation ended before the non-spoken slot closed"
+            )
+        else:
+            pass
+
     def result(
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData
     ) -> StagePayload:
