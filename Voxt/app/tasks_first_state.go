@@ -126,18 +126,16 @@ func sgliveNotice(translator *i18n.Translator) string {
 }
 
 func taskDesktopProblem(translator *i18n.Translator, err error) *taskFixViewState {
-	var text string
 	switch err {
 	case harness.ErrDesktopOld:
 		return &taskFixViewState{Text: translator.T("Update DeepSeek Harness to %s to use tasks.", harness.DesktopVersion), Button: translator.T("Update Harness"), Action: taskFixUpdate, Warn: true, Progress: -1}
 	case harness.ErrDesktopUnknown:
 		return &taskFixViewState{Text: translator.T("Keep your version of DeepSeek Harness and install %s for Voxt only (%d MB).", harness.DesktopVersion, (harness.DownloadSize+500_000)/1_000_000), Button: translator.T("Install for Voxt"), Action: taskFixCompatible, Warn: true, Progress: -1}
 	case harness.ErrDesktopInvalid:
-		text = translator.T("Voxt could not verify DeepSeek Harness. Reinstall it from DeepSeek.")
+		return &taskFixViewState{Text: translator.T("Voxt could not verify DeepSeek Harness. Reinstall it from DeepSeek."), Button: translator.T("Install for Voxt"), Action: taskFixCompatible, Warn: true, Progress: -1}
 	default:
 		return nil
 	}
-	return &taskFixViewState{Text: text, Warn: true, Progress: -1}
 }
 
 // taskSetupBlock is the line of a missing DeepSeek Harness: an offer to set
@@ -152,7 +150,7 @@ func taskSetupBlock(translator *i18n.Translator, setup taskSetup) taskFixViewSta
 	action := taskFixSetup
 	if setup.lookupErr == harness.ErrDesktopOld {
 		action = taskFixUpdate
-	} else if setup.lookupErr == harness.ErrDesktopUnknown {
+	} else if setup.lookupErr == harness.ErrDesktopUnknown || setup.lookupErr == harness.ErrDesktopInvalid {
 		action = taskFixCompatible
 	}
 	switch {
