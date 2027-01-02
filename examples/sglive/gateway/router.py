@@ -926,8 +926,9 @@ def requests_block(requests: Sequence[str]) -> str:
         f"- {json.dumps(request, ensure_ascii=False)}\n" for request in requests
     )
     return (
-        "Every request the user has made to you so far, oldest first. They are not to be done again; they only help "
-        f"to tell whether the newest words are for you, as words that follow on from one of them can be.\n{lines}\n"
+        "Every request the user has made to you so far, oldest first. Use them only to understand words that are "
+        "for you, such as 'the second one too'. People also talk to each other about the same things, and talk "
+        f"that names one of them is no sign that it is for you.\n{lines}\n"
     )
 
 

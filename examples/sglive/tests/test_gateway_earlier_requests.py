@@ -88,6 +88,11 @@ def test_the_prompt_of_each_judge_starts_with_the_requests_and_keeps_that_start(
                 block = router.requests_block(requests)
                 assert len(prompts) == 3
                 assert all(prompt.startswith(block) for prompt in prompts)
+                assert block.startswith(
+                    "Every request the user has made to you so far, oldest first. Use them only to understand "
+                    "words that are for you, such as 'the second one too'. People also talk to each other about "
+                    "the same things, and talk that names one of them is no sign that it is for you.\n- "
+                )
             shorter = router.requests_block(["打开邮箱"])
             assert block.startswith(shorter.rstrip("\n") + "\n")
 
