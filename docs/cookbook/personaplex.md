@@ -158,7 +158,20 @@ BF16 is the default. Two LM engine flags switch the backbone to FP8, separately 
 
 FP8 weights are the speed option: they halve the weight memory and raise throughput by 14–18%, at 6–10 ms more first-audio latency. On A100 they run as weight-only Marlin and raise C1 throughput by 27%. FP8 KV is the capacity option: a KV budget holds twice the positions, with no speed gain. On 416 English prompts at C8, every FP8 option stayed within 0.10 UTMOS and 1 WER point of BF16.
 
-These results cover offline requests, not full-duplex sessions. FP8 KV was tested only on H100 with FA3, and its scales are fixed at 1.0.
+### Full-duplex sessions
+
+On one L40S, FP8 lowered the peak GPU memory of realtime sessions by 5–11 GiB at the same KV capacity. No precision met the target of at most 1% of units later than 80 ms, even with one conversation:
+
+| Flags | Peak GPU memory | Late units, 1 / 2 conversations | Unit lag, p50 / p90 / p99 | First audio, p50 |
+|---|---:|---:|---:|---:|
+| None (BF16) | 26.9 GiB | 1.6 / 47% | 68 / 72 / 86 ms | 101 ms |
+| `--lm.engine.quantization fp8` | 20.9 GiB | 3.0 / 43% | 66 / 74 / 99 ms | 108 ms |
+| `--lm.engine.kv_cache_dtype fp8_e4m3` | 21.9 GiB | 1.9 / 48% | 67 / 72 / 90 ms | 103 ms |
+| Both | 15.9 GiB | 3.7 / 49% | 68 / 74 / 109 ms | 113 ms |
+
+*After warm-up, with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4 --lm.engine.max_total_tokens 20480 --lm.engine.mem_fraction_static 0.7` and the LM thread held on one CPU core. Mean of two runs with 20 Full-Duplex-Bench v1.5 pairs. Lag and first audio are for one conversation, the peak covers both loads.*
+
+FP8 KV alone had the fewest late units of the FP8 options with one conversation. In separate runs on another L40S of this host, with the LM thread free to move between CPU cores, one conversation had 16% late units with FP8 weights and 4% with BF16. In the runs of the table with one conversation, no reply was empty, and the WER of the transcripts against the generated text did not differ measurably from BF16. Whether the answers are equally good was not judged. The scales of FP8 KV are fixed at 1.0.
 
 ## Known limitations
 
