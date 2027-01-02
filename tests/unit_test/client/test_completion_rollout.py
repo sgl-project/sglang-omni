@@ -193,6 +193,42 @@ def test_completion_surfaces_rollout_from_multiterminal_decode() -> None:
     assert out.omni_rollout == {"version": 1, "action_streams": []}
 
 
+@pytest.mark.parametrize(
+    ("last_text", "is_delta", "expected"),
+    [
+        ("你好", False, "你好"),
+        ("你好世界", False, "你好世界"),
+        ("世界", False, "你好世界"),
+        ("你好", True, "你好你好"),
+    ],
+)
+def test_completion_distinguishes_final_transcripts_from_text_deltas(
+    last_text: str, is_delta: bool, expected: str
+) -> None:
+    from sglang_omni.proto import CompleteMessage, StreamMessage
+
+    first = StreamMessage("r1", "asr", {"text": "你好"}, modality="text")
+    payload = {"text": last_text, "finish_reason": "length", "completion_tokens": 2}
+    if is_delta:
+        last = StreamMessage("r1", "asr", payload, modality="text")
+    else:
+        last = CompleteMessage("r1", "asr", True, result=payload)
+    client = Client(StreamStubCoordinator([first, last]))
+    request = GenerateRequest(prompt="transcribe")
+
+    async def run() -> None:
+        result = await client.completion(request, request_id="r1")
+        parts = [
+            part async for part in client.completion_stream(request, request_id="r1")
+        ]
+        assert result.text == expected
+        assert "".join(part.text or "" for part in parts) == expected
+        assert result.finish_reason == parts[-1].finish_reason == "length"
+        assert result.usage.completion_tokens == parts[-1].usage.completion_tokens == 2
+
+    asyncio.run(run())
+
+
 def test_completion_concatenates_streamed_logprobs() -> None:
     from sglang_omni.proto import StreamMessage
 
