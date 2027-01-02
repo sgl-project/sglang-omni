@@ -318,6 +318,8 @@ App rules: duplicate a rule	L	TestDuplicateAppRule	none
 Problem report preview without the home folder	L	TestReportPreviewHidesHome	GitHub itself
 Meeting list: number of speakers	L	TestMeetingSpeakerCounts	none
 Main window: only a page opened from another has a way back in its top bar, to where that page was scrolled	L	TestTopBarWayBack	none
+Delegate and cancel Vocode tasks from the SGLive bar	L	TestVocodeBridge	The bundled bar and a real task model need a Mac
+Show changed files for a delegated Vocode task	L	TestVocodeResult	The task runner is simulated
 Tasks on the screen through an SGLive gateway (experiment)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
 Tasks on the screen through an SGLive gateway (experiment)	L	TestTaskToldOther	none
 Tasks on the screen through an SGLive gateway (experiment)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt

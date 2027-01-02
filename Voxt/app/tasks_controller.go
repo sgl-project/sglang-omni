@@ -62,6 +62,8 @@ type taskRun interface {
 // taskItem is a task of the page: a conversation, with what it does now
 // or did last (snap) and its earlier turns.
 type taskItem struct {
+	delegation    *vocodeJob
+	background    bool // A quick task stays out of the next recording until explicitly reopened.
 	mailEdit      *taskMailEdit
 	id, dir, name string
 	model         settings.TaskModel
@@ -131,6 +133,7 @@ type taskSelection struct {
 }
 
 type tasksModel struct {
+	quick                  bool        // The current draft began with the task shortcut.
 	items                  []*taskItem // the newest first
 	sending                bool
 	sendingTo              string            // A new task is not in items until its first send succeeds.
@@ -144,6 +147,7 @@ type tasksModel struct {
 	looked                 time.Time
 	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
+	inputs    *taskInputs
 	newDraft  *waitingTaskDraft // Unsent new task, including late speech.
 	to        string
 	selection taskSelection
@@ -180,17 +184,17 @@ func (a *app) taskListening() string {
 	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
 		return a.tasks.to
 	}
-	if item := a.task(a.panel.current); item != nil && a.panelAvailable() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
+	if item := a.task(a.panel.current); item != nil && (!item.background || a.panel.open) && a.panelAvailable() && (a.panel.open || !a.tasks.sending && !a.hasTaskDraft()) {
 		return item.id
 	}
-	if !a.tasks.sending && strings.TrimSpace(a.tasksUI.draft) != "" || a.tasksWatched() && a.task(a.tasks.to) != nil {
+	if !a.tasks.sending && a.hasTaskDraft() || a.tasksWatched() && a.task(a.tasks.to) != nil {
 		return a.tasks.to
 	}
 	if a.tasks.sendingTo != "" {
 		return a.tasks.sendingTo
 	}
 	for _, item := range a.tasks.items {
-		if item.snap.State.Busy() {
+		if !item.background && item.snap.State.Busy() {
 			return item.id
 		}
 	}
@@ -240,6 +244,10 @@ func (a *app) talkToTask(id string) {
 	}
 	if id != a.tasks.to {
 		a.tasks.problem = nil // The previous destination's send error no longer applies.
+	}
+	if item := a.task(id); item != nil {
+		// Follow up on the Tasks page also selects the task for speech.
+		item.background = false
 	}
 	a.tasks.to = id
 	a.tasksUI.focusDraft = id != ""
@@ -368,6 +376,12 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	}
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
+	if item.delegation != nil && old.State != snap.State {
+		a.vocodeChanged(item)
+	}
+	if old.State != snap.State || len(old.Words) == 0 && len(snap.Words) > 0 {
+		a.buildTrayMenu()
+	}
 	if snap.State.Busy() || !old.State.Busy() {
 		if !item.private && taskProgressChanged(old, snap) {
 			a.saveTasks()
@@ -530,7 +544,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 		Query:          a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
-		Dir: a.tasksDir(), Home: a.homeDir, Ask: settings.TaskMode(f.TaskPermission) == settings.TaskAutomatic, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
+		Dir: a.draftDir(), Home: a.homeDir, Ask: settings.TaskMode(f.TaskPermission) == settings.TaskAutomatic, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
 	}
 	a.taskModelInput(&input)
@@ -540,7 +554,12 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	for _, item := range a.tasks.items {
 		input.Items = append(input.Items, a.taskInput(item, now))
 	}
-	return buildTasksViewState(translator, input)
+	state := buildTasksViewState(translator, input)
+	if input.To == "" && !input.SGLive {
+		state.Inputs = a.taskInputsView()
+		state.Ready = state.Ready && !state.Inputs.Blocked
+	}
+	return state
 }
 
 // closeTasks saves the last known state before closing each process.

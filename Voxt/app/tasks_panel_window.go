@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -36,11 +37,25 @@ type taskPanelWindow struct {
 	style                 mygo.VibrancyStyle
 }
 
-func (a *app) panelVisible() bool {
-	return (a.panel.open || a.prefs.Features.TaskCapsule) && a.panelAvailable()
+func (a *app) showTaskCapsule() bool {
+	if !a.prefs.Features.TaskCapsule {
+		return false
+	}
+	if a.panel.draft || a.hasTaskDraft() {
+		return true
+	}
+	for _, item := range a.panelTasks() {
+		if !item.background || item.visibleSnapshot().State == harness.Asking {
+			return true
+		}
+	}
+	return false
 }
 
-// Hiding a folded card must not change which conversation receives speech.
+func (a *app) panelVisible() bool {
+	return (a.panel.open || a.showTaskCapsule()) && a.panelAvailable()
+}
+
 func (a *app) panelAvailable() bool {
 	has := a.panel.draft || len(a.panelTasks()) > 0
 	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
@@ -48,7 +63,7 @@ func (a *app) panelAvailable() bool {
 }
 
 func taskPanelWindowOptions(content mygo.Content, fullscreen, card bool) mygo.WindowOptions {
-	options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
+	options := cardWindowOptions(i18n.T("Vocode"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
 	options.Panel = fullscreen
 	// The folded capsule draws its own fill and shadow. A window-wide HUD
 	// would put an opaque rounded backdrop around it, so only an open card
@@ -75,6 +90,11 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 	options.NonActivating = !pw.card
 	w = mygo.NewWindow(options)
 	pw.w, pw.fullscreenPanel = w, fullscreen
+	w.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if pw.w == w && pw.shown && pw.card && a.panel.open && a.panel.current == "" && a.panel.draft {
+			a.dropTaskPaths(e.Paths)
+		}
+	})
 	w.SetVisibleOnAllWorkspaces(true)
 	w.OnMove(func() {
 		a.post(func() {
@@ -106,7 +126,7 @@ func (a *app) syncTaskPanel() {
 	if available {
 		a.syncCapsule()
 	}
-	visible := available && (a.panel.open || a.prefs.Features.TaskCapsule)
+	visible := available && (a.panel.open || a.showTaskCapsule())
 	if !visible || pw.drag != nil && pw.drag.open != a.panel.open {
 		pw.drag = nil
 	}
@@ -193,9 +213,22 @@ func (a *app) taskPanelLook() taskPanelLook {
 		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion(), scale: a.prefs.Appearance.Scale}
 }
 
+func (a *app) quickTaskPreview() bool {
+	return a.tasks.quick && a.panel.open && a.panel.draft && a.panel.current == "" && a.tasks.to == "" && !a.tasksWatched() && !a.tasks.sglive
+}
+
 func (a *app) panelFace() (int, int) {
 	pw := &a.panel.win
 	switch {
+	case a.quickTaskPreview():
+		h := 132 + a.taskInputsView().height()
+		if a.tasks.selection.Text != "" {
+			h += 60
+		}
+		if a.tasks.problem != nil || a.tasks.missing || a.tasks.noKey || !a.prefs.Features.TaskTold || a.tasks.setup.busy {
+			h += 260
+		}
+		return fitSessionFace(508, h, pw.area)
 	case a.panel.open:
 		card := taskCardWindow{a}
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
@@ -216,6 +249,9 @@ func (a *app) panelFace() (int, int) {
 				h = a.sessionHeight(pw.area)
 			}
 		}
+		if a.panel.current == "" && a.tasks.inputs != nil {
+			h += a.taskInputsView().height()
+		}
 		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
@@ -224,11 +260,26 @@ func (a *app) panelFace() (int, int) {
 	}
 }
 
-// panelFrame is where the window goes: at the voice panel's place.
+// Keep the bottom of a new voice draft above the Dock as the draft grows.
 func (a *app) panelFrame() mygo.Rectangle {
 	pw := &a.panel.win
 	w, h := a.panelFace()
 	frame := a.voiceFrame(pw.area, w, h)
+	if a.quickTaskPreview() && !a.hold.on && pw.area.Width > 0 && pw.area.Height > 0 {
+		if _, placed := a.prefs.Panel.Place(a.screens[pw.area]); !placed {
+			native := scaledCardFrame(frame, a.prefs.Appearance.Scale)
+			frame.X = pw.area.X + (pw.area.Width-native.Width)/2
+			// WorkArea already excludes the Dock. Leave one more Dock height
+			// plus 8 points below the visible face, excluding its shadow.
+			dock := a.bottomInsets[pw.area]
+			if dock == 0 {
+				dock = 59 // Hidden or side Dock.
+			}
+			pad := scaledCardFrame(mygo.Rectangle{Height: layout.Pad}, a.prefs.Appearance.Scale).Height
+			frame.Y = pw.area.Y + pw.area.Height - dock - 8 - native.Height + pad
+			frame = a.onScreen(frame, pw.area)
+		}
+	}
 	if pw.resize.edges != 0 && a.panel.open {
 		return pw.resize.resizedFrame(frame) // on the screen once let go
 	}

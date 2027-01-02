@@ -1,8 +1,8 @@
 package main
 
 // The task panel: a task from its first word without the main window. A
-// task shortcut opens the editor for recording and review. A selected
-// card stays open after Send.
+// new voice task records and edits in the same compact card.
+// Sending it folds the preview. Manually opened cards stay visible.
 // A capsule shows progress when folded. Questions can reopen the card.
 //
 // Keyboard focus:
@@ -20,7 +20,6 @@ package main
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -85,7 +84,7 @@ func (a *app) panelSaid(item *taskItem) {
 	p := &a.panel
 	p.include(item.id)
 	// A second utterance can arrive while the first send is pending.
-	keepDraft := p.draft && (strings.TrimSpace(a.tasksUI.draft) != "" || a.taskVoiceOnCard())
+	keepDraft := p.draft && (a.hasTaskDraft() || a.taskVoiceOnCard())
 	if !keepDraft && (p.draft || p.current == item.id) {
 		p.draft, p.current = false, item.id
 		if p.open && p.selected {
@@ -153,7 +152,7 @@ func (a *app) syncCapsule() {
 		}
 		return
 	}
-	if a.tasksUI.draft != "" {
+	if a.hasTaskDraft() {
 		p.current = a.tasks.to
 		return
 	}
@@ -223,7 +222,7 @@ func (a *app) panelFold() {
 			a.win.Invalidate()
 		}
 	}
-	if a.tasks.newDraft != nil && !a.tasks.sending && a.tasks.to == "" && a.tasksUI.draft == "" {
+	if a.tasks.newDraft != nil && !a.tasks.sending && a.tasks.to == "" && !a.hasTaskDraft() {
 		a.reviewNewTask()
 	}
 	p.fromList = false
@@ -231,7 +230,7 @@ func (a *app) panelFold() {
 	if p.draft {
 		p.draft = false
 		a.clearEmptyTaskDraft()
-		if a.tasksUI.draft == "" {
+		if !a.hasTaskDraft() {
 			a.tasks.to = ""
 		} else {
 			a.leaveTaskDraft()
@@ -247,7 +246,7 @@ func (a *app) reopenTaskPanel() {
 	}
 	if id := a.panel.current; a.task(id) != nil {
 		a.panelShowTask(id)
-	} else if a.tasksUI.draft != "" {
+	} else if a.hasTaskDraft() {
 		a.panel.selected = true
 		a.panelDraft()
 	} else if items := a.panelTasks(); len(items) > 0 {
@@ -268,6 +267,8 @@ func (a *app) newPanelTask() {
 		a.showTaskDraft(waitingTaskDraft{})
 		a.tasks.to, a.tasks.problem = "", nil
 	}
+	// A manual new task may reuse words saved from a shortcut.
+	a.tasks.quick = false
 	a.panel.selected = true
 	a.panelDraft()
 }
@@ -286,14 +287,14 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
-		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
+		if item.unseen && !a.showTaskCapsule() && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
 			a.addTaskResult(item)
 		}
 	}
 	if len(snap.Asks) > 0 && item.needsTaskReply(snap.Asks[0].ID) {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
 			p.opened[key] = true
-			if !p.draft && a.tasksUI.draft == "" && (!p.open || p.current == item.id) {
+			if !p.draft && !a.hasTaskDraft() && (!p.open || p.current == item.id) {
 				p.current, p.open, p.question, p.keyed = item.id, true, 0, false
 			}
 			ask := snap.Asks[0].ID
@@ -325,7 +326,7 @@ func (a *app) panelRemind(item *taskItem, ask string) {
 // Focus a request on the selected task without switching conversations.
 func (a *app) panelTaskKey() bool {
 	p := &a.panel
-	if a.tasksWatched() || p.draft || a.tasks.sending || strings.TrimSpace(a.tasksUI.draft) != "" {
+	if a.tasksWatched() || p.draft || a.tasks.sending || a.hasTaskDraft() {
 		return false
 	}
 	next := a.task(p.current)
@@ -400,12 +401,21 @@ func (a *app) panelOpenMain() {
 	a.overlaySync()
 }
 
-// Show the editor as soon as the shortcut starts recording. Keep focus
-// in the source app until recognition has captured the selection.
+// Set the size before the first window sync, even if the recorder has
+// not delivered its first snapshot yet.
+func (a *app) listenForTaskShortcut() {
+	if a.tasks.heardFor == "" && a.tasks.to == "" && !a.hasTaskDraft() && !a.tasksWatched() && !a.tasks.sending && !a.answer.inserting {
+		a.tasks.quick = true
+	}
+	a.panelListen()
+}
+
+// Open the draft as recording starts. Existing cards keep
+// their editor. Leave focus in the source app until selection capture.
 func (a *app) panelListen() {
 	to := a.tasks.heardFor
 	if a.tasksWatched() || a.tasks.sending || a.answer.inserting ||
-		(a.tasks.to != to && (a.tasks.to != "" || a.tasksUI.draft != "")) {
+		(a.tasks.to != to && (a.tasks.to != "" || a.hasTaskDraft())) {
 		return
 	}
 	if to != "" {
@@ -441,7 +451,7 @@ func (a *app) focusedTaskSpeech() bool {
 	if edit := item.currentMail(); edit != nil && edit.editing {
 		return false
 	}
-	return a.tasks.to == item.id || a.tasks.to == "" && a.tasksUI.draft == ""
+	return a.tasks.to == item.id || a.tasks.to == "" && !a.hasTaskDraft()
 }
 
 func (a *app) taskMicrophone() {

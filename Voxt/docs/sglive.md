@@ -14,6 +14,22 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 - **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
 - **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. Turn on **Larger floating bar** in Settings → SGLive to enlarge the text, buttons and captions. Changes take effect the next time SGLive opens.
 
+## Send a background task from the bundled bar
+
+Enable Vocode and complete its first-use setup in Voxt. Say or type an explicit command in SGLive. The command submits the task immediately. To edit a draft first, use the Vocode shortcut.
+
+| Action | English | Chinese |
+| --- | --- | --- |
+| Start | Delegate to Vocode: write a report | 交给 Vocode 后台执行，写一份报告 |
+| Check | Vocode status 1 | Vocode 进度 1 |
+| Stop | Cancel Vocode task 1 | 取消 Vocode 任务 1 |
+
+The bar shows the task number. Omitting it selects the latest request. When several tasks are active, include the number to cancel one. Restarting the bar ends access to its numbers. To find older tasks, use **Background tasks** in the Voxt menu.
+
+The task uses Vocode's default folder, model and permissions. Draft attachments, selections and temporary permissions stay with their draft. Approvals still happen in Vocode. After a successful folder scan, the bar can show the first changed path when history is enabled. Shared scans are excluded. No file opens automatically.
+
+The bundled native gateway opts in through the supervisor's `vocode` startup flag. It emits `vocode` events with a `tool` of `delegate_to_vocode`, `get_task_status` or `cancel_task`, a session-local `number`, and `text` only for submissions. Voxt returns `vocode_notice` on the private pipe to the bar. Model output cannot invoke these commands. The experimental Vocode backend that calls SGLive disables delegation to avoid recursion.
+
 ## Try it in the app
 
 Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. The gateway takes one client on the desktop, and by default that is its own floating controls, so start it with `python -m gateway --desktop --no-native-client`. Quit a Voxt that is already open first.

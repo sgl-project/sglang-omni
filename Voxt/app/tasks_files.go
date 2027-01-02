@@ -114,6 +114,9 @@ func (a *app) taskFolderChanged(item *taskItem) {
 				return
 			}
 			item.files, item.undo, item.finderOnly = files, undo, finderOnly
+			if item.delegation != nil && a.vocodeFile(item) != "" {
+				a.vocodeStatus(item)
+			}
 			for path := range taskLocalPaths(item.dir, a.homeDir, files) {
 				if !finderOnly[path] {
 					a.requestTaskPreview(item.id, path, false)

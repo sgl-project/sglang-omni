@@ -281,12 +281,16 @@ func TestGatewayStartsWithASpare(t *testing.T) {
 			t.Errorf("hooks of a spare process: %v", hooks)
 		}
 		g.Spare = spare
+		g.Vocode = func(VocodeRequest) {}
 		r := startGateway(t, g)
 		pid := r.cmd.Process.Pid
 		if used := pid == spare.cmd.Process.Pid; used == gone {
 			t.Errorf("gone %t, used %t", gone, used)
 		}
 		runs := fake.Runs(t)
+		if !strings.Contains(runs[len(runs)-1].Input, `"vocode":true`) {
+			t.Errorf("gone %t, Vocode was not enabled on start", gone)
+		}
 		if run := runs[len(runs)-1]; run.PID != pid || !strings.Contains(run.Input, testModel.Key) || strings.Contains(strings.Join(run.Args, " "), testModel.Key) || !slices.Contains(run.Args, "7") {
 			t.Errorf("run %+v, want process %d", run, pid)
 		}

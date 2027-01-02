@@ -28,6 +28,7 @@ type taskPanelCapsule struct {
 }
 
 type taskPanelViewState struct {
+	Quick         bool   `json:"-"`
 	SingleTitle   string `json:"single_title,omitempty"`
 	Width, Height int
 	Sessions      []sessionChipViewState `json:"sessions,omitempty"`
@@ -167,13 +168,13 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	in := taskPanelInput{
 		Open: a.panel.open, Drafting: a.panel.draft, Focused: a.panel.keyed, Current: a.panel.current,
 		Draft: a.tasksPageModel(now).taskDraftViewState, Question: a.panel.question,
-		KeptDraft: !a.panel.open && a.tasksUI.draft != "",
+		KeptDraft: !a.panel.open && a.hasTaskDraft(),
 	}
 	if keys := a.prefs.Features.Task.Keys; keys != "" {
 		in.Shortcut = uitext.HotkeyTextFor(translator, keys)
 	}
 	editor := in.Drafting && in.Draft.To == in.Current
-	direct := !in.Drafting && in.Current != "" && a.tasksUI.draft == ""
+	direct := !in.Drafting && in.Current != "" && !a.hasTaskDraft()
 	if editor || direct {
 		live := a.taskVoiceOnCard()
 		voice := a.cardVoice(live && a.sess.State == session.Recording)
@@ -202,12 +203,15 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 		}
 		state.Draft.Folder = ""
 		if in.Current == "" {
-			state.Draft.Folder = homeShort(a.tasksDir(), a.homeDir)
+			state.Draft.Folder = homeShort(a.draftDir(), a.homeDir)
 		} else if item := a.task(in.Current); item != nil && item.dir != "" && item.dir != a.tasksDir() {
 			state.Draft.Folder = translator.T("Task folder: %s", homeShort(item.dir, a.homeDir))
 		}
 		state.Width, state.Height = a.panelFace()
-		state.Sessions = a.taskSessionChips(true)
+		state.Quick = a.quickTaskPreview()
+		if !state.Quick {
+			state.Sessions = a.taskSessionChips(true)
+		}
 	}
 	return state
 }

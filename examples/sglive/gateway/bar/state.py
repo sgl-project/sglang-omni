@@ -821,7 +821,7 @@ class Bar:
         self.confirmation_reply = ""
         self.assistant_text = ""
         self.side_answer = ""
-        self.notice = ""
+        self.notice = self.vocode_notice = ""
         # Whether the notice is about a task, or about words that never became one.
         self.is_task_notice = False
         # An answer about the progress is out of date with the next action.
@@ -879,7 +879,7 @@ class Bar:
             self.assistant_revision += 1
         else:
             pass
-        self.notice = ""
+        self.notice = self.vocode_notice = ""
         self.box_task = self.task
 
     def place_of_reply(self) -> tuple[float, float] | None:
@@ -958,6 +958,7 @@ class Bar:
             "error",
             "dictation",
         ) or (kind == "assistant_message" and event.get("requested")):
+            self.vocode_notice = ""
             self.pending_command = self.pending_status = ""
             self.is_unread = False
             if not self.is_hearing or kind == "assistant_message":
@@ -980,7 +981,17 @@ class Bar:
                 pass
         else:
             pass
-        if kind == "assistant_message":
+        if kind == "vocode_command":
+            self.pending_command = self.pending_status = ""
+            return self.view()
+        elif kind == "vocode_notice":
+            # Keep background feedback out of the foreground task's lifecycle.
+            if self.phase is Phase.CONFIRMING or self.question_id is not None:
+                return self.view()
+            self.vocode_notice = one_line(str(event["text"]), NOTICE_CHARACTERS)
+            self.assistant_revision += 1
+            return self.view()
+        elif kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")
             side = message_kind == "progress" and event.get("side_answer") is True
@@ -1087,7 +1098,7 @@ class Bar:
                 self.cursor_point = self.reply_point = None
                 self.has_acted = self.has_drawn = self.is_acting = False
                 self.is_drawing = False
-                self.notice = self.outcome = ""
+                self.notice = self.vocode_notice = self.outcome = ""
                 self.box_id += 1
                 self.pointer_lock_id = None
                 self.mic_active = self.mic_pending = False
@@ -1648,7 +1659,7 @@ class Bar:
             assistant_kind=self.assistant_kind,
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
-            notice=self.notice,
+            notice="\n\n".join(filter(None, (self.notice, self.vocode_notice))),
             is_box_over=self.is_box_over,
             box_task="" if self.box_task == self.request else one_line(self.box_task),
             request=self.request,

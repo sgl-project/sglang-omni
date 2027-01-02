@@ -54,6 +54,7 @@ type Gateway struct {
 	// may be nil.
 	Started, Ended func(pid int)
 	Mic, Typing    func(active bool)
+	Vocode         func(VocodeRequest)
 	Log            func(level, message string)
 }
 
@@ -171,7 +172,7 @@ func (g Gateway) Warm(model Model) (*Run, error) { return g.spawn(model) }
 // for what the microphone hears. After an error no process is left.
 func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, error) {
 	started := time.Now()
-	line := startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr}
+	line := startLine{Vocode: g.Vocode != nil, Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr}
 	r := g.Spare
 	if r == nil || !r.begin(g, line) {
 		var err error

@@ -36,6 +36,9 @@ type tasksActions interface {
 	sendTaskWhenHeard()
 	cancelSession()
 	dropTaskSelection()
+	pickDraftFolder()
+	resolveDraftFolder(bool)
+	removeTaskInput(string)
 	chooseTaskExample(text string)
 	fixTask(id, action string)
 	chooseTaskModel(id string)
@@ -74,8 +77,9 @@ type tasksLocalUI struct {
 	// focusDraft: the draft takes the focus and comes into sight, once;
 	// draftSel is what of it to select then (an example's words to
 	// change), in runes.
-	focusDraft bool
-	draftSel   *[2]int
+	focusDraft   bool
+	draftFocused bool // Only the compact panel editor owns the send shortcut.
+	draftSel     *[2]int
 	// query searches the tasks, and shown is how many rows show (0: the
 	// first batch).
 	query string
