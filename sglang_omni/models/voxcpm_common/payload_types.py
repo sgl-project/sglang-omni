@@ -30,8 +30,10 @@ class VoxCPMState(DeclarativeStateBase):
     reference_mode: str = wire("none", codec="str_or")
     generation_kwargs: dict[str, int | float] = wire(default_factory=dict, codec="dict")
     audio_waveform: torch.Tensor | None = wire(None, codec="typed_tensor")
+    reference_latents: torch.Tensor | None = wire(None, codec="tensor_cpu")
+    isolated_latents: torch.Tensor | None = wire(None, codec="tensor_cpu")
     # Filled from the loaded AudioVAE config by the terminal adapter.
     sample_rate: int = wire(0, codec="int_or")
 
 
-__all__ = ["VoxCPMState"]
+__all__ = ["ReferenceAudio", "VoxCPMState"]

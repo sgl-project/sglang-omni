@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stage layout and serving capabilities shared by VoxCPM 1.x and 2."""
+"""Stage layouts and serving capabilities of VoxCPM 1.x and 2."""
 
 from typing import ClassVar, Literal
 
@@ -9,12 +9,21 @@ from sglang_omni.config.schema import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.proto.request import StagePayload
 
 MODEL_PACKAGE = "sglang_omni.models.voxcpm_common"
 
 
+def route_preprocessing(request_id: str, output: StagePayload) -> str:
+    """Send text-only requests straight to the engine; request_id follows the routing interface."""
+    if output.data.get("reference_audio") is None:
+        return "tts_engine"
+    else:
+        return "reference_encode"
+
+
 def default_stages(variant: Literal["voxcpm", "voxcpm2"]) -> list[StageConfig]:
-    return [
+    stages = [
         StageConfig(
             name="preprocessing",
             process="pipeline",
@@ -31,6 +40,21 @@ def default_stages(variant: Literal["voxcpm", "voxcpm2"]) -> list[StageConfig]:
             terminal=True,
         ),
     ]
+    if variant == "voxcpm2":
+        preprocessing, tts_engine = stages
+        preprocessing.next = ["reference_encode", "tts_engine"]
+        preprocessing.route_fn = f"{MODEL_PACKAGE}.pipeline.route_preprocessing"
+        reference_encode = StageConfig(
+            name="reference_encode",
+            process="pipeline",
+            factory_path=f"{MODEL_PACKAGE}.stages.create_voxcpm2_reference_encode_executor",
+            factory=FactoryArgs(max_concurrency=8),
+            gpu=0,
+            next="tts_engine",
+        )
+        return [preprocessing, reference_encode, tts_engine]
+    else:
+        return stages
 
 
 class VoxCPMPipelineBase(PipelineConfig):

@@ -35,7 +35,7 @@ from sglang_omni.models.voxcpm_common.hf_config import (
 )
 from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
 from sglang_omni.models.voxcpm_common.model_runner import VoxCPMModelRunner
-from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+from sglang_omni.scheduling.engine_factory import SchedulerExtras, TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.json import JsonValue
@@ -107,6 +107,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         self.tokenizer: CJKSplitTokenizer | None = None
         self.vae: AudioVAE | AudioVAEV2 | None = None
         self.runner: VoxCPMModelRunner | None = None
+        self.device: torch.device | None = None
         self.decrypted_config_file: str | None = None
         self.has_audio_vae_arena = False
 
@@ -241,6 +242,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         del gpu_id, server_args
         model = model_worker.model_runner.model
         model.eval()
+        self.device = torch.device(device)
         self.tokenizer = load_voxcpm_tokenizer(checkpoint_dir)
         vae_config = config_value(self.config, "audio_vae_config")
         self.vae = (
@@ -250,6 +252,10 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         )
         self.vae.to(device=device, dtype=torch.float32).eval()
         model.load_audiovae(self.vae, checkpoint_dir, strict=True)
+        if self.variant == "voxcpm2":
+            del self.vae.encoder
+        else:
+            pass
         assert model.model.vae_streaming_decoder is not None
         decoder = model.model.vae_streaming_decoder
         decoder.decode_policy = (
@@ -305,6 +311,14 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
     ) -> VoxCPMModelRunner:
         self.runner = VoxCPMModelRunner(model_worker, output_proc)
         return self.runner
+
+    def extra_scheduler_kwargs(self) -> SchedulerExtras[VoxCPMSGLangRequestData]:
+        assert self.device is not None
+        return {
+            "should_run_top_priority_stream": (
+                self.variant == "voxcpm2" and self.device.type == "cuda"
+            )
+        }
 
     def make_adapters(
         self, model: VoxCPMModelBase

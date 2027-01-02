@@ -101,6 +101,7 @@ def test_v1_decoder_history_precision(
             },
         )
     )
+    assert engine_io.encode_reference.call_args.kwargs["padding_mode"] == "left"
     expected = patches[-2:].flatten(0, 1).to(embedding.weight.dtype)
     torch.testing.assert_close(request.initial_decode_context, expected, rtol=0, atol=0)
 
@@ -873,6 +874,7 @@ def test_streaming_decoder_respects_prompt_history(
     """Streaming leaked prompt audio outside the V1 window and into V2 decoder state."""
     builder = engine_builder.VoxCPMEngineBuilder(variant=variant)
     vae = TinyDecoder()
+    vae.encoder = nn.Identity()
     vae.out_sample_rate = 48000 if variant == "voxcpm2" else 44100
     decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
     monkeypatch.setattr(engine_builder, "load_voxcpm_tokenizer", Mock())
@@ -894,6 +896,7 @@ def test_streaming_decoder_respects_prompt_history(
         gpu_id=0,
         server_args=Mock(),
     )
+    assert hasattr(vae, "encoder") == (variant == "voxcpm")
     waveform = decoder.decode_chunks(
         torch.ones(1, 1, 4),
         ["continuation"],
