@@ -468,7 +468,9 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	case strings.Contains(lower, "no space left") || strings.Contains(lower, "enospc"):
 		return fix(translator.T("The disk is full."), translator.T("Free up space"), taskFixStorage)
 	case strings.Contains(lower, "fork/exec") || strings.Contains(lower, "exec format error") || strings.Contains(lower, "bad cpu type"):
-		return taskDesktopProblem(translator, harness.ErrDesktopInvalid)
+		broken := taskDesktopProblem(translator, harness.ErrDesktopInvalid)
+		broken.Button, broken.Action = "", "" // it does not run: nothing was verified
+		return broken
 	}
 	problem := again(translator.T("DeepSeek Harness stopped with an error. What it did is kept."))
 	problem.Detail = why

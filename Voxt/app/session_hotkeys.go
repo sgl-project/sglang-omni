@@ -340,7 +340,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			// microphone; the next press (or the hold's release)
 			// finishes the recording. An open box keeps its window: the
 			// new session opens in a new tab of it.
-			undo := a.freshSession() // session_slots.go
+			var undo func()
+			if !a.unsentRewrite() { // else the card goes on with what waits in it
+				undo = a.freshSession() // session_slots.go
+			}
 			if !a.openBox(target, req) && undo != nil {
 				undo() // the card stays where it was
 			}
@@ -375,6 +378,8 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.boxShortcutStop(target)
 		} else if a.boxDictationAsk && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
 			a.boxSend()
+		} else if a.taskVoiceOnCard() && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
+			a.sendTaskWhenHeard()
 		} else {
 			a.stopSession()
 		}
