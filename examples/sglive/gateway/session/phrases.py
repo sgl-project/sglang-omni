@@ -25,7 +25,9 @@ def in_simplified(text: str) -> str:
 
 
 OWN_NAME = r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)"
+OWN_NAME_PATTERN = re.compile(OWN_NAME, re.IGNORECASE)
 OWN_NAMES = "SGLive or 小助手"
+SENTENCE_BREAK = re.compile(r"(?<=[.!?。！？])(?![.!?。！？])\s*")
 CALLED_FIRST = re.compile(rf"^\s*{OWN_NAME}[\s,，:：!！、.。]*", re.IGNORECASE)
 # 急停, 停下来 and "stop it|now" stop like the other words, only as the whole last sentence: "不要停下来，继续玩", "让音乐停下来"
 # and "Don't stop now" are no stop here.
@@ -33,15 +35,26 @@ STOP_WORDS = re.compile(
     r"^\W*(?:(?:急?停|停下来?|停住|停止|别动|等等|等一下|stop(?: it| now)?|halt)\W*)+$",
     re.IGNORECASE,
 )
+STOP_FILLER = r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|wait|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+STOP_LEAD_TOKEN = r"(?:ok(?:ay)?|please|请|hey|so|now|no|wait|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你|等等|等一下)"
+STOP_NAME_LEAD = re.compile(
+    rf"^\W*(?:{STOP_LEAD_TOKEN}\W*)*{OWN_NAME}[\s,，:：!！、.。]*",
+    re.IGNORECASE,
+)
+ACTION_BAN = r"(?:别|不要)[点按发]了"
+WAIT_STOP_WORDS = re.compile(r"^\W*(?:(?:等等|等一下)\W*)+$")
+ACTION_BAN_SENTENCE = re.compile(rf"{STOP_FILLER}{ACTION_BAN}", re.IGNORECASE)
+SEND_BAN_SENTENCE = re.compile(rf"{STOP_FILLER}(?:别|不要)发了", re.IGNORECASE)
+STOP_PUNCTUATION = ".!?。！？ "
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
-    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|wait|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+    rf"{STOP_FILLER}"
     r"(?:stop(?: (?:playing|doing (?:that|it)|that|it(?: now)?|now|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
     r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
-    r"|住手|(?:别|不要)[点按发]了)",
+    rf"|住手|{ACTION_BAN})",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
@@ -168,16 +181,170 @@ def is_called_first(text: str) -> bool:
     return bool(called) and called[0].strip()[-1] in ",，:：!！、.。"
 
 
+def stop_candidates(text: str) -> list[str]:
+    normalized = OWN_NAME_PATTERN.sub("SGLive", text)
+    parts = [
+        part.strip()
+        for part in SENTENCE_BREAK.split(normalized)
+        if part.strip(STOP_PUNCTUATION)
+    ]
+    sentences = [text, *parts[-1:]]
+    # Note (Jiaxin Deng): the model took "Lunch is in the fridge. SGLive, stop." for side talk as a whole.
+    for name in [*OWN_NAME_PATTERN.finditer(text)][-1:]:
+        lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
+        sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
+    return sentences
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
-    parts = re.split(r"(?<=[.!?。！？])\s*", text)
-    sentences = [text, *[part.strip() for part in parts if part.strip()][-1:]]
-    # Note (Jiaxin Deng): the model took "Lunch is in the fridge. SGLive, stop." for side talk as a whole.
-    for name in [*re.finditer(OWN_NAME, text, re.IGNORECASE)][-1:]:
-        lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
-        sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
-    return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
+    return bool(MISHEARD_STOP.fullmatch(text)) or any(
+        map(says_stop, stop_candidates(text))
+    )
+
+
+def says_action_ban_only(sentence: str) -> bool:
+    """Whether every comma-separated stop part forbids actions or pauses, with at least one action ban."""
+    sentence = sentence.rstrip(STOP_PUNCTUATION)
+    return any(
+        any(ACTION_BAN_SENTENCE.fullmatch(part) for part in parts)
+        and all(
+            ACTION_BAN_SENTENCE.fullmatch(part) or WAIT_STOP_WORDS.search(part)
+            for part in parts
+        )
+        for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
+    )
+
+
+def says_wait_only(sentence: str) -> bool:
+    """Whether every comma-separated part of a sentence is a brief wait pause."""
+    sentence = sentence.rstrip(STOP_PUNCTUATION)
+    return any(
+        all(WAIT_STOP_WORDS.search(part) for part in parts)
+        for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
+    )
+
+
+def split_stop_sentences(text: str) -> list[str]:
+    normalized = OWN_NAME_PATTERN.sub("SGLive", text)
+    parts: list[str] = []
+    for raw in SENTENCE_BREAK.split(normalized):
+        cleaned = STOP_NAME_LEAD.sub("", raw.strip()).strip()
+        if cleaned.strip(STOP_PUNCTUATION):
+            parts.append(cleaned)
+        else:
+            pass
+    return parts
+
+
+def addressed_stop_tail(sentence: str) -> str | None:
+    """The text after the last SGLive/小助手 call inside one sentence, or None if not called."""
+    matches = [*OWN_NAME_PATTERN.finditer(sentence)]
+    if not matches:
+        return None
+    else:
+        match = matches[-1]
+        lead = re.split(r"[^\w\s']", sentence[: match.start()])[-1]
+        return f"{lead} {sentence[match.end() :]}".strip(" ,，.。!！、:：")
+
+
+def is_whole_task_stop_sentence(sentence: str) -> bool:
+    if (
+        says_stop(sentence)
+        and not says_action_ban_only(sentence)
+        and not says_wait_only(sentence)
+    ):
+        return True
+    else:
+        tail = addressed_stop_tail(sentence)
+    return bool(
+        tail
+        and says_stop(tail)
+        and not says_action_ban_only(tail)
+        and not says_wait_only(tail)
+    )
+
+
+def is_action_ban_stop(text: str) -> bool:
+    """Whether every matching stop forbids specific actions without ending the task."""
+    text = in_simplified(text)
+    if MISHEARD_STOP.fullmatch(text):
+        return False
+    else:
+        stops = [sentence for sentence in stop_candidates(text) if says_stop(sentence)]
+    if not stops:
+        return False
+    else:
+        parts = split_stop_sentences(text)
+    if any(map(is_whole_task_stop_sentence, parts)):
+        return False
+    else:
+        name_matches = [*OWN_NAME_PATTERN.finditer(text)]
+    if name_matches:
+        prefix = text[: name_matches[-1].start()].strip(" ,，.。!！、:：")
+        if prefix and any(
+            map(is_whole_task_stop_sentence, split_stop_sentences(prefix))
+        ):
+            return False
+        else:
+            pass
+    else:
+        pass
+    if all(map(says_action_ban_only, stops)):
+        return True
+    elif not all(
+        says_action_ban_only(sentence) or says_wait_only(sentence) for sentence in stops
+    ):
+        return False
+    else:
+        trimmed = list(parts)
+    while trimmed and says_wait_only(trimmed[-1]):
+        trimmed.pop()
+    if not trimmed:
+        return False
+    elif says_action_ban_only(trimmed[-1]):
+        return True
+    else:
+        tail = addressed_stop_tail(trimmed[-1])
+    return bool(tail and says_action_ban_only(tail))
+
+
+def is_only_action_ban(text: str) -> bool:
+    """Whether the whole utterance only forbids actions or pauses, with no other instruction."""
+    text = in_simplified(text)
+    if not is_action_ban_stop(text):
+        return False
+    else:
+        parts = split_stop_sentences(text)
+    return (
+        bool(parts)
+        and any(map(says_action_ban_only, parts))
+        and all(says_action_ban_only(part) or says_wait_only(part) for part in parts)
+    )
+
+
+def sentence_has_send_ban(sentence: str) -> bool:
+    sentence = sentence.rstrip(STOP_PUNCTUATION)
+    return says_action_ban_only(sentence) and any(
+        SEND_BAN_SENTENCE.fullmatch(clause)
+        for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
+        for clause in parts
+    )
+
+
+def is_send_ban_stop(text: str) -> bool:
+    """Whether an action-ban stop includes a refusal to send, such as "好，别发了" or "别发了，等等"."""
+    text = in_simplified(text)
+    if not is_action_ban_stop(text):
+        return False
+    else:
+        parts = split_stop_sentences(text)
+        tails = [
+            tail for part in parts if (tail := addressed_stop_tail(part)) is not None
+        ]
+        candidates = [*stop_candidates(text), *parts, *tails]
+    return any(map(sentence_has_send_ban, candidates))
 
 
 def ends_task(text: str) -> bool:
@@ -191,7 +358,7 @@ def without_stop(verdict: str | None) -> str | None:
 
 def says_stop(sentence: str) -> bool:
     """Whether a sentence, or every part of it between commas, is a stop: "先停一下，别点了"."""
-    sentence = sentence.rstrip(".!?。！？ ")
+    sentence = sentence.rstrip(STOP_PUNCTUATION)
     return any(
         all(STOP_WORDS.search(part) or STOP_SENTENCE.fullmatch(part) for part in parts)
         for parts in ([sentence], re.split(r"[,，、]\s*", sentence))

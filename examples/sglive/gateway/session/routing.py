@@ -30,7 +30,7 @@ from gateway.executor.requests import (
     request_options_kwargs,
     start_turn,
 )
-from gateway.executor.task_speech import TaskSpeech
+from gateway.executor.task_speech import TaskSpeech, sentences
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
@@ -88,6 +88,7 @@ from gateway.session.phrases import (
     YES_WORDS,
     ends_task,
     in_simplified,
+    is_action_ban_stop,
     is_called_first,
     is_stop,
     match_dictation_start,
@@ -592,16 +593,22 @@ class Routing:
             ):
                 # Note (XXXXRT666): a newer typed request may be waiting for the next step when this verdict arrives.
                 end = len(self.task_words) - len(speech.pending_typed_requests)
-                start = end - sum(typed for _, typed in speech.shown_requests)
+                start = end - sum(is_typed for _, is_typed in speech.shown_requests)
+                shown = [words for words, _ in speech.shown_requests]
+                typed = [words for words, is_typed in speech.shown_requests if is_typed]
                 accepted = set(event["accepted"])
                 for words in event["accepted"]:
                     self.memory.add_instruction(words)
                 self.task_words[start:end] = [
                     words
-                    for words, typed in speech.shown_requests
-                    if typed or words in accepted
+                    for words, is_typed in speech.shown_requests
+                    if is_typed or words in accepted
                 ]
                 speech.shown_requests.clear()
+                if typed:
+                    event = event | {"typed": typed, "shown": shown}
+                else:
+                    pass
             elif event["type"] == "done":
                 # Note (Jiaxin Deng): a correction said over the last step came after the end and was taken for a new task.
                 await self.may_end(executor)
@@ -1202,15 +1209,38 @@ class Routing:
 
     def show_verdict(self, event: dict) -> dict:
         """What a running task made of the words during it. It dismisses all that changes no step, and some of that was for SGLive."""
+        # Typed requests stay visible in the bar even if the step model dismisses them.
+        typed = {
+            words for request in event.get("typed", ()) for words in sentences(request)
+        }
+        ordered = [
+            words for request in event.get("shown", ()) for words in sentences(request)
+        ]
+        accepted_set = set(event["accepted"])
+        candidates = [*event["accepted"], *event["dismissed"]]
+        if ordered:
+            # Preserve the original sentence order when partial dismissal splits a multi-sentence typed request.
+            remaining = list(candidates)
+            ordered_candidates: list[str] = []
+            for words in ordered:
+                if words in remaining:
+                    ordered_candidates.append(words)
+                    remaining.remove(words)
+                else:
+                    pass
+            candidates = [*ordered_candidates, *remaining]
+        else:
+            pass
         accepted = [
             words
-            for words in (*event["accepted"], *event["dismissed"])
-            if words in event["accepted"]
+            for words in candidates
+            if words in accepted_set
+            or words in typed
             or is_called_first(words)
             or question_replacement(words) == ""
         ]
         skipped = [words for words in event["dismissed"] if words not in accepted]
-        if accepted and POLISH:
+        if POLISH and any(words not in typed for words in accepted):
             self.show_request(join_sentences(accepted), as_heard=True)
             event = event | {"is_cleaning": True}
         else:
@@ -1222,7 +1252,9 @@ class Routing:
             )
         else:
             pass
-        return event | {"accepted": accepted}
+        return {
+            key: value for key, value in event.items() if key not in ("typed", "shown")
+        } | {"accepted": accepted}
 
     async def show_skipped_stop(
         self, accepted: list[str], skipped: str, earlier: asyncio.Task[None] | None
@@ -1311,12 +1343,15 @@ class Routing:
         else:
             pass
         if self.first_words.task_speech() is not None:
-            verdict = None
+            raw_verdict = verdict = None
         else:
-            verdict = without_stop(await self.verdict_while_waiting(text))
+            raw_verdict = await self.verdict_while_waiting(text)
+            verdict = without_stop(raw_verdict)
         if is_over():
             self.first_words.let_go(part)
             return
+        elif raw_verdict == "stop" and is_action_ban_stop(text):
+            self.read_early(part, "stop", text)
         else:
             self.read_early(part, verdict, text)
         if verdict == "stop":
@@ -1342,6 +1377,7 @@ class Routing:
         locked: asyncio.Task,
         final: asyncio.Event,
         *,
+        from_text: bool = False,
         resume_question: bool = False,
         limit_s: float | None = None,
     ) -> dict:
@@ -1350,6 +1386,7 @@ class Routing:
         # Note (Jiaxin Deng): a part cut out of its sentence read as an order, and joined to words that had got an
         # ignore it made those decide again. So both readings must act, and a stop in the new words alone is enough.
         readings, talk_before = [text], None
+        is_typed_action_ban = from_text and is_action_ban_stop(text)
         is_stop_word = False
         if (
             part is not None
@@ -1422,10 +1459,26 @@ class Routing:
             elif resume_question:
                 pass
             else:
-                is_stop_word = verdict == "stop" and not VOICE_STOPS
+                is_stop_word = (verdict == "stop" and not VOICE_STOPS) or (
+                    is_typed_action_ban and verdict in ("ignore", "unsure")
+                )
                 verdict = without_stop(verdict)
         if part is None or part.job is not asyncio.current_task():
-            pass
+            if is_typed_action_ban and verdict in ("ignore", "unsure"):
+                self.doubt(
+                    Heard(
+                        progress=self.current_progress(),
+                        confirmation_id=self.confirmation_id,
+                        question_id=self.current_question_id(),
+                        conversation_generation=self.conversation_generation,
+                        lead=0,
+                        caption=None,
+                        before=None,
+                        text=text,
+                    )
+                )
+            else:
+                pass
         elif verdict == "stop":
             # Kept if more words cut this job off before the stop acts.
             self.read_early(part, verdict, text)
@@ -1554,13 +1607,20 @@ class Routing:
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
+        is_action_ban = stopping and is_action_ban_stop(text)
         is_confirming = (
             self.pending_confirm is not None and not self.pending_confirm.done()
+        )
+        is_asking = (
+            self.pending_question is not None and not self.pending_question.done()
         )
         if not stopping or VOICE_STOPS or recovery is not None:
             pass
         elif is_confirming:
             # It answers the confirmation with no.
+            stopping = False
+        elif is_action_ban and (self.locked_task() is not None or is_asking):
+            # Single-action bans still reach the running task or an open question when voice stops are off.
             stopping = False
         else:
             await final.wait()
@@ -1793,9 +1853,10 @@ class Routing:
                     ),
                     ASKED,
                 )
-                verdict = without_stop(
-                    await self.verdict_while_waiting(text, asked, to_agent=True)
+                raw_verdict = await self.verdict_while_waiting(
+                    text, asked, to_agent=True
                 )
+                verdict = without_stop(raw_verdict)
                 if not self.owns_question(question_id, pending):
                     return
                 elif verdict == "stop":
@@ -1810,7 +1871,12 @@ class Routing:
                         self.doubt(self.routed)
                     else:
                         pass
-                    await self.broadcast({"type": "ignored", "text": text})
+                    event = {"type": "ignored", "text": text}
+                    if is_action_ban and raw_verdict == "stop":
+                        await self.broadcast(event | {"reason": "stop_word"})
+                        self.show_request(text)
+                    else:
+                        await self.broadcast(event)
                     return
                 else:
                     pass
@@ -1966,7 +2032,8 @@ class Routing:
                     pass
                 return
             elif (
-                not (from_text or is_offered or from_offer or answer_only)
+                not (is_offered or from_offer or answer_only)
+                and (not from_text or is_action_ban)
                 and (speech := self.first_words.task_speech()) is not None
             ):
                 if (
@@ -1996,6 +2063,13 @@ class Routing:
                     and self.first_words.task_speech() is speech
                 ):
                     self.pending_audio = b""
+                    if from_text:
+                        self.task_words.append(text)
+                        self.memory.add_instruction(text)
+                        speech.pending_typed_requests.add(len(speech.pending))
+                        self.show_request(text)
+                    else:
+                        pass
                     record_transcript(speech, text)
                 else:
                     pass
@@ -2085,6 +2159,7 @@ class Routing:
                         text,
                         locked,
                         final,
+                        from_text=from_text,
                         resume_question=recovery is not None,
                         limit_s=None if from_text else HEARD_LIMIT_S,
                     )

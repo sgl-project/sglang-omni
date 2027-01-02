@@ -24,6 +24,8 @@ from gateway.session.phrases import (
     OWN_NAME,
     ends_task,
     in_simplified,
+    is_action_ban_stop,
+    is_send_ban_stop,
     is_stop,
     names_sglive,
     without_stop,
@@ -99,6 +101,10 @@ def record_transcript(speech: TaskSpeech, text: str) -> None:
             break
         else:
             pass
+    if not speech.refused and is_send_ban_stop(text):
+        speech.refused = True
+    else:
+        pass
 
 
 class FirstWords(AsrPartials):
@@ -195,7 +201,7 @@ class FirstWords(AsrPartials):
             return
         elif ends_task(text):
             self.hold(gateway.hearing, text)
-        elif is_stop(text):
+        elif is_stop(text) and not is_action_ban_stop(text):
             return
         elif (speech := self.task_speech()) is not None:
             permission = gateway.executor.may_act
@@ -244,7 +250,7 @@ class FirstWords(AsrPartials):
             await self.hear(text, is_final=False)
         elif ends_task(text):
             self.hold(speech, text)
-        elif is_stop(text):
+        elif is_stop(text) and not is_action_ban_stop(text):
             return
         else:
             await self.judge(text)
@@ -268,9 +274,13 @@ class FirstWords(AsrPartials):
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None
+        raw_verdict = verdict
         verdict = without_stop(verdict)
         if speech is not gateway.hearing or gateway.locked_task() is None:
             return
+        elif raw_verdict == "stop" and is_action_ban_stop(text):
+            # Keep an irreversible step held back without pausing the whole task when voice stops are off.
+            gateway.read_early(speech, "stop", text)
         else:
             gateway.read_early(speech, verdict, text)
         if verdict == "stop":

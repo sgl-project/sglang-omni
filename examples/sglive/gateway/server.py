@@ -18,14 +18,14 @@ from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.browser import height_above_page
-from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS
+from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS, VOICE_STOPS
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
-from gateway.session.phrases import is_stop
+from gateway.session.phrases import is_action_ban_stop, is_stop
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -437,8 +437,18 @@ async def client_socket(socket: WebSocket) -> None:
                     text = event["text"]
                     # A reply belongs to the question's conversation, even if the page has no conversation id.
                     target = event.get("question_id") if sender is not None else None
-                    if target is not None and is_stop(text):
+                    if (
+                        target is not None
+                        and is_stop(text)
+                        and (
+                            VOICE_STOPS
+                            or gateway.resume_question
+                            or not is_action_ban_stop(text)
+                        )
+                    ):
                         target = None
+                    else:
+                        pass
                     if target:
                         accepted = await gateway.answer_question(target, text)
                     elif target == 0 and gateway.current_question_id() is not None:

@@ -14,6 +14,7 @@ from gateway.session.memory import EventKind
 from gateway.session.phrases import (
     QUESTION_REPLACEMENT,
     in_simplified,
+    is_action_ban_stop,
     is_stop,
     resume_answer,
 )
@@ -248,7 +249,10 @@ class Questions:
         elif (
             not VOICE_STOPS
             and not self.resume_question
-            and (is_stop(text) or question_replacement(text) == "")
+            and (
+                (is_stop(text) and not is_action_ban_stop(text))
+                or question_replacement(text) == ""
+            )
         ):
             await self.pass_over_stop(text, from_text=True)
             return False

@@ -600,7 +600,7 @@ class Speech:
             )
         ):
             await asyncio.sleep(0.01)
-        return sensitive
+        return sensitive and not self.in_doubt(time.monotonic())
 
     def release(self, *, answering: bool = False) -> None:
         if self.pending and not answering:
