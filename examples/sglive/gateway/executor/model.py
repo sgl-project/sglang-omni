@@ -811,6 +811,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
+            timing = MODEL_TIMING.get()
             async for raw in sse_lines(reply):
                 payload = sse_payload(raw)
                 if not payload:
@@ -838,7 +839,16 @@ class ModelCalls:
                 elif finish_reason and finish_reason not in ("stop", "tool_calls"):
                     raise BrokenReply("Incomplete tool call stream")
                 else:
-                    self.thinking += delta.get("reasoning_content") or ""
+                    reasoning = delta.get("reasoning_content") or ""
+                    self.thinking += reasoning
+                if timing is not None and (reasoning or delta.get("reasoning")):
+                    timing.reached("first_reasoning_ms")
+                else:
+                    pass
+                if timing is not None and timing.record_stages and delta.get("content"):
+                    timing.text_received()
+                else:
+                    pass
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
