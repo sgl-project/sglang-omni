@@ -25,6 +25,7 @@ from gateway.executor.page_scripts import ANCESTOR_JS, INNERMOST_JS, ONE_WORD
 from gateway.executor.prefill import FramePrefill, HostedDraft
 from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
+from gateway.router import EXPLICIT_CLICK_COUNT
 from gateway.session import phrases
 from gateway.session.phrases import norm
 from gateway.session.speech import MIC_RATE
@@ -35,13 +36,31 @@ if TYPE_CHECKING:
 else:
     pass
 
-LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
-if LISTEN_AHEAD and DESKTOP and not MACOS:
-    raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
-elif LISTEN_AHEAD and STYLE == "tick":
-    raise RuntimeError("LISTEN_AHEAD=1 cannot plan a step for --executor-style tick")
-else:
-    pass
+
+def listen_ahead_enabled(
+    asked: str | None, *, desktop: bool, macos: bool, style: str, click_count: bool
+) -> bool:
+    """On unless LISTEN_AHEAD says otherwise, or the launch cannot have it."""
+    if asked is None:
+        # A draft taken from a partial has no route, so it could not enforce a requested click total.
+        return not (desktop and not macos) and style != "tick" and not click_count
+    elif asked == "1" and desktop and not macos:
+        raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
+    elif asked == "1" and style == "tick":
+        raise RuntimeError(
+            "LISTEN_AHEAD=1 cannot plan a step for --executor-style tick"
+        )
+    else:
+        return asked == "1"
+
+
+LISTEN_AHEAD = listen_ahead_enabled(
+    os.environ.get("LISTEN_AHEAD"),
+    desktop=DESKTOP,
+    macos=MACOS,
+    style=STYLE,
+    click_count=EXPLICIT_CLICK_COUNT,
+)
 # A new partial transcript every this much speech.
 # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
 PARTIAL_EVERY_S = 1.0

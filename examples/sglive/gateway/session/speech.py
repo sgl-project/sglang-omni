@@ -78,7 +78,7 @@ DOUBT_S = 20.0
 # What follows a verdict, such as an answer about the progress, may keep later words waiting this long.
 HEARD_JOB_LIMIT_S = 15.0
 # Prefill the screen while the user speaks.
-LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
+LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL", "1") == "1"
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
 LISTEN_PREFILL_SENDS = 12
 LISTEN_PREFILL_PERIOD_S = 0.125

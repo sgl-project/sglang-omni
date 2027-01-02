@@ -1960,7 +1960,7 @@ let n=0; setInterval(()=>{n++; a.style.background = `repeating-linear-gradient($
                     await asyncio.wait_for(runner.run("play the video"), 60)
                     == "Playing"
                 )
-                assert len(calls) <= 4
+                assert len(calls) <= 3
             finally:
                 await chromium.close()
 
