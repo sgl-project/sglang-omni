@@ -25,7 +25,7 @@ func editCard(t *testing.T, kind store.Kind) (*app, *ui.Tester) {
 // TestCardTextIsEditedInPlace: a click in the answer opens its field, what
 // is typed is what Copy and Insert take, and a click elsewhere ends it.
 func TestCardTextIsEditedInPlace(t *testing.T) {
-	for _, kind := range []store.Kind{store.KindTranscribe, store.KindRewrite} {
+	for _, kind := range []store.Kind{store.KindTranscribe, store.KindRewrite, store.KindTranslate} {
 		a, tt := editCard(t, kind)
 		if err := tt.Click("See you on Friday."); err != nil {
 			t.Fatal(err)
