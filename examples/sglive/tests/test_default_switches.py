@@ -13,7 +13,7 @@ def switches(**chosen):
 
 
 def test_kimi_k3_gets_the_measured_switches_unless_they_are_set():
-    assert switches(vision_model="kimi-k3-2-flash") == ("low", True, True)
+    assert switches(vision_model="kimi-k3-2-flash") == ("low", True, False)
     assert switches(
         vision_model="kimi-k3-2-flash",
         vision_reasoning="",
@@ -22,10 +22,10 @@ def test_kimi_k3_gets_the_measured_switches_unless_they_are_set():
     ) == ("", False, False)
 
 
-def test_low_reasoning_needs_both_of_the_other_switches():
-    assert switches(vision_model="kimi-k3-2-flash", fresh_verifier=False) == (
+def test_low_reasoning_needs_the_select_action():
+    assert switches(vision_model="kimi-k3-2-flash", executor_select_text=False) == (
         None,
-        True,
+        False,
         False,
     )
 

@@ -360,21 +360,22 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def measured_defaults(self) -> Settings:
-        # select "TEXT" and the fresh verifier act only in the browser in line style, and low reasoning is not used without
-        # them. A server of one's own may send raw reasoning, whose lines would run as actions, so it keeps thinking off.
+        # select "TEXT" acts only in the browser in line style, and low reasoning is not used without it.
+        # A server of one's own may send raw reasoning, whose lines would run as actions, so it keeps thinking off.
         if (
             model_profile(self.vision_model).faster_defaults
             and self.executor_style == "line"
             and not (self.desktop or self.client_screen)
             and not is_own_server(self.vision_base_url or self.executor_base_url)
         ):
-            for name in ("executor_select_text", "fresh_verifier"):
-                if name not in self.model_fields_set:
-                    object.__setattr__(self, name, True)  # the settings are frozen
+            if "executor_select_text" not in self.model_fields_set:
+                # The settings are frozen.
+                object.__setattr__(self, "executor_select_text", True)
+            else:
+                pass
             if (
                 "vision_reasoning" not in self.model_fields_set
                 and self.executor_select_text
-                and self.fresh_verifier
             ):
                 object.__setattr__(self, "vision_reasoning", "low")
             else:

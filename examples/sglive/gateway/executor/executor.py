@@ -2784,6 +2784,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     )
                                     communication_history_count += 1
                                     guessed = ""
+                                    # Left set, the correcting action was taken for a missing checklist.
+                                    checked_done = None
                                     last_screen_history_index = len(history) - 1
                                     break
                                 else:

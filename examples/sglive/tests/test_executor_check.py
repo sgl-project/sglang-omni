@@ -549,10 +549,11 @@ def run_verified(
         "done",
     ),
     content: str = PLAIN,
+    checks: bool = False,
 ) -> list[dict]:
-    """A run of a page without the page check, with the verifier's requests answered by response."""
-    monkeypatch.setattr(executor, "CHECKS", False)
-    monkeypatch.setattr(model, "CHECKS", False)
+    """A run of a page, by default without the page check, with the verifier's requests answered by response."""
+    monkeypatch.setattr(executor, "CHECKS", checks)
+    monkeypatch.setattr(model, "CHECKS", checks)
     sent: list[dict] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -608,6 +609,32 @@ def test_a_wrong_done_is_reported_back_and_corrected_once(
     )
     assert body["reasoning_effort"] == "low"
     assert "fresh_verifier" in [event.get("kind") for event in events]
+
+
+def test_a_verifier_no_after_the_page_check_lets_the_correction_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "FRESH_VERIFIER", True)
+    verdict = "- save it | not saved | no\nVERDICT no"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 2
+
+    run_verified(
+        monkeypatch,
+        httpx.Response(200, json={"choices": [{"message": {"content": verdict}}]}),
+        check,
+        [],
+        replies=(
+            SAVE,
+            "done It is saved.",
+            "- save it | Saved 1 | yes\ndone It is saved.",
+            SAVE,
+            "done It is saved.",
+            "- save it | Saved 2 | yes\ndone It is saved.",
+        ),
+        checks=True,
+    )
 
 
 @pytest.mark.parametrize("is_on", [False, True], ids=["off", "error"])
