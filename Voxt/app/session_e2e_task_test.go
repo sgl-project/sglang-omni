@@ -29,8 +29,8 @@ func TestSessionTask(t *testing.T) {
 	}, keys)
 	tap(a, hotkey.Task, textEditApp)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
-	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden {
-		t.Fatal("the first task must record in its editor without taking the source app's keyboard")
+	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Quick || v.Width != 508 || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden {
+		t.Fatal("the first task must record directly in the compact card without taking the source app's keyboard")
 	}
 	a.speak()
 	if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
@@ -42,6 +42,9 @@ func TestSessionTask(t *testing.T) {
 		t.Fatalf("end %+v", end)
 	}
 	a.pump("the draft", func() bool { return a.tasksUI.draft != "" })
+	if v := a.taskPanelModel(time.Now()); !v.Quick || !a.panelVisible() || v.Width != 508 {
+		t.Fatalf("task preview: quick=%v, visible=%v, width=%d", v.Quick, a.panelVisible(), v.Width)
+	}
 	// The draft shows in the task panel, with the keyboard: the main window stays where it was.
 	if a.tasksUI.draft != "Tidy the folder." || a.shownPath() == tasksPath || !a.panel.draft || !a.panel.keyed || len(a.tasks.items) != 0 {
 		t.Errorf("draft %q on %s, panel %+v, %d tasks", a.tasksUI.draft, a.shownPath(), a.panel, len(a.tasks.items))
@@ -56,23 +59,47 @@ func TestSessionTask(t *testing.T) {
 
 	// The user sends it: the selection goes along as context.
 	runs := fakeTasks(t, a.app)
-	a.sendTask()
+	a.tasks.missing, a.tasks.noKey = false, false
+	// The main window can redraw the same draft after the compact editor
+	// takes focus. Only the compact editor controls the send shortcut.
+	panel := hudTester(func(c *ui.Context) {
+		state := a.taskPanelModel(time.Now())
+		taskPanelView(c, &state, a.app, &a.tasksUI, a.taskPanelLook())
+	}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
+	panel.SetFocused(true)
+	frames(panel)
+	if !a.tasksUI.draftFocused {
+		t.Fatal("the preview editor did not take focus")
+	}
+	page := ui.NewTester(func(c *ui.Context) {
+		state := a.tasksPageModel(time.Now())
+		if state.InPanel || state.To != "" {
+			t.Fatal("expected a main-window editor")
+		}
+		tasksPage(c, &state, a.app, &a.tasksUI)
+	}, windowWidth, 900)
+	page.SetFocused(false)
+	frames(page)
+	if !a.tasksUI.draftFocused {
+		t.Fatal("the main window cleared the preview editor focus")
+	}
+	tap(a, hotkey.Task, proto.App{BundleID: selfBundleID})
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })
 	task := (*runs)[0]
 	if len(*runs) != 1 || len(task.said) != 1 || task.said[0].words != "Tidy the folder." || !strings.Contains(task.said[0].context, "buy milk") {
 		t.Errorf("sent %+v", task.said)
 	}
-	// The selected card keeps the keyboard so Escape can close it.
-	if item := a.tasks.items[0]; a.panel.draft || !a.panel.keyed || !a.panel.open || a.panel.current != item.id {
+	// Sending gives the keyboard back while the task runs.
+	if item := a.tasks.items[0]; a.panel.draft || a.panel.keyed || a.panel.open || a.panel.current != item.id {
 		t.Errorf("after Send: panel %+v", a.panel)
 	}
-	// Insert directly from the result without reopening the card.
+	// Insert from the background result without reopening the card.
 	task.mu.Lock()
 	task.snap.State, task.snap.Result = harness.Waiting, "Here it is:\n```\nops[op](a, b)\n```"
 	task.mu.Unlock()
 	task.changes <- struct{}{}
 	a.pump("the answer", func() bool { return a.tasks.items[0].snap.State == harness.Waiting })
-	if a.notice != nil || !a.panel.open || !a.panelVisible() || a.panel.current != a.tasks.items[0].id {
+	if a.panel.open || !a.tasks.items[0].unseen || a.panel.current != a.tasks.items[0].id {
 		t.Errorf("the end: notice %+v, panel %+v", a.notice, a.panel)
 	}
 	a.insertTaskAnswer(a.tasks.items[0].id)
@@ -400,6 +427,50 @@ func TestSwitchedTaskOpensMissingDraftWithoutFocus(t *testing.T) {
 	a.pump("draft", func() bool { return a.sess.State.Ended() })
 	if !a.panel.open || !a.panel.draft || a.panel.keyed || a.tasksUI.focusDraft || a.tasksUI.draft == "" {
 		t.Fatalf("open %v, draft %v, keyed %v, text %q", a.panel.open, a.panel.draft, a.panel.keyed, a.tasksUI.draft)
+	}
+}
+
+func TestTaskShortcutKeepsRecording(t *testing.T) {
+	for _, name := range []string{"another app", "blurred panel", "blurred editor", "double tap", "not ready"} {
+		t.Run(name, func(t *testing.T) {
+			_, keys, _ := fileSetup(t, "additional words", &fakeChat{text: "Additional words."})
+			a := newSessionApp(t, helpertest.Opt("front", textEditApp.BundleID), func(s *settings.Settings) {
+				s.Audio.Sounds = false
+				s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
+				if name == "double tap" {
+					s.Features.Task.Trigger = settings.TriggerDouble
+				}
+				s.Features.TasksOn, s.Features.TaskTold = true, true
+			}, keys)
+			fakeTasks(t, a.app)
+			a.tasks.missing, a.tasks.noKey = false, false
+			a.listenForTaskShortcut()
+			a.taskSpoken("keep this draft", "", textEditApp, "", "")
+			a.tasksUI.draftFocused = true
+			front := proto.App{BundleID: selfBundleID}
+			behavior := proto.BehaviorTap
+			switch name {
+			case "another app":
+				front = textEditApp
+			case "blurred panel":
+				a.panel.keyed = false
+			case "blurred editor":
+				a.tasksUI.draftFocused = false
+			case "double tap":
+				behavior = proto.BehaviorDoubleTap
+			case "not ready":
+				a.prefs.Features.TaskTold = false
+			}
+			if v := a.taskPanelModel(a.now()); !a.taskInFront() || !a.panelVisible() || !v.Quick || v.Draft.Ready != (name != "not ready") {
+				t.Fatalf("invalid setup: quick=%t ready=%t", v.Quick, v.Draft.Ready)
+			}
+			a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: behavior, Front: &front})
+			a.pump("task recording", func() bool { return a.sess.State == session.Recording || a.tasks.sending || len(a.tasks.items) > 0 })
+			if a.tasks.sending || len(a.tasks.items) != 0 || !a.sess.Task || !a.sess.State.Live() || a.tasksUI.draft != "keep this draft" {
+				t.Fatalf("expected recording and intact draft, got %v, %q, %d sends", a.sess.State, a.tasksUI.draft, len(a.tasks.items))
+			}
+			a.cancelSession()
+		})
 	}
 }
 

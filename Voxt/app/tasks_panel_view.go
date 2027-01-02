@@ -59,6 +59,7 @@ func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanel
 }
 
 func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look taskPanelLook) {
+	local.draftFocused = false
 	c.SetTheme(sessionCardTheme(look.Palette, look.CardTint, look.Dark, look.Black, true))
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
@@ -106,10 +107,16 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		} else {
 			face = voiceFace(c, ui.Column(c.Key("panel-face")).Shrink(0), look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
 				Padding(0, 18, 14, 18).Gap(10)
-			if len(state.Sessions) > 0 {
+			if state.Quick {
+				face.Padding(10, 14, 10, 14).Gap(6)
+			} else if len(state.Sessions) > 0 {
 				face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8)
 			}
 			face.Children(func() {
+				if state.Quick {
+					quickTaskView(c, state, actions, local)
+					return
+				}
 				panelCard(c, state, actions, local, k, handle)
 				cardResizeEdges(c, cardEdgesAll, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
@@ -193,11 +200,21 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	if task == nil {
 		draft := state.Draft
 		ui.Row(c.Key("new-task-context")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(tok(c.Theme()).Text2).Shrink(0)
-			truncText(c, draft.Folder).FontSize(12).TextColor(tok(c.Theme()).Text2).Selectable()
+			if draft.Inputs.Enabled {
+				if iconButton(c.Key("pick-folder"), icons.FolderOpen, i18n.T("Choose a folder…")).Disabled(draft.Sending || draft.Inputs.Blocked).Clicked() {
+					actions.pickDraftFolder()
+				}
+			} else {
+				ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(tok(c.Theme()).Text2).Shrink(0)
+			}
+			truncText(c, draft.Folder).FontSize(12).TextColor(tok(c.Theme()).Text2).Selectable().Tooltip(draft.Folder)
+			if draft.Inputs.Folder != "" {
+				taskGrantStatus(c, draft.Inputs.Folder, actions, draft.Sending)
+				return
+			}
 			infoTip(c.Key("info"), i18n.T("macOS may show Voxt’s name when it blocks a task from reading another app’s data.")).Shrink(0)
 		})
-		draft.Folder = ""
+		draft.Folder, draft.Inputs.Folder = "", ""
 		taskDraftField(c, &draft, i18n.T("What should it do?"), actions, local, func() {
 			taskFollowUpControls(c, &draft, actions, local.draft)
 		})
@@ -272,8 +289,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 
 // taskDraftField is the one draft, wherever it shows: the words, what
 // keeps them from going, what goes along, and Send. Enter sends, Shift
-// Enter breaks the line. left is what stands beside Send.
-func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) {
+// Enter breaks the line. left is what stands beside Send. The return
+// value reports editor focus in this window, excluding the buttons.
+func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) bool {
 	t := c.Theme()
 	k := tok(t)
 	if draft.Folder != "" {
@@ -340,6 +358,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			local.draftSel = nil // it took: the user's own moves from now on
 		}
 	}
+	taskInputsRow(c, draft.Inputs, actions, draft.Sending)
 	if draft.Selection != "" {
 		ui.Row(c.Key("selection")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, draft.Selection).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
@@ -379,6 +398,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		actions.leaveTaskDraft()
 	}
 	*was = focused
+	return field.Focused()
 }
 
 func taskStopButton(c *ui.Context) bool {

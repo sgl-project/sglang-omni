@@ -34,6 +34,7 @@ func (a *app) nameTask(id, name string) {
 		return
 	}
 	item.name = name
+	a.buildTrayMenu()
 	if !item.private {
 		a.saveTasks()
 	}

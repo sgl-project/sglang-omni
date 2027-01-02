@@ -201,6 +201,7 @@ func (a *app) openTasks() {
 				}
 			}
 			a.tasks.loaded = true
+			a.buildTrayMenu()
 			if a.pruneTasks(time.Now()) || started {
 				a.saveTasks()
 			}

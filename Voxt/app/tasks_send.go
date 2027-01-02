@@ -112,15 +112,27 @@ func (a *app) sendTask() {
 	if a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
+	inputs := a.tasks.inputs
+	if inputs.hasItems() && (a.tasks.to != "" || a.tasks.sglive || inputs.blocked()) {
+		return
+	}
 	item := a.task(a.tasks.to)
 	if item != nil && item.snap.State == harness.Stopping {
 		return // keep the draft until the user chooses to resume
 	}
 	if item == nil {
-		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
+		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.draftDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
-	a.sayToTask(item, words, taskContext(a.tasks.selection), false, "")
+	a.sayToTask(item, words, inputs.context(taskContext(a.tasks.selection)), false, "")
+}
+
+// The menu is cached, so update it even if the task's status stays the same.
+func (a *app) setTaskSending(item *taskItem, sending bool) {
+	a.tasks.sending, item.sending = sending, sending
+	if !a.quitting {
+		a.buildTrayMenu()
+	}
 }
 
 // sayToTask gives item the user's words, whatever it does: harness puts
@@ -139,7 +151,8 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 		a.syncTaskPanel()
 		return
 	}
-	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
+	a.tasks.problem = nil
+	a.setTaskSending(item, true)
 	private := !a.prefs.Privacy.KeepHistory
 	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
@@ -160,6 +173,11 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 	// Existing conversations stay bound to their folder, even after the
 	// default changes. A live runtime may still have its old working directory.
 	bound := a.task(item.id) != nil
+	var inputs *taskInputs
+	if !bound && a.tasks.sendingTo == item.id {
+		inputs = a.tasks.inputs
+	}
+	background := a.tasks.quick && !bound && a.panel.open && a.panel.draft && a.panel.current == "" && !a.tasksWatched() && !item.sglive
 	sleeping := item.sleeping
 	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
 	back := home
@@ -187,15 +205,18 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			st, statErr := os.Stat(item.dir)
 			missingFolder = statErr != nil || !st.IsDir()
 		}
+		err = inputs.validate()
 		if missingFolder || browserProblem != "" {
 			err = errTaskBlocked
-		} else if fresh {
+		} else if err == nil && fresh {
 			cfg, err = a.taskConfig(item.dir, item.model)
 			configureTaskBrowser(&cfg, computer, remember, account)
 		}
 		var before *taskFolderScan
 		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
 			before = scanTaskFolder(item.dir)
+			// Keychain access and the initial scan can outlast a file replacement.
+			err = inputs.validate()
 		}
 		if err == nil && fresh && run != nil {
 			run.Close() // a conversation is in one process at a time
@@ -205,7 +226,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 		}
 		a.post(func() {
 			draft := a.tasks.sendingDraft
-			a.tasks.sending, item.sending = false, false
+			a.setTaskSending(item, false)
 			a.tasks.sendingDraft, a.tasks.sendingTo = "", ""
 			if a.quitting {
 				return
@@ -285,6 +306,11 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			a.tasks.items = slices.Insert(a.tasks.items, 0, item)
 			if draft != "" {
 				a.draftSent(draft)
+				// Speech can start a new draft during setup. Keep its explicit
+				// choices, but never forward them to an existing conversation.
+				if a.tasks.inputs == inputs && (a.tasksUI.draft == "" || a.tasks.to != "") {
+					a.tasks.inputs = nil
+				}
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
 			if a.shownPath() == tasksPath && a.tasksUI.query != "" {
@@ -292,6 +318,10 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 					a.tasksUI.sent = map[string]bool{}
 				}
 				a.tasksUI.sent[item.id] = true
+			}
+			item.background = item.background || background
+			if background && a.panel.current == "" && a.tasksUI.draft == "" {
+				a.panel.selected = false
 			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()
@@ -473,6 +503,7 @@ func (a *app) sleepTasks() {
 func (a *app) draftSent(words string) {
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	if draft == words {
+		a.tasks.quick = false
 		a.tasksUI.draft = ""
 		a.tasks.to, a.tasks.target, a.tasks.field = "", proto.App{}, ""
 		a.tasks.home, a.tasks.spoken = proto.App{}, false

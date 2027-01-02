@@ -271,6 +271,13 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if d.Hold {
 			hold = e.Binding
 		}
+		if d.Feature == hotkey.Task && !d.Hold && e.Behavior == proto.BehaviorTap && isSelf(target) &&
+			a.quickTaskPreview() && a.taskInFront() && a.panelVisible() && a.panel.keyed &&
+			a.tasksUI.draftFocused && a.tasksUI.renameTaskID == "" && !a.tasks.sending && !a.sess.State.Live() &&
+			a.taskPanelModel(a.now()).Draft.Ready {
+			a.sendTask()
+			return
+		}
 		if (d.Feature == hotkey.Task || d.Feature == hotkey.Transcribe) && isSelf(target) && a.focusedTaskSpeech() {
 			a.recordTaskCard(d.Feature, hold)
 			return
@@ -319,7 +326,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.taskKeyPressed() // tasks_controller.go: whom the words are for
 			req.Task = true
 			if id, _ := a.startSessionID(req); id != "" {
-				a.panelListen()
+				a.listenForTaskShortcut()
 			}
 			return
 		}
