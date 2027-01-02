@@ -19,6 +19,9 @@ from sglang_omni.config import resolve_stage_factory_args
 from sglang_omni.config.path import ConfigPath
 from sglang_omni.models.minimax_music3 import model_runner as music3_runner
 from sglang_omni.models.minimax_music3 import sglang_model as music3_model
+from sglang_omni.models.minimax_music3 import (
+    sglang_request_builder as music3_sglang_builder,
+)
 from sglang_omni.models.minimax_music3 import stages as music3_stages
 from sglang_omni.models.minimax_music3.acoustic import (
     MiniMaxMusic3AcousticScheduler,
@@ -44,6 +47,7 @@ from sglang_omni.models.minimax_music3.prompt import (
     AUDIO_CODE_OFFSET,
     SPECIAL_TOKEN_IDS,
 )
+from sglang_omni.models.minimax_music3.request_builders import build_ttm_state
 from sglang_omni.models.minimax_music3.rvq_cuda_graph import RVQDepthCudaGraphRunner
 from sglang_omni.models.minimax_music3.rvq_decoder import (
     RVQDepthDecoder,
@@ -54,7 +58,9 @@ from sglang_omni.models.minimax_music3.sglang_request_builder import build_strea
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
+from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.scheduling.pipeline_state import store_state
 from sglang_omni.scheduling.types import SchedulerRequest
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 
@@ -1179,3 +1185,51 @@ def test_async_decode_switch_reaches_the_scheduler_and_offload_stays_sync(
     assert create(**disabled).enable_async_decode is False
     assert create(**executor_args(config)).enable_async_decode is True
     assert not create("/models/minimax", enable_serial_offload=True).enable_async_decode
+
+
+def test_build_sglang_minimax_request_reuses_preprocessed_prompt_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When preprocessing already populated MiniMaxMusic3State, AR request building reuses it instead of running build_ttm_state a second time."""
+
+    class RecordingTokenizer:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        def __call__(
+            self, prompt: str, *, return_tensors: str
+        ) -> dict[str, torch.Tensor]:
+            assert return_tensors == "pt"
+            self.prompts.append(prompt)
+            return {"input_ids": torch.tensor([[10, 20, 30, 40]], dtype=torch.long)}
+
+    payload = StagePayload(
+        request_id="req-preprocessed",
+        request=OmniRequest(
+            inputs="[Verse]\nNowhere man",
+            params={"max_new_tokens": 120},
+            metadata={
+                "tts_params": {
+                    "instructions": "Warm acoustic rock",
+                    "seed": 11,
+                }
+            },
+        ),
+        data={},
+    )
+    prebuilt_state = build_ttm_state(payload)
+    store_state(payload, prebuilt_state)
+    tokenizer = RecordingTokenizer()
+
+    def reject_rebuild(unused_payload: StagePayload) -> None:
+        raise AssertionError("build_ttm_state ran again for a preprocessed payload")
+
+    monkeypatch.setattr(music3_sglang_builder, "build_ttm_state", reject_rebuild)
+
+    request_data = music3_sglang_builder.build_sglang_minimax_request(
+        payload, tokenizer
+    )
+
+    assert tokenizer.prompts == [prebuilt_state.prompt]
+    assert request_data.minimax_state == prebuilt_state
+    assert request_data.prompt_tokens == 4

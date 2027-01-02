@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from sglang_omni.models.minimax_music3.prompt import (
+    clean_caption,
+    normalize_lyrics,
+    strip_markdown_residuals,
+)
 from sglang_omni.models.minimax_music3.request_builders import build_ttm_state
 from sglang_omni.proto import OmniRequest, StagePayload
 
@@ -81,3 +88,74 @@ def test_request_data_asks_the_scheduler_to_enforce_limits() -> None:
     )
 
     assert MiniMaxMusic3SGLangRequestData().enforce_request_limits is True
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected"),
+    [
+        ("**bold** text", "bold text"),
+        ("****nested****", "nested"),
+        ("***a**", "*a"),
+        ("****a***", "**a*"),
+        ("**a***b**", "a*b**"),
+        ("****a****b****", "ab"),
+        ("x **** y", "x **** y"),
+        ("****", ""),
+        ("**unclosed", "**unclosed"),
+        ("**a*b**", "**a*b**"),
+        ("foo\n---\nbar", "foo\n\nbar"),
+        ("foo\n---\n---\nbar", "foo\n\n\nbar"),
+        ("foo\n---\n\n---\nbar", "foo\n\nbar"),
+        ("\n\n---\n\nfoo", "\nfoo"),
+        ("\n\n---\n\n", ""),
+    ],
+)
+def test_strip_markdown_residuals_preserves_nested_bold_and_rule_edge_cases(
+    raw_text: str, expected: str
+) -> None:
+    cleaned = strip_markdown_residuals(raw_text)
+
+    assert cleaned == expected, f"unexpected cleaned output for {raw_text!r}"
+
+
+@pytest.mark.parametrize(
+    ("caption", "expected"),
+    [
+        ("**" * 16384 + "a" + "**" * 16384, "a"),
+        ("\n" * 40000 + "!", "\n!"),
+    ],
+    ids=["deeply_nested_bold_markers", "long_blank_line_prefix"],
+)
+def test_clean_caption_processes_large_repetitive_inputs_in_linear_time(
+    caption: str, expected: str
+) -> None:
+    max_elapsed_seconds = 0.5
+
+    start_seconds = time.perf_counter()
+    cleaned = clean_caption(caption)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert cleaned == expected
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"clean_caption took {elapsed_seconds:.3f}s on {len(caption)} chars"
+
+
+def test_normalize_lyrics_lowercases_tags_and_handles_unclosed_brackets_in_linear_time() -> (
+    None
+):
+    bracket_count = 20000
+    unclosed_lyrics = "[" * bracket_count
+    mixed_lyrics = "[Verse]\nHello [A[B] []"
+    max_elapsed_seconds = 0.5
+
+    mixed_normalized = normalize_lyrics(mixed_lyrics)
+    start_seconds = time.perf_counter()
+    unclosed_normalized = normalize_lyrics(unclosed_lyrics)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert mixed_normalized == "[start]\n[verse]\nHello\n[a[b]\n[]"
+    assert unclosed_normalized == f"[start]\n{unclosed_lyrics}"
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"normalize_lyrics took {elapsed_seconds:.3f}s on {len(unclosed_lyrics)} chars"
