@@ -543,3 +543,42 @@ def test_voxcpm_stage_uses_engine_stage_config_and_bounds_kv_capacity() -> None:
     assert VoxCPM2PipelineConfig.stage_config_types["tts_engine"] is EngineStageConfig
     assert resolved_view(unbounded).max_total_tokens == 8 * 4096 + 8
     assert resolved_view(explicit).max_total_tokens == 16384
+
+
+def test_diffusion_graph_step_counts_wire_through_factory_args(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Configured custom diffusion step counts flow from FactoryArgs to graph setup."""
+    config = ConfigManager(VoxCPMPipelineConfig(model_path="checkpoint")).merge_config(
+        [("tts_engine.factory.diffusion_graph_step_counts", [5, 8])]
+    )
+    factory_args = resolve_stage_factory_args(config.stage_named("tts_engine"), config)
+    assert factory_args["diffusion_graph_step_counts"] == [5, 8]
+
+    monkeypatch.setattr(
+        engine_builder,
+        "get_exec",
+        lambda: SimpleNamespace(
+            graph=SimpleNamespace(
+                cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(bs=[1, 2]))
+            )
+        ),
+    )
+    captured: list[tuple[list[int], list[int] | None]] = []
+
+    def record_init(
+        buckets: list[int], additional_step_counts: list[int] | None = None
+    ) -> None:
+        captured.append((buckets, additional_step_counts))
+
+    builder = VoxCPMEngineBuilder(
+        variant="voxcpm",
+        diffusion_graph_step_counts=factory_args["diffusion_graph_step_counts"],
+    )
+    builder.post_cuda_graph_setup(
+        SimpleNamespace(init_diffusion_graphs=record_init), SimpleNamespace()
+    )
+    assert captured == [([1, 2], [5, 8])]
+
+    with pytest.raises(ValueError, match="step counts"):
+        VoxCPMEngineBuilder(variant="voxcpm", diffusion_graph_step_counts=[0])

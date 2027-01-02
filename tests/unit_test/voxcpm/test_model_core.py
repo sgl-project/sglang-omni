@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -22,6 +23,9 @@ from sglang_omni.models.voxcpm_common.core import (
     MiniCPMLongRoPE,
     UnifiedCFM,
     VoxCPMLocDiT,
+)
+from sglang_omni.models.voxcpm_common.diffusion_graph import (
+    normalize_diffusion_step_counts,
 )
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.weights import load_voxcpm_weights
@@ -969,3 +973,286 @@ def test_audio_vae_arena_matches_full_causal_decode_across_permuted_slots() -> N
     torch.testing.assert_close(stitched_zero, reference[0:1], atol=1e-4, rtol=1e-4)
     torch.testing.assert_close(stitched_one, reference[1:2], atol=1e-4, rtol=1e-4)
     torch.testing.assert_close(reused, step_one[0:1], atol=1e-5, rtol=1e-5)
+
+
+class DiffusionBoundaryModel(core.VoxCPMCore):
+    """Replace expensive checkpoint arithmetic while exercising graph and state handling."""
+
+    def __init__(self, device: str) -> None:
+        nn.Module.__init__(self)
+        self.hidden_size = 4
+        self.feat_dim = 4
+        self.patch_size = 2
+        self.feat_decoder = SimpleNamespace(inference_timesteps=10)
+        self.state_pool = VoxCPMRequestStatePool(
+            6, 4, 2, 4, device=torch.device(device), dtype=torch.float32
+        )
+        self.audio_vae_arena = None
+        self.audio_vae_graphs = None
+        self.vae = None
+        self.diffusion_step_graphs = {}
+        self.custom_diffusion_step_graphs = {}
+        self.diffusion_graph_cache = None
+        self.diffusion_graph_pool = None
+        self.executed_steps: list[int] = []
+
+    def run_diffusion(
+        self,
+        hidden_states: torch.Tensor,
+        cond: torch.Tensor,
+        *,
+        temperature: torch.Tensor,
+        cfg_value: torch.Tensor,
+        z_noise: torch.Tensor,
+        inference_timesteps: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        self.executed_steps.append(inference_timesteps)
+        latents = (
+            cond
+            + z_noise * temperature[:, None, None]
+            + hidden_states[:, :4, None] * cfg_value[:, None, None]
+            + inference_timesteps
+        ).transpose(1, 2)
+        feedback = latents.mean(dim=1)
+        stop_flags = (feedback.sum(dim=1) > 0).long()
+        return latents, stop_flags, feedback
+
+
+class FakeCapturedGraph:
+    def __init__(
+        self,
+        boundary: DiffusionBoundaryModel,
+        inputs: dict[str, torch.Tensor],
+        outputs: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        step_count: int,
+    ) -> None:
+        self.boundary = boundary
+        self.inputs = inputs
+        self.outputs = outputs
+        self.step_count = step_count
+
+    def replay(self) -> None:
+        generated = DiffusionBoundaryModel.run_diffusion(
+            self.boundary,
+            self.inputs["hidden_states"],
+            self.inputs["cond"],
+            temperature=self.inputs["temperature"],
+            cfg_value=self.inputs["cfg_value"],
+            z_noise=self.inputs["z_noise"],
+            inference_timesteps=self.step_count,
+        )
+        for output_buffer, output in zip(self.outputs, generated):
+            output_buffer.copy_(output)
+
+    def reset(self) -> None:
+        return None
+
+
+class FakeGraphBackend:
+    def __init__(self, boundary: DiffusionBoundaryModel) -> None:
+        self.boundary = boundary
+        self.replayed_steps: list[int] = []
+        self.captured_calls: list[int] = []
+
+    def graph_pool_handle(self) -> tuple[int, int]:
+        return (0, 0)
+
+    def supports_non_reclaiming_capture(self) -> bool:
+        return True
+
+    @contextmanager
+    def capture(self, **_kwargs):
+        graph = SimpleNamespace(replay=lambda: None, reset=lambda: None)
+        yield graph
+
+
+def install_fake_cpu_graphs(
+    model_instance: DiffusionBoundaryModel,
+    batch_sizes: list[int],
+    additional_step_counts: list[int],
+) -> None:
+    backend = FakeGraphBackend(model_instance)
+    with patch.object(
+        core.current_platform, "get_device_graph_backend", return_value=backend
+    ):
+        model_instance.init_diffusion_graphs(batch_sizes, additional_step_counts)
+    assert model_instance.diffusion_graph_cache is not None
+    for (
+        step_count,
+        _bucket,
+    ), entry in model_instance.diffusion_graph_cache.graphs.items():
+        fake_graph = FakeCapturedGraph(
+            model_instance, entry.inputs, entry.outputs, step_count
+        )
+
+        def replay_and_record(
+            captured_graph: FakeCapturedGraph = fake_graph,
+            steps: int = step_count,
+        ) -> None:
+            backend.replayed_steps.append(steps)
+            captured_graph.replay()
+
+        entry.graph = SimpleNamespace(replay=replay_and_record, reset=lambda: None)
+    model_instance.executed_steps.clear()
+    return backend
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="CUDA required"
+                ),
+            ],
+        ),
+    ],
+)
+def test_diffusion_graph_groups_preserve_state_and_fallback(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cached, padded, mixed, oversized and repeated groups preserve eager outputs and row ownership."""
+    model_instance = DiffusionBoundaryModel(device)
+    initial_latents = torch.arange(56, device=device).reshape(7, 2, 4).float() / 10
+    counts_by_case = [[5, 10, 7, 5], [5, 5, 5], [5] * 5, [10], [5], [2, 3, 6, 8]]
+    expected_outputs = []
+    expected_feedback = []
+    for counts in counts_by_case:
+        batch_size = len(counts)
+        rows = torch.arange(batch_size, device=device).flip(0)
+        model_instance.state_pool.latents.copy_(initial_latents)
+        model_instance.state_pool.feedback.zero_()
+        generated = model_instance.generate_batch(
+            torch.arange(batch_size * 8, device=device).reshape(batch_size, 8).float(),
+            rows,
+            temperature=torch.linspace(0.5, 1, batch_size, device=device),
+            cfg_value=torch.linspace(1, 2, batch_size, device=device),
+            z_noise=torch.ones(batch_size, 4, 2, device=device),
+            inference_timesteps=torch.tensor(counts, device=device, dtype=torch.long),
+        )
+        expected_outputs.append(
+            {name: tensor.clone() for name, tensor in generated.items()}
+        )
+        expected_feedback.append(model_instance.state_pool.feedback.clone())
+
+    if device == "cpu":
+        backend = install_fake_cpu_graphs(model_instance, [1, 2, 4], [5])
+    else:
+        backend = None
+        model_instance.init_diffusion_graphs([1, 2, 4], [5])
+    assert model_instance.feat_decoder.inference_timesteps == 10
+    assert model_instance.diffusion_graph_cache is not None
+    assert len(model_instance.diffusion_graph_cache.graphs) == 6
+
+    for counts, expected, feedback in zip(
+        counts_by_case, expected_outputs, expected_feedback
+    ):
+        batch_size = len(counts)
+        rows = torch.arange(batch_size, device=device).flip(0)
+        model_instance.state_pool.latents.copy_(initial_latents)
+        model_instance.state_pool.feedback.zero_()
+        model_instance.state_pool.steps.zero_()
+        model_instance.executed_steps.clear()
+        if backend is not None:
+            backend.replayed_steps.clear()
+        generated = model_instance.generate_batch(
+            torch.arange(batch_size * 8, device=device).reshape(batch_size, 8).float(),
+            rows,
+            temperature=torch.linspace(0.5, 1, batch_size, device=device),
+            cfg_value=torch.linspace(1, 2, batch_size, device=device),
+            z_noise=torch.ones(batch_size, 4, 2, device=device),
+            inference_timesteps=torch.tensor(counts, device=device, dtype=torch.long),
+        )
+        for name in expected:
+            torch.testing.assert_close(generated[name], expected[name], rtol=0, atol=0)
+        torch.testing.assert_close(
+            model_instance.state_pool.feedback, feedback, rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            model_instance.state_pool.latents[batch_size:], initial_latents[batch_size:]
+        )
+        assert model_instance.state_pool.steps.tolist() == [1] * batch_size + [0] * (
+            7 - batch_size
+        )
+        expected_eager = sorted(
+            {
+                count
+                for count in counts
+                if count not in (5, 10) or counts.count(count) not in (1, 2, 4)
+            }
+        )
+        if backend is not None:
+            expected_replayed = sorted(
+                {
+                    count
+                    for count in counts
+                    if count in (5, 10) and counts.count(count) in (1, 2, 4)
+                }
+            )
+            assert backend.replayed_steps == expected_replayed
+        else:
+            assert model_instance.executed_steps == expected_eager
+
+    parameters = {
+        "hidden_states": torch.ones(3, 8, device=device),
+        "rows": torch.arange(3, device=device),
+        "temperature": torch.ones(3, device=device),
+        "cfg_value": torch.ones(3, device=device),
+        "z_noise": torch.ones(3, 4, 2, device=device),
+    }
+    model_instance.state_pool.latents.copy_(initial_latents)
+    expected = model_instance.generate_batch(
+        **parameters,
+        inference_timesteps=torch.tensor([10, 10, 10], device=device, dtype=torch.long),
+    )
+    saved_latents = expected["latents"].clone()
+    model_instance.state_pool.latents.copy_(initial_latents)
+    model_instance.executed_steps.clear()
+    if backend is not None:
+        backend.replayed_steps.clear()
+    generated = model_instance.generate_batch_graphed(**parameters)
+    torch.testing.assert_close(generated["latents"], saved_latents, rtol=0, atol=0)
+    if backend is not None:
+        assert backend.replayed_steps == [10]
+    else:
+        assert model_instance.executed_steps == []
+    assert model_instance.feat_decoder.inference_timesteps == 10
+    monkeypatch.setattr(
+        core.current_platform, "get_device_graph_backend", lambda _dev: None
+    )
+    model_instance.init_diffusion_graphs([])
+    assert model_instance.diffusion_graph_max_bs == 0
+
+
+@pytest.mark.parametrize("counts", [[0], [-1], [True], [1.5], [1, 2, 3, 4, 5]])
+def test_diffusion_graph_configuration_rejects_invalid_or_unbounded_counts(
+    counts: list[int],
+) -> None:
+    model_instance = DiffusionBoundaryModel("cpu")
+    with pytest.raises(ValueError, match="step counts"):
+        model_instance.init_diffusion_graphs([1], counts)
+    with pytest.raises(ValueError, match="step counts"):
+        normalize_diffusion_step_counts(10, counts)
+
+
+def test_arena_diffusion_graphs_capture_custom_step_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Arena mode populates default step buckets and (step, bucket) custom entries."""
+    model_instance = DiffusionBoundaryModel("cpu")
+    model_instance.audio_vae_arena = SimpleNamespace(
+        spare_slot=6,
+        layer_tables=[],
+    )
+    backend = FakeGraphBackend(model_instance)
+    monkeypatch.setattr(
+        core.current_platform, "get_device_graph_backend", lambda _dev: backend
+    )
+    model_instance.init_diffusion_graphs([1, 2], additional_step_counts=[5])
+    assert sorted(model_instance.diffusion_step_graphs) == [1, 2]
+    assert sorted(model_instance.custom_diffusion_step_graphs) == [(5, 1), (5, 2)]
+    assert model_instance.diffusion_graph_cache is None

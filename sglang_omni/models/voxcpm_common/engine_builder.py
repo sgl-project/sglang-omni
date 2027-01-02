@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +20,9 @@ from transformers import PretrainedConfig
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
+from sglang_omni.models.voxcpm_common.diffusion_graph import (
+    validate_additional_diffusion_step_counts,
+)
 from sglang_omni.models.voxcpm_common.engine_io import (
     CJKSplitTokenizer,
     RequestBuilder,
@@ -88,12 +92,19 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
     context_length = 32768
 
     def __init__(
-        self, *, variant: str, total_gpu_memory_fraction: float | None = None
+        self,
+        *,
+        variant: str,
+        total_gpu_memory_fraction: float | None = None,
+        diffusion_graph_step_counts: Sequence[int] | None = None,
     ) -> None:
         if variant not in {"voxcpm", "voxcpm2"}:
             raise ValueError(f"unsupported VoxCPM variant: {variant}")
         else:
             pass
+        self.diffusion_graph_step_counts = validate_additional_diffusion_step_counts(
+            diffusion_graph_step_counts
+        )
         self.variant: Literal["voxcpm", "voxcpm2"] = (
             "voxcpm2" if variant == "voxcpm2" else "voxcpm"
         )
@@ -298,7 +309,13 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         diffusion_buckets = [
             bs for bs in requested if bs <= 8 or bs % 16 == 0 or bs == max_bs
         ]
-        model.init_diffusion_graphs(diffusion_buckets)
+        if self.diffusion_graph_step_counts is None:
+            model.init_diffusion_graphs(diffusion_buckets)
+        else:
+            model.init_diffusion_graphs(
+                diffusion_buckets,
+                additional_step_counts=self.diffusion_graph_step_counts,
+            )
 
     def make_model_runner(
         self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor

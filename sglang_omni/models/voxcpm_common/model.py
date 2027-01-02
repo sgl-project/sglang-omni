@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -116,8 +116,14 @@ class VoxCPMModelBase(nn.Module):
             decode_vae=decode_vae,
         )
 
-    def init_diffusion_graphs(self, batch_sizes: list[int]) -> None:
-        self.model.init_diffusion_graphs(batch_sizes)
+    def init_diffusion_graphs(
+        self,
+        batch_sizes: list[int],
+        additional_step_counts: Sequence[int] | None = None,
+    ) -> None:
+        self.model.init_diffusion_graphs(
+            batch_sizes, additional_step_counts=additional_step_counts
+        )
 
     @property
     def diffusion_graph_max_bs(self) -> int:

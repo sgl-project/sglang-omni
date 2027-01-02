@@ -6,6 +6,8 @@ from __future__ import annotations
 import copy
 import logging
 import math
+from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Literal
 
@@ -22,6 +24,10 @@ from sglang_omni.models.voxcpm_common.audio_vae_arena import (
     AudioVAEGraphRunner,
     AudioVAEStateArena,
 )
+from sglang_omni.models.voxcpm_common.diffusion_graph import (
+    DiffusionGraphCache,
+    normalize_diffusion_step_counts,
+)
 from sglang_omni.models.voxcpm_common.kernels import (
     HAS_TRITON,
     apply_fused_causal_rotary_embedding,
@@ -30,7 +36,11 @@ from sglang_omni.models.voxcpm_common.payload_types import DEFAULT_V1_PREFIX_PAT
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.platforms import current_platform
-from sglang_omni.platforms.device_graph import ReplayableGraph
+from sglang_omni.platforms.device_graph import (
+    DeviceGraphBackend,
+    DeviceGraphPool,
+    ReplayableGraph,
+)
 from sglang_omni.utils.json import JsonValue
 from sglang_omni.vendor.sglang.layers import (
     MergedColumnParallelLinear,
@@ -1183,6 +1193,10 @@ class VoxCPMCore(nn.Module):
     audio_vae_arena: AudioVAEStateArena | None = None
     audio_vae_graphs: AudioVAEGraphRunner | None = None
     diffusion_step_graphs: dict[int, DiffusionGraphEntry] | None = None
+    custom_diffusion_step_graphs: dict[tuple[int, int], DiffusionGraphEntry] | None = (
+        None
+    )
+    diffusion_graph_cache: DiffusionGraphCache | None = None
 
     def __init__(
         self,
@@ -1301,6 +1315,10 @@ class VoxCPMCore(nn.Module):
         self.audio_vae_arena: AudioVAEStateArena | None = None
         self.audio_vae_graphs: AudioVAEGraphRunner | None = None
         self.diffusion_step_graphs: dict[int, DiffusionGraphEntry] = {}
+        self.custom_diffusion_step_graphs: dict[
+            tuple[int, int], DiffusionGraphEntry
+        ] = {}
+        self.diffusion_graph_cache: DiffusionGraphCache | None = None
 
     def prepare_for_inference(self, *, compile_local: bool = False) -> None:
         """Fuse causal LM norms/RoPE, pack local projections, and precompute CFM schedules."""
@@ -1581,35 +1599,49 @@ class VoxCPMCore(nn.Module):
             if z_noise is None
             else z_noise
         )
-        latents = torch.empty(
-            rows.numel(),
-            self.patch_size,
-            self.feat_dim,
-            device=hidden_states.device,
-            dtype=hidden_states.dtype,
-        )
-        stop_flag = torch.empty(
-            rows.numel(), device=hidden_states.device, dtype=torch.long
-        )
-        feedback = torch.empty(
-            rows.numel(),
-            self.hidden_size,
-            device=hidden_states.device,
-            dtype=hidden_states.dtype,
-        )
-        for step_count in unique_steps:
-            indices = (step_counts == int(step_count)).nonzero(as_tuple=True)[0]
-            group_latents, group_stop, group_feedback = self.run_diffusion(
-                hidden_states.index_select(0, indices),
-                cond.index_select(0, indices),
-                temperature=temperature.index_select(0, indices),
-                cfg_value=cfg_value.index_select(0, indices),
-                z_noise=noise.index_select(0, indices),
-                inference_timesteps=int(step_count),
+        if len(unique_steps) == 1:
+            latents, stop_flag, feedback = self.run_diffusion_with_graph(
+                hidden_states,
+                cond,
+                temperature=temperature,
+                cfg_value=cfg_value,
+                z_noise=noise,
+                inference_timesteps=int(unique_steps[0]),
+                allow_padding=False,
             )
-            latents.index_copy_(0, indices, group_latents)
-            stop_flag.index_copy_(0, indices, group_stop)
-            feedback.index_copy_(0, indices, group_feedback)
+        else:
+            latents = torch.empty(
+                rows.numel(),
+                self.patch_size,
+                self.feat_dim,
+                device=hidden_states.device,
+                dtype=hidden_states.dtype,
+            )
+            stop_flag = torch.empty(
+                rows.numel(), device=hidden_states.device, dtype=torch.long
+            )
+            feedback = torch.empty(
+                rows.numel(),
+                self.hidden_size,
+                device=hidden_states.device,
+                dtype=hidden_states.dtype,
+            )
+            for step_count in unique_steps:
+                indices = (step_counts == int(step_count)).nonzero(as_tuple=True)[0]
+                group_latents, group_stop, group_feedback = (
+                    self.run_diffusion_with_graph(
+                        hidden_states.index_select(0, indices),
+                        cond.index_select(0, indices),
+                        temperature=temperature.index_select(0, indices),
+                        cfg_value=cfg_value.index_select(0, indices),
+                        z_noise=noise.index_select(0, indices),
+                        inference_timesteps=int(step_count),
+                        allow_padding=False,
+                    )
+                )
+                latents.index_copy_(0, indices, group_latents)
+                stop_flag.index_copy_(0, indices, group_stop)
+                feedback.index_copy_(0, indices, group_feedback)
         self.state_pool.update(
             rows, feedback=feedback, latents=latents, stop_flag=stop_flag
         )
@@ -1620,8 +1652,122 @@ class VoxCPMCore(nn.Module):
             pass
         return output
 
+    def capture_arena_diffusion_step_graph(
+        self,
+        *,
+        bucket: int,
+        step_count: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        backend: DeviceGraphBackend,
+        diff_pool: DeviceGraphPool,
+        capture_stream: torch.Stream | None,
+    ) -> DiffusionGraphEntry:
+        device_module = torch.get_device_module(device)
+        padding_row = int(self.state_pool.padding_row)
+        hidden_buffer = torch.zeros(
+            bucket, 2 * self.hidden_size, device=device, dtype=dtype
+        )
+        rows_buffer = torch.full(
+            (bucket,), padding_row, device=device, dtype=torch.long
+        )
+        noise_buffer = torch.zeros(
+            bucket,
+            self.feat_dim,
+            self.patch_size,
+            device=device,
+            dtype=dtype,
+        )
+        out_latents_bct = torch.empty(
+            bucket, self.feat_dim, self.patch_size, device=device, dtype=dtype
+        )
+        out_next_token_ids = torch.empty(bucket, device=device, dtype=torch.long)
+        out_stopped = torch.empty(bucket, device=device, dtype=torch.bool)
+        out_reached_limit = torch.empty(bucket, device=device, dtype=torch.bool)
+
+        def run_step(
+            hidden_in: torch.Tensor = hidden_buffer,
+            rows_in: torch.Tensor = rows_buffer,
+            noise_in: torch.Tensor = noise_buffer,
+            latents_out: torch.Tensor = out_latents_bct,
+            next_tokens_out: torch.Tensor = out_next_token_ids,
+            stopped_out: torch.Tensor = out_stopped,
+            limit_out: torch.Tensor = out_reached_limit,
+        ) -> None:
+            conditioning = self.state_pool.latents.index_select(0, rows_in).transpose(
+                1, 2
+            )
+            temperature = self.state_pool.temperature.index_select(0, rows_in)
+            cfg_value = self.state_pool.cfg_value.index_select(0, rows_in)
+            latents, stop_flag, feedback = self.run_diffusion(
+                hidden_in,
+                conditioning,
+                temperature=temperature,
+                cfg_value=cfg_value,
+                z_noise=noise_in,
+                inference_timesteps=step_count,
+            )
+            next_tokens, stopped, reached_limit = self.state_pool.advance_step(
+                rows_in,
+                feedback=feedback,
+                latents=latents,
+                stop_flag=stop_flag,
+            )
+            latents_out.copy_(latents.transpose(1, 2))
+            next_tokens_out.copy_(next_tokens)
+            stopped_out.copy_(stopped)
+            limit_out.copy_(reached_limit)
+
+        stream_context: AbstractContextManager[object] = (
+            nullcontext()
+            if capture_stream is None
+            else device_module.stream(capture_stream)
+        )
+        if capture_stream is not None:
+            capture_stream.wait_stream(device_module.current_stream(device))
+        else:
+            pass
+        with stream_context:
+            for _ in range(3):
+                run_step()
+        if capture_stream is not None:
+            capture_stream.synchronize()
+        else:
+            pass
+        self.state_pool.zero_rows(torch.tensor([padding_row], device=device))
+        with backend.capture(
+            pool=diff_pool, stream=capture_stream, thread_local_errors=True
+        ) as graph:
+            run_step()
+        if capture_stream is not None:
+            capture_stream.synchronize()
+        else:
+            pass
+        self.state_pool.zero_rows(torch.tensor([padding_row], device=device))
+        return DiffusionGraphEntry(
+            graph=graph,
+            hidden_states=hidden_buffer,
+            rows=rows_buffer,
+            z_noise=noise_buffer,
+            latents_bct=out_latents_bct,
+            next_token_ids=out_next_token_ids,
+            stopped=out_stopped,
+            reached_limit=out_reached_limit,
+        )
+
     @torch.no_grad()
-    def init_diffusion_graphs(self, batch_sizes: list[int]) -> None:
+    def init_diffusion_graphs(
+        self,
+        batch_sizes: list[int],
+        additional_step_counts: Sequence[int] | None = None,
+    ) -> None:
+        default_steps = int(self.feat_decoder.inference_timesteps)
+        step_counts = normalize_diffusion_step_counts(
+            default_steps, additional_step_counts
+        )
+        self.diffusion_step_graphs = {}
+        self.custom_diffusion_step_graphs = {}
+        self.diffusion_graph_cache = None
         device = self.state_pool.feedback.device
         backend = current_platform.get_device_graph_backend(device)
         if backend is None:
@@ -1634,149 +1780,40 @@ class VoxCPMCore(nn.Module):
         else:
             pass
         dtype = self.state_pool.feedback.dtype
-        steps = int(self.feat_decoder.inference_timesteps)
-        device_module = torch.get_device_module(device)
         diff_pool = backend.graph_pool_handle()
-        capture_stream = device_module.Stream(device=device)
-        self.diffusion_step_graphs = {}
-        self.diffusion_graphs: dict[
-            int,
-            tuple[
-                ReplayableGraph,
-                dict[str, torch.Tensor],
-                torch.Tensor,
-                torch.Tensor,
-                torch.Tensor,
-            ],
-        ] = {}
-        padding_row = int(self.state_pool.padding_row)
-        for bucket in reversed(buckets):
-            if self.audio_vae_arena is not None:
-                hidden_buffer = torch.zeros(
-                    bucket, 2 * self.hidden_size, device=device, dtype=dtype
-                )
-                rows_buffer = torch.full(
-                    (bucket,), padding_row, device=device, dtype=torch.long
-                )
-                noise_buffer = torch.zeros(
-                    bucket,
-                    self.feat_dim,
-                    self.patch_size,
-                    device=device,
-                    dtype=dtype,
-                )
-                out_latents_bct = torch.empty(
-                    bucket, self.feat_dim, self.patch_size, device=device, dtype=dtype
-                )
-                out_next_token_ids = torch.empty(
-                    bucket, device=device, dtype=torch.long
-                )
-                out_stopped = torch.empty(bucket, device=device, dtype=torch.bool)
-                out_reached_limit = torch.empty(bucket, device=device, dtype=torch.bool)
-
-                def run_step(
-                    hidden_in: torch.Tensor = hidden_buffer,
-                    rows_in: torch.Tensor = rows_buffer,
-                    noise_in: torch.Tensor = noise_buffer,
-                    latents_out: torch.Tensor = out_latents_bct,
-                    next_tokens_out: torch.Tensor = out_next_token_ids,
-                    stopped_out: torch.Tensor = out_stopped,
-                    limit_out: torch.Tensor = out_reached_limit,
-                ) -> None:
-                    conditioning = self.state_pool.latents.index_select(
-                        0, rows_in
-                    ).transpose(1, 2)
-                    temperature = self.state_pool.temperature.index_select(0, rows_in)
-                    cfg_value = self.state_pool.cfg_value.index_select(0, rows_in)
-                    latents, stop_flag, feedback = self.run_diffusion(
-                        hidden_in,
-                        conditioning,
-                        temperature=temperature,
-                        cfg_value=cfg_value,
-                        z_noise=noise_in,
-                        inference_timesteps=steps,
+        if self.audio_vae_arena is not None:
+            device_module = torch.get_device_module(device)
+            capture_stream = (
+                None if device.type == "cpu" else device_module.Stream(device=device)
+            )
+            for step_count in step_counts:
+                for bucket in reversed(buckets):
+                    entry = self.capture_arena_diffusion_step_graph(
+                        bucket=bucket,
+                        step_count=step_count,
+                        device=device,
+                        dtype=dtype,
+                        backend=backend,
+                        diff_pool=diff_pool,
+                        capture_stream=capture_stream,
                     )
-                    next_tokens, stopped, reached_limit = self.state_pool.advance_step(
-                        rows_in,
-                        feedback=feedback,
-                        latents=latents,
-                        stop_flag=stop_flag,
-                    )
-                    latents_out.copy_(latents.transpose(1, 2))
-                    next_tokens_out.copy_(next_tokens)
-                    stopped_out.copy_(stopped)
-                    limit_out.copy_(reached_limit)
-
-                capture_stream.wait_stream(device_module.current_stream(device))
-                with device_module.stream(capture_stream):
-                    for _ in range(3):
-                        run_step()
-                capture_stream.synchronize()
-                self.state_pool.zero_rows(torch.tensor([padding_row], device=device))
-                with backend.capture(
-                    pool=diff_pool, stream=capture_stream, thread_local_errors=True
-                ) as graph:
-                    run_step()
-                capture_stream.synchronize()
-                self.state_pool.zero_rows(torch.tensor([padding_row], device=device))
-                self.diffusion_step_graphs[bucket] = DiffusionGraphEntry(
-                    graph=graph,
-                    hidden_states=hidden_buffer,
-                    rows=rows_buffer,
-                    z_noise=noise_buffer,
-                    latents_bct=out_latents_bct,
-                    next_token_ids=out_next_token_ids,
-                    stopped=out_stopped,
-                    reached_limit=out_reached_limit,
-                )
-            else:
-                inputs = {
-                    "hidden_states": torch.zeros(
-                        bucket, 2 * self.hidden_size, device=device, dtype=dtype
-                    ),
-                    "cond": torch.zeros(
-                        bucket,
-                        self.feat_dim,
-                        self.patch_size,
-                        device=device,
-                        dtype=dtype,
-                    ),
-                    "temperature": torch.ones(
-                        bucket, device=device, dtype=torch.float32
-                    ),
-                    "cfg_value": torch.ones(bucket, device=device, dtype=torch.float32),
-                    "z_noise": torch.zeros(
-                        bucket,
-                        self.feat_dim,
-                        self.patch_size,
-                        device=device,
-                        dtype=dtype,
-                    ),
-                }
-                output_buffers = (
-                    torch.empty(
-                        bucket,
-                        self.patch_size,
-                        self.feat_dim,
-                        device=device,
-                        dtype=dtype,
-                    ),
-                    torch.empty(bucket, device=device, dtype=torch.long),
-                    torch.empty(bucket, self.hidden_size, device=device, dtype=dtype),
-                )
-                capture_stream.wait_stream(device_module.current_stream(device))
-                with device_module.stream(capture_stream):
-                    for _ in range(2):
-                        self.run_diffusion(**inputs, inference_timesteps=steps)
-                capture_stream.synchronize()
-                with backend.capture(
-                    pool=diff_pool, stream=capture_stream, thread_local_errors=True
-                ) as graph:
-                    generated = self.run_diffusion(**inputs, inference_timesteps=steps)
-                    for output_buffer, output in zip(output_buffers, generated):
-                        output_buffer.copy_(output)
-                capture_stream.synchronize()
-                self.diffusion_graphs[bucket] = (graph, inputs, *output_buffers)
+                    if step_count == default_steps:
+                        self.diffusion_step_graphs[bucket] = entry
+                    else:
+                        self.custom_diffusion_step_graphs[step_count, bucket] = entry
+        else:
+            self.diffusion_graph_cache = DiffusionGraphCache(
+                self.run_diffusion,
+                batch_sizes=buckets,
+                step_counts=step_counts,
+                hidden_size=self.hidden_size,
+                feature_size=self.feat_dim,
+                patch_size=self.patch_size,
+                device=device,
+                dtype=dtype,
+                backend=backend,
+                pool=diff_pool,
+            )
         self.diffusion_graph_pool = diff_pool
         if self.audio_vae_arena is not None and self.vae is not None:
             self.audio_vae_graphs = AudioVAEGraphRunner(
@@ -1791,7 +1828,7 @@ class VoxCPMCore(nn.Module):
         else:
             pass
         logger.info(
-            f"VoxCPM diffusion graphs captured for bs={buckets} steps={steps} "
+            f"VoxCPM diffusion graphs captured for bs={buckets} steps={step_counts} "
             f"async_vae={self.audio_vae_graphs is not None}"
         )
 
@@ -1799,9 +1836,47 @@ class VoxCPMCore(nn.Module):
     def diffusion_graph_max_bs(self) -> int:
         if self.diffusion_step_graphs:
             return max(self.diffusion_step_graphs)
+        elif self.diffusion_graph_cache is not None:
+            return max(self.diffusion_graph_cache.batch_sizes)
         else:
-            graphs = getattr(self, "diffusion_graphs", None)
-            return max(graphs) if graphs else 0
+            return 0
+
+    def run_diffusion_with_graph(
+        self,
+        hidden_states: torch.Tensor,
+        conditioning: torch.Tensor,
+        *,
+        temperature: torch.Tensor,
+        cfg_value: torch.Tensor,
+        z_noise: torch.Tensor,
+        inference_timesteps: int,
+        allow_padding: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if self.diffusion_graph_cache is None:
+            captured = None
+        else:
+            captured = self.diffusion_graph_cache.lookup(
+                inference_timesteps,
+                hidden_states.shape[0],
+                allow_padding=allow_padding,
+            )
+        if captured is None:
+            return self.run_diffusion(
+                hidden_states,
+                conditioning,
+                temperature=temperature,
+                cfg_value=cfg_value,
+                z_noise=z_noise,
+                inference_timesteps=inference_timesteps,
+            )
+        else:
+            return captured.replay(
+                hidden_states,
+                conditioning,
+                temperature=temperature,
+                cfg_value=cfg_value,
+                z_noise=z_noise,
+            )
 
     @torch.no_grad()
     def generate_batch_graphed(
@@ -1814,8 +1889,9 @@ class VoxCPMCore(nn.Module):
         z_noise: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         batch_size = rows.numel()
-        graphs = getattr(self, "diffusion_graphs", None)
-        if not graphs or batch_size > max(graphs):
+        if self.diffusion_graph_cache is None or batch_size > max(
+            self.diffusion_graph_cache.batch_sizes
+        ):
             return self.generate_batch(
                 hidden_states,
                 rows,
@@ -1825,39 +1901,23 @@ class VoxCPMCore(nn.Module):
             )
         else:
             pass
-        bucket = min(bs for bs in graphs if bs >= batch_size)
-        graph, inputs, latents, stop_flag, feedback = graphs[bucket]
         cond = self.state_pool.latents.index_select(0, rows).transpose(1, 2)
-        for name, value, pad_value in (
-            ("hidden_states", hidden_states, 0),
-            ("cond", cond, 0),
-            ("temperature", temperature, 1),
-            ("cfg_value", cfg_value, 1),
-            ("z_noise", z_noise, 0),
-        ):
-            buffer = inputs[name]
-            active = buffer[:batch_size]
-            if value.shape != active.shape:
-                raise ValueError(
-                    f"Expected {name} shape {tuple(active.shape)}, got {tuple(value.shape)}"
-                )
-            else:
-                active.copy_(value)
-            if batch_size < bucket:
-                buffer[batch_size:].fill_(pad_value)
-            else:
-                pass
-        graph.replay()
-        active_latents = latents[:batch_size]
-        active_stop = stop_flag[:batch_size]
-        active_feedback = feedback[:batch_size]
+        latents, stop_flag, feedback = self.run_diffusion_with_graph(
+            hidden_states,
+            cond,
+            temperature=temperature,
+            cfg_value=cfg_value,
+            z_noise=z_noise,
+            inference_timesteps=int(self.feat_decoder.inference_timesteps),
+            allow_padding=True,
+        )
         self.state_pool.update(
             rows,
-            feedback=active_feedback,
-            latents=active_latents,
-            stop_flag=active_stop,
+            feedback=feedback,
+            latents=latents,
+            stop_flag=stop_flag,
         )
-        return {"latents": active_latents, "stop_flag": active_stop}
+        return {"latents": latents, "stop_flag": stop_flag}
 
     def attach_vae(self, vae: nn.Module) -> None:
         self.vae = vae
