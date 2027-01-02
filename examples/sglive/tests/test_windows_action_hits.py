@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import queue
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -753,16 +757,10 @@ def test_windows_action_hits_locks_bar_once_for_drag_and_fails_closed(
     asyncio.run(run())
 
 
-@ON_WINDOWS
-def test_real_windows_uia_hit_point_sees_control_behind_bar_after_pointer_lock() -> (
-    None
-):
-    pytest.importorskip("tkinter")
-    import ctypes
+_PROBE_TIMEOUT_S = 10.0
 
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    app_code = """
-import ctypes, queue, sys, threading
+_TARGET_APP_PROBE_SCRIPT = """
+import ctypes, sys, threading
 from ctypes import wintypes
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -813,7 +811,10 @@ btn = user32.CreateWindowExW(
 rect = wintypes.RECT()
 user32.GetWindowRect(btn, ctypes.byref(rect))
 cx, cy = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
-print(f"READY {hwnd} {rect.left} {rect.top} {rect.right - rect.left} {rect.bottom - rect.top} {cx} {cy}", flush=True)
+print(
+    f"READY {hwnd} {rect.left} {rect.top} {rect.right - rect.left} {rect.bottom - rect.top} {cx} {cy}",
+    flush=True,
+)
 
 quit_flag = threading.Event()
 def reader():
@@ -829,7 +830,8 @@ while not quit_flag.is_set() and user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) 
     user32.TranslateMessage(ctypes.byref(msg))
     user32.DispatchMessageW(ctypes.byref(msg))
 """
-    bar_code = """
+
+_BAR_PROBE_SCRIPT = """
 import ctypes, os, queue, sys, threading, tkinter
 from PIL import Image
 from gateway.bar.windows import PictureWindow, TextField, user32
@@ -838,6 +840,11 @@ ctypes.windll.shcore.SetProcessDpiAwareness(2)
 target_hwnd, left, top, width, height = map(int, sys.argv[1:6])
 root = tkinter.Tk()
 panel = PictureWindow(root, f"{width}x{height}+{left}+{top}", is_shown=True)
+if not panel.is_excluded:
+    panel.close()
+    root.destroy()
+    print("SKIP no_capture_exclusion", flush=True)
+    raise SystemExit(0)
 panel.show(Image.new("RGBA", (width, height), (30, 30, 30, 230)), left, top)
 panel.set_click_through(False)
 field = TextField(root, 1.0)
@@ -846,7 +853,9 @@ root.update()
 print(f"READY {os.getpid()}", flush=True)
 
 commands = queue.Queue()
-threading.Thread(target=lambda: [commands.put(line.strip()) for line in sys.stdin], daemon=True).start()
+threading.Thread(
+    target=lambda: [commands.put(line.strip()) for line in sys.stdin], daemon=True
+).start()
 
 def poll():
     try:
@@ -878,48 +887,135 @@ def poll():
 root.after(10, poll)
 root.mainloop()
 """
-    app_proc = subprocess.Popen(
-        [sys.executable, "-c", app_code],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
+
+
+class _ProbeProcess:
+    """Subprocess wrapper with bounded timeouts for line-based probe protocols."""
+
+    def __init__(self, script: str, *args: str) -> None:
+        self.proc = subprocess.Popen(
+            [sys.executable, "-c", script, *args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._stderr: list[str] = []
+        threading.Thread(target=self._read_stdout, daemon=True).start()
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+
+    def _read_stdout(self) -> None:
+        assert self.proc.stdout is not None
+        try:
+            for line in self.proc.stdout:
+                self._lines.put(line.strip())
+        finally:
+            self._lines.put(None)
+
+    def _read_stderr(self) -> None:
+        assert self.proc.stderr is not None
+        for line in self.proc.stderr:
+            self._stderr.append(line.rstrip())
+
+    def read_until(
+        self,
+        predicate: Callable[[str], bool],
+        waiting_for: str,
+        timeout_s: float = _PROBE_TIMEOUT_S,
+    ) -> str:
+        deadline = time.monotonic() + timeout_s
+        seen: list[str] = []
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"Timed out after {timeout_s}s waiting for {waiting_for} "
+                    f"(returncode={self.proc.poll()}, seen={seen!r}, stderr={self._stderr!r})"
+                )
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty:
+                raise AssertionError(
+                    f"Timed out after {timeout_s}s waiting for {waiting_for} "
+                    f"(returncode={self.proc.poll()}, seen={seen!r}, stderr={self._stderr!r})"
+                ) from None
+            if line is None:
+                raise AssertionError(
+                    f"Probe process exited before {waiting_for} "
+                    f"(returncode={self.proc.poll()}, seen={seen!r}, stderr={self._stderr!r})"
+                )
+            seen.append(line)
+            if predicate(line):
+                return line
+
+    def send_command(self, command: str, timeout_s: float = _PROBE_TIMEOUT_S) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+        self.read_until(
+            lambda line: line == f"OK {command}",
+            f"OK {command}",
+            timeout_s=timeout_s,
+        )
+
+    def close(self) -> None:
+        if self.proc.poll() is None and self.proc.stdin is not None:
+            try:
+                self.proc.stdin.write("quit\n")
+                self.proc.stdin.flush()
+                self.proc.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+
+def _has_interactive_windows_desktop() -> bool:
+    """Whether this process runs on an active, non-secure interactive Windows desktop."""
+    station = windows_desktop.user_object_name(
+        windows_desktop.user32.GetProcessWindowStation()
     )
-    bar_proc = None
-    assert app_proc.stdin is not None and app_proc.stdout is not None
+    if not station or station.lower() != "winsta0":
+        return False
+    if windows_desktop.is_secure_desktop():
+        return False
+    return (
+        windows_desktop.user32.GetSystemMetrics(0) > 0
+        and windows_desktop.user32.GetSystemMetrics(1) > 0
+    )
+
+
+@ON_WINDOWS
+def test_real_windows_uia_hit_point_sees_control_behind_bar_after_pointer_lock() -> (
+    None
+):
+    pytest.importorskip("tkinter")
+    if not _has_interactive_windows_desktop():
+        pytest.skip("Interactive Windows desktop is unavailable in this session")
+    import ctypes
+
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    app_probe = _ProbeProcess(_TARGET_APP_PROBE_SCRIPT)
+    bar_probe: _ProbeProcess | None = None
     try:
-        ready = app_proc.stdout.readline().strip()
-        assert ready.startswith("READY "), f"unexpected target output: {ready!r}"
+        ready = app_probe.read_until(
+            lambda line: line.startswith("READY "), "target app READY"
+        )
         _, hwnd_s, left_s, top_s, width_s, height_s, cx_s, cy_s = ready.split()
         cx, cy = int(cx_s), int(cy_s)
 
-        bar_proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                bar_code,
-                hwnd_s,
-                left_s,
-                top_s,
-                width_s,
-                height_s,
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
+        bar_probe = _ProbeProcess(
+            _BAR_PROBE_SCRIPT, hwnd_s, left_s, top_s, width_s, height_s
         )
-        assert bar_proc.stdin is not None and bar_proc.stdout is not None
-        bar_ready = bar_proc.stdout.readline().strip()
-        assert bar_ready.startswith("READY "), f"unexpected bar output: {bar_ready!r}"
+        bar_ready = bar_probe.read_until(
+            lambda line: line.startswith(("READY ", "SKIP ")), "bar probe READY"
+        )
+        if bar_ready.startswith("SKIP "):
+            pytest.skip("WDA_EXCLUDEFROMCAPTURE is unavailable in this session")
         bar_pid = int(bar_ready.split()[1])
-
-        def send_cmd(cmd: str) -> None:
-            bar_proc.stdin.write(cmd + "\n")
-            bar_proc.stdin.flush()
-            while True:
-                line = bar_proc.stdout.readline().strip()
-                if line == f"OK {cmd}":
-                    return
-                assert line, f"bar child exited before OK {cmd}"
 
         # Without pointer lock, the interactive PictureWindow obscures the button below.
         assert windows_desktop.process_at(cx, cy) == bar_pid
@@ -933,11 +1029,13 @@ root.mainloop()
         page.mouse = windows_desktop.DesktopMouse()
 
         async def lock_pointer() -> int:
-            send_cmd("lock")
+            assert bar_probe is not None
+            bar_probe.send_command("lock")
             return 1
 
         def unlock_pointer(pointer_id: int) -> None:
-            send_cmd("unlock")
+            assert bar_probe is not None
+            bar_probe.send_command("unlock")
 
         page.pointer_bar = Mock(
             window_process_id=bar_pid,
@@ -954,7 +1052,8 @@ root.mainloop()
             assert hit is not None and hit[1] == "Pay now"
 
             # Next test an open TextField covering Pay now as well.
-            send_cmd("open_field")
+            assert bar_probe is not None
+            bar_probe.send_command("open_field")
             assert windows_desktop.process_at(cx, cy) == bar_pid
             (hit_after_field,) = await page.action_hits(
                 0, {"action": "click", "x": gx, "y": gy}
@@ -963,16 +1062,6 @@ root.mainloop()
 
         asyncio.run(run())
     finally:
-        for proc in (bar_proc, app_proc):
-            if proc is None:
-                continue
-            if proc.poll() is None and proc.stdin is not None:
-                try:
-                    proc.stdin.write("quit\n")
-                    proc.stdin.flush()
-                    proc.wait(timeout=3)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
+        for probe in (bar_probe, app_probe):
+            if probe is not None:
+                probe.close()
