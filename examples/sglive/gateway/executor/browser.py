@@ -2025,7 +2025,7 @@ class BrowserActions:
             )
             if count < 0:
                 raise PlaywrightError(
-                    "nothing was selected: no rich-text editor has the focus, and not exactly one is visible; click into the editor first"
+                    "nothing was selected: there is no rich-text editor in view"
                 )
             elif count == 0:
                 raise PlaywrightError(

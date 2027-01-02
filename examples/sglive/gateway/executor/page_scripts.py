@@ -346,17 +346,15 @@ OWN_NAMES_JS = (
     ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
 )
 EDITABLE = "[contenteditable]:not([contenteditable=false i])"
-# Selects text in the rich-text editor that holds element, or else in the only visible one, and returns how often the text
-# is there; -1 without such an editor. Anything but one match changes nothing. A match never crosses a line.
+# Selects text in the rich-text editor that holds element, or, when it is not there, in any visible one, and returns how
+# often it is there; -1 without an editor. Anything but one match changes nothing. A match never crosses a line. A page
+# that makes each line an editor of its own is why the focused one is not enough.
 # shortcut: an editor in a frame is found only while it has the focus; search frames if a task needs that.
 SELECT_TEXT_JS = r"""(element,text)=>{
 const isHost=e=>e.isContentEditable&&!e.parentElement?.isContentEditable;
-let editor=element;
-if(element.isContentEditable){while(!isHost(editor))editor=editor.parentElement}
-else{const shown=[...element.ownerDocument.querySelectorAll('[contenteditable]')].filter(e=>isHost(e)&&
-e.getClientRects().length&&e.checkVisibility({visibilityProperty:true,opacityProperty:true}));
-if(shown.length!==1)return -1;editor=shown[0]}
-const plain=t=>t.replaceAll('\u00a0',' '),runs=[],walker=editor.ownerDocument.createTreeWalker(editor,5);
+const plain=t=>t.replaceAll('\u00a0',' '),wanted=plain(text);
+const search=editor=>{
+const runs=[],walker=editor.ownerDocument.createTreeWalker(editor,5);
 let all='',line;
 for(let node=walker.nextNode();node;node=walker.nextNode()){
 if(node.nodeType===1){if(node.localName==='br')all+='\n';continue}
@@ -365,12 +363,20 @@ if(!block.isContentEditable||!block.checkVisibility({visibilityProperty:true})){
 while(block!==editor&&/^(inline|contents)/.test(getComputedStyle(block).display))block=block.parentElement;
 if(block!==line){all+='\n';line=block}
 runs.push([node,all.length]);all+=plain(node.data)}
-const wanted=plain(text),found=[];
-for(let at=all.indexOf(wanted);at>=0;at=all.indexOf(wanted,at+1))found.push(at);
-if(found.length===1){const end=found[0]+wanted.length;
-const [first,from]=runs.findLast(run=>run[1]<=found[0]),[last,to]=runs.findLast(run=>run[1]<end);
+const found=[];
+for(let at=all.indexOf(wanted);at>=0;at=all.indexOf(wanted,at+1)){const end=at+wanted.length;
+const [first,from]=runs.findLast(run=>run[1]<=at),[last,to]=runs.findLast(run=>run[1]<end);
+found.push([editor,first,at-from,last,end-to])}
+return found};
+let focused=null;
+if(element.isContentEditable){focused=element;while(!isHost(focused))focused=focused.parentElement}
+let found=focused?search(focused):[];
+if(!found.length){const shown=[...element.ownerDocument.querySelectorAll('[contenteditable]')].filter(e=>isHost(e)&&
+e.getClientRects().length&&e.checkVisibility({visibilityProperty:true,opacityProperty:true}));
+if(!focused&&!shown.length)return -1;found=shown.flatMap(search)}
+if(found.length===1){const [editor,...span]=found[0];
 editor.focus();
-editor.ownerDocument.getSelection().setBaseAndExtent(first,found[0]-from,last,end-to)}
+editor.ownerDocument.getSelection().setBaseAndExtent(...span)}
 return found.length}"""
 # Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
 # which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.

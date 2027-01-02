@@ -470,6 +470,38 @@ def test_select_text_selects_only_a_unique_match(
     assert message is None if error is None else error in message
 
 
+# A page that makes each line an editor of its own.
+BLOCKS = (
+    STYLE
+    + """<div class=note><p contenteditable>Meet Monday at 10</p><p contenteditable>Bring the plan</p>
+<p contenteditable>Thanks</p></div>"""
+)
+
+
+@pytest.mark.parametrize(
+    "focused,text,selected",
+    [
+        (True, "plan", "plan"),
+        (False, "plan", "plan"),
+        (True, "n", "n"),
+        (True, "an", "an"),
+    ],
+)
+def test_select_text_finds_the_text_in_another_line_editor(
+    monkeypatch: pytest.MonkeyPatch, focused: bool, text: str, selected: str
+) -> None:
+    """The focus stayed on the line just typed into, and the text of the next line was not found."""
+    monkeypatch.setattr(actions, "SELECT_TEXT", True)
+
+    async def focus(page: Page) -> None:
+        if focused:
+            await page.focus("p >> nth=2")
+
+    action = actions.parse_action(f'select "{text}"')
+    (found, _), message = execute_on(BLOCKS, focus, action, SELECTED)
+    assert (found, message) == (selected, None)
+
+
 def test_select_text_is_offered_only_with_its_option() -> None:
     probe = """
 import sys
