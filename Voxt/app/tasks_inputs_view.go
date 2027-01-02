@@ -68,8 +68,8 @@ func quickTaskView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		actions.toggleTaskPanelAfterFrame()
 	}
 	ui.Row(c.Key("quick-head")).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
-		voiceModeTile(c, tasksIcon, i18n.T("Task"))
-		ui.Text(c, i18n.T("Task")).FontSize(12).FontWeight(600).Shrink(0)
+		voiceModeTile(c, tasksIcon, i18n.T("Vocode"))
+		ui.Text(c, i18n.T("Vocode")).FontSize(12).FontWeight(600).Shrink(0)
 		ui.Spacer(c)
 		if iconButton(c.Key("choose"), icons.FolderOpen, i18n.T("Choose a folder…")).Disabled(d.Sending || d.Inputs.Blocked).Clicked() {
 			actions.pickDraftFolder()

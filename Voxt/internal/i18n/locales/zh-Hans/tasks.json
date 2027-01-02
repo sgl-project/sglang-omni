@@ -1,4 +1,5 @@
 {
+  "Task": "任务",
   "Got it": "知道了",
   "Adding files…": "正在添加文件…",
   "Allow DeepSeek to read and change files in this folder for this task?": "允许 DeepSeek 在本次任务中读写这个文件夹吗？",

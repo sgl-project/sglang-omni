@@ -1,7 +1,7 @@
 {
   "Choose file…": "选择文件…",
   "Double-tap to record a task. Press once to finish and review the draft.": "双击开始录音，再按一次结束并查看任务草稿",
-  "Press once to record a task, again to review, then press the shortcut or Return to send.": "按一次开始录音，再按一次预览，确认后按快捷键或回车发送",
+  "Press once to record, then again to review. With the draft editor focused, press the shortcut or Return to send.": "按一次开始录音，再按一次预览。草稿编辑框获得焦点后，按快捷键或回车发送。",
   "Double-tap to record a task. Double-tap again to finish and review the draft.": "双击开始录音，再次双击结束并查看任务草稿",
   "Hold to record a task. Release to finish and review the draft.": "按住开始录音，松开结束并查看任务草稿",
   "When a site needs my account": "网站需要我的账号时",

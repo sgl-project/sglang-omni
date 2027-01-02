@@ -498,7 +498,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		if pill.Kind != "" {
 			previewCard := sessionCardPreviewResultCard(pill)
 			texts = append(texts, sessionCardResultFooterTexts(&previewCard)...)
-			centered := pill.Kind == "transcribe" || pill.Kind == "translate"
+			centered := pillCentered(pill.Kind)
 			if state.Mode == ovRecording && !layoutState.LiveLines && pill.LiveText != "" && centered {
 				texts = append(texts, glowText(pill.WorkingLabel))
 				if pill.Kind == "transcribe" || pill.CanSkip {

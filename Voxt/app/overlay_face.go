@@ -51,6 +51,14 @@ func faceFill(c *ui.Context, alpha float32) ui.Color {
 	return fill
 }
 
+func sessionTopHighlight(kind string) bool {
+	return kind == "transcribe" || kind == "task"
+}
+
+func pillCentered(kind string) bool {
+	return kind == "transcribe" || kind == "translate" || kind == "task"
+}
+
 // Fade the top highlight into the original fill before the transcript starts.
 func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int, state *sessionOverlayViewState) ui.Element {
 	face := voiceFace(c, e, radius, alpha)
@@ -58,7 +66,7 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if state.Card != nil && state.Mode == ovAnswer {
 		kind = state.Card.Kind
 	}
-	if kind != "transcribe" {
+	if !sessionTopHighlight(kind) {
 		return face
 	}
 	if c.Preferences().ReduceTransparency || alpha >= 1 {
@@ -221,7 +229,7 @@ func pillUseTranscript(c *ui.Context, pill *sessionPillViewState, actions sessio
 // name, time, words or thin line.
 func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
-	centered := pill.Kind == "transcribe" || pill.Kind == "translate"
+	centered := pillCentered(pill.Kind)
 	centerWord := centered && !look.lines
 	// Where the capsule has room for × from the start, neither the word nor Use
 	// transcript moves when × shows, so no click meant for the button lands on ×.
@@ -305,7 +313,7 @@ func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, words strin
 	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Clip().Children(func() {
 		ui.Row(c.Key("ov-working")).Height(layout.RowH).Shrink(0).Gap(layout.WorkGap).AlignItems(ui.Center).Children(func() {
 			cancel := pill.Slow && actions != nil
-			if pill.Kind == "transcribe" || pill.Kind == "translate" {
+			if pillCentered(pill.Kind) {
 				if cancel {
 					ui.Box(c).Width(layout.CtrlBtn).Shrink(0) // balance Cancel on the right
 				}
