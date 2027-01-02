@@ -6,7 +6,7 @@ import random
 from types import SimpleNamespace
 
 import pytest
-from gateway.executor import browser, screen, wait
+from gateway.executor import browser, executor, screen, wait
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
@@ -17,6 +17,7 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from PIL import Image, ImageDraw
+from playwright.async_api import async_playwright
 
 CENTER_REGION = (0.44, 0.40, 0.56, 0.60)
 TILE = (57, 33, 70, 46)
@@ -189,317 +190,293 @@ def virtual_clock(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    (
-        "case",
-        "initial_capture_s",
-        "remaining_steps",
-        "observation_age_s",
-        "zero_pressure",
-        "expected_probes_s",
-    ),
+    ("pressure", "age", "first_kind", "capture_cost", "expected_probes"),
     [
-        ("strong", 0.0, 24, 0.0, False, [0.12]),
-        ("weak-only", 0.30, 24, 0.0, False, [0.12, 0.24]),
-        ("unchanged", 0.0, 24, 0.0, False, [0.12, 0.24]),
-        ("unavailable", 0.0, 24, 0.0, False, [0.12, 0.24]),
-        ("credit-limited", 0.0, 13, 0.0, False, [0.12, 0.24]),
-        ("slow-weak", 0.20, 24, 0.0, False, [0.12, 0.32]),
-        ("late-start", 0.20, 24, 0.0, False, [0.27]),
-        pytest.param("strong", 0.0, 24, 0.0, True, [0.12], id="new-zero"),
-        pytest.param("strong", 0.0, 24, 0.04, True, [0.08], id="fresh-zero"),
-        pytest.param("strong", 0.0, 24, 0.20, True, [0], id="aged-zero"),
-        pytest.param("weak-only", 0.0, 24, 0.04, True, [0.08, 0.12], id="zero-weak"),
-        pytest.param("strong", 0.0, 24, 0.20, False, [0], id="aged-after-weak"),
-        pytest.param(
-            "weak-only", 0.30, 24, 0.20, False, [0, 0.12, 0.24], id="aged-weak"
-        ),
-        pytest.param(
-            "unchanged", 0.30, 24, 0.20, False, [0, 0.12, 0.24], id="aged-quiet"
-        ),
-        pytest.param(
-            "unavailable", 0.30, 24, 0.20, False, [0, 0.12, 0.24], id="aged-unavailable"
-        ),
-        pytest.param(
-            "credit-limited", 0.0, 13, 0.20, False, [0, 0.12, 0.24], id="aged-credit"
-        ),
-        pytest.param(
-            "slow-weak", 0.30, 24, 0.20, False, [0, 0.24], id="aged-slow-fast"
-        ),
-        pytest.param("slow-weak", 0.0, 24, 0.20, True, [0, 0.40], id="aged-slow-zero"),
-        pytest.param(
-            "higher-pressure", 0.0, 24, 0.20, False, [0.48], id="higher-pressure"
-        ),
+        (0, 0.0, "weak", 0.0, [0.12, 0.37, 0.47]),
+        (0, 0.04, "weak", 0.0, [0.08, 0.12, 0.22]),
+        (0, 0.20, "weak", 0.0, [0, 0.12, 0.22]),
+        (1, 0.0, "weak", 0.0, [0.12, 0.24, 0.34]),
+        (1, 0.04, "weak", 0.0, [0.08, 0.12, 0.22]),
+        (1, 0.20, "weak", 0.0, [0, 0.12, 0.22]),
+        (2, 0.20, "weak", 0.0, [0.25, 0.5, 0.6]),
+        (4, 0.0, "weak", 0.0, [0.25, 0.5, 0.6]),
+        (0, 0.0, "unchanged", 0.0, [0.12, 0.37, 0.47]),
+        (0, 0.0, "unavailable", 0.0, [0.12, 0.37, 0.47]),
+        (0, 0.0, "weak", 0.20, [0.12, 0.57, 0.67]),
+        (0, 0.04, "weak", 0.20, [0.08, 0.53, 0.63]),
     ],
 )
 def test_first_weak_backoff_allows_one_strong_only_probe(
-    monkeypatch,
-    virtual_clock,
-    case,
-    initial_capture_s,
-    remaining_steps,
-    observation_age_s,
-    zero_pressure,
-    expected_probes_s,
+    virtual_clock, pressure, age, first_kind, capture_cost, expected_probes
 ):
     now, advance = virtual_clock
-    before = plain_frame(20)
-    weak = with_ticker(before, 150)
-    other_weak = with_ticker(before, 110)
-    strong = plain_frame(255)
+    before, weak, strong = (
+        plain_frame(20),
+        with_ticker(plain_frame(20), 150),
+        plain_frame(255),
+    )
     assert classify_wait_change(before, weak) is VisualChange.WEAK
-    assert classify_wait_change(weak, other_weak) is VisualChange.WEAK
-    assert classify_wait_change(weak, strong) is VisualChange.STRONG
+    assert classify_wait_change(before, strong) is VisualChange.STRONG
 
     async def run():
-        pacing = wait.WaitPace()
-        if not zero_pressure:
-            pacing.decision("tab", before, remaining_steps=24)
-
-            async def first_capture(deadline):
-                assert now() == pytest.approx(0.12)
-                await advance(initial_capture_s)
-                return weak
-
-            assert await pacing.wait(first_capture) is weak
-            assert pacing.last_wake_change is VisualChange.WEAK and pacing.pressure == 1
-        previous_debt_s = pacing.episode_saved_wait_s
-        assert previous_debt_s == pytest.approx(0 if zero_pressure else 1.5 - now())
-        if case == "higher-pressure":
-            pacing.pressure = 2
-        if observation_age_s or zero_pressure:
-            pacing.decision(
-                "tab", weak, remaining_steps=remaining_steps, observed_at=now()
-            )
-            await advance(observation_age_s)
-        else:
-            pacing.decision("tab", weak, remaining_steps=remaining_steps)
+        pacing = wait.WaitPace(pressure=pressure, last_wake_change=VisualChange.WEAK)
+        pacing.decision("tab", before, remaining_steps=24, observed_at=now())
+        await advance(age)
         entered = now()
-        probe_times = []
-        release_frame = (
-            other_weak if case in ("weak-only", "slow-weak", "late-start") else strong
-        )
-        first_sample = {
-            "weak-only": ScreenSample(other_weak.data),
-            "slow-weak": ScreenSample(other_weak.data),
-            "unchanged": weak,
-            "unavailable": None,
-            "credit-limited": ScreenSample(strong.data),
-        }.get(case, release_frame)
-        classifications = []
+        probes = []
 
-        def classify_probe(before, after, *, strong_only=False):
-            classifications.append(strong_only)
-            return classify_wait_change(before, after, strong_only=strong_only)
+        async def capture(deadline):
+            probes.append(now() - entered)
+            if len(probes) == 1:
+                await advance(capture_cost)
+                return {"weak": weak, "unchanged": before, "unavailable": None}[
+                    first_kind
+                ]
+            return strong
 
-        monkeypatch.setattr(wait, "classify_wait_change", classify_probe)
-
-        async def second_capture(deadline):
-            probe_times.append(now() - entered)
-            assert pacing.pressure == (
-                2 if case == "higher-pressure" else int(not zero_pressure)
-            )
-            assert pacing.baseline is weak
-            assert pacing.episode_saved_wait_s == previous_debt_s
-            assert pacing.last_wake_change is None and not pacing.progress_credit
-            if len(probe_times) == 1:
-                if case == "slow-weak":
-                    await advance(0.20)
-                return first_sample
-            if (
-                observation_age_s
-                and case in ("weak-only", "unchanged", "unavailable")
-                and not zero_pressure
-                and len(probe_times) == 2
-            ):
-                return first_sample
-            return release_frame
-
-        async def delayed_sleep(seconds):
-            await advance(seconds + (0.15 if not probe_times else 0.0))
-
-        if case == "late-start":
-            monkeypatch.setattr(wait, "sleep", delayed_sleep)
-        assert await pacing.wait(second_capture) is release_frame
-        assert probe_times == pytest.approx(expected_probes_s)
-        if observation_age_s and case != "higher-pressure" and first_sample is not None:
-            assert classifications[0]
-        elif zero_pressure and not observation_age_s:
-            assert classifications == [False]
-        assert pacing.last_wake_change is classify_wait_change(weak, release_frame)
-        assert pacing.pressure == (
-            3 if case == "higher-pressure" else 1 if zero_pressure else 2
-        )
-        assert not pacing.progress_credit
-        elapsed_s = now() - entered
-        assert elapsed_s == pytest.approx(expected_probes_s[-1])
-        assert pacing.episode_saved_wait_s == pytest.approx(
-            previous_debt_s + 1.5 - elapsed_s
-        )
-        assert pacing.saved_wait_s == pacing.episode_saved_wait_s
-
-        if case == "weak-only" and not observation_age_s:
-            pacing.decision("tab", other_weak, remaining_steps=24)
-            entered = now()
-
-            async def higher_pressure_capture(deadline):
-                assert now() - entered == pytest.approx(0.48)
-                return strong
-
-            assert await pacing.wait(higher_pressure_capture) is strong
+        assert await pacing.wait(capture) is strong
+        assert probes == pytest.approx(expected_probes)
+        assert pacing.last_wake_change is VisualChange.STRONG
+        assert pacing.episode_saved_wait_s == pytest.approx(1.5 - (now() - entered))
+        assert pacing.pressure == min(wait.MAX_WAIT_PRESSURE, pressure + 1)
 
     asyncio.run(run())
 
 
 def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
     now, advance = virtual_clock
-    captures = []
     black, white = plain_frame(0), plain_frame(255)
 
     async def run():
-        pacing = wait.WaitPace()
-        baseline, changed = black, white
-        saved = 0.0
+        growth = wait.WaitPace()
+        before, after = black, white
+        for index, duration in enumerate((0.22, 0.34, 0.35, 0.35)):
+            growth.decision("tab", before, remaining_steps=24)
+            entered = now()
+
+            async def changed(deadline):
+                return after
+
+            assert await growth.wait(changed) is after
+            assert now() - entered == pytest.approx(duration)
+            assert growth.pressure == index + 1
+            assert growth.last_wake_change is VisualChange.STRONG
+            before, after = after, before
+            if index < 3:
+                growth.decision("tab", before, remaining_steps=24)
+                debt, entered = growth.episode_saved_wait_s, now()
+
+                async def unchanged(deadline):
+                    return before
+
+                assert await growth.wait(unchanged) is None
+                payment = min(0.5, debt)
+                assert now() - entered == pytest.approx(1.5 + payment)
+                assert growth.episode_saved_wait_s == pytest.approx(debt - payment)
+
+        pacing = wait.WaitPace(
+            pressure=wait.MAX_WAIT_PRESSURE, saved_wait_s=0.8, episode_saved_wait_s=0.8
+        )
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
 
         async def capture(deadline):
-            captures.append(now())
             assert now() < deadline
-            return changed
+            probes.append(now() - entered)
+            return black if now() - entered < 0.7 else white
 
-        async def quiet_capture(deadline):
-            return baseline
+        assert await pacing.wait(capture) is white
+        assert probes == pytest.approx([0.25, 0.5, 0.75, 0.85])
+        assert pacing.pressure == wait.MAX_WAIT_PRESSURE
+        assert pacing.last_wake_change is VisualChange.STRONG
+        assert pacing.episode_saved_wait_s == pytest.approx(0.8 + 1.5 - 0.85)
 
-        for index, minimum in enumerate((0.12, 0.24, 0.48, 0.96)):
-            await advance(4)
-            pacing.decision("tab", baseline, remaining_steps=24)
-            assert not pacing.progress_credit
-            entered = now()
-            assert await pacing.wait(capture) is changed
-            assert now() - entered == pytest.approx(minimum)
-            saved += 1.5 - minimum
-            assert (
-                pacing.saved_wait_s
-                == pacing.episode_saved_wait_s
-                == pytest.approx(saved)
+        pacing.decision("tab", white, remaining_steps=24)
+        entered, probes = now(), []
+
+        async def quiet(deadline):
+            probes.append(now() - entered)
+            return white
+
+        assert await pacing.wait(quiet) is None
+        assert probes[:3] == pytest.approx([0.25, 0.5, 0.75])
+        assert now() - entered == pytest.approx(2.0)
+        assert pacing.episode_saved_wait_s == pytest.approx(0.95)
+        assert pacing.pressure == wait.MAX_WAIT_PRESSURE
+
+        frames = [plain_frame(80), plain_frame(160)]
+        entered, previews = now(), []
+
+        async def slow_preview(deadline):
+            previews.append(now() - entered)
+            await advance(0.03)
+            return frames[len(previews) - 1]
+
+        assert await wait.confirm_preview(black, slow_preview) is frames[-1]
+        assert previews == pytest.approx([0.1, 0.2])
+
+        entered, previews = now(), []
+
+        async def unavailable(deadline):
+            previews.append(now() - entered)
+            return None
+
+        assert await wait.confirm_preview(white, unavailable) is None
+        assert previews == pytest.approx([0.1])
+
+        pacing = wait.WaitPace()
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
+
+        async def transient(deadline):
+            probes.append(now() - entered)
+            return white if len(probes) == 1 or len(probes) >= 4 else black
+
+        assert await pacing.wait(transient) is white
+        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52])
+        assert not pacing.last_wait_deadline
+        assert now() - entered == pytest.approx(0.52)
+        assert pacing.last_wake_change is VisualChange.STRONG
+        assert pacing.episode_saved_wait_s == pytest.approx(0.98)
+
+        pacing = wait.WaitPace()
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
+        latest = with_ticker(white, 150)
+        assert latest.data != white.data
+        assert classify_wait_change(white, latest) is VisualChange.WEAK
+        assert classify_wait_change(black, latest) is VisualChange.STRONG
+        readiness = iter((white, latest))
+
+        async def weak_motion(deadline):
+            probes.append(now() - entered)
+            return next(readiness)
+
+        assert await pacing.wait(weak_motion) is latest
+        assert probes == pytest.approx([0.12, 0.22])
+        assert pacing.episode_saved_wait_s == pytest.approx(1.28)
+
+        pacing = wait.WaitPace()
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
+        changing = iter((white, plain_frame(128), plain_frame(180), white, white))
+
+        async def moving_preview(deadline):
+            probes.append(now() - entered)
+            return next(changing)
+
+        assert await pacing.wait(moving_preview) is white
+        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52])
+        assert not pacing.last_wait_deadline
+
+        # Strong observations remain fast while credit delays admission.
+        pacing = wait.WaitPace(episode_saved_wait_s=2, saved_wait_s=0.5)
+        pacing.decision("tab", black, remaining_steps=13)
+        entered, probes = now(), []
+
+        async def credit_limited(deadline):
+            probes.append(now() - entered)
+            return white
+
+        assert await pacing.wait(credit_limited) is white
+        assert probes == pytest.approx(
+            [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.75, 0.85]
+        )
+        assert pacing.episode_saved_wait_s == pytest.approx(2.65)
+        assert not pacing.last_wait_deadline and not pacing.late_wake_used
+
+        # The provisional frame must not become the retained action effect.
+        local = box_frame(40, (52, 28, 76, 52), (255, 255, 255))
+        assert action_visual_effect(black, local, CENTER_REGION)
+        assert not action_visual_effect(black, white, CENTER_REGION)
+        for provisional, final in ((local, white), (white, local)):
+            pacing = wait.WaitPace()
+            pacing.decision("tab", black, remaining_steps=24)
+            pacing.action_surface = "tab"
+            pacing.action_origin = black
+            pacing.action_region = CENTER_REGION
+            samples = iter((provisional, final, final))
+
+            async def action_preview(deadline):
+                assert pacing.action_effect_sample is None
+                return next(samples)
+
+            assert await pacing.wait(action_preview) is final
+            assert pacing.action_effect_sample is (local if final is local else None)
+
+        # A provisional local effect cannot borrow late wake credit for a
+        # final frame that has no localized or structural change.
+        pacing = wait.WaitPace(episode_saved_wait_s=3)
+        pacing.decision("tab", black, remaining_steps=8)
+        pacing.action_surface = "tab"
+        pacing.action_origin = black
+        pacing.action_region = CENTER_REGION
+        entered, probes = now(), []
+
+        async def late_preview(deadline):
+            elapsed = now() - entered
+            probes.append(elapsed)
+            if elapsed < 0.6:
+                return black
+            if elapsed < 0.7:
+                return local
+            assert pacing.action_effect_sample is None
+            return white
+
+        assert await pacing.wait(late_preview) is None
+        assert probes[:5] == pytest.approx([0.12, 0.37, 0.62, 0.72, 0.82])
+        assert len(probes) > 5
+        assert now() - entered == pytest.approx(2.0)
+        assert not pacing.late_wake_used and pacing.last_wait_deadline
+        assert pacing.episode_saved_wait_s == pytest.approx(2.5)
+
+        # A retained effect can agree with either the provisional or final
+        # frame. Only the final frame may establish progress credit.
+        gray = plain_frame(128)
+        for evidence, resets in ((gray, True), (white, False)):
+            pacing = wait.WaitPace(episode_saved_wait_s=2, saved_wait_s=0.5)
+            pacing.decision("tab", black, remaining_steps=24)
+            pacing.action_surface = "tab"
+            pacing.action_origin = black
+            pacing.action_effect_sample = evidence
+            entered, probes = now(), []
+
+            async def changing_preview(deadline):
+                probes.append(now() - entered)
+                assert pacing.action_effect_sample is evidence
+                return gray if len(probes) == 1 else white
+
+            assert await pacing.wait(changing_preview) is white
+            assert probes == pytest.approx([0.12, 0.22, 0.32])
+            assert pacing.last_wake_change is VisualChange.STRONG
+            assert pacing.episode_saved_wait_s == pytest.approx(
+                0 if resets else 2 + 1.5 - 0.32
             )
-            baseline, changed = changed, baseline
-            if index < 3:
-                pacing.decision("tab", baseline, remaining_steps=24)
-                entered = now()
-                assert await pacing.wait(quiet_capture) is None
-                payment = min(0.5, saved)
-                assert now() - entered == pytest.approx(1.5 + payment)
-                saved -= payment
-                assert (
-                    pacing.saved_wait_s
-                    == pacing.episode_saved_wait_s
-                    == pytest.approx(saved)
-                )
-
-        assert len(captures) == 4
-        while saved > 0.00001:
-            pacing.decision("tab", baseline, remaining_steps=24)
-            entered = now()
-            assert await pacing.wait(capture) is None
-            payment = min(0.5, saved)
-            assert now() - entered == pytest.approx(1.5 + payment)
-            saved -= payment
-            assert (
-                pacing.saved_wait_s
-                == pacing.episode_saved_wait_s
-                == pytest.approx(saved)
+            assert pacing.saved_wait_s == pytest.approx(
+                1.5 - 0.32 if resets else 0.5 + 1.5 - 0.32
             )
-            baseline, changed = changed, baseline
 
-        pacing.decision("tab", baseline, remaining_steps=24)
-        entered = now()
-        assert await pacing.wait(capture) is None
-        assert now() - entered == pytest.approx(1.5)
-        assert len(captures) == 4
+        pacing = wait.WaitPace()
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
 
-        pacing.decision("other tab", baseline, remaining_steps=2)
-        entered = now()
-        assert await pacing.wait(capture) is changed
-        assert now() - entered == pytest.approx(0.12)
-        assert pacing.episode_saved_wait_s == 0 and not pacing.progress_credit
+        async def failed_preview(deadline):
+            probes.append(now() - entered)
+            if len(probes) == 1:
+                return white
+            if len(probes) in (2, 4):
+                return None
+            return white
 
-        pacing.decision("other tab", changed, remaining_steps=24)
-        baseline, changed = changed, baseline
-        assert await pacing.wait(capture) is changed
-        saved, episode_saved = pacing.saved_wait_s, pacing.episode_saved_wait_s
-        assert episode_saved > 0
+        assert await pacing.wait(failed_preview) is white
+        assert not pacing.last_wait_deadline
+        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52, 0.62])
+        assert now() - entered == pytest.approx(0.62)
+        assert pacing.episode_saved_wait_s == pytest.approx(0.88)
 
         pacing.decision("other tab", black, remaining_steps=24)
-        counter = box_frame(255, (2, 2, 6, 6), (150, 150, 150))
-        assert classify_wait_change(white, counter) is VisualChange.WEAK
-        for observed, expected_pressure in ((black, 2), (white, 0), (counter, 0)):
-            pacing.action_succeeded(CENTER_REGION, origin=None, surface="other tab")
-            await advance(4)
-            pacing.decision("other tab", observed, remaining_steps=24)
-            assert pacing.pressure == expected_pressure
-            assert pacing.saved_wait_s == saved
-            assert pacing.episode_saved_wait_s == episode_saved
-            assert not pacing.progress_credit
-
-        uniform = wait.WaitPace(pressure=3, saved_wait_s=0.5, episode_saved_wait_s=4.0)
-        uniform.decision("tab", black, remaining_steps=24)
-        uniform.action_succeeded(origin=black, surface="tab")
-        uniform.decision("tab", white, remaining_steps=24)
-        assert uniform.pressure == 0
-        assert uniform.saved_wait_s == 0.5 and uniform.episode_saved_wait_s == 4.0
-        assert not uniform.progress_credit
-        uniform.pressure = 3
-        uniform.decision("tab", black, remaining_steps=24)
-        assert (
-            uniform.action_effect_sample is white
-            and uniform.effect_needs_spatial_change
-        )
-        assert uniform.pressure == 3 and uniform.episode_saved_wait_s == 4.0
-        assert uniform.action_effect_sample is white and not uniform.progress_credit
-        entered = now()
-        spatial = page_frame(1)
-        assert not spatial_visual_change(white, black)
-        assert spatial_visual_change(white, spatial)
-
-        async def uniform_then_content(deadline):
-            assert uniform.episode_saved_wait_s == 4.0
-            assert not uniform.progress_credit
-            if now() - entered < 0.3:
-                return plain_frame(100)
-            else:
-                return spatial
-
-        assert await uniform.wait(uniform_then_content) is spatial
-        assert now() - entered == pytest.approx(0.32)
-        assert uniform.episode_saved_wait_s == 0 and not uniform.progress_credit
-        assert uniform.action_effect_sample is None
-        assert not uniform.effect_needs_spatial_change
-
-        pacing.decision("original tab", baseline, remaining_steps=24)
         assert pacing.pressure == 0
-        assert pacing.saved_wait_s == 0
         assert pacing.episode_saved_wait_s == 0 and pacing.progress_credit
-        entered = now()
-        assert await pacing.wait(quiet_capture) is None
-        assert now() - entered == pytest.approx(1.5)
-        assert pacing.episode_saved_wait_s == 0 and not pacing.progress_credit
-
-        pacing.decision("weak surface", white, remaining_steps=24)
-
-        async def weak_capture(deadline):
-            return counter
-
-        assert await pacing.wait(weak_capture) is counter
-        assert pacing.last_wake_change is VisualChange.WEAK
-        assert pacing.episode_saved_wait_s == pytest.approx(1.38)
-
-        pacing.decision("last surface", white, remaining_steps=2)
-        entered = now()
-        assert await pacing.wait(weak_capture) is None
-        assert now() - entered == pytest.approx(1.5)
-        assert pacing.last_wake_change is None
-
-        fresh_run = wait.WaitPace()
-        assert fresh_run.saved_wait_s == fresh_run.episode_saved_wait_s == 0
 
     asyncio.run(run())
 
@@ -548,9 +525,9 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         released = await pacing.wait(capture, **options)
         assert released is delayed
         expected = (
-            [0, 0.15, 0.35]
+            [0, 0.15, 0.25]
             if immediate_progress
-            else [0, 0.15, 0.35, 0.55] if mixed_reply else [0.12, 0.32, 0.52]
+            else [0, 0.15, 0.25, 0.35] if mixed_reply else [0.12, 0.22, 0.32]
         )
         assert starts == pytest.approx(expected)
         assert pacing.pressure == 1
@@ -717,7 +694,7 @@ def test_long_wait_task_finishes_within_25_steps(
                 if settle_hit_case:
                     assert len(settle_hits) == 1
                     assert len(settle_misses) == 10
-                if adaptive and refresh_reply:
+                if adaptive and refresh_reply and not local_feedback:
                     assert fast_waits and credit_delayed_waits
                 if delayed_local_feedback:
                     assert ordinary_late_wakes and borrowed_late_wakes
@@ -778,7 +755,7 @@ def test_long_wait_task_finishes_within_25_steps(
                                 assert now() == pytest.approx(
                                     started + browser.ANSWERED_AT_S
                                 )
-                                assert now() == pytest.approx(24.80)
+                                assert now() == pytest.approx(24.90)
                                 assert step == 21
                         else:
                             settle_misses.append(now())
@@ -909,7 +886,7 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
         assert (
             pacing.action_effect_sample is first and pacing.effect_needs_spatial_change
         )
-        assert pacing.episode_saved_wait_s == pytest.approx(1.38)
+        assert pacing.episode_saved_wait_s == pytest.approx(1.28)
 
         pacing.action_succeeded(CENTER_REGION, origin=first, surface="tab")
         pacing.decision("tab", first, remaining_steps=3)
@@ -922,7 +899,7 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
         assert (
             pacing.action_effect_sample is second and pacing.effect_needs_spatial_change
         )
-        assert pacing.episode_saved_wait_s == pytest.approx(2.76)
+        assert pacing.episode_saved_wait_s == pytest.approx(2.66)
 
         pacing.action_succeeded(CENTER_REGION, origin=second, surface="tab")
         pacing.decision("tab", second, remaining_steps=3)
@@ -930,11 +907,11 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
         entered = now()
 
         async def third_capture(deadline):
-            if now() - entered < 0.2:
+            if now() - entered < 0.25:
                 return second
             else:
                 assert (
-                    2.76 + wait.WAIT_TIMEOUT_S - (now() - entered)
+                    2.66 + wait.WAIT_TIMEOUT_S - (now() - entered)
                     <= wait.MAX_SAVED_WAIT_S
                 )
                 return third
@@ -942,7 +919,7 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
         assert await pacing.wait(third_capture) is None
         assert now() - entered == pytest.approx(3.5)
         assert pacing.late_wake_used and not pacing.progress_credit
-        assert pacing.episode_saved_wait_s == pytest.approx(0.76)
+        assert pacing.episode_saved_wait_s == pytest.approx(0.66)
 
         if reset == "surface":
             pacing.decision("other", third, remaining_steps=2)
@@ -957,7 +934,7 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
                 return first if now() - entered < 0.2 else second
 
             assert await pacing.wait(progress_capture) is second
-            assert now() - entered == pytest.approx(0.32)
+            assert now() - entered == pytest.approx(0.22)
             assert not pacing.late_wake_used and not pacing.progress_credit
             assert pacing.episode_saved_wait_s == 0
 
@@ -1059,7 +1036,7 @@ def test_low_budget_wait_bounds_ambient_wakes_and_repays_debt(
         (4.0, 1.5, False, 4.0, False),
         (4.25, 1.75, False, 4.0, False),
         (5.0, 2.0, False, 4.5, False),
-        (2.4, 0.32, True, 3.58, True),
+        (2.4, 0.22, True, 3.68, True),
     ],
 )
 def test_mixed_wait_probes_before_credit_allows_release(
@@ -1144,6 +1121,39 @@ def test_strong_only_wait_change_skips_full_resolution_comparison(monkeypatch):
     )
     assert classify_wait_change(before, strong, strong_only=True) is VisualChange.STRONG
 
+    image = Image.new("RGB", (1280, 800), (20, 20, 20))
+    original = jpeg_frame(image)
+    ImageDraw.Draw(image).rectangle((100, 100, 107, 107), fill="white")
+    tiny_change = jpeg_frame(image)
+    brighter = jpeg_frame(Image.new("RGB", (1280, 800), (40, 40, 40)))
+    unsupported = io.BytesIO()
+    image.save(unsupported, "PNG")
+    exact_calls = []
+
+    def exact(first, second, *, strong_only=False):
+        exact_calls.append((first, second, strong_only))
+        return classify_wait_change(first, second, strong_only=strong_only)
+
+    monkeypatch.setattr(screen, "classify_wait_change", exact)
+    assert (
+        screen.classify_wait_observation(original, original) is VisualChange.UNCHANGED
+    )
+    assert "reduced_observation" not in vars(original)
+    assert (
+        screen.classify_wait_observation(original, tiny_change)
+        is VisualChange.UNCHANGED
+    )
+    assert not exact_calls
+    assert "thumbnail" not in vars(original) and "pacing_thumbnail" not in vars(
+        original
+    )
+    assert screen.classify_wait_observation(original, brighter) is classify_wait_change(
+        original, brighter, strong_only=True
+    )
+    png = ScreenSample(unsupported.getvalue())
+    screen.classify_wait_observation(original, png)
+    assert exact_calls == [(original, brighter, True), (original, png, True)]
+
 
 @pytest.mark.parametrize(
     ("scenario", "anchor_state", "probe_state", "elapsed_s"),
@@ -1204,7 +1214,7 @@ def test_mixed_wait_preserves_unobserved_anchor_change(
         if elapsed_s < 1.5:
             assert released is captures[-1][1]
             assert [started for started, _ in captures] == pytest.approx(
-                [0, 0.12, 0.25]
+                [0, 0.12, 0.22, 0.25]
             )
             assert pacing.last_wake_change is VisualChange.STRONG
             assert pacing.episode_saved_wait_s == pytest.approx(1.25)
@@ -1265,7 +1275,7 @@ def test_mixed_wait_can_confirm_progress_after_anchor_recovery(
             return sample
 
         released = await pacing.wait(capture, post_action_surface="tab")
-        assert [started for started, _ in captures] == pytest.approx([0, 0.12, 0.32])
+        assert [started for started, _ in captures] == pytest.approx([0, 0.12, 0.22])
         assert released is captures[-1][1]
         assert pacing.last_wake_change is VisualChange.STRONG
         assert pacing.episode_saved_wait_s == 0
@@ -1307,7 +1317,7 @@ def test_mixed_wait_uses_only_the_last_action_origin(
 
         released = await pacing.wait(capture, post_action_surface="tab")
         expected = (
-            (0.25 if origin_mode == "last-action" else 1.5) if ready_at_anchor else 1.12
+            (0.25 if origin_mode == "last-action" else 1.5) if ready_at_anchor else 1.02
         )
         assert now() == pytest.approx(expected)
         assert captures[0][0] == 0
@@ -1326,7 +1336,7 @@ def test_mixed_wait_uses_only_the_last_action_origin(
         (0.0, 0.4, 0.0, 0.4, None),
         (0.25, 0.4, 0.0, 0.4, None),
         (0.6, 0.4, 0.0, 0.72, None),
-        (0.0, 0.4, 0.7, 0.8, None),
+        (0.0, 0.4, 0.7, 0.7, None),
         (0.0, 0.4, 0.0, 0.4, -1.0),
     ],
 )
@@ -1452,14 +1462,14 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
             released = await pacing.wait(capture)
             if capped:
                 assert released is None
-                assert captures[:2] == pytest.approx([0.12, 0.32])
+                assert captures[:2] == pytest.approx([0.12, 0.22])
                 assert now() - entered == pytest.approx(2.0)
                 assert pacing.episode_saved_wait_s == pytest.approx(3.5)
                 assert not pacing.late_wake_used and not pacing.progress_credit
             else:
                 assert released is ready
                 assert captures == pytest.approx(
-                    [0] if aged else [0.12, 0.32] if provisional_case else [0.12]
+                    [0] if aged else [0.12, 0.22] if provisional_case else [0.12]
                 )
                 assert pacing.last_wake_change is VisualChange.STRONG
                 if provisional_case:
@@ -1519,8 +1529,8 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
 
                 frame = await pacing.wait(capture)
                 assert frame is ready
-                assert captures == pytest.approx([0.12])
-                assert now() - (entered + 0.08) == pytest.approx(0.04)
+                assert captures == pytest.approx([0.12, 0.22])
+                assert now() - (entered + 0.08) == pytest.approx(0.14)
                 assert pacing.last_wake_change is VisualChange.STRONG
                 assert pacing.episode_saved_wait_s <= wait.MAX_SAVED_WAIT_S
 
@@ -1578,6 +1588,8 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
                 assert now() < deadline
                 elapsed = now() - entered
                 capture_times.append(elapsed)
+                if not mixed_reply:
+                    return updated
                 if not delayed or len(capture_times) == 1:
                     return next(samples)
                 assert pacing.pressure == 1
@@ -1592,11 +1604,12 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
             assert frame is updated
             if delayed:
                 assert now() - entered == pytest.approx(0.52)
-                assert capture_times == pytest.approx([0, 0.12, 0.32, 0.52])
+                assert capture_times == pytest.approx([0, 0.12, 0.22, 0.32, 0.42, 0.52])
             else:
-                assert now() - entered == pytest.approx(0.12)
+                confirmed = pacing.last_wait_eligible
+                assert now() - entered == pytest.approx(0.22 if confirmed else 0.12)
                 assert capture_times == pytest.approx(
-                    [0, 0.12] if mixed_reply else [0.12]
+                    [0, 0.12] if mixed_reply else [0.12, 0.22] if confirmed else [0.12]
                 )
             assert pacing.last_wake_change is VisualChange.STRONG
             assert pacing.pressure == 1
@@ -1619,11 +1632,15 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
 @pytest.mark.parametrize(
     ("reply", "debt_s", "first_probe_cost_s", "expected_probes_s"),
     [
-        pytest.param("mixed", 0.0, 0.0, [0.12, 0.32, 0.52], id="coalesced"),
+        pytest.param("mixed", 0.0, 0.0, [0.12, 0.22, 0.32, 0.42, 0.52], id="coalesced"),
         pytest.param("mixed-no-effect", 0.0, 0.0, [0.12], id="no-effect"),
         pytest.param("pure", 0.0, 0.0, [0.12], id="pure-with-effect"),
         pytest.param(
-            "mixed", 2.0, 0.0, [0.12, 0.32, 0.52, 0.72, 0.92, 1.0], id="credit-limited"
+            "mixed",
+            2.0,
+            0.0,
+            [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.92, 1.0],
+            id="credit-limited",
         ),
         pytest.param(
             "mixed", 0.0, 0.45, [0.12, 0.57], id="fresh-probe-after-slow-capture"
@@ -1664,6 +1681,14 @@ def test_weak_wake_coalesces_only_with_a_provisional_mixed_effect(
             return sample
 
         released = await pacing.wait(capture, **options)
+        if reply == "pure":
+            assert released is None and pacing.last_wake_change is None
+            assert now() == pytest.approx(1.5)
+            assert [started for started, _ in captures[:3]] == pytest.approx(
+                [0.12, 0.37, 0.62]
+            )
+            assert pacing.episode_saved_wait_s == pytest.approx(debt_s)
+            return
         assert [started for started, _ in captures] == pytest.approx(expected_probes_s)
         assert released is captures[-1][1]
         assert now() == pytest.approx(expected_probes_s[-1])
@@ -1763,8 +1788,8 @@ def test_protected_wait_confirms_chroma_progress(
 
         if ready_s is not None:
             assert released is ready
-            assert now() == pytest.approx(2.72)
-            assert reset_times == pytest.approx([2.72])
+            assert now() == pytest.approx(2.62)
+            assert reset_times == pytest.approx([2.62])
             assert pacing.last_wake_change is VisualChange.STRONG
         else:
             assert released is None
@@ -1798,6 +1823,63 @@ def test_screen_sample_inherits_only_computed_features_for_identical_bytes():
     different.inherit_features_from(source)
     assert "thumbnail" not in vars(different)
     assert "pacing_thumbnail" not in vars(different)
+
+
+def test_screen_sample_shares_decoding_only_within_comparison(monkeypatch):
+    samples = [
+        jpeg_frame(Image.new("RGB", (160, 100), (35, 100, 180))),
+        jpeg_frame(Image.new("L", (160, 100), 85)),
+    ]
+    original_open = Image.open
+    expected = []
+    for sample in samples:
+        with original_open(io.BytesIO(sample.data)) as image:
+            expected.append(
+                [
+                    image.convert("L").tobytes(),
+                    image.convert("RGB").tobytes(),
+                    image.convert("L").resize((128, 80)).tobytes(),
+                    image.convert("RGB").resize(screen.PACING_THUMBNAIL_SIZE).tobytes(),
+                ]
+            )
+    opens = []
+
+    def count_open(*args, **kwargs):
+        opens.append(True)
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", count_open)
+    for sample, features in zip(samples, expected):
+        opens.clear()
+        identical = ScreenSample(sample.data)
+        assert classify_wait_change(sample, identical) is VisualChange.UNCHANGED
+        assert not opens
+        with sample._comparison_scope():
+            assert not opens
+            assert sample.gray_image.tobytes() == features[0]
+            with sample._comparison_scope():
+                comparison = sample.comparison_image
+                assert comparison.tobytes() == features[1]
+                comparison.putpixel((0, 0), (0, 0, 0))
+                assert sample.comparison_image.tobytes() == features[1]
+                assert sample.thumbnail.tobytes() == features[2]
+                assert sample.pacing_thumbnail.tobytes() == features[3]
+            assert sample._source_image is not None and len(opens) == 1
+            identical.inherit_features_from(sample)
+            assert identical._source_image is None and not identical._comparison_active
+            assert identical == sample
+        assert sample._source_image is None and not sample._comparison_active
+        with pytest.raises(ValueError), sample._comparison_scope():
+            _ = sample.comparison_image
+            raise ValueError("comparison failed")
+        assert len(opens) == 2 and sample._source_image is None
+
+    before, after = ScreenSample(samples[0].data), ScreenSample(samples[1].data)
+    opens.clear()
+    classify_wait_change(before, after, strong_only=True)
+    assert len(opens) == 2
+    assert "gray_image" not in vars(before) and "gray_image" not in vars(after)
+    assert before._source_image is None and after._source_image is None
 
 
 def test_lazy_effect_is_discarded_or_consumed_at_observation_boundaries(
@@ -1836,5 +1918,50 @@ def test_lazy_effect_is_discarded_or_consumed_at_observation_boundaries(
         pacing.decision("tab", after, remaining_steps=24)
         pacing.decision("tab", after, remaining_steps=24)
         assert len(calls) == 2 and pacing.action_effect_sample is after
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_task_ends_on_a_page_that_keeps_moving(monkeypatch, on):
+    """A page that never stands still changes under every check of done."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", on)
+    monkeypatch.setattr(executor, "DESKTOP", False)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(browser, "DESKTOP", False)
+    page_html = """<body style="margin:0"><div id=a style="position:fixed;inset:0"></div><script>
+let n=0; setInterval(()=>{n++; a.style.background = `repeating-linear-gradient(${n*37%180}deg, hsl(${n*67%360} 90% 50%) 0 60px, hsl(${n*131%360} 90% 20%) 60px 130px)`}, 40)</script>"""
+
+    async def run():
+        async with async_playwright() as playwright:
+            chromium = await playwright.chromium.launch()
+            context = await chromium.new_context(viewport=executor.VIEWPORT)
+            page = await context.new_page()
+            await page.set_content(page_html)
+            calls = []
+
+            async def emit(event):
+                pass
+
+            async def confirm(action):
+                return True
+
+            async def reply(client, image, text, *more):
+                calls.append(1)
+                yield "wait\n" if len(calls) == 1 else "done Playing\n"
+
+            runner = executor.Executor(
+                "http://127.0.0.1:1/v1", "local", executor.Tabs([page]), emit, confirm
+            )
+            runner.may_act.set()
+            monkeypatch.setattr(runner, "deltas", reply)
+            try:
+                assert (
+                    await asyncio.wait_for(runner.run("play the video"), 60)
+                    == "Playing"
+                )
+                assert len(calls) <= 3
+            finally:
+                await chromium.close()
 
     asyncio.run(run())

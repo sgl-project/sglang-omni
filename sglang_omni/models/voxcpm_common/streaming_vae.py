@@ -9,6 +9,9 @@ from typing import Literal
 import torch
 from torch import nn
 
+# note (abinzzz): Sixteen default windows of VoxCPM 1.0 (6 frames each) or eight of 1.5 (12 frames each). With 16 streams on an L40S, a smaller limit slowed down 1.0 and a larger one 1.5.
+MAX_BATCH_FRAMES = 96
+
 
 class BatchedStreamingVAEDecoder:
     """Patch causal layers so dynamically batched streams keep separate state."""
@@ -116,32 +119,34 @@ class BatchedStreamingVAEDecoder:
             if self.decode_policy == "window":
                 assert patch_size is not None and prefix_lengths is not None
                 assert audio_samples_per_latent is not None
-                outputs: list[torch.Tensor] = []
+                assert self.active_stream_ids is None
+                windows: list[torch.Tensor] = []
+                empty_history = chunks[:1, :, :0]
                 for index, stream_id in enumerate(stream_ids):
                     retained_length = (prefix_lengths[index] - 1) * patch_size
-                    chunk = chunks[index : index + 1]
-                    history = self.window_history.get(stream_id, chunk[:, :, :0])
-                    audio_patches: list[torch.Tensor] = []
-                    for patch in chunk.split(patch_size, dim=-1):
-                        history = (
-                            history[:, :, -retained_length:]
-                            if retained_length
-                            else history[:, :, :0]
-                        )
-                        window = torch.cat((history, patch), dim=-1)
-                        assert self.active_stream_ids is None
-                        decoded = self.vae.decode(window.contiguous())
-                        audio_patches.append(
-                            decoded[:, :, -patch_size * audio_samples_per_latent :]
-                        )
-                        history = (
-                            window[:, :, -retained_length:].detach()
-                            if retained_length
-                            else window[:, :, :0].detach()
-                        )
-                    self.window_history[stream_id] = history.clone()
-                    outputs.append(torch.cat(audio_patches, dim=-1))
-                return torch.cat(outputs, dim=0)
+                    history = self.window_history.get(stream_id, empty_history)
+                    latents = torch.cat((history, chunks[index : index + 1]), dim=-1)
+                    for frame in range(history.size(-1), latents.size(-1), patch_size):
+                        start_frame = max(0, frame - retained_length)
+                        windows.append(latents[:, :, start_frame : frame + patch_size])
+                    start_frame = max(0, latents.size(-1) - retained_length)
+                    self.window_history[stream_id] = latents[:, :, start_frame:].clone()
+                # note (abinzzz): Windows are not padded to one length: zero frames in front would change the audio, and one long prefix would slow down every other stream.
+                indices_by_frames: dict[int, list[int]] = {}
+                for index, window in enumerate(windows):
+                    indices_by_frames.setdefault(window.size(-1), []).append(index)
+                audio_patches: dict[int, torch.Tensor] = {}
+                for window_frames, indices in indices_by_frames.items():
+                    batch_size = max(1, MAX_BATCH_FRAMES // window_frames)
+                    for first_window in range(0, len(indices), batch_size):
+                        batch = indices[first_window : first_window + batch_size]
+                        # note (abinzzz): A view would keep the whole decoded windows in memory until the last call.
+                        audio = self.vae.decode(
+                            torch.cat([windows[index] for index in batch])
+                        )[:, :, -patch_size * audio_samples_per_latent :].clone()
+                        audio_patches.update(zip(batch, audio))
+                outputs = [audio_patches[index] for index in range(len(windows))]
+                return torch.cat(outputs, dim=-1).view(len(stream_ids), 1, -1)
             else:
                 return self.decode_active_streams(chunks, stream_ids)
         except Exception:

@@ -393,6 +393,10 @@ func (a *app) panelOpenMain() {
 		a.tasksUI.reveal = id
 	}
 	a.showMainWindow()
+	if a.life != nil {
+		// Show alone leaves the window behind another app's, as when the card is over a full-screen one.
+		a.life.Focus()
+	}
 	a.navigate(tasksPath)
 	a.overlaySync()
 }

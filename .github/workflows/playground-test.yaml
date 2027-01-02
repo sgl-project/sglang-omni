@@ -95,6 +95,7 @@ jobs:
             gateway_tests=(
               tests/test_gateway_*.py tests/test_lifespan.py tests/test_native_client*.py
               tests/test_router_*.py tests/test_dictation_*.py
+              tests/test_sophon.py tests/test_front_delegate.py
               tests/test_revision_prompt.py tests/test_config.py tests/test_bar_box.py tests/test_bar_controls.py
             )
             # The check and lines suites launch Chromium, which this job does not install.
@@ -164,8 +165,8 @@ jobs:
           python -m pytest -rs tests/test_confirm_guards.py tests/test_release_on_stop.py tests/test_notes.py tests/test_type_selection.py \
             tests/test_executor_check.py tests/test_step_draft.py tests/test_speculate.py tests/test_first_step.py \
             tests/test_page_list.py tests/test_interrupt_run.py \
-            tests/test_downloads.py | tee "${log_file}"
-          python -m pytest -rs tests/test_browser_observation.py -k zoom | tee -a "${log_file}"
+            tests/test_downloads.py tests/test_listen_ahead.py tests/test_listen_prefill.py | tee "${log_file}"
+          python -m pytest -rs tests/test_browser_observation.py tests/test_observation.py | tee -a "${log_file}"
           python -m pytest -rs tests/test_side_talk.py -k send_is_held_when_the_router_never_answers | tee -a "${log_file}"
           if grep -Fq "no Chromium for Playwright" "${log_file}"; then
             echo "::error::Playwright Chromium failed to launch during SGLive browser guard tests."

@@ -17,7 +17,7 @@ HISTORY_LINES = 12
 
 
 class ModelServer(ThreadingHTTPServer):
-    """Answers a router call with look, words said during a task with change, and a step with the lines written for its words that come after the actions in its history."""
+    """Answers a router call with look, a follow-up with change by default, and a step with the lines left after its history."""
 
     daemon_threads = True
 
@@ -25,9 +25,12 @@ class ModelServer(ThreadingHTTPServer):
         self,
         replies: dict[str, list[str]],
         pauses: dict[tuple[str, int], float] | None = None,
+        *,
+        follow_up_route: str = "change",
     ) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
         self.replies = replies
+        self.follow_up_route = follow_up_route
         # Seconds to hold the reply to some words after so many lines, for a page that changes on its own.
         self.pauses = pauses or {}
         self.routed: list[str] = []
@@ -102,7 +105,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.routed.append(content)
             time.sleep(ROUTE_S)
             if "\nHeard now: " in content:
-                message = {"message": {"content": "change"}, "finish_reason": "stop"}
+                message = {
+                    "message": {"content": self.server.follow_up_route},
+                    "finish_reason": "stop",
+                }
             else:
                 call = {"id": "1", "function": {"name": "look", "arguments": "{}"}}
                 message = {

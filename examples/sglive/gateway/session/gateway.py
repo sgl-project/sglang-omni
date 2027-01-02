@@ -424,6 +424,11 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
         self.waiting.clear()
         self.offer = self.speech_offer = None
 
+    def requests_said(self) -> dict:
+        """The argument of a judge of new words: every request of the session so far."""
+        said = self.memory.instructions
+        return {"requests": list(said)} if said else {}
+
     def forget_conversations(self) -> None:
         self.input_generation += 1
         self.conversation_generation += 1

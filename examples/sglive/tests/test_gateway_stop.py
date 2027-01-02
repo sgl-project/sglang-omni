@@ -73,6 +73,11 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                 post.assert_awaited_once()
                 self.assertEqual(post.await_args.kwargs["data"].get("prompt"), expected)
 
+    async def until_called(self, mock: AsyncMock) -> None:
+        async with asyncio.timeout(5):
+            while not mock.await_count:
+                await asyncio.sleep(0.001)
+
     async def send(self, event: dict[str, str | int | bool]) -> None:
         socket = AsyncMock()
         socket.headers = {}
@@ -390,14 +395,15 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await gateway.pending
             return False
 
-        async def answer(task: str) -> str:
-            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+        async def answer(run: routing.Executor, task: str) -> str:
+            # Through the run's own emit: a speculative run holds its events until it is adopted.
+            await run.emit({"type": "done", "answer": "Sunny"})
             return "Sunny"
 
         with (
             patch.object(gateway.executor, "stop_loading", side_effect=next_request),
             patch.object(routing, "route_request", route),
-            patch.object(routing.Executor, "run", side_effect=answer),
+            patch.object(routing.Executor, "run", autospec=True, side_effect=answer),
         ):
             await gateway.stop("button")
 
@@ -453,15 +459,16 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             else:
                 pass
 
-        async def answer(task: str) -> str:
-            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+        async def answer(run: routing.Executor, task: str) -> str:
+            # Through the run's own emit: a speculative run holds its events until it is adopted.
+            await run.emit({"type": "done", "answer": "Sunny"})
             return "Sunny"
 
         gateway.tts.cancel.side_effect = reconnect
         with (
             patched("session", "DESKTOP", False),
             patch.object(routing, "route_request", route),
-            patch.object(routing.Executor, "run", side_effect=answer),
+            patch.object(routing.Executor, "run", autospec=True, side_effect=answer),
         ):
             for confirming in (False, True):
                 gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
@@ -567,7 +574,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await self.send({"type": "text", "text": "全选"})
         await self.gateway.stop("button")
         await self.send({"type": "text", "text": "换行"})
-        await asyncio.sleep(0)
+        await self.until_called(self.page.keyboard.press)
         self.page.keyboard.press.assert_awaited_once_with("Enter")
 
     async def test_stop_during_transcription(self) -> None:
@@ -1240,6 +1247,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             patch.object(routing, "route_request", route),
         ):
             await self.start_partial_utterance()
+            # Listen Ahead starts the routing as a task of its own, so it is awaited a moment later.
+            await self.until_called(route)
             route.assert_awaited_once()
             self.assertEqual(self.errors(), [])
             pending = self.gateway.pending

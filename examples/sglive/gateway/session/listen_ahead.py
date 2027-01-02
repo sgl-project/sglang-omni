@@ -190,6 +190,10 @@ class ListenAhead:
                 source.reset()
             self.pending_partial = None
             return await self.settle(text)
+        gateway = self.gateway
+        # The bar shows the words while the user speaks.
+        if gateway.bar is not None and not gateway.dictating:
+            await gateway.broadcast({"type": "speech_preview", "text": text})
         await self.partial(text)
         return None
 
@@ -504,12 +508,13 @@ class ListenAhead:
             # A failed draft changed nothing; the executor's own first step goes ahead as if there were no draft.
             return ""
         draft.used = True
+        executor.draft_resume_step = 1
         await self.gateway.on_executor_event(
             {
                 "type": "action",
                 "t": time.time(),
                 "px": executor.pixel(action) if "x" in action else None,
-                "step": -1,
+                "step": 0,
                 "model_ms": draft.ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
