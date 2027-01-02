@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import time
+
 from sglang_omni.serve.transcription_adapters import resolve_adapter
 from sglang_omni.serve.transcription_adapters.base import DefaultTranscriptionAdapter
 from sglang_omni.serve.transcription_adapters.moss_transcribe_diarize import (
@@ -101,3 +103,23 @@ def test_sanitize_keeps_end_within_tolerance_of_duration() -> None:
         text=text, language=None, audio_duration_s=duration_s
     )
     assert resp.segments[0].end == round(end, 2)
+
+
+def test_parse_segments_merges_unclosed_headers_in_linear_time() -> None:
+    adapter = moss_adapter()
+    merged_text = "[0.00][S01] hi [1.00][S02] bye [2.00]"
+    repeated_unclosed = "[0.0][S01] hi " * 4000
+    max_elapsed_seconds = 0.5
+
+    merged_segments = adapter.parse_segments(merged_text)
+    start_seconds = time.perf_counter()
+    unclosed_segments = adapter.parse_segments(repeated_unclosed)
+    elapsed_seconds = time.perf_counter() - start_seconds
+
+    assert [
+        (segment.start, segment.end, segment.text) for segment in merged_segments
+    ] == [(0.0, 2.0, "[S01]hi [1.00][S02] bye")]
+    assert unclosed_segments == []
+    assert (
+        elapsed_seconds < max_elapsed_seconds
+    ), f"parse_segments took {elapsed_seconds:.3f}s on {len(repeated_unclosed)} chars"

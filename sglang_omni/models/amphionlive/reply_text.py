@@ -10,8 +10,10 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.amphionlive.frame_payloads import ToolCallPayload
 
-FUNCTION_ENVELOPE_PATTERN = re.compile(r"<function=([^>]+)>(.*?)</function>", re.S)
-PARAMETER_PATTERN = re.compile(r"<parameter=([^>]+)>(.*?)</parameter>", re.S)
+FUNCTION_OPEN_PREFIX = "<function="
+FUNCTION_CLOSE_TAG = "</function>"
+PARAMETER_OPEN_PREFIX = "<parameter="
+PARAMETER_CLOSE_TAG = "</parameter>"
 IDENTIFIER_PATTERN = re.compile(r"[^\s<>]+")
 
 
@@ -35,21 +37,56 @@ def checked_tool_call(call_text: str) -> ParsedToolCall:
     else:
         pass
     envelope_body = call_text[len(open_tag) : -len(close_tag)].strip()
-    match = FUNCTION_ENVELOPE_PATTERN.fullmatch(envelope_body)
-    if match is None or IDENTIFIER_PATTERN.fullmatch(match.group(1).strip()) is None:
+    if not envelope_body.startswith(FUNCTION_OPEN_PREFIX) or not envelope_body.endswith(
+        FUNCTION_CLOSE_TAG
+    ):
+        raise ValueError("Invalid generated tool call: malformed function")
+    else:
+        pass
+    function_name_start = len(FUNCTION_OPEN_PREFIX)
+    function_name_end = envelope_body.find(">", function_name_start)
+    body_end = len(envelope_body) - len(FUNCTION_CLOSE_TAG)
+    if function_name_end == -1 or function_name_end > body_end:
+        raise ValueError("Invalid generated tool call: malformed function")
+    else:
+        pass
+    function_name = envelope_body[function_name_start:function_name_end].strip()
+    if IDENTIFIER_PATTERN.fullmatch(function_name) is None:
         raise ValueError("Invalid generated tool call: malformed function")
     else:
         pass
     arguments: dict[str, str] = {}
-    previous_end = 0
-    parameter_payload = match.group(2)
-    for parameter_match in PARAMETER_PATTERN.finditer(parameter_payload):
-        if parameter_payload[previous_end : parameter_match.start()].strip():
+    parameter_payload = envelope_body[function_name_end + 1 : body_end]
+    cursor = 0
+    payload_length = len(parameter_payload)
+    while cursor < payload_length:
+        while cursor < payload_length and parameter_payload[cursor].isspace():
+            cursor += 1
+        if cursor >= payload_length:
+            break
+        else:
+            pass
+        if not parameter_payload.startswith(PARAMETER_OPEN_PREFIX, cursor):
             raise ValueError("Invalid generated tool call: malformed parameters")
         else:
             pass
-        parameter_name = parameter_match.group(1).strip()
-        parameter_value = parameter_match.group(2)
+        parameter_name_start = cursor + len(PARAMETER_OPEN_PREFIX)
+        parameter_name_end = parameter_payload.find(">", parameter_name_start)
+        if parameter_name_end == -1 or parameter_name_end == parameter_name_start:
+            raise ValueError("Invalid generated tool call: malformed parameters")
+        else:
+            pass
+        close_tag_start = parameter_payload.find(
+            PARAMETER_CLOSE_TAG, parameter_name_end + 1
+        )
+        if close_tag_start == -1:
+            raise ValueError("Invalid generated tool call: malformed parameters")
+        else:
+            pass
+        parameter_name = parameter_payload[
+            parameter_name_start:parameter_name_end
+        ].strip()
+        parameter_value = parameter_payload[parameter_name_end + 1 : close_tag_start]
         if (
             IDENTIFIER_PATTERN.fullmatch(parameter_name) is None
             or parameter_name in arguments
@@ -60,12 +97,7 @@ def checked_tool_call(call_text: str) -> ParsedToolCall:
         else:
             pass
         arguments[parameter_name] = parameter_value
-        previous_end = parameter_match.end()
-    if parameter_payload[previous_end:].strip():
-        raise ValueError("Invalid generated tool call: malformed parameters")
-    else:
-        pass
-    function_name = match.group(1).strip()
+        cursor = close_tag_start + len(PARAMETER_CLOSE_TAG)
     return ParsedToolCall(name=function_name, arguments=arguments)
 
 

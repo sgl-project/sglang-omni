@@ -133,7 +133,7 @@ CLOCK_TIME_RANGE_PATTERN = re.compile(
 )
 TEMPERATURE_UNIT_TEXT = "°C|℃|度|摄氏度"
 TEMPERATURE_PATTERN = re.compile(
-    rf"(?P<sign>-?)(?P<number>\d+(?:\.\d+)?)(?P<unit>{TEMPERATURE_UNIT_TEXT})"
+    rf"(?P<sign>-?)(?<!\d)(?P<number>\d+(?:\.\d+)?)(?P<unit>{TEMPERATURE_UNIT_TEXT})"
 )
 RANGE_UNIT_TEXT = "|".join(("%", TEMPERATURE_UNIT_TEXT, *MEASURE_UNIT_WORDS))
 UNIT_RANGE_PATTERN = re.compile(

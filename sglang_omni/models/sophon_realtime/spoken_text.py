@@ -20,6 +20,11 @@ POINT_TAGS = frozenset(
 SPAN_TAGS = frozenset({"laughter", "strong"})
 MARKDOWN_MARKS = ("*", "#", "`")
 CLOSING_BRACKETS = {"[": "]", "<": ">", "(": ")", "（": "）", "【": "】"}
+SPEECH_MARK_PATTERN = re.compile(
+    "["
+    + "".join(re.escape(mark) for mark in (*CLOSING_BRACKETS, *MARKDOWN_MARKS))
+    + "]"
+)
 MAX_TAG_CHARACTERS = 40
 STRONG_END_PATTERN = re.compile(r"[，。！？、,.!?;；:：]")
 SPOKEN_SYMBOLS = {"→": ", so ", "⇒": ", so ", "≥": " at least ", "≤": " at most "}
@@ -48,7 +53,8 @@ def clean_for_speech(text: str, final: bool) -> str:
     """
     pieces: list[str] = []
     open_spans: list[str] = []
-    remaining = text
+    cursor = 0
+    text_length = len(text)
 
     def emit_tag(tag: str) -> None:
         span_match = re.fullmatch(r"<(/?)([a-z_\-]+)>", tag)
@@ -80,44 +86,43 @@ def clean_for_speech(text: str, final: bool) -> str:
             pass
         pieces.append(value)
 
-    while remaining:
-        positions = [
-            position
-            for position in (
-                remaining.find(mark) for mark in [*CLOSING_BRACKETS, *MARKDOWN_MARKS]
-            )
-            if position >= 0
-        ]
-        if not positions:
-            emit_text(remaining)
-            remaining = ""
+    while cursor < text_length:
+        mark_match = SPEECH_MARK_PATTERN.search(text, cursor)
+        if mark_match is None:
+            emit_text(text[cursor:])
+            cursor = text_length
             break
         else:
             pass
-        next_mark = min(positions)
-        emit_text(remaining[:next_mark])
-        remaining = remaining[next_mark:]
-        bracket = remaining[0]
+        next_mark = mark_match.start()
+        if next_mark > cursor:
+            emit_text(text[cursor:next_mark])
+        else:
+            pass
+        cursor = next_mark
+        bracket = text[cursor]
         if bracket in MARKDOWN_MARKS:
-            remaining = remaining[1:]
+            cursor += 1
             continue
         else:
             pass
-        close_index = remaining.find(CLOSING_BRACKETS[bracket], 1)
-        if 0 <= close_index <= MAX_TAG_CHARACTERS:
-            tag, remaining = remaining[: close_index + 1], remaining[close_index + 1 :]
+        search_limit = min(text_length, cursor + MAX_TAG_CHARACTERS + 1)
+        close_position = text.find(CLOSING_BRACKETS[bracket], cursor + 1, search_limit)
+        if close_position != -1:
+            tag = text[cursor : close_position + 1]
+            cursor = close_position + 1
             if bracket in "[<":
                 emit_tag(tag)
             else:
                 pass
-        elif close_index > MAX_TAG_CHARACTERS or len(remaining) > MAX_TAG_CHARACTERS:
+        elif text_length - cursor > MAX_TAG_CHARACTERS:
             # Not a tag: speak what follows the bracket.
-            remaining = remaining[1:]
+            cursor += 1
         else:
             # The bracket may still close: hold it back.
             break
     if final:
-        emit_text(re.sub(r"[\[<(（【].*$", "", remaining))
+        emit_text(re.sub(r"[\[<(（【].*$", "", text[cursor:]))
         pieces.extend(f"</{name}>" for name in reversed(open_spans))
     else:
         pass

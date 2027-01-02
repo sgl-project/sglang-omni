@@ -44,7 +44,7 @@ ARITHMETIC_WORDS = {
     "=": " Equals ",
 }
 NEGATIVE_INTEGER_PATTERN = re.compile(r"(?<!\S)-(\d+)")
-COMMA_NUMBER_PATTERN = re.compile(r"[0-9][0-9,]+[0-9]")
+COMMA_NUMBER_PATTERN = re.compile(r"(?<![0-9])[0-9][0-9,]+[0-9]")
 TIME_PATTERN = re.compile(r"\b([01]?[0-9]|2[0-3]):([0-5][0-9])\b")
 # note (XXXXRT666): s after a number ending in 0 is a decade (1990s, 20s), not seconds.
 MEASUREMENT_PATTERN = re.compile(
@@ -64,13 +64,13 @@ MEASUREMENT_NAMES = {
     "°C": ("degree celsius", "degrees celsius"),
     "°F": ("degree fahrenheit", "degrees fahrenheit"),
 }
-POUNDS_PREFIX_PATTERN = re.compile(r"£([0-9.,]*[0-9]+)")
-POUNDS_SUFFIX_PATTERN = re.compile(r"([0-9.,]*[0-9]+)£")
-DOLLARS_PREFIX_PATTERN = re.compile(r"\$([0-9.,]*[0-9]+)")
-DOLLARS_SUFFIX_PATTERN = re.compile(r"([0-9.,]*[0-9]+)\$")
-DECIMAL_PATTERN = re.compile(r"[0-9]+\.[0-9]+")
-FRACTION_PATTERN = re.compile(r"[0-9]+/[0-9]+")
-ORDINAL_PATTERN = re.compile(r"[0-9]+(?:st|nd|rd|th)")
+POUNDS_PREFIX_PATTERN = re.compile(r"£([0-9.,]*[0-9])")
+POUNDS_SUFFIX_PATTERN = re.compile(r"(?<![0-9.,])([0-9.,]*[0-9])£")
+DOLLARS_PREFIX_PATTERN = re.compile(r"\$([0-9.,]*[0-9])")
+DOLLARS_SUFFIX_PATTERN = re.compile(r"(?<![0-9.,])([0-9.,]*[0-9])\$")
+DECIMAL_PATTERN = re.compile(r"(?<![0-9])[0-9]+\.[0-9]+")
+FRACTION_PATTERN = re.compile(r"(?<![0-9])[0-9]+/[0-9]+")
+ORDINAL_PATTERN = re.compile(r"(?<![0-9])[0-9]+(?:st|nd|rd|th)")
 NUMBER_PATTERN = re.compile(r"[0-9]+")
 NORMALIZED_ENGLISH_CHARACTERS = r" A-Za-z'.,?!\-"
 NON_ENGLISH_CHARACTER_PATTERN = re.compile(f"[^{NORMALIZED_ENGLISH_CHARACTERS}]")
