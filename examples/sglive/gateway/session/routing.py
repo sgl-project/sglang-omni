@@ -89,6 +89,7 @@ from gateway.session.phrases import (
     ends_task,
     in_simplified,
     is_called_first,
+    is_only_pause,
     is_stop,
     match_dictation_start,
     names_sglive,
@@ -923,7 +924,7 @@ class Routing:
                         if (
                             text
                             and said_before
-                            and not is_stop(text)
+                            and not (is_stop(text) or self.is_spoken_pause(text))
                             and self.first_words.task_speech() is None
                         ):
                             text = f"{said_before} {text}"
@@ -1125,6 +1126,15 @@ class Routing:
         else:
             return None
 
+    def is_spoken_pause(self, text: str) -> bool:
+        """Whether these words, as all of what the user said, pause the task inside Voxt. To a confirmation they say no."""
+        return (
+            not VOICE_STOPS
+            and self.is_running()
+            and (self.pending_confirm is None or self.pending_confirm.done())
+            and is_only_pause(text, is_asked=self.pending_question is not None)
+        )
+
     def with_offer(self, answer: str) -> str:
         """The answer of a task that is over, with a question about the request that waited for it."""
         if not self.waiting:
@@ -1277,7 +1287,7 @@ class Routing:
             and self.speakers.is_someone_else(voice)
             and not names_sglive(words)
             # The voice of the user is taken for someone else's in 1% of their sentences, and a lost stop can send.
-            and not is_stop(words)
+            and not (is_stop(words) or self.is_spoken_pause(words))
         )
 
     async def read_ahead(self, audio: bytes) -> str:
@@ -1557,18 +1567,30 @@ class Routing:
         is_confirming = (
             self.pending_confirm is not None and not self.pending_confirm.done()
         )
-        if not stopping or VOICE_STOPS or recovery is not None:
+        if VOICE_STOPS or recovery is not None:
             pass
         elif is_confirming:
             # It answers the confirmation with no.
             stopping = False
-        else:
+        elif not from_text and self.is_spoken_pause(text):
+            # Words that go on ask for something else, so it waits for the end of them. No model is asked.
+            await final.wait()
+            if self.pending is asyncio.current_task():
+                await self.broadcast(self.transcript(text, False))
+                self.show_request(text)
+                await self.pause_task(text)
+            else:
+                pass
+            return
+        elif stopping:
             await final.wait()
             if self.pending is asyncio.current_task():
                 await self.pass_over_stop(text, from_text=from_text)
             else:
                 pass
             return
+        else:
+            pass
         if (
             question_id is not None
             and not from_text

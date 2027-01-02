@@ -745,7 +745,7 @@ class Speech:
         stopping = False
         try:
             text = await self.transcribe(pcm[carried_bytes:])
-            stopping = is_stop(text)
+            stopping = is_stop(text) or self.is_spoken_pause(text)
             return text if stopping else await joined
         finally:
             joined.cancel()
@@ -833,6 +833,12 @@ class Speech:
             self.show_request(text)
             await self.stop("voice", since)
         else:
+            if self.is_spoken_pause(text):
+                await self.broadcast(self.transcript(text, False))
+                self.show_request(text)
+                await self.pause_task(text)
+            else:
+                pass
             self.held_transcription = None
             # A chunk held meanwhile still has to be heard.
             if self.is_held_audio_unheard:

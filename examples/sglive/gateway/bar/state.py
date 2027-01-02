@@ -1213,7 +1213,8 @@ class Bar:
             self.can_pause = True
         elif kind in ("paused", "resumed"):
             self.is_paused = kind == "paused"
-            if kind == "resumed" and event.get("text") == unjudged:
+            # Words that paused or went on have been judged.
+            if event.get("text") == unjudged:
                 self.pending_command = ""
             else:
                 pass
