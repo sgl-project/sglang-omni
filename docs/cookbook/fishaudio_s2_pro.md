@@ -80,6 +80,20 @@ sgl-omni serve \
 
 S2-Pro selects the `ascend` attention backend and enables NPU graph replay for decoding. Single-token Fast-AR decoding requires `torch.ops.npu.npu_fused_infer_attention_score`.
 
+### AMD ROCm
+
+Use the ROCm container image (`docker/rocm.Dockerfile`) and install the [DAC dependencies](#prerequisites). Run the standard serving command unchanged:
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/s2-pro \
+  --config examples/configs/s2pro_tts.yaml \
+  --port 8000 \
+  --allowed-local-media-path .
+```
+
+On ROCm, Slow-AR selects `aiter` on CDNA GPUs (or `triton` on consumer RDNA GPUs), Fast-AR uses PyTorch SDPA KV-cache attention, and decode runs with HIP graph replay enabled and `torch.compile` disabled by default.
+
 ## Synthesize Speech
 
 Plain TTS:

@@ -152,7 +152,7 @@ def sdpa_kvcache_attention(
     v: torch.Tensor | None,
     cache_position: int,
 ) -> torch.Tensor:
-    """Run single-token Fast-AR attention on CPU and XPU with PyTorch's SDPA."""
+    """Run single-token Fast-AR attention on CPU, XPU, and ROCm with PyTorch SDPA."""
     if k is None or v is None:
         raise ValueError("Fast-AR attention requires k and v")
     else:
@@ -328,7 +328,9 @@ def flash_attn_kvcache_op(
             num_splits=num_splits,
             cache_position=cache_position,
         )
-    elif device_type in ("cpu", "xpu"):
+    elif device_type in ("cpu", "xpu") or (
+        device_type == "cuda" and torch.version.hip is not None
+    ):
         output = sdpa_kvcache_attention(
             q=q,
             k_cache=k_cache,

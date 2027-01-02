@@ -160,6 +160,7 @@ def test_fish_engine_builder_npu_defaults(monkeypatch) -> None:
         is_cpu=lambda: False,
         is_xpu=lambda: False,
         is_npu=lambda: True,
+        is_rocm=lambda: False,
         device_type="npu",
     )
     monkeypatch.setattr(fish_engine, "current_platform", fake_npu)

@@ -90,6 +90,7 @@ def cuda_platform_for_engine_builder_tests(
             is_cpu=lambda: False,
             is_musa=lambda: False,
             is_npu=lambda: False,
+            is_rocm=lambda: False,
             is_xpu=lambda: False,
         ),
     )
