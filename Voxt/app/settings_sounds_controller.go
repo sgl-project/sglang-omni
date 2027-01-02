@@ -110,6 +110,24 @@ func (a *app) cueTarget(c cue) sounds.Target {
 	return a.soundPrefs().Target(a.soundCat, cueEvent(c))
 }
 
+// readySounds are Voxt's own sounds for a finished start of SGLive, in every build.
+var readySounds = []string{"soft-vibes-start", "soft-wood-start", "soft-kalimba-start"}
+
+// readyTarget is the sound of a finished start of SGLive: the first of readySounds
+// that is neither cue of a recording, or nothing if the user turned the start sound off.
+func (a *app) readyTarget() sounds.Target {
+	start, stop := a.cueTarget(startCue), a.cueTarget(stopCue)
+	if start.Kind == sounds.KindNone {
+		return start
+	}
+	for _, name := range readySounds {
+		if name != start.Name && name != stop.Name {
+			return sounds.Resolve(a.soundCat, name, recordStartEvent.Fallback, a.prefs.Audio.SoundVolumeOrDefault())
+		}
+	}
+	return sounds.Target{}
+}
+
 // chooseSounds keeps start and stop as the cues' sounds, at once.
 func (a *app) chooseSounds(start, stop string) {
 	p := a.soundPrefs()

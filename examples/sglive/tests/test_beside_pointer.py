@@ -10,10 +10,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from gateway.bar import state
 from gateway.bar.image import BarFonts, draw_step
 from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_WIDTH,
+    LINE_HEIGHT,
     STEP_WIDTH,
     Bar,
     BarView,
@@ -348,7 +350,7 @@ def test_a_caption_that_stays_makes_way_for_the_capsule(
     assert clear_of(box, (0, 0, 1000, 900), (200, 600, 700, 44)) == expected
 
 
-def test_the_windows_caption_makes_way_for_a_long_request(
+def test_the_windows_caption_makes_way_for_long_live_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("tkinter")
@@ -368,14 +370,41 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         near = capsule_top - height - 1
         caption.pull((left + 60, top + 14), (left + 60, top + 14 + near - top))
         assert caption.frame[1] == near
-        show(TASK | {"text": "核对日期和编号，" * 24})
+        words = {"type": "speech_preview", "text": "核对日期和编号，" * 24}
+        show({"type": "speech_started"}, words)
         assert windows.places[-1][1] < near + height
         assert caption.frame[1] + caption.frame[3] == windows.places[-1][1] - 8
 
     windows.run(script)
 
 
-@pytest.mark.parametrize("place", ["text", "blank", "scroller", "beside the cross"])
+@pytest.mark.parametrize("y", [300, 380, 430])
+def test_a_windows_caption_that_grows_does_not_cover_the_capsule(
+    monkeypatch: pytest.MonkeyPatch, y: float
+) -> None:
+    """The newest lines went over the bar, which was under the caption and could not be used."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    caption = windows.reply
+
+    def script() -> None:
+        windows.show(session.follow(TASK, click(640, y)))
+        tops = []
+        for lines in range(1, 12):
+            text = "\n".join(["核对日期和编号"] * lines)
+            windows.show(session.follow({**PROGRESS, "text": text}))
+            left, top, width, height = caption.frame
+            bar_left, bar_top = windows.places[-1]
+            assert left < bar_left + windows.size[0] and bar_left < left + width
+            assert top + height <= bar_top
+            tops.append(top)
+        assert tops[-1] < tops[0]
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("place", ["blank", "scroller", "beside the cross"])
 @pytest.mark.parametrize(
     "events",
     [
@@ -387,7 +416,7 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         [PROGRESS, {"type": "speech_started"}],
     ],
 )
-def test_the_windows_caption_is_dragged_at_any_text_or_empty_place(
+def test_the_windows_caption_is_dragged_at_any_empty_place(
     monkeypatch: pytest.MonkeyPatch, events: list[dict[str, object]], place: str
 ) -> None:
     pytest.importorskip("tkinter")
@@ -400,7 +429,6 @@ def test_the_windows_caption_is_dragged_at_any_text_or_empty_place(
             windows.show(session.follow(event))
         left, top, width, height = caption.frame
         x, y = {
-            "text": (left + 20, top + 28),
             "blank": (left + width // 2, top + height - 8),
             "scroller": (left + width - 7, top + height // 2),
             "beside the cross": (left + width - 48, top + 28),
@@ -523,6 +551,8 @@ def test_the_windows_reply_stays_where_it_opened(
 ) -> None:
     pytest.importorskip("tkinter")
     windows = FakeWindows(monkeypatch)
+    # A low box leaves room to move it.
+    monkeypatch.setattr(state, "BOX_MOST_HEIGHT", BOX_HEIGHT)
     session = Session()
     reply, step = windows.reply, windows.step
     through = windows.module.CLICK_THROUGH
@@ -548,7 +578,7 @@ def test_the_windows_reply_stays_where_it_opened(
         assert BOX_HEIGHT - 20 <= reply.frame[3] <= BOX_HEIGHT
         assert not reply.style & through
         first = reply.picture
-        reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": -120}))
+        reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": 120}))
         assert reply.picture != first
         opened = reply.frame
         scrolled = reply.picture
@@ -596,7 +626,7 @@ def test_the_windows_reply_goes_after_the_chosen_seconds_unless_it_is_read(
         windows.show(session.follow(TASK, *actions, done("报告好了。")))
         assert wait(4.9)
         windows.root.winfo_pointerxy.return_value = (
-            (330, 270) if is_beside_pointer else (640, 720)
+            (330, 270) if is_beside_pointer else (640, 530)
         )
         assert wait(100)
         windows.root.winfo_pointerxy.return_value = 5, 5
@@ -612,6 +642,8 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
 ) -> None:
     pytest.importorskip("tkinter")
     windows = FakeWindows(monkeypatch)
+    # A low box leaves room to move it.
+    monkeypatch.setattr(state, "BOX_MOST_HEIGHT", BOX_HEIGHT)
     session = Session()
     reply = windows.reply
 
@@ -621,15 +653,22 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
 
     def script() -> None:
         windows.show(session.view)
+        # The bar is out of the way at the lower left.
+        windows.mouse("<ButtonPress-1>", 300, 90)
+        windows.mouse("<B1-Motion>", -5000, 5000)
+        windows.mouse("<ButtonRelease-1>", 300, 90)
+        windows.field.close.reset_mock()
         show(TASK, click(1200, 300), done(LONG))
         left, top, width, height = reply.frame
         assert (left, top) == (674, 358)
         windows.sent()
-        reply.pull((left + 100, top + 100), (left, top + 50))
+        # Under the last line, as a drag of the text selects it.
+        blank = top + height - 8
+        reply.pull((left + 100, blank), (left, blank - 50))
         assert reply.frame == (left - 100, top - 50, width, height)
-        reply.pull((left, top + 50), (left + 9000, top + 9000))
+        reply.pull((left, blank - 50), (left + 9000, blank + 9000))
         assert reply.frame == (1280 - width, 800 - height, width, height)
-        reply.pull((1100, 700), (700, 300))
+        reply.pull((1100, 792), (700, 392))
         left, top, *_ = reply.frame
         reply.mouse("<Motion>", left + width - 2, top + height - 2)
         assert reply.tk.configure.call_args.kwargs == {"cursor": "size_nw_se"}
@@ -653,7 +692,7 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         # The next reply is beside the pointer again and has the chosen size.
         show(done(LONG))
         assert reply.is_shown
-        assert reply.frame == (318, 258, width + 160, height + 60)
+        assert reply.frame == (318, 8, width + 160, height + 60)
         # The caption of the next task goes over the capsule when the drag ends.
         reply.mouse("<ButtonPress-1>", 400, 300)
         show(TASK, PROGRESS)
@@ -666,6 +705,43 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         assert not reply.is_shown
 
     windows.run(script)
+
+
+@pytest.mark.parametrize("y", [60, 420, 640])
+def test_a_reply_is_typed_out_beside_the_pointer_without_a_jump(
+    monkeypatch: pytest.MonkeyPatch, y: float
+) -> None:
+    """The summary of 12 mails showed all at once, in a box of the height of an old error."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch, types_replies=True)
+    clock = Mock(monotonic=Mock(return_value=100.0))
+    monkeypatch.setattr(windows.module, "time", clock)
+    session = Session()
+    frames = []
+
+    def script() -> None:
+        windows.show(session.follow(TASK, click(600, y), done(LONG)))
+        for _ in range(170):
+            frames.append(windows.reply.frame)
+            _, top, _, height = windows.reply.frame
+            request = windows.request.frame
+            assert (
+                top + height <= windows.places[-1][1] or top >= request[1] + request[3]
+            )
+            clock.monotonic.return_value += 0.1
+            windows.polls.pop()()
+
+    windows.run(script)
+    heights = [frame[3] for frame in frames]
+    # Under the bar it scrolls in the room that is there.
+    most = 116 if y == 640 else 480
+    assert heights[0] < 100 and heights[-1] == pytest.approx(most, abs=LINE_HEIGHT)
+    # One line at a time, and the box moves only as far as it has grown.
+    for (left, top, _, height), (next_left, next_top, _, next_height) in zip(
+        frames, frames[1:]
+    ):
+        assert 0 <= next_height - height <= LINE_HEIGHT and next_left == left
+        assert abs(next_top - top) <= LINE_HEIGHT
 
 
 @pytest.mark.parametrize("edge_offset", [-2, -60])
@@ -732,20 +808,22 @@ def test_a_capsule_in_the_middle_makes_only_the_first_reply_lower(
 
     def script() -> None:
         windows.show(session.view)
-        # 800 points high are left for no reply here, and 370 are.
+        windows.mouse("<ButtonPress-1>", 300, 90)
+        windows.mouse("<B1-Motion>", 300, 900)
+        windows.mouse("<ButtonRelease-1>", 300, 90)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 4)))
         left, top, width, height = windows.reply.frame
-        windows.reply.pull((left + 100, top + height - 1), (left + 100, 799))
+        windows.reply.pull((left + 100, top + height - 1), (left + 100, top + 519))
         tall = windows.reply.frame[3]
         assert tall > 500
         x, y = windows.places[-1]
         windows.mouse("<ButtonPress-1>", 300, 90)
-        windows.mouse("<B1-Motion>", 300, 90 - 350)
+        windows.mouse("<B1-Motion>", 300, 90 - 160)
         windows.mouse("<ButtonRelease-1>", 300, 90)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 5)))
         assert windows.reply.frame[3] < 420
         windows.mouse("<ButtonPress-1>", 300, 90)
-        windows.mouse("<B1-Motion>", 300, 90 + 350)
+        windows.mouse("<B1-Motion>", 300, 90 + 160)
         windows.mouse("<ButtonRelease-1>", 300, 90)
         assert windows.places[-1] == (x, y)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 6)))

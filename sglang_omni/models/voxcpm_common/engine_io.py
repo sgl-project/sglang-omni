@@ -9,6 +9,7 @@ import io
 import os
 import threading
 import time
+from array import array
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -19,7 +20,7 @@ import numpy as np
 import soundfile
 import torch
 import torchaudio
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import LlamaTokenizerFast, PretrainedConfig, PreTrainedTokenizerBase
 
@@ -160,6 +161,9 @@ class VoxCPMSGLangRequestData(SGLangARRequestData):
     audio_error: str | None = None
     noise_generator: torch.Generator | None = None
     decoder_history: list[torch.Tensor] = field(default_factory=list)
+    streaming_window_history: torch.Tensor | None = None
+    pending_vae_latents: list[torch.Tensor] = field(default_factory=list)
+    is_decoder_initialized: bool = False
     step_count_done: int = 0
     stop_step: int | None = None
     finish_kind: str | None = None
@@ -527,7 +531,7 @@ def make_voxcpm_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids.tolist(),
+            origin_input_ids=array("q", input_ids.tolist()),
             sampling_params=sampling,
             eos_token_ids={stop_id},
             vocab_size=vocab_size,

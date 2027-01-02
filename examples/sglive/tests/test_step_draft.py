@@ -16,6 +16,8 @@ from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
+from patching import unfocused_page
 from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
@@ -90,12 +92,13 @@ class Run:
         self.loads = iter(loads) if loads is not None else None
         self.load_checks = self.draft_posts = 0
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
-        self.page = MagicMock()
-        self.page.is_closed.return_value = False
+        self.page = unfocused_page()
+        self.page.is_closed = MagicMock(return_value=False)
+        self.page.on = MagicMock()
+        self.page.remove_listener = MagicMock()
         self.page.screenshot = AsyncMock(side_effect=self.screenshot)
         self.page.wait_for_load_state = AsyncMock()
         self.page.evaluate = AsyncMock(side_effect=self.evaluate)
-        self.page.evaluate_handle = AsyncMock()
         self.page.title = AsyncMock(return_value="Inbox")
         self.page.mouse.click = AsyncMock()
         self.page.keyboard.press = AsyncMock()
@@ -110,10 +113,20 @@ class Run:
         )
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
+        self.real_observe_settle, self.agent.observe_settle = (
+            self.agent.observe_settle,
+            self.observe_settle,
+        )
 
     async def settle(self, *args) -> bytes | None:
         self.settling = True
         shot = await self.real_settle(*args)
+        self.settling = False
+        return shot
+
+    async def observe_settle(self, *args, **kwargs) -> ScreenSample | None:
+        self.settling = True
+        shot = await self.real_observe_settle(*args, **kwargs)
         self.settling = False
         return shot
 
@@ -321,7 +334,7 @@ def test_drafted_wait_uses_adaptive_observation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
-    run = Run([FIRST, "wait\n", "done fresh"])
+    run = Run([FIRST, "wait\n", "done stale", "done fresh"])
     run.page.is_closed.return_value = False
     adaptive_wait = wait.WaitPace.wait
     released_frames: list[bytes] = []
@@ -338,12 +351,14 @@ def test_drafted_wait_uses_adaptive_observation(
 
     assert asyncio.run(run.answer()) == "fresh"
     assert run.clicks == 1
-    assert len(run.bodies) == 3
+    assert len(run.bodies) == 4
     assert [event["action"]["action"] for event in run.actions] == ["click", "wait"]
     assert [event["drafted"] for event in run.actions] == [False, True]
     assert len(released_frames) == 1
-    actual_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    actual_image = run.bodies[-2]["messages"][1]["content"][0]["image_url"]["url"]
     assert actual_image == executor_requests.data_url(released_frames[0])
+    refreshed_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    assert refreshed_image == executor_requests.data_url(jpeg(80))
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -429,8 +444,13 @@ def test_terminal_verification_at_the_action_limit(
             draft_text += "done prior answer\n"
         elif case in ("failed", "uncertain"):
             draft_text += "click 40 40 broken\n"
+        so_far = "Checked so far\n"
         run = Run(
-            [FIRST, second, terminal] if case == "plain" else [FIRST, terminal],
+            (
+                [FIRST, second, terminal]
+                if case == "plain"
+                else [FIRST, terminal, so_far]
+            ),
             draft=Reply(draft_text),
         )
         if case in ("failed", "uncertain"):
@@ -469,7 +489,9 @@ def test_terminal_verification_at_the_action_limit(
             assert [event["drafted"] for event in run.actions] == [False] + [True] * (
                 len(run.actions) - 1
             )
-        assert len(run.bodies) == (2 if case in ("wait", "failed", "uncertain") else 3)
+        is_looked_at = case not in ("wait", "failed", "uncertain")
+        is_summed_up = case not in ("done", "unconfirmed", "plain", "stopped")
+        assert len(run.bodies) == 2 + is_looked_at + is_summed_up
         assert not run.confirm.await_count
         assert all(call.args[0].get("x") != 30 for call in snap.await_args_list)
         done = run.events("done")
@@ -490,6 +512,9 @@ def test_terminal_verification_at_the_action_limit(
         else:
             assert answer is None
             assert done[0]["status"] == "stuck"
+            assert done[0]["partial_result"] == (
+                "Checked so far" if is_looked_at else ""
+            )
 
     asyncio.run(check())
 
@@ -530,6 +555,131 @@ def test_drafted_payment_still_asks() -> None:
     assert run.confirm.await_args.args[0]["element"] == "Pay now"
     assert run.clicks == 1
     assert len(run.bodies) == 2
+
+
+@pytest.mark.parametrize(
+    ("words", "revised"),
+    [("Saturday instead", True), ("The date is Saturday", False)],
+)
+def test_speech_during_settle_does_not_change_what_the_draft_saw(
+    words: str, revised: bool
+) -> None:
+    async def check() -> None:
+        run = Run([FIRST, "done Friday", f'retain ["{words}"]\ndone Saturday'])
+        permission = run.agent.may_act
+        # Note (Zihao Wang): the first transcript must reach the next request even if another pause would outlast the task.
+        speech = permission.speech = TaskSpeech(pause_seconds=30.0)
+        task = asyncio.create_task(run.answer())
+        while not run.settling:
+            assert not task.done()
+            await asyncio.sleep(0.01)
+        permission.user_speaks()
+        speech.pending.append(words)
+        speech.revised = revised
+        permission.set()
+        assert await task == "Saturday"
+        assert run.clicks == 1 and len(run.bodies) == 3
+        assert words not in str(run.bodies[1])
+        assert words in str(run.bodies[2])
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("selection", "accepted"),
+    [
+        ('retain ["Saturday instead"]', True),
+        ('retain "Saturday instead"', True),
+        ('retain "is"', False),
+        ('retain "Saturday', False),
+        ('retain ["Saturday instead", "Sunday"]', False),
+        ("retain 1", False),
+        ('retain ["Saturday', False),
+        ('retain ["is"]', False),
+    ],
+)
+def test_draft_remembers_only_valid_selections(selection: str, accepted: bool) -> None:
+    run = Run([f"<think>retain none</think>\n{selection}\n{FIRST}", "done ok"])
+    run.agent.may_act.speech = TaskSpeech(
+        pending=["Lunch is ready. The day is Saturday instead, do not submit."]
+    )
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 1 and len(run.bodies) == 2
+    prompt = str(run.bodies[-1])
+    assert "The day is Saturday instead, do not submit." in prompt
+    assert ("Lunch is ready" in prompt) != accepted
+    # The user is told once the model has said which words it took.
+    verdicts = [
+        (event["accepted"], event["dismissed"])
+        for (event,), _ in run.emit.await_args_list
+        if event["type"] == "speech_verdict"
+    ]
+    correction = "The day is Saturday instead, do not submit."
+    assert verdicts == ([([correction], ["Lunch is ready."])] if accepted else [])
+
+
+def test_the_user_is_told_that_the_model_dismissed_their_words() -> None:
+    run = Run([f"retain none\n{FIRST}", FIRST, "done ok"])
+    run.agent.may_act.speech = TaskSpeech(pending=["Lunch is ready."])
+    asyncio.run(run.answer())
+    run.emit.assert_any_await(
+        {
+            "type": "speech_verdict",
+            "accepted": [],
+            "dismissed": ["Lunch is ready."],
+        }
+    )
+
+
+def test_a_spoken_revision_outlasts_later_background_speech() -> None:
+    speech = TaskSpeech(pending=["天气还挺好的。", "小助手，后面的日期改成周六。"])
+    speech.observe()
+    speech.remember('retain "改成周六"\nclick 500 500 Saturday')
+    speech.pending.append("回头见。")
+    speech.observe()
+    speech.remember("retain none\nclick 500 500 Saturday")
+    prompt = speech.observe()
+    assert "小助手，后面的日期改成周六。" in prompt
+    assert "天气" not in prompt and "回头见" not in prompt
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'retain ["a pair"] total 0',
+        'retain ["a pair"] total -1',
+        'retain ["a pair"] total 2.5',
+        'retain ["a pair"] total 2 extra',
+        'retain ["unknown"] total 2',
+        "retain [] total 2",
+        "retain none total 2",
+    ],
+)
+def test_an_invalid_total_cannot_extend_the_sequence(selection: str) -> None:
+    speech = TaskSpeech(clicks=1, shown=["Just a pair."])
+    speech.remember(selection)
+    assert not speech.wrong_count({"action": "done"})
+
+
+def test_a_total_survives_a_remark_but_not_a_new_target() -> None:
+    speech = TaskSpeech(clicks=1, pending=["Just a pair."])
+    speech.observe()
+    speech.remember('retain ["a pair"] total 2')
+    speech.pending.append("See you later.")
+    speech.observe()
+    speech.remember("retain none")
+    assert speech.wrong_count({"action": "done"})
+    speech.pending.append("Switch to the other folder.")
+    speech.observe()
+    speech.remember('retain ["other folder"]')
+    assert not speech.wrong_count({"action": "done"})
+
+
+def test_a_new_button_starts_a_new_sequence() -> None:
+    speech = TaskSpeech(clicks=1, click_label="star", total=2)
+    speech.record_click({"action": "click", "element": "Like"})
+    assert not speech.wrong_count({"action": "done"})
+    assert speech.clicks == 1
 
 
 def test_hold_during_settle_keeps_the_draft_from_acting() -> None:

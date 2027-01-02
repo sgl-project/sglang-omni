@@ -13,14 +13,15 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 import websockets
-from gateway import server
+from gateway import config, server
+from gateway.bar.state import Bar, button_command
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
 from gateway.router import route_request
-from gateway.session import first_words
+from gateway.session import first_words, routing
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from gateway.session.routing import WaitingRequest
@@ -104,6 +105,7 @@ class Session:
         words: str,
         *context,
         allow_stop: bool = False,
+        **options: object,
     ) -> dict:
         if words == "judge failure":
             raise self.failure
@@ -186,6 +188,7 @@ async def connected(
         "LISTEN_AHEAD": False,
         "SPECULATE": speculate,
         "SESSION_LOG": tmp_path / "session.jsonl",
+        "settings": Settings(speech_in_steps=False),
         "route_request": session.route,
         "judge_for_task": judge_by(session.route),
     }.items():
@@ -266,6 +269,29 @@ def test_browser_answers_the_open_question_in_its_own_conversation(
             )
             assert session.gateway.conversation == "work"
             assert socket.of("question_answered")[0]["text"] == "Friday"
+            await until(lambda: socket.of("done"))
+
+    asyncio.run(run())
+
+
+def test_browser_action_ban_answers_the_open_question_when_voice_stops_are_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Clearing question_id on is_stop switched conversations instead of answering the open question."""
+
+    async def run() -> None:
+        patch_all(monkeypatch, "session", "VOICE_STOPS", False)
+        patch_all(monkeypatch, "executor", "VOICE_STOPS", False)
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            session.answer = "别发了"
+            socket.send(text("ask", "a") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(text("别发了") | {"question_id": 1})
+            await until(
+                lambda: socket.of("question_answered") or socket.of("question_changed")
+            )
+            assert session.gateway.conversation == "work"
+            assert socket.of("question_answered")[0]["text"] == "别发了"
             await until(lambda: socket.of("done"))
 
     asyncio.run(run())
@@ -467,7 +493,7 @@ def test_words_with_an_id_are_judged_against_the_task(
 ) -> None:
     """The router took a remark for a request, and the task that was running ended as superseded."""
 
-    async def judge(http, url, model, words: str, *context) -> str:
+    async def judge(http, url, model, words: str, *context, **options) -> str:
         return {"nice weather": "ignore", "open": "other"}[words]
 
     async def run() -> None:
@@ -845,9 +871,35 @@ def test_a_closed_front_is_no_error_of_the_request_that_finds_it(
             socket.send(text("open", "b"))
             await until(lambda: "b" in socket.ended())
             assert socket.of("error") == [
-                {"type": "error", "message": "front closed: gone"}
+                {"type": "error", "message": "front closed: gone", "terminal": False}
             ]
             assert [event["request"] for event in socket.of("done")] == ["b"]
+
+    asyncio.run(run())
+
+
+def test_a_front_that_closes_leaves_the_bar_its_stop_button(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The realtime server closes a full or idle session with code 1008 while the task goes on."""
+
+    async def run() -> None:
+        async def serve(front: websockets.ServerConnection) -> None:
+            await front.recv()
+            await front.send('{"type":"session.updated"}')
+            await front.close(1008, "context_limit")
+
+        async with (
+            websockets.serve(serve, "127.0.0.1", 0) as listener,
+            connected(monkeypatch, tmp_path) as (session, socket),
+        ):
+            port = listener.sockets[0].getsockname()[1]
+            patch_all(monkeypatch, "session", "FRONT_WS", f"ws://127.0.0.1:{port}")
+            await until(lambda: socket.of("error"))
+            bar = Bar()
+            bar.apply({"type": "session_state", "connected": True})
+            bar.apply({"type": "task", "text": "find a flight", "route": "look"})
+            assert button_command(bar.apply(socket.of("error")[0])) == "stop"
 
     asyncio.run(run())
 
@@ -948,6 +1000,47 @@ def test_the_oldest_conversation_is_forgotten_first(
                 await gateway.open_conversation(name)
             assert len(gateway.other_memories) == 19
             assert "10" in gateway.other_memories and "9" not in gateway.other_memories
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_native", [False, True])
+def test_a_change_that_failed_is_told_in_the_language_of_the_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, is_native: bool
+) -> None:
+    """A page never sets the language of the bar, so a task that was asked for in Chinese was paused in English.
+
+    is_native: the native client names the reason in a sentence of its own, which takes the same language.
+    """
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            if is_native:
+                native = routing.settings.model_copy(
+                    update={"supervised": True, "native_client": True}
+                )
+                monkeypatch.setattr(routing, "settings", native)
+            else:
+                pass
+            session.failure = httpx.ReadTimeout("The change timed out")
+            socket.send(text("work 这份表格", "original"))
+            await until(lambda: socket.of("task"))
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            socket.send(text("fail", "change"))
+            await until(lambda: socket.ended() == ["change"])
+            message = socket.of("error")[-1]["message"]
+            assert "指令未能确认。原任务已暂停。" in message
+            assert not is_native or message.endswith(
+                "（模型响应超时，请稍后重试，或检查网络。）"
+            )
+            question = [
+                event
+                for event in socket.of("assistant_message")
+                if event["kind"] == "question"
+            ][-1]
+            assert question["text"].startswith("原任务已暂停。是否继续？")
+            assert session.gateway.paused_change
 
     asyncio.run(run())
 
@@ -1402,7 +1495,9 @@ def test_a_finished_task_reports_its_end_only_after_the_reply_is_judged(
             socket.send(text("fail", "change"))
             await until(lambda: "change" in socket.ended())
 
-            async def judge(*request: object, resume_question: bool = False) -> str:
+            async def judge(
+                *request: object, resume_question: bool = False, **options: object
+            ) -> str:
                 assert resume_question
                 session.route_started.set()
                 await session.resume_route.wait()
@@ -1499,7 +1594,9 @@ def test_remark_while_planning_keeps_the_correction_until_the_verdict(
             judging, decided = asyncio.Event(), asyncio.Event()
             contexts: list[list[str]] = []
 
-            async def judge(http, url, model, words, instructions, *context) -> str:
+            async def judge(
+                http, url, model, words, instructions, *context, **options
+            ) -> str:
                 contexts.append(list(instructions))
                 judging.set()
                 await decided.wait()
@@ -2583,3 +2680,193 @@ def test_a_model_call_records_how_it_ended(body: str, outcome: str) -> None:
     asyncio.run(run())
     [event] = events
     assert event["outcome"] == outcome
+
+
+def test_decision_requests_use_their_own_credentials_and_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import REASONING_TOKENS, RequestOptions
+    from gateway.router import judge_for_task
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"router_only": True})
+    )
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens",
+        extra_body={"thinking": {"type": "disabled"}, "decision_only": 1},
+    )
+    options = RequestOptions("DECISION_API_KEY", shape)
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("authorization"),
+                json.loads(request.content),
+            )
+        )
+        if len(seen) == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": "ignore"}}]
+            },
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Kimi-K3",
+                "First sentence. Second sentence.",
+                ["task"],
+                [],
+                "screen",
+                "",
+                request_options=options,
+            )
+            await judge_for_task(
+                http,
+                "http://router/v1",
+                "router-model",
+                "hello",
+                ["task"],
+                [],
+                "screen",
+                "",
+            )
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "resume",
+                ["task"],
+                [],
+                "screen",
+                "",
+                resume_question=True,
+                request_options=RequestOptions("DECISION_API_KEY", None),
+            )
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "resume",
+                ["task"],
+                [],
+                "screen",
+                "",
+                "high",
+                resume_question=True,
+                request_options=RequestOptions("DECISION_API_KEY", None),
+            )
+
+    asyncio.run(run())
+    assert len(seen) == 7
+    for url, key, body in seen[:4]:
+        assert (
+            url == "http://127.0.0.1:28910/v1/chat/completions"
+            and key == "Bearer decision-secret"
+        )
+        assert body["model"] == "Kimi-K3" and body["decision_only"] == 1
+        assert "router_only" not in body and "thinking" not in body
+        assert (
+            body["reasoning_effort"] == "low"
+            and body["max_completion_tokens"] == 300 + REASONING_TOKENS
+        )
+    assert sum(body == seen[0][2] for _, _, body in seen[:4]) == 2
+    assert (
+        seen[4][0] == "http://router/v1/chat/completions"
+        and seen[4][1] == "Bearer router-secret"
+    )
+    assert seen[4][2]["router_only"] is True and "decision_only" not in seen[4][2]
+
+    url, key, body = seen[5]
+    assert (
+        url == "http://127.0.0.1:28910/v1/chat/completions"
+        and key == "Bearer decision-secret"
+    )
+    assert body["model"] == "Qwen3" and body["max_tokens"] == 300
+    assert body["rid"].startswith("gateway-route-")
+    assert (
+        "router_only" not in body
+        and body["chat_template_kwargs"] == {"enable_thinking": False}
+        and "reasoning_effort" not in body
+    )
+    explicit = seen[6][2]
+    assert explicit["reasoning_effort"] == "high"
+    assert explicit["max_tokens"] == 300 + REASONING_TOKENS
+    assert "chat_template_kwargs" not in explicit
+
+
+def test_decision_question_parallel_readings_share_request_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import RequestOptions
+    from gateway.router import judge_for_task
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"router_only": True})
+    )
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens", extra_body={"decision_only": True}
+    )
+    options = RequestOptions("DECISION_API_KEY", shape)
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((str(request.url), request.headers.get("authorization"), body))
+        is_addressee = "The agent asked:" in body["messages"][-1]["content"]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "agent" if is_addressee else "change"},
+                    }
+                ]
+            },
+        )
+
+    async def run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            return await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "blue",
+                ["task"],
+                [],
+                "screen",
+                "",
+                asked="Which color?",
+                to_agent=True,
+                request_options=options,
+            )
+
+    assert asyncio.run(run()) == "change"
+    assert len(seen) == 2
+    assert any(
+        "The agent asked:" in body["messages"][-1]["content"] for _, _, body in seen
+    )
+    for url, key, body in seen:
+        assert (
+            url == "http://127.0.0.1:28910/v1/chat/completions"
+            and key == "Bearer decision-secret"
+        )
+        assert body["model"] == "Qwen3" and body["decision_only"] is True
+        assert body["max_completion_tokens"] == 300
+        assert (
+            "router_only" not in body
+            and "reasoning_effort" not in body
+            and "rid" not in body
+        )

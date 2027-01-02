@@ -29,7 +29,7 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
-from common_tasks.families import recall  # noqa: E402
+from common_tasks.families import corrections, recall  # noqa: E402
 from common_tasks.report import (  # noqa: E402
     completion_verdict,
     failure_kind,
@@ -51,7 +51,13 @@ from common_tasks.run import (  # noqa: E402
     note_usage,
     parse_arguments,
 )
-from common_tasks.session import CLARIFY, RECALL, plan, remember  # noqa: E402
+from common_tasks.session import (  # noqa: E402
+    CLARIFY,
+    CORRECTIONS,
+    RECALL,
+    plan,
+    remember,
+)
 from common_tasks.stub_model import (  # noqa: E402
     HISTORY_LINES,
     ROUTE_S,
@@ -415,7 +421,71 @@ def test_the_session_holds_every_earlier_request(
         assert len(places) == 18 and places == sorted(places)
 
 
-def test_recall_and_clarify_run_only_when_named(
+def test_corrections_share_the_prefix_and_wait_for_the_page(tmp_path: Path) -> None:
+    tasks = select_tasks("corrections", "")
+    replies = {}
+    for task, solution in zip(tasks, asyncio.run(solve_all(tasks))):
+        lines = solution.lines[2:]
+        words = [u.text for u in task.utterances]
+        if len(words) == 1:
+            replies[words[0]] = [*corrections.HISTORY, *lines, "done ok"]
+        elif len(words) == 2:
+            replies[words[1]] = [*lines, "done ok"]
+        else:
+            replies[words[1]] = [*lines[:2], "done ok"]
+            replies[words[2]] = [*lines[2:], "done ok"]
+    server = ModelServer(replies)
+    rows, finished = run(
+        server, tmp_path / "rows.jsonl", "--family", "corrections", "--parallel", "2"
+    )
+    assert len(rows) == 4 and all(row["ok"] for row in rows), finished.stdout
+    by_id = {row["task"]: row for row in rows}
+    for code in ("c01", "c05"):
+        static, dynamic = (
+            by_id[f"corrections.{code}_{arm}"] for arm in ("static", "dynamic")
+        )
+        assert static["actions"] == dynamic["actions"]
+        steps = [c for c in dynamic["calls"] if c["kind"] == "step"]
+        assert steps[0]["utterances"] == [0, 1]
+        if code == "c05":
+            assert len(dynamic["requests"]) == 3
+            assert 2 in steps[-1]["utterances"]
+            assert (
+                dynamic["requests"][2]["said_ms"]
+                > dynamic["requests"][1]["first_action_ms"]
+            )
+    assert corrections.ORIGINAL not in server.stepped.values()
+
+
+@pytest.mark.parametrize("route", ["other", "progress"])
+def test_checkpoint_keeps_running_after_non_change(tmp_path: Path, route: str) -> None:
+    """A follow-up that leaves the original task in charge used to time out before its first step."""
+    task = "corrections.c01_dynamic"
+    server = ModelServer(
+        {corrections.ORIGINAL: [*corrections.HISTORY, "done ok"]}, follow_up_route=route
+    )
+    (row,), _ = run(
+        server, tmp_path / "rows.jsonl", "--tasks", task, "--time-limit", "10"
+    )
+    assert words(task, 1) in server.routed[-1]
+    assert row["ending"] == "completed" and row["error"] is None
+    assert list(server.stepped.values()) == [corrections.ORIGINAL]
+    assert not row["ok"]
+
+
+def test_early_completion_does_not_send_the_next_change(tmp_path: Path) -> None:
+    task = "corrections.c05_dynamic"
+    # Two clicks, just as for the correct 9:31 like, but on the wrong message.
+    (case,) = select_tasks("", task)
+    (wrong,) = asyncio.run(solve_all([replace(case, oracle=corrections.play("9:14"))]))
+    server = ModelServer({words(task, 1): [*wrong.lines[2:], "done ok"]})
+    (row,), _ = run(server, tmp_path / "rows.jsonl", "--tasks", task)
+    assert row["ending"] == "completed" and "9:14" in row["note"]
+    assert not row["ok"] and "page trigger not reached" in row["note"]
+    assert len(row["requests"]) == 2 and words(task, 2) not in server.stepped.values()
+
+
+def test_optional_families_run_only_when_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     planned = []
@@ -425,11 +495,19 @@ def test_recall_and_clarify_run_only_when_named(
         raise SystemExit
 
     monkeypatch.setattr("common_tasks.run.plan", note_plan)
-    for options in ([], ["--family", RECALL], ["--family", CLARIFY]):
+    for options in (
+        [],
+        ["--family", RECALL],
+        ["--family", CLARIFY],
+        ["--family", CORRECTIONS],
+    ):
         monkeypatch.setattr(sys, "argv", ["run.py", *options])
         with pytest.raises(SystemExit):
             asyncio.run(main(*parse_arguments()))
-    default, recall_tasks, clarify_tasks = planned
+    default, recall_tasks, clarify_tasks, correction_tasks = planned
+    assert len(correction_tasks) == 4 and all(
+        task.family == CORRECTIONS for task in correction_tasks
+    )
     assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
     assert {task.family for task in recall_tasks} == {RECALL} and len(
         recall_tasks
@@ -445,6 +523,7 @@ def test_quick_covers_every_family_length_and_tag() -> None:
         "sample",
         RECALL,
         CLARIFY,
+        CORRECTIONS,
     }
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
@@ -460,7 +539,11 @@ def test_quick_covers_every_family_length_and_tag() -> None:
 def test_every_request_is_said_in_one_task_only() -> None:
     all_tasks = load_tasks()
     groups = (
-        [task for task in all_tasks if task.family not in (RECALL, CLARIFY)],
+        [
+            task
+            for task in all_tasks
+            if task.family not in (RECALL, CLARIFY, CORRECTIONS)
+        ],
         [task for task in all_tasks if task.family == RECALL],
         [task for task in all_tasks if task.family == CLARIFY],
     )
@@ -1209,6 +1292,21 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "| did not ask | 1/1 (100.0%) | 0/1 (0.0%) |" in shown
     assert "| new | clarify.move_visit | yes | Which date? |" in shown
 
+    # Workers can finish in a different order. Pair by round and skip the unmatched row.
+    pair = dict(requests=[{}, {}], check_raised=False, page_problems=[])
+    changes = [
+        row("new", "corrections.c01_static", True, 100, run=0, **pair),
+        row("new", "corrections.c01_static", False, 100, run=1, **pair),
+        row("new", "corrections.c01_dynamic", True, 100, run=1, **pair),
+        row("new", "corrections.c01_dynamic", False, 100, run=0, **pair),
+        row("new", "corrections.c01_dynamic", True, 100, run=2, **pair),
+    ]
+    shown = report([*rows, *changes], "--corrections")
+    assert "Skipping incomplete or invalid pair c01 run 2" in shown
+    assert "| 0 | c01 | static only | 1 |" in shown
+    assert "| 1 | c01 | dynamic only | 1 |" in shown
+    assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in report([*rows, *changes])
+
     shown = report([*rows[:3], row("new", "shop.order", True, 100, session="0.0")])
     assert "tasks that shared a session are set against tasks that did not" in shown
 
@@ -1515,6 +1613,11 @@ def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
     ("answer", "form", "expected"),
     [
         ("You have 12 left.", "12", True),
+        ('{"vendor": "Harbor Print", "amount": 640.0}', "640", True),
+        ("The total is $1,280.", "1280.00", True),
+        ("640.01 or 6400 or 460.0", "640", False),
+        ("12.0.1 or 12.0:30 or 1.12.0", "12", False),
+        ("22:30.0", "22:30", False),
         ("The total is $1,280.", "1280", True),
         ("The total is $1,280.500.", "1280.5", True),
         ("4.5 litres", "4.500", True),

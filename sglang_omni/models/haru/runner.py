@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import torch
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
@@ -28,7 +30,12 @@ from sglang_omni.model_runner.prefill_inputs import (
 from sglang_omni.models.haru.codec_stream import open_stream
 from sglang_omni.models.haru.config import HaruSampling
 from sglang_omni.models.haru.prompt import Prompt, build_prompt
-from sglang_omni.models.haru.sampling import DryState, StreamDetokenizer, sample_token
+from sglang_omni.models.haru.sampling import (
+    DryState,
+    StreamDetokenizer,
+    apply_dry_batch,
+    sample_token,
+)
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
@@ -296,13 +303,9 @@ class HaruModelRunner(ModelRunner):
         stream_logits = hidden_rows.float() @ model.stream_weight.T
         logits_rows[:, config.pad_token_id] = stream_logits[:, 0]
         logits_rows[:, config.eop_token_id] = stream_logits[:, 1]
+        apply_dry_batch(logits_rows, [state.dry_state for state in states])
         for state, logits in zip(states, logits_rows, strict=True):
             sampling = state.sampling
-            # Note (BBuf): The stream ids are exempt from the DRY penalty.
-            if state.dry_state is not None:
-                state.dry_state.apply(logits)
-            else:
-                pass
             if sampling.eop_bias:
                 logits[config.eop_token_id] += sampling.eop_bias
             else:
@@ -538,7 +541,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         native_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=config.lm.vocab_size,
         )

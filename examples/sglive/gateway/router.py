@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import string
 import sys
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 
 import httpx
 from gateway.executor.actions import (
@@ -22,9 +23,11 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
     MODEL_TIMING,
+    RequestOptions,
     executor_headers,
     least_reasoning,
     model_call,
+    request_options_kwargs,
     with_call_id,
     with_reasoning,
 )
@@ -596,7 +599,7 @@ def is_dictating(log: list[str]) -> bool:
         len(log) > 1
         and (log[-1] == enter or log[-1].startswith(enter + " "))
         # Any other Enter may have sent the words.
-        and NEW_LINE.search(log[-2])
+        and NEW_LINE.search(in_simplified(log[-2]))
     ):
         log = log[:-2]
     return (
@@ -617,15 +620,23 @@ def retry_wait_s(response: httpx.Response) -> float:
 
 
 async def ask_router(
-    http: httpx.AsyncClient, base_url: str, body: dict[str, object]
+    http: httpx.AsyncClient,
+    base_url: str,
+    body: dict[str, object],
+    *,
+    request_options: RequestOptions | None = None,
 ) -> object:
     try:
         async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             for is_again in (False, True):
                 response = await http.post(
                     f"{base_url}/chat/completions",
-                    json=with_call_id(body, call_id, base_url),
-                    headers=executor_headers(),
+                    json=with_call_id(body, call_id, base_url, request_options),
+                    headers=(
+                        executor_headers(request_options.key_variable)
+                        if request_options is not None
+                        else executor_headers()
+                    ),
                 )
                 if response.status_code != 429 or is_again:
                     break
@@ -749,6 +760,7 @@ async def answer_when_spoken_to(
     text: str,
     log: list[str],
     reasoning: str | None,
+    requests: Sequence[str] = (),
 ) -> str | None:
     """A short answer to words that are for SGLive itself, or None when they are not."""
     target = (
@@ -770,7 +782,7 @@ async def answer_when_spoken_to(
             {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
             {
                 "role": "user",
-                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
+                "content": f'{requests_block(requests)}Session so far:\n{session}\nHeard now, {language}: "{text}"',
             },
         ],
     }
@@ -904,6 +916,25 @@ REPLY_PROMPT = (
 )
 
 
+def requests_block(requests: Sequence[str]) -> str:
+    """The user's requests so far.
+
+    The router has them after the session: its prompt starts with "Session so far", which is warmed at startup.
+    """
+    if not requests:
+        return ""
+    else:
+        pass
+    lines = "".join(
+        f"- {json.dumps(request, ensure_ascii=False)}\n" for request in requests
+    )
+    return (
+        "Every request the user has made to you so far, oldest first. Use them only to understand words that are "
+        "for you, such as 'the second one too'. People also talk to each other about the same things, and talk "
+        f"that names one of them is no sign that it is for you.\n{lines}\n"
+    )
+
+
 async def judge_for_task(
     http: httpx.AsyncClient,
     base_url: str,
@@ -919,6 +950,8 @@ async def judge_for_task(
     asked: str | None = None,
     talk_before: str | None = None,
     to_agent: bool = False,
+    request_options: RequestOptions | None = None,
+    requests: Sequence[str] = (),
 ) -> str:
     """Classify words against the task and what it has asked the user, if anything.
 
@@ -930,12 +963,22 @@ async def judge_for_task(
     "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
     """
     context = (task_words, actions, screen, vocabulary, reasoning)
+    said = {"requests": requests} if requests else {}
     if to_agent:
         # Note (Jiaxin Deng): one reading took words said to people for the reply when their content fitted the question,
         # 72 times of 120. Read by itself, as the reading of the task without the question loses short true replies.
         heard = f'The agent asked: "{asked}"\nHeard now: "{text}"'
         who = asyncio.ensure_future(
-            ask_about_task(http, base_url, model, REPLY_PROMPT, heard, *context)
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                REPLY_PROMPT,
+                heard,
+                *context,
+                **said,
+                **request_options_kwargs(request_options),
+            )
         )
         try:
             verdict = await judge_for_task(
@@ -946,6 +989,8 @@ async def judge_for_task(
                 *context,
                 asked=asked,
                 talk_before=talk_before,
+                **said,
+                **request_options_kwargs(request_options),
             )
             if verdict != "change":
                 return verdict
@@ -979,6 +1024,8 @@ async def judge_for_task(
             f'{opening}Heard now: "{text}"',
             *context,
             resume_question=resume_question,
+            **said,
+            **request_options_kwargs(request_options),
         )
 
     if resume_question:
@@ -1003,7 +1050,16 @@ async def judge_for_task(
 
     async def read(words: str | None) -> str | None:
         answer = await (
-            ask_about_task(http, base_url, model, TASK_PROMPT, words, *context)
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                TASK_PROMPT,
+                words,
+                *context,
+                **said,
+                **request_options_kwargs(request_options),
+            )
             if words
             else whole()
         )
@@ -1096,6 +1152,8 @@ async def ask_about_task(
     reasoning: str | None,
     *,
     resume_question: bool = False,
+    request_options: RequestOptions | None = None,
+    requests: Sequence[str] = (),
 ) -> tuple[str, list[dict]]:
     """The model's answer without its reasoning, and the choices it came from."""
     target = (
@@ -1112,6 +1170,9 @@ async def ask_about_task(
     else:
         pass
     said = "\n".join(f'- "{words}"' for words in task_words)
+    earlier = requests_block(requests)
+    # The steps are read on one line, so a typed text of several lines must not start a new one.
+    steps = "; ".join(" ".join(step.splitlines()) for step in actions[-4:])
     body = {
         "model": model,
         "max_tokens": 300,
@@ -1123,14 +1184,17 @@ async def ask_about_task(
             {"role": "system", "content": prompt},
             {
                 "role": "user",
-                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
-                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
+                "content": f"{earlier}The current task, in the user's words, oldest first:\n{said}\n"
+                f"Steps so far: {len(actions)}; the last ones: {steps or '(none)'}\n"
                 f"{screen}\n{heard}",
             },
         ],
     }
-    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
-    reply = await ask_router(http, base_url, body)
+    reasoning = reasoning or least_reasoning(model, request_options)
+    body = with_reasoning(body, reasoning, base_url, request_options)
+    reply = await ask_router(
+        http, base_url, body, **request_options_kwargs(request_options)
+    )
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -1153,6 +1217,7 @@ async def route_request(
     is_dictation_mode: bool = False,
     *,
     allow_stop: bool = False,
+    requests: Sequence[str] = (),
 ) -> dict:
     """A look has alone=True when the router found that the words need no earlier request."""
     if not is_dictation_mode and (route := instant(text)) is not None:
@@ -1215,7 +1280,7 @@ async def route_request(
             },
             {
                 "role": "user",
-                "content": f'Session so far:\n{session}\n{screen}\nThe user now says: "{text}"',
+                "content": f'Session so far:\n{session}\n{requests_block(requests)}{screen}\nThe user now says: "{text}"',
             },
         ],
     }
@@ -1357,12 +1422,15 @@ async def route_request(
             skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        instruction = INSTRUCTION_WORDS.search(text) if skip else None
+        # The words are matched in the copy, whose places are those of the transcript, and the text is cut from the
+        # transcript: "輸入明天見" was typed whole, although its skip was right.
+        copy = in_simplified(text)
+        instruction = INSTRUCTION_WORDS.search(copy) if skip else None
         skip_instruction = (
             instruction is not None
             and instruction.end() <= len(skip)
-            and text[: len(skip)].casefold() == skip.casefold()
-            and not INPUT_FIELD_OR_METHOD.match(text)
+            and copy[: len(skip)].casefold() == in_simplified(skip).casefold()
+            and not INPUT_FIELD_OR_METHOD.match(copy)
         )
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.

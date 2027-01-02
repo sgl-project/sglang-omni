@@ -10,9 +10,10 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
+from gateway.config import settings
 from gateway.executor.executor import Executor
 from gateway.executor.options import VIEWPORT
 from gateway.executor.tabs import Tabs
@@ -174,6 +175,8 @@ class Trial(Gateway):
         self, ready: asyncio.Event, *, asr_delay_ms: int = 0, click_delay_ms: int = 0
     ) -> None:
         super().__init__()
+        # Note (JerroldH): the gateway only passes speech to a running task while a client is connected.
+        self.clients.add(AsyncMock())
         self.ready = ready
         self.asr_delay_ms = asr_delay_ms
         self.click_delay_ms = click_delay_ms
@@ -247,7 +250,12 @@ class Trial(Gateway):
             )
         else:
             return
-        self.events.append(Event(now_ms(), kind, detail))
+        at_ms = now_ms()
+        self.events.append(Event(at_ms, kind, detail))
+        if kind == "done" and event.get("answer"):
+            self.events.append(Event(at_ms, "done_answer", str(event["answer"])))
+        else:
+            pass
 
     async def stop(
         self, reason: str, since: float | None = None, *, typed_stop: str | None = None
@@ -326,8 +334,10 @@ async def measure(
                     await trial.play(audio)
             except TimeoutError:
                 trial.events.append(Event(now_ms(), "timeout"))
-        observations, checked_at_end = await page.evaluate(
-            """[changes, document.querySelectorAll(':checked').length]"""
+        observations, checked_items = await page.evaluate(
+            """[changes, [...document.querySelectorAll('input')].flatMap(
+                (box, i) => box.checked ? [i + 1] : []
+            )]"""
         )
         for stamp_ms, checked in observations:
             trial.events.append(Event(stamp_ms + offset_ms, "change", str(checked)))
@@ -336,7 +346,8 @@ async def measure(
             math.ceil((round_trip_ms / 2 + CLOCK_RESOLUTION_MS) * 100) / 100
         )
         return {
-            "checked_at_end": checked_at_end,
+            "checked_at_end": len(checked_items),
+            "checked_items_at_end": checked_items,
             "asr_delay_ms": asr_delay_ms,
             "click_delay_ms": click_delay_ms,
             **report(trial.events, clock_error_ms),
@@ -370,6 +381,11 @@ async def main() -> None:
         default=0,
         help="delay each click after the trigger by this many milliseconds",
     )
+    parser.add_argument(
+        "--no-speech-in-steps",
+        action="store_true",
+        help="use the separate router for speech during the task",
+    )
     parser.add_argument("--base-url", default=options.EXECUTOR_URL)
     parser.add_argument("--model", default=options.EXECUTOR_MODEL)
     parser.add_argument("--asr-url", default=options.ASR_URL)
@@ -386,11 +402,19 @@ async def main() -> None:
             audio = recording.readframes(recording.getnframes())
 
     endpoint = arguments.base_url.rstrip("/")
+    replay_settings = (
+        settings.model_copy(update={"speech_in_steps": False})
+        if arguments.no_speech_in_steps
+        else settings
+    )
     with patched_all(
         "session",
+        settings=replay_settings,
         EXECUTOR_URL=endpoint,
+        DECISION_URL=endpoint,
         VISION_URL=endpoint,
         EXECUTOR_MODEL=arguments.model,
+        DECISION_MODEL=arguments.model,
         VISION_MODEL=arguments.model,
         ASR_URL=arguments.asr_url.rstrip("/"),
         ASR_MODEL=arguments.asr_model,
@@ -406,7 +430,12 @@ async def main() -> None:
                     asr_delay_ms=arguments.asr_delay_ms,
                     click_delay_ms=arguments.click_delay_ms,
                 )
-                row = {"clip": arguments.clip.name, "after": arguments.after, **result}
+                row = {
+                    "clip": arguments.clip.name,
+                    "after": arguments.after,
+                    "speech_in_steps": replay_settings.speech_in_steps,
+                    **result,
+                }
                 print(json.dumps(row))
             finally:
                 await browser.close()

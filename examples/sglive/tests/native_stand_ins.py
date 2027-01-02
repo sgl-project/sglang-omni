@@ -67,6 +67,7 @@ def run_bar() -> None:
 
 def run_microphone() -> None:
     begin("microphone")
+    log("microphone.raw", str("--no-voice-processing" in sys.argv))
     if "microphone-fails" in MODES:
         print("ERROR no input device", file=sys.stderr, flush=True)
         return
@@ -84,12 +85,13 @@ def replace_the_mac() -> None:
     import Quartz as Q
     from gateway import native_client, server
     from gateway.desktop import macos_input
+    from gateway.desktop.macos_input import InputMonitor
     from gateway.session import bar_control
     from gateway.session.gateway import Gateway
 
     class Monitor:
         def __init__(self, callback: Callable[[bool], None]) -> None:
-            self.escape_stops = True
+            self.escape_stops = InputMonitor.escape_stops
 
             def press(key: str) -> None:
                 if key != "escape" or self.escape_stops:
@@ -117,6 +119,9 @@ def replace_the_mac() -> None:
 
         async def title(self) -> str:
             return "a window"
+
+        def has_open_edit(self, target: str) -> bool:
+            return False
 
         def apps_on_other_screens(self) -> list[str]:
             return []

@@ -1,4 +1,4 @@
-"""Vendor wrapper for sglang.srt.models.utils.
+"""Vendor wrapper for the fused KV store and QK norm helpers.
 
 Centralize third-party imports and apply monkey patches here.
 
@@ -12,19 +12,19 @@ from __future__ import annotations
 
 from typing import Optional, Tuple
 
-import sglang.srt.models.utils as _sglang_models_utils
+import sglang.srt.layers.qk_norm as sglang_qk_norm
 import torch
 from sglang.kernels.ops.attention.rope import FusedSetKVBufferArg
-from sglang.srt.layers.layernorm import RMSNorm
-from sglang.srt.models.utils import (
+from sglang.srt.layers.attention.fused_set_kv_buffer import (
     create_fused_set_kv_buffer_arg,
     enable_fused_set_kv_buffer,
 )
+from sglang.srt.layers.layernorm import RMSNorm
 
 # ---------------------------------------------------------------------------
 # apply_qk_norm monkey-patch: skip fused QK norm when cast_x_before_out_mul
 # ---------------------------------------------------------------------------
-_orig_apply_qk_norm = _sglang_models_utils.apply_qk_norm
+_orig_apply_qk_norm = sglang_qk_norm.apply_qk_norm
 
 
 def apply_qk_norm(
@@ -50,7 +50,7 @@ def apply_qk_norm(
 
 
 # Patch the source module so any direct imports also see the change.
-_sglang_models_utils.apply_qk_norm = apply_qk_norm
+sglang_qk_norm.apply_qk_norm = apply_qk_norm
 
 __all__ = [
     "FusedSetKVBufferArg",

@@ -45,10 +45,29 @@ python bench/common_tasks/run.py --tasks quick --runs 3 --parallel 4 --variant a
 python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl bench/common_tasks/results/after.jsonl
 ```
 
-* Without `--tasks` every task runs. `--family comms,office` and `--tasks comms.save_draft,office.fix_amount` narrow a run, and `--family comms --tasks quick` takes the quick tasks of one family; `--time-limit 30` replaces the limit of every task; `--out FILE` names the file, which is appended to.
+* Without `--tasks` or `--family`, the standard tasks and `sample` run. `--family comms,office` and `--tasks comms.save_draft,office.fix_amount` narrow a run, and `--family comms --tasks quick` takes the quick tasks of one family; `--time-limit 30` replaces the limit of every task; `--out FILE` names the file, which is appended to.
 * To compare two versions of the gateway, check the other one out in a worktree of its own and set `SGLIVE_GATEWAY_ROOT=<worktree>/examples/sglive`. It must be recent enough to have `gateway/session/gateway.py`. Tasks and pages always come from this folder.
 * Model servers drift, so alternate the variants (`--runs 1` of each, several times, into the same files) instead of measuring one after the other. Keep `--parallel` equal: the runs share the servers.
 * `--env DUMP_DIR=<folder>` makes the gateway write every screenshot a model saw. With `--parallel` above 1 the workers overwrite each other's, so use it for one task at a time.
+
+### Changing an instruction mid-task
+
+The opt-in `corrections` family compares giving the whole plan up front (static) with changing it during execution (dynamic). Each arm starts a fresh chat session. After the initial request, Playwright likes the 9:10 message and the benchmark records those actions in the session and executor histories. Both arms take over at that point. The runner disables speculative planning for this family so the executor sees the updated page.
+
+| Pair | Changes in the dynamic arm | Required likes after 9:10 in both arms |
+|---|---|---|
+| C01 | Skip the next message. | 9:31, 9:33. Leave 9:14 untouched. |
+| C05 | Skip 9:14. Once 9:31 is liked and 9:14 is still unliked, like the skipped message first. | 9:31, 9:14, 9:33. |
+
+`converse` sends a `WhenPage` utterance only when its page condition is met during the task. Ending early leaves the change unsent and fails that arm. The judge checks the sequence of reactions as well as the final page, so undoing a forbidden like still fails. A static pass with a dynamic failure is evidence of a difference in that round. A failure in both arms can reflect trouble operating the page.
+
+```bash
+python bench/common_tasks/selfcheck.py --family corrections
+python bench/common_tasks/run.py --family corrections --runs 3 --variant pairs
+python bench/common_tasks/report.py --corrections bench/common_tasks/results/pairs.jsonl
+```
+
+Run separately without `--session`, using a fresh results file because round numbers restart at zero. The 150-second limit begins at `handoff`. Check `requests` for the words sent and `calls[].utterances` for the zero-based indices found verbatim in each image-bearing step. The report pairs runs by variant, case and round and skips incomplete or invalid pairs.
 
 ### Many tasks in one session, and earlier requests
 

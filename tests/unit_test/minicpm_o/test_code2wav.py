@@ -33,16 +33,6 @@ from sglang_omni.models.minicpm_o.components.code2wav import (
 )
 from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
 from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
-from sglang_omni.models.minicpm_o.components.token2wav.hift import (
-    ConvRNNF0Predictor,
-    HiFTGenerator,
-)
-from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
-    HiftBodyCudaGraphRunner,
-)
-from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
-    SourceModuleHnNSF2,
-)
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
     SpeakerReferenceFeatures,
@@ -59,6 +49,9 @@ from sglang_omni.models.minicpm_o.routing import (
     project_talker_to_code2wav,
 )
 from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
+from sglang_omni.modules.hift.cuda_graph import HiftBodyCudaGraphRunner
+from sglang_omni.modules.hift.generator import ConvRNNF0Predictor, HiFTGenerator
+from sglang_omni.modules.hift.layers import SourceModuleHnNSF2
 from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform

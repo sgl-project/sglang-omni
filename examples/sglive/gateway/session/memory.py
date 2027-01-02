@@ -8,6 +8,10 @@ from enum import Enum
 # Note (Yanchuan Tang): events leave the recent window in batches so that the folded lines change once per batch and a server that caches the prompt prefix can reuse it in between.
 FOLD_EVENTS = 8
 FOLDED_DICTATION_CHARACTERS = 200
+# A bound on the prompt of the judges: a verdict during a task is given up after 5 s.
+INSTRUCTION_CHARACTERS, INSTRUCTION_CHARACTERS_KEPT = 12000, 8000
+# A later line of an event that is not a request stands this far in, deeper than any prefix of the log.
+CONTINUATION = "\n      "
 
 
 class EventKind(Enum):
@@ -103,6 +107,7 @@ class SessionMemory:
         self.budget_characters = budget_characters
         self.folded: list[FoldedRequest] = []
         self.events: list[Event] = []
+        self.instructions: list[str] = []
         self.request_number = 0
 
     def retains(self, kind: EventKind) -> bool:
@@ -122,10 +127,19 @@ class SessionMemory:
     def record(self, kind: EventKind, text: str) -> None:
         if kind in (EventKind.INSTRUCTION, EventKind.DICTATION):
             self.request_number += 1
+            if kind is EventKind.INSTRUCTION:
+                self.add_instruction(text)
+            else:
+                pass
         elif kind is EventKind.QUESTION and not self.retains(EventKind.INSTRUCTION):
             return
         elif kind is EventKind.REPLY and not self.retains(EventKind.QUESTION):
             return
+        else:
+            pass
+        if kind not in (EventKind.INSTRUCTION, EventKind.DICTATION):
+            # Only the first line gets the prefix, so a later line read from a page would stand in the log like a request of the user.
+            text = CONTINUATION.join(text.splitlines())
         else:
             pass
         self.events.append(
@@ -250,6 +264,7 @@ class SessionMemory:
     def reset(self) -> None:
         self.folded.clear()
         self.events.clear()
+        self.instructions.clear()
         self.request_number = 0
 
     def lines(self) -> list[str]:
@@ -265,6 +280,25 @@ class SessionMemory:
             EventKind.QUESTION,
             EventKind.REPLY,
         )
+
+    def add_instruction(self, text: str) -> None:
+        """Takes down words of the user for SGLive, for the models that judge whether new words are for it.
+
+        The list only grows at its end, so a server that caches the prompt prefix can reuse it. It is not shrunk with
+        the rest of the memory. Only far past any usual session are the oldest given up, many at once.
+        """
+        if self.instructions and self.instructions[-1] == text:
+            return
+        else:
+            self.instructions.append(text)
+        if sum(map(len, self.instructions)) > INSTRUCTION_CHARACTERS:
+            while (
+                len(self.instructions) > 1
+                and sum(map(len, self.instructions)) > INSTRUCTION_CHARACTERS_KEPT
+            ):
+                self.instructions.pop(0)
+        else:
+            pass
 
     def recent_lines(self) -> list[str]:
         """The newest events plus earlier user instructions, for the routing call."""

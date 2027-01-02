@@ -50,8 +50,6 @@ func sglivePage(c *ui.Context, state *sglivePageViewState, actions sglivePageAct
 					}
 					problemLines(c, state.KeyProblems)
 				}, func() { keyButton(c, state.Key, actions) })
-				settingRowWith(c, "sglive-page-stop", i18n.T("Stop"), "", i18n.T("%s is the safest way to stop what SGLive is doing.", state.StopKeys),
-					func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
 				settingRowNote(c, "sglive-page-model", i18n.T("Model"), state.Model, func() {})
 				navRow(c, "sglive-page-settings", i18n.T("SGLive settings"), "", "", func() { actions.navigate(sgliveSetupPath) })
 			})

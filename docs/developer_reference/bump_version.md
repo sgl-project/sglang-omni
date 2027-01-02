@@ -233,8 +233,8 @@ the previous tag carried and the new tag does not.
 
 Some upstream modules are borrowed as behavior, not as names, and are read
 as full diffs regardless of what the scoped log says: `managers/scheduler.py`
-and `scheduler_components/`, `schedule_batch.py`, `schedule_policy.py`,
-`model_executor/model_runner.py`, `forward_batch_info.py`, the CUDA graph
+and `scheduler_components/`, `schedule_batch.py`, `req.py`,
+`schedule_policies/`, `model_executor/model_runner.py`, `forward_batch_info.py`, the CUDA graph
 runners, `server_args.py` with the runtime context, `sampling/`, the layers
 named in the vendor module, `mem_cache/` where Omni sizes KV, and
 `environ.py` for changed defaults.
