@@ -5,7 +5,7 @@ SGLang-native Talker model for Qwen3-Omni compatiable with hf formatting.
 from __future__ import annotations
 
 import logging
-from typing import Iterable
+from collections.abc import Iterable, Mapping
 
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend
@@ -866,6 +866,16 @@ class TalkerQuantNameMapper(WeightsMapper):
         return list(dict.fromkeys(names + fused_names))
 
 
+def decoded_token_count(req, unresolved_rows: Mapping[str, int] | None) -> int:
+    """Tokens of req the repetition mask covers: its output_ids, plus the token
+    of a launched decode step that has not resolved into them yet."""
+    out_len = len(req.output_ids) if req.output_ids else 0
+    if unresolved_rows and req.rid in unresolved_rows:
+        return out_len + 1
+    else:
+        return out_len
+
+
 class Qwen3OmniTalker(nn.Module):
     """Talker: Text-to-Audio generation model."""
 
@@ -1252,7 +1262,9 @@ class Qwen3OmniTalker(nn.Module):
             async_h2d(step_positions, dtype=torch.long, device=device)
         )
 
-    def reuse_decode_buffers(self, requests: list) -> bool:
+    def reuse_decode_buffers(
+        self, requests: list, unresolved_rows: Mapping[str, int] | None = None
+    ) -> bool:
         # Note (akazaakane): sampling params/suppress mask are static per
         # request, so only the repetition mask needs updating here.
         prev_rids = self.decode_prep_rids
@@ -1267,8 +1279,7 @@ class Qwen3OmniTalker(nn.Module):
                 return False
             else:
                 pass
-            out_len = len(req.output_ids) if req.output_ids else 0
-            if out_len != prev_lens[row_idx] + 1:
+            if decoded_token_count(req, unresolved_rows) != prev_lens[row_idx] + 1:
                 return False
             else:
                 pass
@@ -1289,14 +1300,19 @@ class Qwen3OmniTalker(nn.Module):
         # _sampled_token_ids, so the fast path must not run right after one.
         self.decode_prep_rids = None
 
-    def prepare_decode_buffers(self, requests: list) -> None:
+    def prepare_decode_buffers(
+        self, requests: list, unresolved_rows: Mapping[str, int] | None = None
+    ) -> None:
+        """unresolved_rows maps a request to its row in the launched decode step
+        whose token req.output_ids does not hold yet; that token is still in
+        _sampled_token_ids."""
         batch_size = len(requests)
         if batch_size == 0:
             return
         else:
             pass
 
-        if self.reuse_decode_buffers(requests):
+        if self.reuse_decode_buffers(requests, unresolved_rows):
             return
         else:
             pass
@@ -1317,6 +1333,8 @@ class Qwen3OmniTalker(nn.Module):
         predictor_top_ks: list[int] = []
         rep_rows: list[int] = []
         rep_toks: list[int] = []
+        unresolved_rep_rows: list[int] = []
+        unresolved_rep_sources: list[int] = []
         suppress_groups: dict[int, tuple[torch.Tensor, list[int]]] = {}
         suppress_token_ids_by_request: dict[
             str, tuple[list[int] | tuple[int, ...] | None, torch.Tensor | None]
@@ -1341,6 +1359,11 @@ class Qwen3OmniTalker(nn.Module):
                 CODE_PREDICTOR_TOP_K if data.code_predictor_do_sample else 1
             )
 
+            if penalty != 1.0 and unresolved_rows and req.rid in unresolved_rows:
+                unresolved_rep_rows.append(row_idx)
+                unresolved_rep_sources.append(unresolved_rows[req.rid])
+            else:
+                pass
             if penalty != 1.0 and req.output_ids:
                 unique = {
                     t
@@ -1453,6 +1476,22 @@ class Qwen3OmniTalker(nn.Module):
             )
         else:
             pass
+        if unresolved_rep_rows:
+            unresolved_pairs = async_h2d(
+                unresolved_rep_rows + unresolved_rep_sources,
+                dtype=torch.long,
+                device=device,
+            )
+            row_count = len(unresolved_rep_rows)
+            self.repetition_mask.index_put_(
+                (
+                    unresolved_pairs[:row_count],
+                    self.sampled_token_ids[unresolved_pairs[row_count:]],
+                ),
+                self.mask_set_value,
+            )
+        else:
+            pass
 
         for suppress_token_ids, suppress_rows in suppress_groups.values():
             if len(suppress_rows) == batch_size:
@@ -1467,7 +1506,7 @@ class Qwen3OmniTalker(nn.Module):
 
         self.decode_prep_rids = [sched_req.data.req.rid for sched_req in requests]
         self.decode_prep_out_lens = [
-            len(sched_req.data.req.output_ids) if sched_req.data.req.output_ids else 0
+            decoded_token_count(sched_req.data.req, unresolved_rows)
             for sched_req in requests
         ]
         rep_active_rows = [
