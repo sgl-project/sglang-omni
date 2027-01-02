@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
+import pytest
 from bench.turn_timeline import (
+    ModelCall,
     clock_offset,
+    line_up,
+    main,
     on_gateway_clock,
     read_calls,
     read_events,
@@ -178,7 +183,10 @@ def test_a_call_the_gateway_gave_up_on_shows_the_work_after_it(tmp_path: Path) -
     assert timeline.spans_ms["after_gateway_ms"] == 45.0
 
 
-def test_an_sglang_call_is_split_by_its_request_log(tmp_path: Path) -> None:
+@pytest.mark.parametrize("separators", [None, (",", ":")])
+def test_an_sglang_call_is_split_by_its_request_log(
+    tmp_path: Path, separators: tuple[str, str] | None
+) -> None:
     """SGLang's request.finished record gives the queue only inside the time to the first token, and a streamed answer's send from its first token."""
     session = write_session(
         tmp_path / "session.jsonl",
@@ -217,7 +225,10 @@ def test_an_sglang_call_is_split_by_its_request_log(tmp_path: Path) -> None:
     sglang_log = tmp_path / "llm.log"
     sglang_log.write_text(
         "Load weight end.\n"
-        + "".join(f"[2026-12-27 07:57:02] {json.dumps(record)}\n" for record in records)
+        + "".join(
+            f"[2026-12-27 07:57:02] {json.dumps(record, separators=separators)}\n"
+            for record in records
+        )
     )
 
     [(_, (route, step))] = timelines(session, read_sglang_log(sglang_log)).items()
@@ -340,3 +351,164 @@ def test_a_call_sglang_received_but_never_finished_is_told_apart(
     lines = table(timelines(session, read_sglang_log(sglang_log))).splitlines()
     assert "received, no times logged" in lines[2]
     assert "no server events" in lines[3]
+
+
+def scheduler_record(
+    request_id: str,
+    forward_ms: float,
+    mode: str = "unified",
+    attempts: str = "attempts=0, ",
+) -> str:
+    return (
+        f"ReqTimeStats(rid={request_id}, input_len=32, cached_input_len=0, "
+        f"output_len=8, {attempts}type={mode}): queue_duration=0.32ms, "
+        f"forward_duration={forward_ms:.2f}ms, entry_time=1798243645.050"
+    )
+
+
+def test_request_body_cannot_supply_a_scheduler_duration(tmp_path: Path) -> None:
+    """A pasted log in a request body used to create a false scheduler measurement."""
+    record = {
+        "event": "request.received.openai",
+        "rid": "outer",
+        "obj": {"event": "request.received", "text": scheduler_record("step", 128.01)},
+    }
+    log = tmp_path / "server.log"
+    log.write_text(
+        json.dumps(record, separators=(",", ":")) + "\n" + json.dumps(record)
+    )
+    durations: dict[str, float | None] = {}
+    events = read_sglang_log(log, scheduler_forward_ms=durations)
+    assert durations == {}
+    assert events == {}
+
+
+def test_cancelled_calls_keep_scheduler_durations_separate_from_finish_times(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A requeue can change the logged entry time without changing the first forward start."""
+    calls = [
+        ("turn-a", "long", "draft", 0, 125),
+        ("turn-a", "short", "step", 0, 125),
+        ("turn-a", "duplicate", "step", 0, 125),
+        ("turn-a", "split", "step", 0, 125),
+        ("turn-a", "known", "step", 0, 125),
+        ("turn-a", "reused", "step", 0, 125),
+        ("turn-a", "reused", "step", 150, 275),
+    ]
+    session = write_session(
+        tmp_path / "session.jsonl",
+        calls,
+        outcomes={call_id: "cancelled" for _, call_id, _, _, _ in calls},
+    )
+    log = tmp_path / "server.log"
+    finish = {
+        "event": "request.finished",
+        "rid": "known",
+        "out": {
+            "meta_info": {
+                "request_received_ts": SENT_NS / 1e9,
+                "request_finished_ts": SENT_NS / 1e9 + 0.150,
+            }
+        },
+    }
+    with log.open("w") as output:
+        for _, call_id, _, _, _ in calls:
+            print(
+                json.dumps({"event": "request.received", "rid": call_id}), file=output
+            )
+        for record in (
+            scheduler_record("long", 200),
+            scheduler_record("short", 100),
+            scheduler_record("duplicate", 150),
+            scheduler_record("duplicate", 180),
+            scheduler_record("split", 200, "decode"),
+            scheduler_record("known", 140),
+            scheduler_record("reused", 200),
+        ):
+            print("[scheduler]", record, file=output)
+        print(json.dumps(finish), file=output)
+    command = [str(session), "--sglang-log", str(log)]
+    main([*command, "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["clock_offsets"]["sglang"] is None
+    long, short, duplicate, split, known, first, second = report["turns"]["turn-a"]
+    assert known["spans_ms"]["after_gateway_ms"] == 25.0
+    assert long["spans_ms"]["scheduler_forward_ms"] == 200
+    assert long["spans_ms"]["scheduler_after_gateway_min_ms"] == 74.99
+    assert short["spans_ms"]["scheduler_forward_ms"] == 100
+    assert short["spans_ms"]["scheduler_after_gateway_min_ms"] is None
+    for call in (long, short, duplicate, split):
+        assert call["events"] == []
+        assert call["spans_ms"]["after_gateway_ms"] is None
+    for call in (duplicate, split, known, first, second):
+        assert call["spans_ms"].get("scheduler_forward_ms") is None
+
+    main(command)
+    output = capsys.readouterr().out
+    assert "forward 200.00 ms, after >=74.99 ms" in output
+    assert "forward 100.00 ms, after unknown" in output
+    assert output.count("after >=") == 1
+
+
+@pytest.mark.parametrize("attempts", ["", "attempts=0, "])
+def test_scheduler_rounding_on_a_hundredth_boundary(
+    tmp_path: Path, attempts: str
+) -> None:
+    """Rounding 128.01 ms down by half a logging unit leaves exactly 3 ms beyond a 125.005 ms wait."""
+    call = ModelCall("turn-a", "step", "step", 0, 125_005_000, "cancelled")
+    log = tmp_path / "server.log"
+    log.write_text(scheduler_record("step", 128.01, attempts=attempts))
+    durations: dict[str, float | None] = {}
+    events = read_sglang_log(log, scheduler_forward_ms=durations)
+    timeline = line_up(call, events, durations.get("step"))
+    assert timeline.spans_ms["scheduler_after_gateway_min_ms"] == 3.0
+
+
+@pytest.mark.parametrize("separators", [None, (",", ":")])
+def test_same_clock_receipt_tightens_only_the_cancelled_call_bound(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    separators: tuple[str, str] | None,
+) -> None:
+    """A 100 ms forward can outlast a 125 ms wait if the server received the call 30 ms in."""
+    received = datetime.fromtimestamp(SENT_NS // 1_000_000_000).replace(
+        microsecond=30_006
+    )
+    timestamps = {
+        "valid": [received.isoformat()],
+        "duplicate": [received.isoformat(), received.isoformat()],
+        "malformed": ["invalid"],
+        "early": [received.replace(year=2025).isoformat()],
+        "late": [received.replace(microsecond=126_000).isoformat()],
+    }
+    session = write_session(
+        tmp_path / "session.jsonl",
+        [("turn", name, "step", 0, 125) for name in timestamps],
+        outcomes={name: "cancelled" for name in timestamps},
+    )
+    log = tmp_path / "server.log"
+    with log.open("w") as output:
+        for name, times in timestamps.items():
+            for timestamp in times:
+                record = {
+                    "event": "request.received",
+                    "rid": name,
+                    "timestamp": timestamp,
+                }
+                print(json.dumps(record, separators=separators), file=output)
+            print(scheduler_record(name, 100 if name == "valid" else 150), file=output)
+
+    command = [str(session), "--sglang-log", str(log), "--format", "json"]
+    main(command)
+    default = json.loads(capsys.readouterr().out)
+    valid, *others = default["turns"]["turn"]
+    assert valid["spans_ms"]["scheduler_after_gateway_min_ms"] is None
+    assert all(
+        call["spans_ms"]["scheduler_after_gateway_min_ms"] == 24.99 for call in others
+    )
+
+    main([*command, "--same-clock"])
+    same_clock = json.loads(capsys.readouterr().out)
+    valid["spans_ms"]["scheduler_after_gateway_min_ms"] = 5.0
+    assert same_clock == default
