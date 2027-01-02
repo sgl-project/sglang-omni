@@ -44,6 +44,7 @@ class Call:
     feedback: deque[str] = field(default_factory=deque)
     history: deque[torch.Tensor] = field(default_factory=lambda: deque(maxlen=8))
     first: bool = True
+    is_last_block_open: bool = False
     spoken_ids: list[int] = field(default_factory=list)
     spoken_text: str = ""
     recent_words: list[int] = field(default_factory=list)
@@ -143,13 +144,21 @@ class LiveAdapter(ARSessionAdapter):
             raise ValueError("Expected PCM16 audio")
         else:
             feedback = call.feedback.popleft() if call.feedback else ""
-            ids, start = self.protocol.chunk_ids(call.first, feedback)
+            ids, start = self.protocol.chunk_ids(
+                call.first, feedback, call.is_last_block_open
+            )
             rows = self.audio.encode(chunk.payload, call.history)
             spans.append(EmbeddingSpan(start=start, end=start + 5, input_embeds=rows))
         budget = 1 if forced is not None else MAX_BLOCK_TOKENS
+        if call.tags.active or call.tags.depth:
+            # note (buffett0323): A quiet block may still end an unfinished reply or continue an open delegation.
+            stop_token_ids = {self.protocol.im_end}
+        else:
+            # note (buffett0323): Any other quiet block has no content, so it stops at its state and the next prefill adds im_end without a decode forward.
+            stop_token_ids = {self.protocol.im_end, *self.protocol.quiet_ids}
         sampling = SamplingParams(
             max_new_tokens=budget,
-            stop_token_ids=[self.protocol.im_end],
+            stop_token_ids=stop_token_ids,
             **(call.sampling if forced is None else {"temperature": 0}),
         )
         sampling.normalize(self.tokenizer)
@@ -206,9 +215,17 @@ class LiveAdapter(ARSessionAdapter):
                 raise RuntimeError("Lost the final system prompt token")
             else:
                 payload.data = {"opened": True}
-        elif not ids or ids[-1] != self.protocol.im_end:
+        elif not ids or ids[-1] not in {
+            self.protocol.im_end,
+            *self.protocol.quiet_ids,
+        }:
             raise RuntimeError("Thinker exceeded the block token budget")
         else:
+            call.is_last_block_open = ids[-1] != self.protocol.im_end
+            if call.is_last_block_open:
+                ids.append(self.protocol.im_end)
+            else:
+                pass
             decision = self.protocol.parse(call.tags, ids)
             call.first = False
             if decision["state"] == "listen":
