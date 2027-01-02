@@ -85,6 +85,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Text export of the dictionary**: a term that starts with `#` or `//`, such as a channel name, is no longer lost when the exported file is imported again.
 - **Bare Alt shortcuts on Windows no longer open the app menu bar** (#6048): releasing Right Alt or Left Alt after a bound Voxt shortcut now injects an unassigned menu-mask key (`0xE8`) before forwarding Alt key-up, preventing the foreground app menu bar from stealing focus and dropping the pasted transcript.
 - **Moving the recordings folder**: a recording that you delete during the move no longer leaves a copy in the new folder.
 - **Repeated words from MOSS-Transcribe-Diarize** (#7123): when it got stuck on a word or a number in a short or unclear recording, the whole run was inserted, such as `2.0.0.1.1.1.1.1.1.1.1.1.1`. One copy of a repeated word is now kept, and a run of digits alone is left out.
@@ -259,6 +260,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **以纯文本导出词典**：以 `#` 或 `//` 开头的词条（例如频道名），重新导入导出的文件时不再丢失。
 - **Windows 上单按 Alt 快捷键不再唤起应用菜单栏**（#6048）：松开已绑定的右 Alt 或左 Alt 快捷键时，辅助进程会在放行 Alt 抬起前注入未分配的菜单屏蔽键（`0xE8`），避免前台应用菜单栏抢走焦点导致随后的粘贴落空。
 - **移动录音文件夹**：移动过程中删除的录音，不再在新文件夹里留下副本。
 - **MOSS-Transcribe-Diarize 输出成串的重复内容**（#7123）：录音很短或听不清时，它有时会一直重复同一个词或数字，整串都会被插入，例如 `2.0.0.1.1.1.1.1.1.1.1.1.1`。现在重复的词只留一份，只有数字的重复内容不再插入。
