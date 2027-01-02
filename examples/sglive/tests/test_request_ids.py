@@ -274,6 +274,29 @@ def test_browser_answers_the_open_question_in_its_own_conversation(
     asyncio.run(run())
 
 
+def test_browser_action_ban_answers_the_open_question_when_voice_stops_are_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Clearing question_id on is_stop switched conversations instead of answering the open question."""
+
+    async def run() -> None:
+        patch_all(monkeypatch, "session", "VOICE_STOPS", False)
+        patch_all(monkeypatch, "executor", "VOICE_STOPS", False)
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            session.answer = "别发了"
+            socket.send(text("ask", "a") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(text("别发了") | {"question_id": 1})
+            await until(
+                lambda: socket.of("question_answered") or socket.of("question_changed")
+            )
+            assert session.gateway.conversation == "work"
+            assert socket.of("question_answered")[0]["text"] == "别发了"
+            await until(lambda: socket.of("done"))
+
+    asyncio.run(run())
+
+
 def test_second_browser_reply_keeps_its_text_during_the_first_broadcast(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
