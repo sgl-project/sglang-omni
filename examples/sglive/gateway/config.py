@@ -327,10 +327,6 @@ class Settings(BaseModel):
             values[f"vision_{name}"] = values.get(f"vision_{name}") or values.get(
                 f"executor_{name}", defaults[f"executor_{name}"].default
             )
-        if model_profile(str(values["vision_model"])).faster_defaults:
-            values.setdefault("vision_reasoning", "low")
-            values.setdefault("executor_select_text", True)
-            values.setdefault("fresh_verifier", True)
         return values
 
     @field_validator(
@@ -350,6 +346,25 @@ class Settings(BaseModel):
             raise ValueError("Input should be a valid number")
         else:
             return value
+
+    @model_validator(mode="after")
+    def measured_defaults(self) -> Settings:
+        # select "TEXT" and the fresh verifier act only in the browser in line style, and low reasoning is not used without them.
+        if (
+            model_profile(self.vision_model).faster_defaults
+            and self.executor_style == "line"
+            and not (self.desktop or self.client_screen)
+        ):
+            for name, value in (
+                ("vision_reasoning", "low"),
+                ("executor_select_text", True),
+                ("fresh_verifier", True),
+            ):
+                if name not in self.model_fields_set:
+                    object.__setattr__(self, name, value)  # the settings are frozen
+        else:
+            pass
+        return self
 
     @model_validator(mode="after")
     def validate_tts(self) -> Settings:
