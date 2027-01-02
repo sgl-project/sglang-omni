@@ -36,6 +36,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
+- **The folded sidebar fits the window buttons** (macOS): with only icons, the sidebar is a little wider, so its edge no longer runs through the three buttons at the top left.
 - **SGLive: your mouse is yours** (macOS): your own clicks, scrolling and keys no longer stop a running task. If they meet an action of SGLive, it waits until you pause, looks at the screen again and goes on. Only the stop button of the bar, SGLive's shortcut and quitting Voxt stop it: Esc and the word “stop” no longer do.
 - **The Rewrite card opens with room**: the text field is a few lines at the foot with empty space above it, grows with the text and then scrolls. Making the card larger adds space instead of a larger field.
 - **Add any pictures and files to the Rewrite card**: paste, drop or upload several at once, PDF, text and Markdown files included. HEIC pictures from an iPhone work in every way, and pictures go to the model at their full size. PDF and HEIC need a Mac. They show inside the text field, each with a cross, and a click opens one. Voxt sets no limit on their number or size: when the model refuses a request, the card gives its reason and keeps what you added. Long text and speech scroll on their own, and Send stays in view.
@@ -211,6 +212,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
+- **收起的侧边栏容得下窗口按钮**（macOS）：只显示图标时，侧边栏稍微加宽，边线不再从左上角三个按钮中间穿过。
 - **SGLive：你的鼠标随便用**（macOS）：任务进行时，你自己点击、滚动或按键不再让它停下。正好撞上 SGLive 的操作时，它等你停手，重新看一眼屏幕再继续。只有悬浮条上的停止按钮、SGLive 的快捷键和退出 Voxt 能停止任务，按 Esc 和说“停”不再停止它。
 - **改写卡片打开时更清爽**：输入框只在底部占几行，上面留白，字多了往上长高，再多就滚动。拖大卡片，多出来的是留白，输入框不会跟着占满。
 - **改写卡片可以加任意图片和文件**：粘贴、拖入或上传，一次可以多个，也支持 PDF、文本和 Markdown。iPhone 的 HEIC 图片用哪种方式加都行，图片按原尺寸发给模型。PDF 和 HEIC 只在 Mac 上支持。它们显示在输入框里，各有一个叉，点一下就能打开看。Voxt 不限制数量和大小：模型不收时，卡片说明原因，加的内容都留着。很长的文字和说的话各自滚动，“发送”一直看得到。
