@@ -23,7 +23,7 @@ from gateway.executor.requests import executor_headers, model_call, with_call_id
 from gateway.model_profiles import model_profile
 from gateway.session.first_step import PLANS_AHEAD, FirstStep
 from gateway.session.options import VISION_MODEL, VISION_URL
-from gateway.session.phrases import is_stop
+from gateway.session.phrases import in_simplified, is_stop
 from gateway.sophon import SophonFront
 from playwright.async_api import Error as PlaywrightError
 
@@ -137,6 +137,12 @@ def clear_yes(words: str) -> bool:
 
 NO_EN = set("no nope not don't dont cancel stop never".split())
 NO_ZH = "不|别|先别|取消|算了|停"
+
+
+def takes_back(words: str) -> bool:
+    """Whether a reply, other than a plain yes, holds words that can take a yes back."""
+    text = in_simplified(words.lower().replace("\u2019", "'"))
+    return not clear_yes(words) and bool(TAKES_BACK.search(text))
 
 
 def clear_no(words: str) -> bool:
@@ -313,6 +319,12 @@ YES_FOR_OTHERS = (
 )
 YES_UNKNOWN = (
     "Not confirmed: it is not clear that this yes was for SGLive. Ask again: yes or no?"
+)
+YES_TAKEN_BACK = "Not confirmed: the user said more that may take this yes back, and SGLive still waits. Ask again: yes or no?"
+# Words in a reply that can take a yes back, as in "确认先别提交". A false hit only asks again.
+TAKES_BACK = re.compile(
+    r"别|不要|不用|不[行对提发删付确继]|先不|取消|算了|停|等等|等一下|等会"
+    r"|\b(?:no|nope|not|don'?t|wait|stop|cancel|never ?mind|hold (?:off|on))\b"
 )
 # Utterances closer together than this are judged as one talk: "Can you book the table?" alone sounds like a request.
 SAME_TALK_S = 3.0
@@ -723,6 +735,11 @@ class MiniCPMFront(SophonFront):
             return None
         whom = await self.words_for(YES_WAIT_S)
         if whom == SGLIVE and not self.gateway.speech:
+            # The model's call can carry only the start of a reply that was heard to its end.
+            if takes_back(await self.exact_words()):
+                self.forget_talk()
+                self.asked_at = time.perf_counter()
+                return YES_TAKEN_BACK
             return None
         elif whom == OTHERS:
             return YES_FOR_OTHERS

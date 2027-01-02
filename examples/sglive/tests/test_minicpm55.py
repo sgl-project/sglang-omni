@@ -108,6 +108,48 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert call == "c" and ("名字已经填好了" in output) is done
             assert len(self.results()) == 5
 
+    async def hear_reply(self, words: str) -> asyncio.Future:
+        """A confirmation is open and the user replies; the model's call is still to come."""
+        hooks, g = self.gateway.hooks, self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = g.pending_confirm
+        with patch.object(hooks, "ask_chat", side_effect=[words, "task"]):
+            hooks.on_speech_start()
+            g.speech = [bytes(32000)]
+            g.speech_generation += 1
+            hooks.on_utterance_end(time.perf_counter())
+            g.speech = []
+            hooks.on_speech_end()
+            assert await hooks.whom == minicpm55.SGLIVE
+        return pending
+
+    async def test_a_late_yes_does_not_undo_what_was_said_after_it(self) -> None:
+        for words in (
+            "确认先别提交",
+            "好的，等一下",
+            "確認，先不要提交",
+            "Confirm. Wait, don’t submit.",
+            "Yes, hold off on that.",
+        ):
+            with (
+                self.subTest(words),
+                patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            ):
+                pending = await self.hear_reply(words)
+                await self.say_and_call("b", "answer", spoke=False, words="确认")
+                assert self.results()[-1] == ("b", minicpm55.YES_TAKEN_BACK)
+                assert not pending.done()
+                # The next reply is judged by itself.
+                pending.set_result(False)
+                await asyncio.sleep(0.05)
+
+    async def test_a_late_plain_yes_confirms(self) -> None:
+        with patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"):
+            pending = await self.hear_reply("确认，没问题。")
+            await self.say_and_call("b", "answer", spoke=False, words="确认")
+        assert pending.result() is True
+
     async def test_only_a_yes_for_sglive_confirms(self) -> None:
         hooks, gateway = self.gateway.hooks, self.gateway
 
