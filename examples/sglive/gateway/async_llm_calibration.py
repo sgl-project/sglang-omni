@@ -494,77 +494,61 @@ async def run_startup_calibration(
 
     try:
         base_img, disp_size = await _capture_base_image_and_display(gateway)
-        async with websockets.connect(
-            endpoint,
-            additional_headers=ws_headers if ws_headers else None,
-            max_size=16 * 1024 * 1024,
-            open_timeout=5.0,
-        ) as ws:
-            await ws.send(
-                json.dumps(
-                    {
-                        "type": "session.update",
-                        "session": {
-                            "type": "realtime",
-                            "instructions": CALIBRATION_INSTRUCTIONS,
-                            "tools": CALIBRATION_TOOLS,
-                            "tool_choice": "auto",
-                        },
-                    }
-                )
+        for idx, target_xy in enumerate(targets):
+            data_url, img_size = render_calibration_image(
+                base_img, target_xy, label="TARGET"
             )
-            prev_call_id: str | None = None
-            for idx, target_xy in enumerate(targets):
-                data_url, img_size = render_calibration_image(
-                    base_img, target_xy, label="TARGET"
+            probe_t0 = time.perf_counter()
+            got_call: tuple[str, str, dict[str, Any]] | None = None
+            # Run each probe in its own clean session so multi-turn history
+            # cannot bias coordinate calibration.
+            async with websockets.connect(
+                endpoint,
+                additional_headers=ws_headers if ws_headers else None,
+                max_size=16 * 1024 * 1024,
+                open_timeout=5.0,
+            ) as ws:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "session.update",
+                            "session": {
+                                "type": "realtime",
+                                "instructions": CALIBRATION_INSTRUCTIONS,
+                                "tools": CALIBRATION_TOOLS,
+                                "tool_choice": "auto",
+                            },
+                        }
+                    )
                 )
-                probe_t0 = time.perf_counter()
-                if prev_call_id is not None:
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "type": "conversation.item.create",
-                                "item": {
-                                    "type": "function_call_output",
-                                    "call_id": prev_call_id,
-                                    "output": json.dumps(
-                                        {"ok": True, "next_target": True}
-                                    ),
-                                    "image_url": data_url,
-                                },
-                            }
-                        )
+                prompt_text = (
+                    "Locate the magenta TARGET bullseye on the cyan [0..1000] grid "
+                    "and call move(coordinate=[x, y]) on its exact center."
+                )
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "conversation.item.create",
+                            "item": {
+                                "type": "message",
+                                "role": "user",
+                                "content": [
+                                    {"type": "input_text", "text": prompt_text},
+                                    {"type": "input_image", "image_url": data_url},
+                                ],
+                            },
+                        }
                     )
-                    await ws.send(json.dumps({"type": "response.create"}))
-                else:
-                    prompt_text = (
-                        f"Calibration probe {idx + 1}/{len(targets)}: "
-                        "Locate the magenta TARGET bullseye on the cyan [0..1000] grid "
-                        "and call move(coordinate=[x, y]) on its exact center."
-                    )
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "type": "conversation.item.create",
-                                "item": {
-                                    "type": "message",
-                                    "role": "user",
-                                    "content": [
-                                        {"type": "input_text", "text": prompt_text},
-                                        {"type": "input_image", "image_url": data_url},
-                                    ],
-                                },
-                            }
-                        )
-                    )
-                    # OpenAIRealtimeSessionHandler auto-starts a response for user messages.
+                )
+                # OpenAIRealtimeSessionHandler auto-starts a response for user messages.
 
-                got_call: tuple[str, str, dict[str, Any]] | None = None
                 deadline = time.perf_counter() + timeout_s
                 while True:
                     remaining = deadline - time.perf_counter()
                     if remaining <= 0:
-                        raise TimeoutError(f"probe {idx + 1} timed out after {timeout_s}s")
+                        raise TimeoutError(
+                            f"probe {idx + 1} timed out after {timeout_s}s"
+                        )
                     raw_msg = await asyncio.wait_for(ws.recv(), timeout=remaining)
                     event = json.loads(raw_msg)
                     etype = event.get("type", "")
@@ -592,33 +576,31 @@ async def run_startup_calibration(
                         )
                         raise RuntimeError(err_msg)
 
-                latency_ms = (time.perf_counter() - probe_t0) * 1000.0
-                if got_call is not None:
-                    call_id, fn_name, parsed = got_call
-                    prev_call_id = call_id or None
-                    xy = _extract_xy_from_args(parsed)
-                    if xy is not None:
-                        samples.append(
-                            CalibrationSample(
-                                target_x=float(target_xy[0]),
-                                target_y=float(target_xy[1]),
-                                raw_x=xy[0],
-                                raw_y=xy[1],
-                                tool_name=fn_name,
-                                latency_ms=latency_ms,
-                            )
+            latency_ms = (time.perf_counter() - probe_t0) * 1000.0
+            if got_call is not None:
+                _call_id, fn_name, parsed = got_call
+                xy = _extract_xy_from_args(parsed)
+                if xy is not None:
+                    samples.append(
+                        CalibrationSample(
+                            target_x=float(target_xy[0]),
+                            target_y=float(target_xy[1]),
+                            raw_x=xy[0],
+                            raw_y=xy[1],
+                            tool_name=fn_name,
+                            latency_ms=latency_ms,
                         )
-                    else:
-                        print(
-                            f"[Calibration] probe {idx + 1} missing coords in {parsed!r}",
-                            flush=True,
-                        )
+                    )
                 else:
-                    prev_call_id = None
                     print(
-                        f"[Calibration] probe {idx + 1} returned no move/click tool call",
+                        f"[Calibration] probe {idx + 1} missing coords in {parsed!r}",
                         flush=True,
                     )
+            else:
+                print(
+                    f"[Calibration] probe {idx + 1} returned no move/click tool call",
+                    flush=True,
+                )
     except Exception as exc:
         elapsed_s = time.perf_counter() - t_start
         cal = MouseCalibration(

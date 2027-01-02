@@ -166,6 +166,78 @@ def apply_mrope_offset(
     return out_rot
 
 
+def apply_mrope_from_cache(
+    x: torch.Tensor,
+    positions_3d: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    mrope_section: Sequence[int],
+    mrope_interleaved: bool = True,
+    is_neox_style: bool = True,
+    rotary_dim: Optional[int] = None,
+) -> torch.Tensor:
+    """Apply 3D M-RoPE using an existing ``cos_sin_cache`` (matches Qwen4/SGLang).
+
+    When ``positions_3d[0] == positions_3d[1] == positions_3d[2]`` (text tokens),
+    the result matches ``apply_rope_offset_torch`` bit-for-bit.
+    """
+    if x.shape[0] == 0:
+        return x.clone()
+    head_dim = x.shape[-1]
+    rdim = head_dim if rotary_dim is None else int(rotary_dim)
+    half_dim = rdim // 2
+    orig_dtype = x.dtype
+    max_pos = cos_sin_cache.shape[0]
+
+    s0, s1, s2 = (int(mrope_section[0]), int(mrope_section[1]), int(mrope_section[2]))
+    assert s0 + s1 + s2 == half_dim, (
+        f"mrope_section {tuple(mrope_section)} must sum to {half_dim}"
+    )
+
+    if positions_3d.ndim == 1:
+        offs = positions_3d.to(torch.int64).unsqueeze(0).expand(3, -1)
+    else:
+        offs = positions_3d.to(torch.int64)
+    abs_offs = offs.abs().clamp(max=max_pos - 1)
+    cos_3 = cos_sin_cache[abs_offs, :half_dim].to(torch.float32)
+    sin_3 = cos_sin_cache[abs_offs, half_dim : 2 * half_dim].to(torch.float32)
+    sin_3 = torch.where((offs < 0).unsqueeze(-1), -sin_3, sin_3)
+
+    if mrope_interleaved:
+        cos = cos_3[0].clone()
+        sin = sin_3[0].clone()
+        cos[..., 1 : s1 * 3 : 3] = cos_3[1, ..., 1 : s1 * 3 : 3]
+        cos[..., 2 : s2 * 3 : 3] = cos_3[2, ..., 2 : s2 * 3 : 3]
+        sin[..., 1 : s1 * 3 : 3] = sin_3[1, ..., 1 : s1 * 3 : 3]
+        sin[..., 2 : s2 * 3 : 3] = sin_3[2, ..., 2 : s2 * 3 : 3]
+    else:
+        cos = torch.cat(
+            [m[i] for i, m in enumerate(cos_3.split([s0, s1, s2], dim=-1))],
+            dim=-1,
+        )
+        sin = torch.cat(
+            [m[i] for i, m in enumerate(sin_3.split([s0, s1, s2], dim=-1))],
+            dim=-1,
+        )
+
+    cos = cos.unsqueeze(1)
+    sin = sin.unsqueeze(1)
+    x_rot = x[..., :rdim]
+    if is_neox_style:
+        x1 = x_rot[..., :half_dim].to(torch.float32)
+        x2 = x_rot[..., half_dim:].to(torch.float32)
+        out_rot = torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin], dim=-1)
+    else:
+        x1 = x_rot[..., 0::2].to(torch.float32)
+        x2 = x_rot[..., 1::2].to(torch.float32)
+        o1 = x1 * cos - x2 * sin
+        o2 = x2 * cos + x1 * sin
+        out_rot = torch.stack([o1, o2], dim=-1).flatten(-2)
+
+    if rdim < head_dim:
+        return torch.cat([out_rot.to(orig_dtype), x[..., rdim:]], dim=-1)
+    return out_rot.to(orig_dtype)
+
+
 def apply_rope_offset(
     x: torch.Tensor,
     offsets: torch.Tensor,

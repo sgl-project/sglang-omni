@@ -28,6 +28,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 from sglang_omni.kernels.shared_cache_triton import (
+    apply_mrope_from_cache,
     apply_rope_offset,
     causal_prefill_self_lse,
     fused_multi_seg_decode,
@@ -425,6 +426,11 @@ class _SharedCacheStepPlan:
     # tuple of (q_start, q_end, slot_start, slot_end, prefix_len)
     npu_prefill_self_ranges: Optional[Tuple[Tuple[int, int, int, int, int], ...]] = None
 
+    # Optional 3D M-RoPE positions for multimodal prefill blocks ([3, N] int32)
+    key_pos_3d: Optional[torch.Tensor] = None
+    self_q_pos_3d: Optional[torch.Tensor] = None
+    sub_q_pos_3d: Optional[torch.Tensor] = None
+
 
 @dataclass
 class _StandalonePrefillGraphBucket:
@@ -612,6 +618,30 @@ class SharedCacheScheduler:
             partial_factor = float(getattr(attn0, "partial_rotary_factor", 1.0))
             self.rotary_dim = int(self.head_dim * partial_factor)
         self.cos_sin_cache = attn0.rotary_emb.cos_sin_cache
+
+        # M-RoPE configuration (Qwen3.5/Qwen4 multimodal spatial grounding)
+        model_cfg = getattr(self.model, "config", None)
+        text_cfg = getattr(model_cfg, "text_config", model_cfg)
+        vis_cfg = getattr(model_cfg, "vision_config", None)
+        rope_params = getattr(text_cfg, "rope_parameters", None) or {}
+        raw_section = getattr(attn0.rotary_emb, "mrope_section", None)
+        if raw_section is None and isinstance(rope_params, dict):
+            raw_section = rope_params.get("mrope_section")
+        self.mrope_section: Optional[Tuple[int, int, int]] = (
+            (int(raw_section[0]), int(raw_section[1]), int(raw_section[2]))
+            if raw_section is not None and len(raw_section) == 3
+            else None
+        )
+        raw_interleaved = getattr(attn0.rotary_emb, "mrope_interleaved", None)
+        if raw_interleaved is None and isinstance(rope_params, dict):
+            raw_interleaved = rope_params.get("mrope_interleaved", False)
+        self.mrope_interleaved: bool = bool(raw_interleaved)
+        self.spatial_merge_size: int = int(
+            getattr(vis_cfg, "spatial_merge_size", 2) or 2
+        )
+        self.image_token_id: int = int(
+            getattr(model_cfg, "image_token_id", 248056) or 248056
+        )
 
         self.future_factory: Callable[[], Any] = SimpleFuture
         self._prefill_queue: Deque[_PrefillRequest] = deque()
@@ -1005,6 +1035,87 @@ class SharedCacheScheduler:
     # Shared-cache full attention helper & scoped layer hooks
     # ------------------------------------------------------------------
 
+    def _build_image_mrope_positions(
+        self,
+        input_ids_cpu: torch.Tensor,
+        image_grid_thw: torch.Tensor,
+        base_pos: int = 0,
+    ) -> Tuple[torch.Tensor, int]:
+        """Build 3D M-RoPE positions ``[3, S]`` matching SGLang ``get_rope_index``.
+
+        Returns ``(pos_3d_on_device, mrope_span_delta)``.
+        """
+        ids = input_ids_cpu.tolist()
+        s_len = len(ids)
+        grid = image_grid_thw.detach().cpu().to(torch.int64)
+        merge = max(1, self.spatial_merge_size)
+        img_tok_id = self.image_token_id
+
+        parts: List[torch.Tensor] = []
+        cursor = int(base_pos)
+        idx = 0
+        img_idx = 0
+        n_grids = int(grid.shape[0]) if grid.ndim == 2 else 0
+
+        while idx < s_len:
+            if ids[idx] == img_tok_id and img_idx < n_grids:
+                run_start = idx
+                while idx < s_len and ids[idx] == img_tok_id:
+                    idx += 1
+                run_len = idx - run_start
+                t_v = int(grid[img_idx, 0].item())
+                h_v = int(grid[img_idx, 1].item()) // merge
+                w_v = int(grid[img_idx, 2].item()) // merge
+                expected = t_v * h_v * w_v
+                if run_len == expected and expected > 0:
+                    t_idx = (
+                        torch.arange(t_v, dtype=torch.int32)
+                        .view(-1, 1)
+                        .expand(t_v, h_v * w_v)
+                        .reshape(-1)
+                    )
+                    h_idx = (
+                        torch.arange(h_v, dtype=torch.int32)
+                        .view(1, -1, 1)
+                        .expand(t_v, h_v, w_v)
+                        .reshape(-1)
+                    )
+                    w_idx = (
+                        torch.arange(w_v, dtype=torch.int32)
+                        .view(1, 1, -1)
+                        .expand(t_v, h_v, w_v)
+                        .reshape(-1)
+                    )
+                    seg = torch.stack([t_idx, h_idx, w_idx], dim=0) + cursor
+                    parts.append(seg)
+                    cursor = int(seg.max().item()) + 1
+                else:
+                    seg = (
+                        torch.arange(run_len, dtype=torch.int32)
+                        .unsqueeze(0)
+                        .expand(3, -1)
+                        + cursor
+                    )
+                    parts.append(seg)
+                    cursor += run_len
+                img_idx += 1
+            else:
+                run_start = idx
+                while idx < s_len and ids[idx] != img_tok_id:
+                    idx += 1
+                run_len = idx - run_start
+                seg = (
+                    torch.arange(run_len, dtype=torch.int32)
+                    .unsqueeze(0)
+                    .expand(3, -1)
+                    + cursor
+                )
+                parts.append(seg)
+                cursor += run_len
+
+        pos_3d = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
+        return pos_3d.to(device=self.device, dtype=torch.int32), cursor - int(base_pos)
+
     def _run_shared_cache_full_attn(
         self,
         q: torch.Tensor,
@@ -1021,25 +1132,47 @@ class SharedCacheScheduler:
         k_buf, v_buf = _get_kv_buffers(self.kv_pool, layer_id)
 
         # 1. Rotate K to block-relative positions & write ALL new KV FIRST
-        k_rot = apply_rope_offset(
-            k,
-            plan.key_rope_pos,
-            cos_sin_cache,
-            is_neox_style=self.is_neox_style,
-            rotary_dim=self.rotary_dim,
-        )
+        if plan.key_pos_3d is not None and self.mrope_section is not None:
+            k_rot = apply_mrope_from_cache(
+                k,
+                plan.key_pos_3d,
+                cos_sin_cache,
+                self.mrope_section,
+                mrope_interleaved=self.mrope_interleaved,
+                is_neox_style=self.is_neox_style,
+                rotary_dim=self.rotary_dim,
+            )
+        else:
+            k_rot = apply_rope_offset(
+                k,
+                plan.key_rope_pos,
+                cos_sin_cache,
+                is_neox_style=self.is_neox_style,
+                rotary_dim=self.rotary_dim,
+            )
         k_buf[plan.out_cache_loc] = k_rot.to(k_buf.dtype)
         v_buf[plan.out_cache_loc] = v.to(v_buf.dtype)
 
         if plan.use_causal_self:
             # Prefill mode: O(S) causal self-attention + optional non-causal context
-            q_self_rot = apply_rope_offset(
-                q,
-                plan.self_q_rope_pos,
-                cos_sin_cache,
-                is_neox_style=self.is_neox_style,
-                rotary_dim=self.rotary_dim,
-            )
+            if plan.self_q_pos_3d is not None and self.mrope_section is not None:
+                q_self_rot = apply_mrope_from_cache(
+                    q,
+                    plan.self_q_pos_3d,
+                    cos_sin_cache,
+                    self.mrope_section,
+                    mrope_interleaved=self.mrope_interleaved,
+                    is_neox_style=self.is_neox_style,
+                    rotary_dim=self.rotary_dim,
+                )
+            else:
+                q_self_rot = apply_rope_offset(
+                    q,
+                    plan.self_q_rope_pos,
+                    cos_sin_cache,
+                    is_neox_style=self.is_neox_style,
+                    rotary_dim=self.rotary_dim,
+                )
             n_kv_heads = int(k_buf.shape[1])
             use_npu_fia = (
                 self._npu_fia_fn is not None
@@ -1107,13 +1240,24 @@ class SharedCacheScheduler:
             if plan.sub_q_row.numel() == 0:
                 return self_out
             q_ctx = q[plan.sub_q_row]
-            q_ctx_rot = apply_rope_offset(
-                q_ctx,
-                plan.sub_q_rope_pos,
-                cos_sin_cache,
-                is_neox_style=self.is_neox_style,
-                rotary_dim=self.rotary_dim,
-            )
+            if plan.sub_q_pos_3d is not None and self.mrope_section is not None:
+                q_ctx_rot = apply_mrope_from_cache(
+                    q_ctx,
+                    plan.sub_q_pos_3d,
+                    cos_sin_cache,
+                    self.mrope_section,
+                    mrope_interleaved=self.mrope_interleaved,
+                    is_neox_style=self.is_neox_style,
+                    rotary_dim=self.rotary_dim,
+                )
+            else:
+                q_ctx_rot = apply_rope_offset(
+                    q_ctx,
+                    plan.sub_q_rope_pos,
+                    cos_sin_cache,
+                    is_neox_style=self.is_neox_style,
+                    rotary_dim=self.rotary_dim,
+                )
             ctx_out, ctx_lse = segment_attn_lse(
                 q_ctx_rot,
                 k_buf,
@@ -2145,13 +2289,16 @@ class SharedCacheScheduler:
                 )
                 return
 
-        snapshots: List[Tuple[SharedCacheBlock, int, int]] = []
+        snapshots: List[Tuple[SharedCacheBlock, int, int, Optional[int]]] = []
         try:
             all_input_ids: List[torch.Tensor] = []
             all_embeds: List[torch.Tensor] = []
             has_embeds = any(r.input_embeds is not None for r in reqs)
             out_cache_loc: List[int] = []
             key_rope_parts: List[torch.Tensor] = []
+            key_pos_3d_t: Optional[torch.Tensor] = None
+            self_q_pos_3d_t: Optional[torch.Tensor] = None
+            ctx_q_pos_3d_parts: List[torch.Tensor] = []
 
             # Context (non-causal) sub-rows (vectorized on device)
             ctx_q_row_parts: List[torch.Tensor] = []
@@ -2186,9 +2333,11 @@ class SharedCacheScheduler:
                 s_len = int(req.input_ids.numel())
                 old_tokens = req.write_to.num_tokens
                 old_pages = req.write_to.num_pages
+                old_mrope_span = req.write_to.mrope_span
+                old_mrope_override = req.write_to.mrope_span_override
                 new_pages = self._alloc_pages(req.write_to.pages_needed(s_len))
                 new_slots = req.write_to.append_with_pages(new_pages, req.input_ids.tolist())
-                snapshots.append((req.write_to, old_tokens, old_pages))
+                snapshots.append((req.write_to, old_tokens, old_pages, old_mrope_override))
 
                 all_input_ids.append(req.input_ids)
                 if has_embeds:
@@ -2198,7 +2347,25 @@ class SharedCacheScheduler:
                 out_cache_loc.extend(new_slots)
 
                 local_arange = torch.arange(s_len, dtype=torch.int32, device=self.device)
-                rope_s = local_arange + old_tokens if old_tokens > 0 else local_arange
+                causal_s = local_arange + old_tokens if old_tokens > 0 else local_arange
+                use_img_mrope = (
+                    len(reqs) == 1
+                    and req.pixel_values is not None
+                    and req.image_grid_thw is not None
+                    and self.mrope_section is not None
+                )
+                if use_img_mrope:
+                    pos_3d_s, mrope_delta = self._build_image_mrope_positions(
+                        req.input_ids,
+                        req.image_grid_thw,  # type: ignore[arg-type]
+                        base_pos=old_mrope_span,
+                    )
+                    req.write_to.mrope_span_override = old_mrope_span + mrope_delta
+                    key_pos_3d_t = pos_3d_s
+                    self_q_pos_3d_t = pos_3d_s
+                    rope_s = pos_3d_s[0]
+                else:
+                    rope_s = local_arange + old_mrope_span if old_mrope_span > 0 else local_arange
                 key_rope_parts.append(rope_s)
 
                 # Self causal segment metadata: stored ONCE per request (O(S))
@@ -2210,7 +2377,7 @@ class SharedCacheScheduler:
                 )
 
                 ctx_blocks = filtered_ctxs[r_idx]
-                ctx_total = sum(b.num_tokens for b in ctx_blocks)
+                ctx_mrope_total = sum(b.mrope_span for b in ctx_blocks)
                 gdn_requests.append(
                     (row_offset, row_offset + s_len, tuple(ctx_blocks), req.write_to)
                 )
@@ -2218,12 +2385,16 @@ class SharedCacheScheduler:
                 q_rows = local_arange.to(torch.long) + row_offset
                 n_ctx = len(ctx_blocks)
                 if n_ctx > 0:
-                    seg_start = 0
+                    seg_mrope_start = 0
                     for seg_idx, cb in enumerate(ctx_blocks):
                         cb_len = cb.num_tokens
+                        cb_mrope_len = cb.mrope_span
                         cb_slots_t = torch.tensor(cb.slots, dtype=torch.int32, device=self.device)
+                        shift = ctx_mrope_total - seg_mrope_start
                         ctx_q_row_parts.append(q_rows)
-                        ctx_q_rope_parts.append(rope_s + (ctx_total - seg_start))
+                        ctx_q_rope_parts.append(rope_s + shift)
+                        if key_pos_3d_t is not None:
+                            ctx_q_pos_3d_parts.append(key_pos_3d_t + shift)
                         ctx_pad_parts.append(q_rows * max_segments + seg_idx)
                         ctx_slots_parts.append(cb_slots_t.repeat(s_len))
                         ctx_slot_off_parts.append(
@@ -2233,12 +2404,12 @@ class SharedCacheScheduler:
                             torch.full((s_len,), cb_len, dtype=torch.int32, device=self.device)
                         )
                         ctx_slot_cursor += cb_len * s_len
-                        seg_start += cb_len
+                        seg_mrope_start += cb_mrope_len
 
                 self_q_req_id_parts.append(
                     torch.full((s_len,), r_idx, dtype=torch.int32, device=self.device)
                 )
-                self_q_causal_len_parts.append(rope_s + 1)
+                self_q_causal_len_parts.append(causal_s + 1)
                 self_q_rope_parts.append(rope_s)
                 self_pad_parts.append(q_rows * max_segments + n_ctx)
 
@@ -2253,6 +2424,9 @@ class SharedCacheScheduler:
 
             empty_i64 = torch.empty((0,), dtype=torch.long, device=self.device)
             empty_i32 = torch.empty((0,), dtype=torch.int32, device=self.device)
+            sub_q_pos_3d_t = (
+                torch.cat(ctx_q_pos_3d_parts, dim=1) if ctx_q_pos_3d_parts else None
+            )
             plan = _SharedCacheStepPlan(
                 out_cache_loc=out_cache_loc_t,
                 key_rope_pos=key_rope_parts[0] if len(key_rope_parts) == 1 else torch.cat(key_rope_parts, dim=0),
@@ -2276,6 +2450,9 @@ class SharedCacheScheduler:
                 self_pad_slot=self_pad_parts[0] if len(self_pad_parts) == 1 else torch.cat(self_pad_parts, dim=0),
                 gdn_requests=tuple(gdn_requests),
                 npu_prefill_self_ranges=tuple(npu_prefill_self_ranges),
+                key_pos_3d=key_pos_3d_t,
+                self_q_pos_3d=self_q_pos_3d_t,
+                sub_q_pos_3d=sub_q_pos_3d_t,
             )
             flat_ids = all_input_ids[0] if len(all_input_ids) == 1 else torch.cat(all_input_ids, dim=0)
             flat_embeds = (
@@ -2295,8 +2472,9 @@ class SharedCacheScheduler:
                 return_logits=need_logits,
             )
         except Exception as exc:
-            for blk, old_t, old_p in snapshots:
+            for blk, old_t, old_p, old_mrope_ov in snapshots:
                 self._free_pages(blk.truncate_to(old_t, old_p))
+                blk.mrope_span_override = old_mrope_ov
             for req in reqs:
                 if not req.future.done():
                     req.future.set_exception(exc)
@@ -2337,12 +2515,13 @@ class SharedCacheScheduler:
                 out_blk = req.context.output_block
                 old_t = out_blk.num_tokens
                 old_p = out_blk.num_pages
+                old_mrope = out_blk.mrope_span
                 new_pages = self._alloc_pages(out_blk.pages_needed(1))
                 new_slots = out_blk.append_with_pages(new_pages, [req.input_id])
                 snapshots.append((out_blk, old_t, old_p))
                 input_ids_list.append(req.input_id)
                 out_cache_loc.append(new_slots[0])
-                key_rope_pos.append(old_t)
+                key_rope_pos.append(old_mrope)
 
             sub_q_row: List[int] = []
             sub_q_rope_pos: List[int] = []
@@ -2362,7 +2541,7 @@ class SharedCacheScheduler:
                 blocks = req.context.cache_view.non_empty_blocks()
                 out_blk = req.context.output_block
                 out_in_view = any(b is out_blk for b in blocks)
-                total_len = sum(b.num_tokens for b in blocks) + (0 if out_in_view else 1)
+                total_len = sum(b.mrope_span for b in blocks) + (0 if out_in_view else 1)
                 q_pos = total_len - 1
 
                 seg_start = 0
@@ -2374,7 +2553,7 @@ class SharedCacheScheduler:
                     slot_offsets.append(len(all_slots))
                     slot_lens.append(b.num_tokens)
                     all_slots.extend(b.slots)
-                    seg_start += b.num_tokens
+                    seg_start += b.mrope_span
                     seg_idx += 1
 
                 if not out_in_view:
