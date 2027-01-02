@@ -19,7 +19,11 @@ from sglang_omni.client.audio import encode_audio
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateChunk
 from sglang_omni.models.gpt_sovits import stages
-from sglang_omni.models.gpt_sovits.config import GPTSoVITSVocoderFactoryArgs, ModelDtype
+from sglang_omni.models.gpt_sovits.config import (
+    DEFAULT_GUIDANCE_RATES,
+    GPTSoVITSVocoderFactoryArgs,
+    ModelDtype,
+)
 from sglang_omni.models.gpt_sovits.payload_types import (
     GPTSoVITSState,
     SentenceStream,
@@ -87,8 +91,8 @@ class RecordingV5Synthesizer(SoVITSV5Synthesizer):
         torch.nn.Module.__init__(self)
         self.sample_rate = 48000
         self.max_batch_size: int | None = None
-        self.cache_front_blocks: int | None = None
-        self.block_cache_downsample: int | None = None
+        self.captured_guidance_rate: float | None = None
+        self.captured_block_cache: BlockCacheConfig | None = None
         self.decoded_phone_ids: list[list[int]] = []
         self.batch_sizes: list[int] = []
         self.prompt_phone_ids: list[list[int]] = []
@@ -192,11 +196,11 @@ def synthesizers(
         device: torch.device,
         dtype: torch.dtype,
         max_batch_size: int,
-        cache_front_blocks: int,
-        block_cache_downsample: int = 4,
+        guidance_rate: float,
+        block_cache_config: BlockCacheConfig,
     ) -> RecordingV5Synthesizer:
-        recording_v5_synthesizer.cache_front_blocks = cache_front_blocks
-        recording_v5_synthesizer.block_cache_downsample = block_cache_downsample
+        recording_v5_synthesizer.captured_guidance_rate = guidance_rate
+        recording_v5_synthesizer.captured_block_cache = block_cache_config
         recording_v5_synthesizer.max_batch_size = max_batch_size
         return recording_v5_synthesizer
 
@@ -274,7 +278,8 @@ def test_eager_vocoder_only_requests_graph_slices_for_explicit_cache_modes(
     stages.create_vocoder_executor(
         checkpoint_directory(tmp_path, "v5dev"), device="cpu", **options
     )
-    assert synthesizers[1].cache_front_blocks == front_blocks
+    captured = synthesizers[1].captured_block_cache
+    assert captured is not None and captured.captured_front_blocks == front_blocks
 
 
 @pytest.mark.accelerator
@@ -330,13 +335,14 @@ def test_cuda_v5_uses_the_same_cache_policy_at_capture_and_decode(
     payload.data.flow_steps = None
     vocoder.fn(payload)
     recorded = synthesizers[1]
-    assert recorded.cache_front_blocks == front_blocks
+    config = BlockCacheConfig(
+        mode=mode, threshold=threshold, warmup_steps=warmup_steps, downsample=4
+    )
+    assert config.captured_front_blocks == front_blocks
+    assert recorded.captured_guidance_rate == DEFAULT_GUIDANCE_RATES[version]
+    assert recorded.captured_block_cache == config
     assert recorded.flow_settings == [(steps, 0.0, 1.25)]
-    assert recorded.block_cache_configs == [
-        BlockCacheConfig(
-            mode=mode, threshold=threshold, warmup_steps=warmup_steps, downsample=4
-        )
-    ]
+    assert recorded.block_cache_configs == [config]
 
 
 def test_v5_decodes_with_the_prompt_and_flow_settings_at_48_khz(
@@ -359,7 +365,6 @@ def test_v5_decodes_with_the_prompt_and_flow_settings_at_48_khz(
     assert v5_synthesizer.prompt_phone_ids == [list(range(PROMPT_PHONE_COUNT))]
     assert v5_synthesizer.prompt_semantic_ids == [list(range(5))]
     assert v5_synthesizer.reference_mels[0] is payload.data.reference_mel
-    assert v5_synthesizer.cache_front_blocks == 0
     assert v5_synthesizer.flow_settings == [(8, 0.0, 1.25)]
     assert v5_synthesizer.block_cache_configs == [
         BlockCacheConfig(mode="auto", threshold=0.02, warmup_steps=8, downsample=4)
