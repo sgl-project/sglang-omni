@@ -4638,6 +4638,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     )
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
@@ -4686,6 +4687,7 @@ def two_acts_on_a_mac(
         image_point=Mock(side_effect=lambda point: point),
     )
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Mail")
     page.act = AsyncMock(return_value=None)
@@ -4831,6 +4833,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()

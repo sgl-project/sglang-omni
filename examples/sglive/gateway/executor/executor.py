@@ -89,6 +89,7 @@ from gateway.executor.prompts import (
     NO_LIST_NOTE,
     NOTE_PLACE,
     OUT_OF_STEPS,
+    UNSAVED_DONE,
     UNSEEN_DONE,
 )
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
@@ -812,6 +813,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         rows: list[str] = []
         list_asked_again = False
         questioned_sent = False
+        questioned_unsaved = False
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
         )
@@ -2488,6 +2490,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             guessed = ""
                             last_screen_history_index = len(history) - 1
                             break
+                        if (
+                            action["action"] == "done"
+                            and MACOS
+                            and STYLE == "line"
+                            and not questioned_unsaved
+                            and self.successful_actions
+                            and step + 1 < MAX_STEPS
+                            and self.page.has_open_edit(fence)
+                        ):
+                            history.append(UNSAVED_DONE)
+                            communication_history_count += 1
+                            questioned_unsaved = True
+                            guessed = ""
+                            last_screen_history_index = len(history) - 1
+                            break
+                        else:
+                            pass
                         if action["action"] == "done" and not action.get("answer"):
                             # Note (Jiaxin Deng): the answer often comes with the unconfirmed done and the confirming one is bare.
                             action["answer"] = guessed

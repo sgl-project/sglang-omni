@@ -137,13 +137,6 @@ APP_NOTES = {
     path.stem.replace("-", " "): "\n" + path.read_text(encoding="utf-8").strip()
     for path in sorted((Path(__file__).parent / "app_notes").glob("*.txt"))
 }
-CALENDAR_NOTE = (
-    "\nIn Calendar, a new event is saved only when its details close. Once the event is right, click an empty hour or "
-    "another day inside the Calendar window, never outside it, and write done only when Calendar is still in front and "
-    "the details are gone."
-)
-# note (Yanchuan Tang): by the exact name of the application, since a click on an empty day of a web calendar makes an event.
-MAC_APP_NOTES = dict.fromkeys(("Calendar", "日历", "行事曆", "日曆"), CALENDAR_NOTE)
 NO_ACTION_EXAMPLE = (
     "click #2\ndone Finished."
     if CLIENT
@@ -191,6 +184,15 @@ NOTE_RULE = (
 UNSEEN_DONE = (
     "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
     "do it now. If this screenshot shows them all done, write done again"
+)
+# note (Yanchuan Tang): the event of Calendar and the tag of Finder are saved only when their pop-up closes, and the
+# screenshot shows them as if they were saved.
+UNSAVED_DONE = (
+    "done   NOT CONFIRMED YET: a text field or a pop-up is still open in the front window, and many apps save it only "
+    "when it closes. If the request needs it saved, close it with the button that saves it or, without one, with a click "
+    "on an empty row, hour or day inside that window. A click outside the window brings another app to the front and "
+    "saves nothing, and Escape can throw the edit away. Never send, submit or publish what the user did not ask you to. "
+    "If it is to stay open or unsaved, or you are not sure, write done again with the answer and say what is still open"
 )
 # Told only to check again, the model repeats its done, right or wrong; writing down what the screen shows makes it look.
 CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
@@ -461,8 +463,7 @@ TOOLS.extend(
 
 def app_note(active_window: str) -> str:
     """The notes on the application whose name is in the description of the front window, or nothing."""
-    application = active_window.removeprefix("Active window: ").partition(" — ")[0]
-    return (MAC_APP_NOTES.get(application, "") if MACOS else "") + "".join(
+    return "".join(
         note
         for name, note in APP_NOTES.items()
         if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)

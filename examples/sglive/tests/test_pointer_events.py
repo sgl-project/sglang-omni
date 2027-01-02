@@ -44,6 +44,7 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
         )
         page.title = AsyncMock(return_value="Test window")
         page.apps_on_other_screens = Mock(return_value=[])
+        page.has_open_edit = Mock(return_value=False)
         page.screen_stream = Mock(generation=0)
         page.observation.side_effect = (
             lambda target, permission, current: FakeObservation(
@@ -133,6 +134,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
         elements=AsyncMock(return_value=[]),
         pointer_position=Mock(return_value=(350, 500)),
         apps_on_other_screens=Mock(return_value=[]),
+        has_open_edit=Mock(return_value=False),
         windows_on_screen=Mock(return_value=""),
         action_hits=AsyncMock(return_value=(None,)),
         buttons_within=Mock(return_value=[]),
