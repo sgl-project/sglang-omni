@@ -209,6 +209,52 @@ LAYOUT_JS = (
     ".filter(e=>e.getClientRects().length).map(e=>[e,[whole(e),mark(e)]]));"
     "layout.words=words();return layout}"
 )
+BATCH_CLICK_JS = r"""
+    let mismatch = false;
+    const conflicts = (cover, land, original, opened, key) => {
+        const [expected, observed, previousPoint] = batchClick;
+        const normalize = value => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const wanted = normalize(expected);
+        if (!wanted || !cover) return false;
+
+        // Note (EddieTzy): A panel can disappear and expose an unrelated button under the old one.
+        const hit = up(cover, 'button,a[href],input,select,textarea,[role=button]');
+        if (hit && original && opened && key?.[3] && wanted === normalize(key[3])
+                && hit !== original && enabled(hit)) {
+            const label = actionKey(hit)?.[3];
+            return !!label && bare(normalize(label)) !== bare(wanted) &&
+                layout.some(([element, bounds,, wasOpen, name]) =>
+                    element !== original && !wasOpen && on(bounds, ...land) &&
+                    (element === hit || (name === own(hit) && element.tagName === hit.tagName)));
+        }
+
+        // Note (EddieTzy): A later click can guess a menu position before the first click opens it.
+        if (!previousPoint || !observed || hit || cover.isContentEditable ||
+                up(cover, interactive) || cover.onclick || getComputedStyle(cover).cursor === 'pointer' ||
+                !cover.innerText?.trim() || normalize(cover.innerText).includes(wanted) ||
+                normalize(observed).includes(wanted)) return false;
+        const opener = under(...previousPoint).at(-1);
+        if (!opener) return false;
+        const scope = up(opener, 'li,tr,[role=listitem],[role=row],[role=group],[role=toolbar]');
+        const trigger = up(opener, '[aria-controls],[popovertarget]');
+        if (!scope && !trigger) return false;
+        if (layout.some(entry => entry[3] && entry[6] && normalize(entry[6][3]) === wanted)) return false;
+
+        let match;
+        for (const element of controls()) {
+            if (element.ownerDocument !== document ||
+                    !element.matches('button,a[href],[role=button],input[type=submit],input[type=button]') ||
+                    !enabled(element) || normalize(actionKey(element)[3]) !== wanted) continue;
+            const bounds = rect(element);
+            if (!bounds.width || !bounds.height || !open(element, bounds)) continue;
+            if (match || on(bounds, ...land)) return false;
+            match = element;
+        }
+        if (!match) return false;
+        const ids = trigger?.getAttribute('aria-controls') || trigger?.getAttribute('popovertarget') || '';
+        return scope?.contains(match) || ids.split(/\s+/).some(id => id && document.getElementById(id)?.contains(match));
+    };
+"""
 # Whether the control under each point is still there and can be clicked where the click lands: false if not, null if
 # there is no control to tell by. A point is where the model aimed and where the snap put it. A control drawn anew, or a
 # row reused for other text, is where its text appeared since. If it is gone for good, a click may land only where no
@@ -221,12 +267,14 @@ LAYOUT_JS = (
 # What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
 # click lands on the element that was there, with the same text but for digits.
 IN_PLACE_JS = (
-    f"([layout,points,eased,again,checkContext,repeatWords])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
+    f"([layout,points,eased,again,checkContext,repeatWords,batchClick])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
     "const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
     # Whether the text of a row, more than the control's own, only grew in one place after its start.
     "const grown=(was,now,name)=>{const [a,b,own]=[was,now,name].map(t=>bare(t).replace(/\\s/g,''));let i=0;"
     "while(i<a.length&&a[i]===b[i])i++;return again&&i>0&&a!==own&&b.slice(i).endsWith(a.slice(i))};"
+    f"const interactive='{CLICKABLE_PARENTS},label,summary,canvas,video,iframe,[contenteditable],[role=link]';"
+    f"{BATCH_CLICK_JS}"
     "let current;const controls=()=>current??=all();const target=()=>{"
     "const found=points.map(([aim,land])=>{const path=under(...land),cover=path.at(-1);"
     "const still=e=>{const before=layout.seen.get(e);if(!before||!on(before[0],...land))return false;"
@@ -237,6 +285,7 @@ IN_PLACE_JS = (
     ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];"
     # Where there is no control, a frame or a shadow root is known by its place, as a video is. On the look after a skip,
     # what stayed there is in place whatever is beside it: that can be a text that is still being written.
+    "if(batchClick&&path.length===1)mismatch=conflicts(cover,land,c,opened,key);"
     "if(!c){const stayed=still(path[0]);"
     "return !(again&&stayed)&&renamed(layout.words,words(),...aim,eased)?false:stayed||null}"
     "const live=e=>e.isConnected&&!!e.ownerDocument.defaultView;const was=new Map(layout.map(([e,,t])=>[e,t]));"
@@ -257,7 +306,9 @@ IN_PLACE_JS = (
     "if(there.some(e=>!opened||open(e,rect(e),on(rect(e),...land)?land:null)))return true;"
     "return still(cover)&&there.some(e=>on(rect(e),...land))});"
     "return found.includes(false)?false:found.includes(null)?null:true};"
-    "const placed=target();if(!checkContext)return placed;if(placed===false)return [placed,false];"
+    "const placed=target();"
+    "if(mismatch&&placed!==false)return checkContext?['batch_target_mismatch',false]:'batch_target_mismatch';"
+    "if(!checkContext)return placed;if(placed===false)return [placed,false];"
     # Compare reachable controls by name, kind and enabled state, ignoring node identity and position.
     "const add=(counts,key,active)=>{const signature=JSON.stringify([...key.slice(0,3),bare(key[3]),active]);"
     "counts.set(signature,(counts.get(signature)||0)+1)};const before=new Map(),after=new Map();"

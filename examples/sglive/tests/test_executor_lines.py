@@ -2632,6 +2632,111 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
 
 
 @pytest.mark.parametrize(
+    "enabled, expected",
+    [(False, ["Options", "Message", "Next"]), (True, ["Options", "Like"])],
+)
+def test_batch_click_checks_a_new_choice_before_pressing_text(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, expected: list[str]
+) -> None:
+    """A guessed reaction click hit message text and the rest of the reply still ran."""
+    monkeypatch.setattr(checks, "BATCH_CLICK_CHECK", enabled)
+    events = []
+    content = """
+    <style>body{margin:0}button,p{position:absolute;top:100px;width:160px;height:80px;margin:0}</style>
+    <div role="listitem"><button style="left:40px" onclick="choices.hidden=false">Options</button>
+    <p style="left:360px">Message</p>
+    <div id="choices" hidden><button style="left:720px" aria-label="Like">+</button></div></div>
+    <button style="left:1040px">Next</button>
+    <script>window.pressed=[];document.onclick=e=>pressed.push(e.target.ariaLabel || e.target.innerText)</script>
+    """
+    replies = ["click 94 175 Options\nclick 344 175 Like\nclick 875 175 Next\ndone"]
+    if enabled:
+        replies.append("click 625 175 Like")
+    else:
+        pass
+    replies.append("done finished")
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("pressed") == expected
+        skipped = [
+            event
+            for event in events
+            if event["type"] == "action_feedback" and event["status"] == "skipped"
+        ]
+        if enabled:
+            assert "SKIPPED" in texts[1]
+            assert len(skipped) == 1
+            assert skipped[0]["skip_reasons"] == ["batch_target_mismatch"]
+        else:
+            assert not skipped
+
+    run_script(monkeypatch, replies, check, content, events=events)
+
+
+@pytest.mark.parametrize(
+    "choice, target, expect_skip",
+    [
+        ("<button aria-label='Like'>+</button>", "<p>Message</p>", True),
+        (
+            "<button aria-label='Like'>+</button><button>Like</button>",
+            "<p>Message</p>",
+            False,
+        ),
+        ("<button>Like</button>", "<button>赞</button>", False),
+        ("<button>Like</button>", "<p role='button'>React</p>", False),
+        ("<button>Like</button>", "<p>Like this</p>", False),
+    ],
+)
+def test_batch_click_requires_a_unique_choice_and_a_passive_hit(
+    monkeypatch: pytest.MonkeyPatch, choice: str, target: str, expect_skip: bool
+) -> None:
+    monkeypatch.setattr(checks, "BATCH_CLICK_CHECK", True)
+    content = f"""
+    <style>body{{margin:0}}button,p{{margin:0;width:150px;height:70px}}aside,li,#show{{position:absolute;top:120px}}
+    #show{{left:60px}}li{{left:420px}}aside{{left:850px}}</style>
+    <button id="show" aria-controls="panel" onclick="panel.hidden=false">Options</button>
+    <li>{target}</li><aside id="panel" hidden>{choice}</aside>
+    <script>window.hits=0;document.onclick=e=>{{if(e.target.closest('li'))hits++}}</script>
+    """
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("hits") == int(not expect_skip)
+
+    run_script(
+        monkeypatch,
+        ["click 117 194 Options\nclick 398 194 Like", "done"],
+        check,
+        content,
+    )
+
+
+@pytest.mark.parametrize(
+    "second, expected", [("Dismiss", []), ("Publish", ["Publish"])]
+)
+def test_batch_click_on_an_uncovered_button(
+    monkeypatch: pytest.MonkeyPatch, second: str, expected: list[str]
+) -> None:
+    """Closing a panel exposed another button at the predicted dismiss position."""
+    monkeypatch.setattr(checks, "BATCH_CLICK_CHECK", True)
+    content = """
+    <style>button{position:absolute;top:120px;width:180px;height:80px;left:400px}</style>
+    <button style="left:80px" onclick="panel.remove()">Proceed</button>
+    <button onclick="pressed.push(this.innerText)">Publish</button><button id="panel">Dismiss</button>
+    <script>window.pressed=[]</script>
+    """
+
+    async def check(page, runner, answer, texts):
+        assert await page.evaluate("pressed") == expected
+
+    run_script(
+        monkeypatch,
+        [f"click 133 200 Proceed\nclick 383 200 {second}", "done"],
+        check,
+        content,
+    )
+
+
+@pytest.mark.parametrize(
     "replacement,second,pressed",
     [
         ("Review", "Next", ["Next"]),
