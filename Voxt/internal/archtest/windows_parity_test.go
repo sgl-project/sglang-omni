@@ -48,7 +48,7 @@ func TestWindowsHelperParity(t *testing.T) {
 // windowsUncheckedFeatures is the number of features
 // testdata/windows-features.tsv marks unchecked: nobody has looked yet
 // whether they work on Windows as on a Mac.
-const windowsUncheckedFeatures = 102
+const windowsUncheckedFeatures = 101
 
 // windowsFeatureStates are the values of windows-features.tsv's windows
 // column: same (checked on Windows: as on a Mac), differs, missing,

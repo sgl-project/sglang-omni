@@ -291,14 +291,6 @@ func bstrVariant(t *testing.T, text string) variant {
 	return value
 }
 
-func boolVariant(on bool) variant {
-	value := variant{kind: variantBool}
-	if on {
-		*(*uint16)(unsafe.Pointer(&value.data)) = 0xffff
-	}
-	return value
-}
-
 func liveInvoke(t *testing.T, object *comObject, name string, flags uint16, arguments ...variant) {
 	t.Helper()
 	value, err := object.invoke(name, flags, arguments...)

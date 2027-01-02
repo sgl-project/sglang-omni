@@ -65,7 +65,7 @@ var (
 )
 
 type comObject struct {
-	vtable *[64]uintptr
+	vtable *[128]uintptr
 }
 
 // call passes arguments that callers wrote as uintptr(unsafe.Pointer(&x)):

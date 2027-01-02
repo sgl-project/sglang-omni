@@ -68,6 +68,7 @@ type helperServer struct {
 	follow      *inputFollow
 	outputAudio *windowsOutput
 	mic         *micWatch
+	screen      *screenActs
 
 	frontMu    sync.RWMutex
 	frontCache proto.App
@@ -106,6 +107,10 @@ func implementedMethods() []string {
 		proto.MethodTextWaitForRestore,
 		proto.MethodClipboardImage,
 		proto.MethodScreenFollow,
+		proto.MethodScreenLook,
+		proto.MethodScreenWatch,
+		proto.MethodScreenTarget,
+		proto.MethodScreenAct,
 		proto.MethodTextRead,
 	}
 }
@@ -134,6 +139,8 @@ func runHelper() error {
 	server.outputAudio = newWindowsOutput(server)
 	server.mic = newMicWatch(server)
 	defer server.outputAudio.close()
+	server.screen = newScreenActs(server)
+	defer server.screen.close()
 
 	messages := make(chan proto.Message)
 	readErrors := make(chan error, 1)
@@ -145,7 +152,9 @@ func runHelper() error {
 	for {
 		select {
 		case message := <-messages:
-			if message.Method == proto.MethodHello {
+			// Here: watches keep their order, and a job.cancel on the next
+			// line finds the act.
+			if message.Method == proto.MethodHello || message.Method == proto.MethodScreenWatch || message.Method == proto.MethodScreenAct {
 				server.serve(message)
 			} else {
 				go server.serve(message)
@@ -221,6 +230,58 @@ func (server *helperServer) notify(method string, params any) {
 	server.send(message)
 }
 
+// log tells the app something for its log.
+func (server *helperServer) log(level, text string) {
+	server.notify(proto.MethodLog, proto.LogParams{Level: level, Message: text})
+}
+
+func (server *helperServer) serveScreen(message proto.Message) {
+	switch message.Method {
+	case proto.MethodScreenLook:
+		var params proto.ScreenLookParams
+		if err := message.DecodeParams(&params); err != nil {
+			server.fail(message.ID, proto.CodeBadRequest, "Bad params: %v", err)
+			return
+		}
+		if result, err := server.screen.look(params); err != nil {
+			server.send(proto.NewError(message.ID, err))
+		} else {
+			server.result(message.ID, result)
+		}
+	case proto.MethodScreenWatch:
+		var params proto.ScreenWatchParams
+		if err := message.DecodeParams(&params); err != nil {
+			server.fail(message.ID, proto.CodeBadRequest, "Bad params: %v", err)
+			return
+		}
+		if err := server.screen.watch.set(params); err != nil {
+			server.send(proto.NewError(message.ID, err))
+		} else {
+			server.result(message.ID, proto.Empty{})
+		}
+	case proto.MethodScreenTarget:
+		var params proto.ScreenTargetParams
+		if err := message.DecodeParams(&params); err != nil {
+			server.fail(message.ID, proto.CodeBadRequest, "Bad params: %v", err)
+			return
+		}
+		if result, err := server.screen.target(params); err != nil {
+			server.send(proto.NewError(message.ID, err))
+		} else {
+			server.result(message.ID, result)
+		}
+	case proto.MethodScreenAct:
+		var params proto.ScreenActParams
+		if err := message.DecodeParams(&params); err != nil {
+			server.fail(message.ID, proto.CodeBadRequest, "Bad params: %v", err)
+			return
+		}
+		if err := server.screen.start(message.ID, params); err != nil {
+			server.send(proto.NewError(message.ID, err))
+		}
+	}
+}
+
 func (server *helperServer) serve(message proto.Message) {
 	if message.Method == proto.MethodHello {
 		server.hello(message)
@@ -246,7 +307,7 @@ func (server *helperServer) serve(message proto.Message) {
 			return
 		}
 		switch params.Permission {
-		case proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionSpeechRecognition:
+		case proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionSpeechRecognition, proto.PermissionScreenRecording:
 			server.result(message.ID, windowsPermissions())
 		default:
 			server.fail(message.ID, proto.CodeBadRequest, "Unknown permission %s", params.Permission)
@@ -319,6 +380,8 @@ func (server *helperServer) serve(message proto.Message) {
 			return
 		}
 		server.result(message.ID, proto.ScreenFollowResult{Released: released})
+	case proto.MethodScreenLook, proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+		server.serveScreen(message)
 	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
 		server.serveOutput(message)
 	case proto.MethodOutputPlaying:
@@ -382,6 +445,8 @@ func windowsPermissions() proto.PermissionsResult {
 		Microphone:        proto.PermGranted,
 		Accessibility:     true,
 		SpeechRecognition: proto.PermGranted,
+		// Windows asks no permission to see the screen.
+		ScreenRecording: true,
 	}
 }
 
@@ -444,6 +509,10 @@ func (server *helperServer) cancelJob(message proto.Message) {
 	var params proto.CancelParams
 	if err := message.DecodeParams(&params); err != nil || params.Job == "" {
 		server.fail(message.ID, proto.CodeBadRequest, "Missing or invalid job")
+		return
+	}
+	if server.screen.gate.cancel(params.Job) {
+		server.result(message.ID, proto.CancelResult{Cancelled: true})
 		return
 	}
 	server.jobsMu.Lock()

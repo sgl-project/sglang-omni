@@ -180,7 +180,7 @@ App rules: duplicate a rule	same	Shared code; TestDuplicateAppRule passes on Win
 Problem report preview without the home folder	same	Shared code; TestReportPreviewHidesHome passes on Windows (still by hand on any system: GitHub itself)
 Meeting list: number of speakers	same	Shared code; TestMeetingSpeakerCounts passes on Windows
 Main window: only a page opened from another has a way back in its top bar, to where that page was scrolled	same	Shared code; TestTopBarWayBack passes on Windows
-Tasks on the screen through an SGLive gateway (experiment)	missing	The Windows helper has no screen requests (screen.look, screen.target, screen.act: testdata/windows-parity-helper.txt)
+Tasks on the screen through an SGLive gateway (experiment)	differs	The Windows helper answers screen.look, screen.watch, screen.target and screen.act (TestScreenLookTargetActOnARealWindow looks at, targets and clicks a real window's button). It lists controls through UI Automation with SGLive's Windows roles, clicks with the mouse where the Mac presses through Accessibility when it can, and its picture keeps Voxt's own windows: Windows lets only a window's own process leave it out of a capture. Not yet tried with a real SGLive gateway
 SGLive inside Voxt: its section in Settings, only if this Voxt contains it, and a switch that opens nothing	unchecked
 Models for SGLive: every preset model of a service that it can use, apart from the clean-up model	unchecked
 Check with a test picture whether a model for SGLive can see	unchecked
@@ -193,7 +193,7 @@ One click on SGLive's page opens its bar with the microphone on, also after a fa
 SGLive's page says what is missing, and its button leads to where it is solved	unchecked
 SGLive's page after a failure: open again, or go to what was wrong	unchecked
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	unchecked
-Tasks for an SGLive gateway without a screen: Voxt asks for Screen Recording before the first one starts	unchecked
+Tasks for an SGLive gateway without a screen: Voxt asks for Screen Recording before the first one starts	differs	Windows has no Screen Recording permission: the helper reports it granted, and Voxt asks nothing
 Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	unchecked
 Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	unchecked
 The SGLive in Voxt: the shortcut opens its bar with the microphone on, then turns the microphone off and on	unchecked
