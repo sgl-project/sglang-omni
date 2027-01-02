@@ -170,7 +170,7 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         await gateway.on_mic(voice)
         await self.finish_spoken_reply()
         assert not gateway.speech
-        for call, duration in (("answer", 128), ("computer", 384)):
+        for call, duration_ms in (("answer", 128), ("computer", 384)):
             argument = "words" if call == "answer" else "request"
             await gateway.hooks.on_call(
                 {
@@ -178,14 +178,15 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
                     "name": call,
                     "arguments": json.dumps({argument: "yes"}),
                     "sglang": {
-                        "media_time": {"t_start_ms": 0, "duration_ms": duration}
+                        "media_time": {"t_start_ms": 0, "duration_ms": duration_ms}
                     },
                 }
             )
             if call == "answer":
                 assert not pending.done()
                 assert self.sent[-1]["item"]["output"] == sophon.SPOKE_ON["en"]
-        assert pending.result() is True
+            else:
+                assert pending.result() is True
 
     async def test_late_yes_after_correction(self) -> None:
         """The transcript includes a withdrawal that the model omitted from its call."""
@@ -204,8 +205,50 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert await gateway.hooks.whom == minicpm55.SGLIVE
             await self.say_and_call("b", "answer", spoke=False, words="确认")
             assert not pending.done()
+            await self.say_and_call("repeat", "answer", spoke=False, words="确认")
+            assert not pending.done()
             await self.say_and_call("c", "answer", spoke=False, words="先别提交")
             assert pending.result() is False
+
+    async def test_a_fresh_yes_after_a_hesitation_can_confirm(self) -> None:
+        """The model missed the hesitation. Only a new reply can confirm the same step."""
+        gateway = self.gateway
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        pending = gateway.pending_confirm
+        with (
+            patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            patch.object(
+                gateway.hooks,
+                "ask_chat",
+                side_effect=["好的，我再看看", "task", "嗯，确认", "task"],
+            ) as chat,
+        ):
+            voice = array("h", [2000] * 2048).tobytes()
+            await gateway.on_mic(voice)
+            await gateway.on_mic(voice)
+            await self.finish_spoken_reply()
+            assert await gateway.hooks.whom == minicpm55.SGLIVE
+            for call_id in ("b", "repeat"):
+                await gateway.hooks.on_call(
+                    {
+                        "call_id": call_id,
+                        "name": "answer",
+                        "arguments": json.dumps({"words": "好的"}),
+                        "sglang": {"media_time": {"t_start_ms": 0, "duration_ms": 128}},
+                    }
+                )
+                assert not pending.done()
+
+            await self.ask_aloud()
+            await gateway.on_mic(voice)
+            await self.finish_spoken_reply()
+            await self.say_and_call("c", "answer", spoke=False, words="确认")
+            assert pending.result() is True
+            # The second transcript must cover just the new reply, including its own leading silence.
+            assert chat.await_args_list[2].args[1] == minicpm55.recording(
+                gateway.hooks.last_words
+            )
 
     async def test_cancelled_yes_waiting_for_relevance_cannot_confirm(self) -> None:
         """The voice response was cancelled while the classifier was still working."""
@@ -243,10 +286,8 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             assert not yes.done()
 
-            # "Don't submit" is also for SGLive. Its verdict arrives after speech ends.
-            with patch.object(
-                hooks, "ask_chat", side_effect=["Yes. Don't submit.", "task"]
-            ):
+            # Even a second clear yes must not authorize the first call.
+            with patch.object(hooks, "ask_chat", side_effect=["Yes.", "task"]):
                 hooks.on_speech_start()
                 gateway.speech = [b"\0" * 2560]
                 gateway.speech_generation += 1
@@ -718,7 +759,12 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
 
 @pytest.mark.parametrize(
     "words,yes",
-    [("Yes, delete it.", True), ("好的，确认提交", True), ("Go ahead.", True)]
+    [
+        ("Yes, delete it.", True),
+        ("好的，确认提交", True),
+        ("Go ahead.", True),
+        ("嗯，确认", True),
+    ]
     + [
         (w, False)
         for w in (
@@ -726,6 +772,8 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             "No",
             "yes but not now",
             "可以吗",
+            "嗯",
+            "嗯，确认，暂缓提交",
             "Yes, delete everything",
             "delete it",
         )

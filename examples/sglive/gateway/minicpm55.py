@@ -15,7 +15,7 @@ import json
 import re
 import time
 import wave
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 
 import httpx
 from gateway import sophon
@@ -119,7 +119,8 @@ def clear_yes(words: str) -> bool:
         return False
     text = re.sub(r"[\s，,。.!！、]+", " ", words.lower()).strip()
     if re.search("[\u4e00-\u9fff]", text):
-        text = text.replace(" ", "")
+        # A leading filler in "嗯，确认" still needs an explicit yes after it.
+        text = text.replace(" ", "").removeprefix("嗯")
         return bool(
             re.fullmatch(f"(?:{YES_ZH}|{MORE_ZH})+", text)
             and re.match(f"(?:请)?(?:{YES_ZH})", text)
@@ -717,21 +718,28 @@ class MiniCPMFront(SophonFront):
             await asyncio.wait([asked], timeout=wait_s)
         return self.talk_for()
 
-    async def refuse_yes(self, metadata: object = None) -> str | None:
+    async def refuse_yes(
+        self, metadata: Mapping[str, object] | None = None
+    ) -> str | None:
         """A spoken yes must cover the latest words addressed to SGLive."""
         gateway = self.gateway
-        if isinstance(metadata, dict) and "media_time" in metadata:
+        if metadata is not None and "media_time" in metadata:
             media = metadata["media_time"]
             if not isinstance(media, dict):
                 return YES_UNKNOWN
-            start, duration = media.get("t_start_ms"), media.get("duration_ms")
+            start_ms, duration_ms = media.get("t_start_ms"), media.get("duration_ms")
             if not (
-                isinstance(start, (float, int))
-                and isinstance(duration, (float, int))
-                and start >= 0
-                and duration > 0
-                and gateway.last_speech_mic_ms <= start + duration < float("inf")
+                type(start_ms) in (float, int)
+                and type(duration_ms) in (float, int)
+                and start_ms >= 0
+                and duration_ms > 0
+                and start_ms + duration_ms < float("inf")
             ):
+                return YES_UNKNOWN
+            elif start_ms + duration_ms < gateway.last_speech_mic_ms:
+                if not gateway.speech and self.talk_for() == SGLIVE:
+                    # Keep the transcript for repeated calls, but transcribe a fresh answer by itself.
+                    self.talk.clear()
                 return sophon.SPOKE_ON[self.task_lang]
         if not model_profile(VISION_MODEL).takes_sound:
             return None
