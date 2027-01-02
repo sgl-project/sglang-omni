@@ -397,6 +397,58 @@ def test_speech_websocket_commit_flushes_segments_without_closing() -> None:
     assert client_impl.generated_prompts == ["First segment.", "Second segment"]
 
 
+@pytest.mark.parametrize(
+    ("split_granularity", "text_chunks", "expected_prompts"),
+    [
+        (
+            "sentence",
+            ["The total is 3.", "50 dollars. Next"],
+            ["The total is 3.50 dollars.", "Next"],
+        ),
+        (
+            "clause",
+            ["We sold 1,", "000 units, then stopped"],
+            ["We sold 1,000 units,", "then stopped"],
+        ),
+        ("sentence", ["Chapter 2. Begin"], ["Chapter 2.", "Begin"]),
+    ],
+    ids=["decimal_across_chunks", "thousands_across_chunks", "sentence_after_digit"],
+)
+def test_speech_websocket_keeps_numbers_in_one_segment(
+    split_granularity: str,
+    text_chunks: list[str],
+    expected_prompts: list[str],
+) -> None:
+    client_impl = StreamingSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    with client.websocket_connect("/v1/audio/speech/stream") as websocket:
+        websocket.send_json(
+            session_config(
+                response_format="pcm",
+                stream_audio=True,
+                split_granularity=split_granularity,
+            )
+        )
+        assert websocket.receive_json()["type"] == "session.configured"
+
+        for text_chunk in text_chunks:
+            websocket.send_json({"type": "input.text", "text": text_chunk})
+        websocket.send_json({"type": "input.done"})
+        while True:
+            message = websocket.receive()
+            if message.get("text") is None:
+                continue
+            else:
+                pass
+            if json.loads(message["text"])["type"] == "session.done":
+                break
+            else:
+                pass
+
+    assert client_impl.generated_prompts == expected_prompts
+
+
 @pytest.mark.asyncio
 async def test_custom_voice_websocket_uses_shared_config() -> None:
     config = CustomVoiceConfig(speakers=("speaker",), task_type="CustomVoice")
