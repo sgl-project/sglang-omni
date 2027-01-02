@@ -3428,3 +3428,39 @@ def test_sample_codebook_topk_topp_distribution() -> None:
     empirical = counts / float(n_samples)
     tvd = 0.5 * float(torch.abs(empirical - theo).sum())
     assert tvd < 0.03, f"Total variation distance {tvd:.4f} exceeds 0.03"
+
+
+def test_reuse_counts_the_in_flight_token_once() -> None:
+    fake = talker_seed_self()
+    requests = [
+        talker_prep_req("a", penalty=1.5, output_ids=[2]),
+        talker_prep_req("b", penalty=1.5, output_ids=[4]),
+    ]
+    Qwen3OmniTalker.prepare_decode_buffers(fake, requests)
+    fake.sampling_temperatures[0, 0] = 123.0
+
+    # The next launch runs before the step above resolves: the same
+    # output_ids and one token in flight per row, so the buffers are reused.
+    unresolved = {"a": 0, "b": 1}
+    Qwen3OmniTalker.prepare_decode_buffers(fake, requests, unresolved)
+    assert float(fake.sampling_temperatures[0, 0]) == 123.0
+
+    # One step later the older in-flight token has resolved: reused again.
+    for request in requests:
+        request.data.req.output_ids.append(5)
+    Qwen3OmniTalker.prepare_decode_buffers(fake, requests, unresolved)
+    assert float(fake.sampling_temperatures[0, 0]) == 123.0
+
+    # A row whose history grew by more than one token rebuilds the buffers.
+    requests[0].data.req.output_ids += [6, 7]
+    Qwen3OmniTalker.prepare_decode_buffers(fake, requests, unresolved)
+    assert float(fake.sampling_temperatures[0, 0]) == pytest.approx(0.8)
+
+
+def test_rebuild_masks_the_in_flight_token() -> None:
+    fake = talker_seed_self(vocab=8)
+    requests = [talker_prep_req("a", penalty=1.5, output_ids=[2])]
+    fake.sampled_token_ids[0] = 6
+    Qwen3OmniTalker.prepare_decode_buffers(fake, requests, {"a": 0})
+
+    assert fake.repetition_mask[0].nonzero().flatten().tolist() == [2, 6]
