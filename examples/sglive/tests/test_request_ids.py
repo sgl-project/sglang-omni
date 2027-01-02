@@ -105,6 +105,7 @@ class Session:
         words: str,
         *context,
         allow_stop: bool = False,
+        **options: object,
     ) -> dict:
         if words == "judge failure":
             raise self.failure
@@ -469,7 +470,7 @@ def test_words_with_an_id_are_judged_against_the_task(
 ) -> None:
     """The router took a remark for a request, and the task that was running ended as superseded."""
 
-    async def judge(http, url, model, words: str, *context) -> str:
+    async def judge(http, url, model, words: str, *context, **options) -> str:
         return {"nice weather": "ignore", "open": "other"}[words]
 
     async def run() -> None:
@@ -1471,7 +1472,9 @@ def test_a_finished_task_reports_its_end_only_after_the_reply_is_judged(
             socket.send(text("fail", "change"))
             await until(lambda: "change" in socket.ended())
 
-            async def judge(*request: object, resume_question: bool = False) -> str:
+            async def judge(
+                *request: object, resume_question: bool = False, **options: object
+            ) -> str:
                 assert resume_question
                 session.route_started.set()
                 await session.resume_route.wait()
@@ -1568,7 +1571,9 @@ def test_remark_while_planning_keeps_the_correction_until_the_verdict(
             judging, decided = asyncio.Event(), asyncio.Event()
             contexts: list[list[str]] = []
 
-            async def judge(http, url, model, words, instructions, *context) -> str:
+            async def judge(
+                http, url, model, words, instructions, *context, **options
+            ) -> str:
                 contexts.append(list(instructions))
                 judging.set()
                 await decided.wait()

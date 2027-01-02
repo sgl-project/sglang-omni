@@ -260,7 +260,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), a.switching(), finish)
 	switch d.Action {
 	case hotkey.Switch:
-		a.switchFeatureTo(d.Feature) // session_switch.go
+		a.switchFeatureTo(d.Feature, true) // session_switch.go
 	case hotkey.Start:
 		if n, ok := hotkey.SessionSlot(d.Feature); ok {
 			// Session 1, 2 or 3 of the list, or the next one, around (#4005).

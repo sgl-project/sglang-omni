@@ -89,6 +89,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Fixed
 - **Dictionary terms in the place of what you said**: when Qwen3-ASR ended a text with a list of your terms instead of the rest of the sentence, as in “I think, SGLang, SGLive, vLLM.”, Voxt now recognizes the audio again and puts in what you said. A list of names that you did say stays.
+- **Another shortcut no longer closes the Rewrite window**: while Rewrite records, pressing Translate’s shortcut turns the recording into a translation, and the window now stays open with what you typed and said in it.
 - **Text export of the dictionary**: a term that starts with `#` or `//`, such as a channel name, is no longer lost when the exported file is imported again.
 - **Bare Alt shortcuts on Windows no longer open the app menu bar** (#6048): releasing Right Alt or Left Alt after a bound Voxt shortcut now injects an unassigned menu-mask key (`0xE8`) before forwarding Alt key-up, preventing the foreground app menu bar from stealing focus and dropping the pasted transcript.
 - **Moving the recordings folder**: a recording that you delete during the move no longer leaves a copy in the new folder.
@@ -268,6 +269,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 修复
 - **说的话被词典词条顶掉**：Qwen3-ASR 有时在句子中间开始照抄词典，后半句就没了（“以及我觉得，SGLang、SGLive、vLLM。”）。现在 Voxt 会把这段音频再识别一次，换回你说的话。你真的在列举这些名字时，原样保留。
+- **按别的快捷键不再关掉改写窗口**：改写录音时按翻译快捷键，这段录音改为翻译，改写窗口现在保持打开，里面打过和说过的内容都在。
 - **以纯文本导出词典**：以 `#` 或 `//` 开头的词条（例如频道名），重新导入导出的文件时不再丢失。
 - **Windows 上单按 Alt 快捷键不再唤起应用菜单栏**（#6048）：松开已绑定的右 Alt 或左 Alt 快捷键时，辅助进程会在放行 Alt 抬起前注入未分配的菜单屏蔽键（`0xE8`），避免前台应用菜单栏抢走焦点导致随后的粘贴落空。
 - **移动录音文件夹**：移动过程中删除的录音，不再在新文件夹里留下副本。

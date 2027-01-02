@@ -4,6 +4,8 @@ package main
 // another feature's shortcut, or Tab, changes what the words become without saying them again.
 
 import (
+	"slices"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -62,8 +64,9 @@ func (a *app) switchNext() {
 // input box goes with Rewrite: it opens over the app the session started
 // in when the session switches to Rewrite, as with Rewrite's shortcut,
 // and closes when it leaves: the words go the new feature's way, into
-// that app.
-func (a *app) switchFeatureTo(feature string) {
+// that app. keep: another feature's shortcut left it, and the card stays,
+// with what was typed there.
+func (a *app) switchFeatureTo(feature string, keep ...bool) {
 	if feature == "" || a.switchFeature() == "" || !a.featureShown(feature) {
 		return
 	}
@@ -72,6 +75,12 @@ func (a *app) switchFeatureTo(feature string) {
 		return
 	}
 	switch {
+	case boxed && feature != hotkey.Rewrite && slices.Contains(keep, true):
+		back := a.giveFrontBack(a.box.target.PID)
+		a.box.session = "" // the recording is no longer the card's
+		a.boxShare.reset()
+		a.boxSync()
+		back()
 	case boxed && feature != hotkey.Rewrite:
 		back := a.giveFrontBack(a.box.target.PID)
 		a.rememberAskDraft()
