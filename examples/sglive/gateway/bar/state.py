@@ -929,6 +929,19 @@ class Bar:
         """Words for someone else change nothing but the capsule, and that only for a while."""
         self.skipped_until = time.monotonic() + SKIPPED_SECONDS
 
+    def drop_notice(self) -> None:
+        """Takes away what went wrong and keeps the rest of the box."""
+        if self.notice:
+            self.notice = ""
+            if not (self.rows or self.assistant_text or self.side_answer):
+                # What the task says next shows also when the user closed the failure.
+                self.is_box_over = False
+                self.assistant_revision += 1
+            else:
+                pass
+        else:
+            pass
+
     def tell_step(self, number: int, text: str) -> None:
         name = "步骤" if self.chinese else "Step"
         self.step = f"{name} {max(1, number)} · {text}" if self.is_looking else text
@@ -1192,11 +1205,8 @@ class Bar:
             self.has_acted = self.has_drawn = self.is_acting = False
             self.is_drawing = False
             self.finished_steps = 0
-            if self.notice and self.is_box_over and not self.is_task_notice:
-                self.notice = ""
-                self.is_box_over = bool(
-                    self.rows or self.assistant_text or self.side_answer
-                )
+            if self.is_box_over and not self.is_task_notice:
+                self.drop_notice()
             else:
                 pass
             self.is_looking = event["route"] == "look"
@@ -1311,6 +1321,11 @@ class Bar:
                     self.cursor_point, self.has_acted = point, True
                     if action["action"] in ("click", "double_click"):
                         press_count = 2 if action["action"] == "double_click" else 1
+            if status == "succeeded" and was_running:
+                # Note (Jiaxin Deng): the task goes on, so what stopped it or the one before is no longer true.
+                self.drop_notice()
+            else:
+                pass
             description = describe(action, chinese)
             self.is_asked_done = self.is_acting = True
             self.finished_steps = event.get("step", self.finished_steps) + 1
