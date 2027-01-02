@@ -207,6 +207,7 @@ def evaluate_trace(
     acknowledgments = {
         "session.updated": "session.update",
         "sglang.input_audio.accepted": "input_audio_buffer.append",
+        "sglang.input_image.accepted": "sglang.input_image.append",
         "sglang.input_audio.ended": "sglang.input_audio.end",
         "sglang.input_audio.drained": "sglang.input_audio.end",
         "session.closed": "session.close",
@@ -302,6 +303,8 @@ def evaluate_trace(
                     input_byte_count += len(pcm_bytes(event.audio))
                     next_sequence += 1
                     input_times.append(event_time_s)
+                elif event_type == "sglang.input_image.append":
+                    check(updated, "camera frame before session.updated")
                 elif event_type == "sglang.input_audio.end":
                     check(updated, "EOS before session.updated")
                 elif event_type == "session.close":
@@ -430,6 +433,17 @@ def evaluate_trace(
                     check(
                         event.accepted_end_ms == client_command.input_end_ms,
                         "accepted input duration mismatch",
+                    )
+                else:
+                    pass
+            elif event_type == "sglang.input_image.accepted":
+                if client_command is not None:
+                    frame_time_ms = client_command.event.sglang.t_ms
+                    check(
+                        frame_time_ms is not None
+                        and event.unit_id
+                        == f"unit_{frame_time_ms // unit_duration_ms:.0f}",
+                        "camera frame accepted into another unit",
                     )
                 else:
                     pass
@@ -764,6 +778,11 @@ def evaluate_trace(
             check(
                 ("sglang.input_audio.accepted", event_id) in acknowledged,
                 "missing input acceptance receipt",
+            )
+        elif sent_command.event.type == "sglang.input_image.append":
+            check(
+                ("sglang.input_image.accepted", event_id) in acknowledged,
+                "missing camera frame acceptance receipt",
             )
         else:
             pass

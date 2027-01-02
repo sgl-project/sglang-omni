@@ -24,7 +24,7 @@ import websockets
 from pydantic import JsonValue
 from websockets.asyncio.server import ServerConnection
 
-from benchmarks.duplex.client import TurnDetection, run_session
+from benchmarks.duplex.client import Camera, TurnDetection, run_session
 from benchmarks.duplex.oracle import evaluate_trace
 from benchmarks.duplex.profiles import PROFILES, DuplexProfile
 from benchmarks.duplex.reference_capture import TraceFormat
@@ -443,6 +443,17 @@ def test_turn_detection_must_match_the_profile_protocol(tmp_path: Path) -> None:
                 trace_path=tmp_path / "native.jsonl",
                 profile=NATIVE,
                 turn_detection=SERVER_VAD,
+            )
+        )
+    with pytest.raises(ValueError, match="takes no camera frames"):
+        asyncio.run(
+            run_session(
+                "ws://127.0.0.1:1/v1/realtime",
+                FIXTURE_PCM,
+                trace_path=tmp_path / "camera.jsonl",
+                profile=LEGACY,
+                turn_detection=SERVER_VAD,
+                camera=Camera(frames_per_second=1, base64_frames=("",)),
             )
         )
     assert not list(tmp_path.iterdir())

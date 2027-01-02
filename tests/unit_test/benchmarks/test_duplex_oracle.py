@@ -171,6 +171,47 @@ def test_duplicate_receipts_or_terminals_fail(event_type: str) -> None:
     assert evaluate_trace(trace)["status"] == "fail"
 
 
+@pytest.mark.parametrize(
+    ("receipt", "violation"),
+    [
+        ({"unit_id": "unit_1"}, None),
+        ({"unit_id": "unit_0"}, "camera frame accepted into another unit"),
+        (None, "missing camera frame acceptance receipt"),
+    ],
+)
+def test_a_camera_frame_must_be_accepted_into_its_own_unit(
+    receipt: dict[str, JsonValue] | None, violation: str | None
+) -> None:
+    trace = trace_fixture()
+    index = next(
+        index
+        for index, record in enumerate(trace)
+        if record["event"].get("event_id") == "input1"
+    )
+    frame = {
+        "direction": "send",
+        "time_s": trace[index]["time_s"],
+        "event": {
+            "type": "sglang.input_image.append",
+            "event_id": "frame",
+            "sglang": {"t_ms": 100.0},
+        },
+    }
+    accepted = {
+        "direction": "receive",
+        "time_s": trace[index]["time_s"],
+        "event": {
+            "type": "sglang.input_image.accepted",
+            "event_id": "frame_accepted",
+            "client_event_id": "frame",
+            **(receipt or {}),
+        },
+    }
+    trace[index:index] = [frame] if receipt is None else [frame, accepted]
+    result = evaluate_trace(trace)
+    assert result["violations"] == ([] if violation is None else [violation])
+
+
 @pytest.mark.parametrize("value", [False, 1, "true"])
 def test_native_capability_requires_actual_true(value: JsonValue) -> None:
     trace = trace_fixture()
