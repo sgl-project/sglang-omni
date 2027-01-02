@@ -188,6 +188,13 @@ class Settings(BaseModel):
         "executor",
         "write the next reply while a click settles",
     )
+    ask_again_seconds: float | None = option(
+        None,
+        "executor",
+        "seconds without an answer from the model before a step sends its request a second time and uses the reply that begins first (default: off)",
+        gt=0,
+        allow_inf_nan=False,
+    )
     executor_check: bool = option(
         False,
         "executor",
@@ -322,6 +329,7 @@ class Settings(BaseModel):
         "port",
         "cdp_port",
         "max_steps",
+        "ask_again_seconds",
         "executor_screens",
         "vad_rms",
         "reply_seconds",
