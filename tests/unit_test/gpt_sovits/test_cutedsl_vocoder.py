@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The CuTe DSL generator chain against the PyTorch module it stands in for."""
+"""The CuTe DSL generator and prior chains against the PyTorch modules they stand in for."""
 
 from __future__ import annotations
 
@@ -8,13 +8,27 @@ from copy import deepcopy
 import pytest
 import torch
 
-from sglang_omni.models.gpt_sovits.cutedsl.runtime import supports_cute_dsl
+from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
+    HAS_CUTE_DSL,
+    supports_cute_dsl,
+)
+from sglang_omni.models.gpt_sovits.sovits.config import SoVITSConfig
 from sglang_omni.models.gpt_sovits.sovits.decoder import Generator
+from sglang_omni.models.gpt_sovits.sovits.synthesizer import (
+    PriorGraph,
+    SoVITSSynthesizer,
+    batch_content,
+)
 from sglang_omni.models.gpt_sovits.sovits_v5.mel import (
     LOG_MEL_MAXIMUM,
     LOG_MEL_MINIMUM,
     MEL_CHANNELS,
 )
+
+if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl.prior import PriorChain, PriorChainGraph
+else:
+    pass
 
 pytestmark = [
     pytest.mark.accelerator,
@@ -111,3 +125,59 @@ def test_mel_generator_chain_pads_the_channels() -> None:
     longer = mel.repeat(1, 1, 2)
     actual = generator(longer, None)
     assert noise_ratio(actual, reference(longer, None)) > 40
+
+
+@torch.inference_mode()
+def test_prior_chain_matches_the_float32_graph() -> None:
+    torch.manual_seed(11)
+    config = SoVITSConfig(
+        version="v2ProPlus",
+        sampling_rate=32000,
+        filter_length=2048,
+        hop_length=640,
+        win_length=2048,
+        inter_channels=LATENT_CHANNELS,
+        hidden_channels=192,
+        filter_channels=768,
+        n_heads=2,
+        n_layers=2,
+        kernel_size=3,
+        resblock_kernel_sizes=[3],
+        resblock_dilation_sizes=[[1, 3, 5]],
+        upsample_rates=[2],
+        upsample_initial_channel=32,
+        upsample_kernel_sizes=[4],
+        gin_channels=TIMBRE_CHANNELS,
+    )
+    model = SoVITSSynthesizer(config).eval()
+    model.quantizer.codebook.normal_()
+    model = model.cuda()
+    frames, phones = 192, 64
+    stream, pool = torch.cuda.Stream(), torch.cuda.graph_pool_handle()
+    stream.wait_stream(torch.cuda.current_stream())
+    expected_graph = PriorGraph(model, 4, frames, stream, pool)
+    chain = PriorChain(
+        model.enc_p, model.flow, model.quantizer.codebook, frames=frames, phones=phones
+    )
+    shape = expected_graph.flow_bias.shape[1:3]
+    graph = PriorChainGraph(chain, 4, frames, phones, shape, stream, pool)
+
+    def run(counts: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+        rows = len(counts)
+        batch = batch_content(
+            [torch.randint(0, 1024, (count,), device="cuda") for count in counts],
+            [torch.randint(1, 300, (count // 2,), device="cuda") for count in counts],
+        )
+        voices = torch.randn(rows, TIMBRE_CHANNELS, 1, device="cuda")
+        timbre = model.ge_to512(voices.mT).mT
+        noise = torch.randn(rows, LATENT_CHANNELS, 2 * max(counts), device="cuda")
+        inputs = batch, timbre, model.flow.condition(voices), noise, 0.5
+        return graph.replay(*inputs), expected_graph.replay(*inputs)
+
+    run([96, 80, 64, 48])
+    counts = [90, 35, 7]
+    actual, expected = run(counts)
+    for row, count in enumerate(counts):
+        assert (
+            noise_ratio(actual[row, :, : 2 * count], expected[row, :, : 2 * count]) > 40
+        )
