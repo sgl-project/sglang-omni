@@ -76,7 +76,11 @@ func TestFailedSpeakerRunDoesNotRestartOrLoseConfirmedNames(t *testing.T) {
 			check := func() {
 				t.Helper()
 				s := m.Current()
-				if s.State != StateRecording || !s.SpeakerFailed || s.Problem == nil || s.Problem.Key != ProblemKeySpeakerStopped || m.tracks[SourceSystem].voice.Load() != nil || len(s.LiveSpeakers) != 0 {
+				wantProblem := ProblemKeySpeakerStopped
+				if stage == "missing" {
+					wantProblem = ProblemKeySpeakerMissing
+				}
+				if s.State != StateRecording || !s.SpeakerFailed || s.Problem == nil || s.Problem.Key != wantProblem || m.tracks[SourceSystem].voice.Load() != nil || len(s.LiveSpeakers) != 0 {
 					t.Fatalf("expected recording without a classifier, got %+v, problem %+v", s, s.Problem)
 				}
 				if stage == "push" && (s.Speakers["s1"] != "Pat" || s.Segments[0].Speaker != "s1" || s.Segments[1].Speaker != "") {

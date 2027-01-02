@@ -46,11 +46,15 @@ func (m *Manager) refreshProblem(track *Problem) {
 }
 
 func (m *Manager) updateSpeakerProblemLocked() {
-	if p := m.snap.Problem; p != nil && p.Key != ProblemKeySpeakerStopped {
+	if p := m.snap.Problem; p != nil && p.Key != ProblemKeySpeakerMissing && p.Key != ProblemKeySpeakerStopped {
 		return // Never mask a recording problem with a missing label.
 	}
 	if m.snap.SpeakerFailed && m.mode.Diarize() {
-		m.snap.Problem = &Problem{Key: ProblemKeySpeakerStopped}
+		key := ProblemKeySpeakerStopped
+		if m.cfg.SpeakerReady != nil && !m.cfg.SpeakerReady() {
+			key = ProblemKeySpeakerMissing
+		}
+		m.snap.Problem = &Problem{Key: key}
 	} else {
 		m.snap.Problem = nil
 	}

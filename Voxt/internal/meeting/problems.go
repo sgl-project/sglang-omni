@@ -9,6 +9,7 @@ import (
 const (
 	ProblemKeySystemSilent   = "meeting.system.silent"
 	ProblemKeyLiveBacklog    = "meeting.live.backlog"
+	ProblemKeySpeakerMissing = "meeting.speaker.missing"
 	ProblemKeySpeakerStopped = "meeting.speaker.stopped"
 	ProblemKeyDiskLow        = "meeting.disk.low"
 	ProblemKeyHelperOld      = "meeting.helper.old"
