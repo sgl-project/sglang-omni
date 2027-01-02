@@ -32,6 +32,9 @@ func (r *sgliveRun) take(e sglive.Event) {
 	if !r.turn.Apply(e) {
 		return
 	}
+	if e.Type == "task" {
+		r.looks = e.Route == "look"
+	}
 	now := time.Now()
 	step := harness.Step{ID: e.Request + "/" + strconv.Itoa(e.ActionID), Tool: screenTool, Detail: e.ActionText(), Done: true, Started: now}
 	switch {

@@ -24,6 +24,7 @@ type Event struct {
 	Typing   bool           `json:"typing"`    // dictation: the request also has text to type
 	Status   string         `json:"status"`    // action: succeeded, failed or uncertain; action_feedback: no_effect and others
 	State    string         `json:"state"`     // screen_upload: start or end
+	Loading  []string       `json:"loading"`   // models_ready: the local models that warm-up asked and that have not answered
 
 	Screen    string `json:"screen"`    // ready: client, desktop or browser, whose screen it is
 	CallID    string `json:"call_id"`   // call
@@ -91,6 +92,13 @@ func (t *Turn) Live(id string) bool {
 // Over reports whether every request has ended.
 func (t *Turn) Over() bool {
 	return !slices.ContainsFunc(t.requests, func(r request) bool { return !r.ended })
+}
+
+// Routed reports whether the gateway has said what it does with the newest
+// request.
+func (t *Turn) Routed() bool {
+	n := len(t.requests)
+	return n == 0 || t.requests[n-1].started || t.requests[n-1].outcome != nil
 }
 
 // Outcome is what the newest request that started came to. If none did, it is
