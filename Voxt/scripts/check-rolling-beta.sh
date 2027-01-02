@@ -4,8 +4,8 @@
 #
 #   scripts/check-rolling-beta.sh OWNER/REPO DMG
 #
-# It retries: right after update-rolling-beta.sh renames the assets, the link
-# can answer 404 for a moment.
+# It tries five times, 10 s apart: right after update-rolling-beta.sh renames
+# the assets, the link can answer 404 or the older file for a moment.
 set -euo pipefail
 
 if (($# != 2)); then
@@ -19,13 +19,19 @@ dmg="$2"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/voxt-beta-check.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
-if ! curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --max-time 600 \
-  -o "$work_dir/got.dmg" "$url"; then
-  echo "::error::The beta download link does not download: $url" >&2
-  exit 1
-fi
-if ! cmp -s "$dmg" "$work_dir/got.dmg"; then
-  echo "::error::The beta download link gives another file than $(basename "$dmg"): $url" >&2
-  exit 1
-fi
-echo "$url downloads $(basename "$dmg")"
+problem=""
+for try in 1 2 3 4 5; do
+  if ! curl -fsSL --max-time 600 -o "$work_dir/got.dmg" "$url"; then
+    problem="does not download"
+  elif ! cmp -s "$dmg" "$work_dir/got.dmg"; then
+    problem="gives another file than $(basename "$dmg")"
+  else
+    echo "$url downloads $(basename "$dmg")"
+    exit 0
+  fi
+  if ((try < 5)); then
+    sleep 10
+  fi
+done
+echo "::error::The beta download link $problem: $url" >&2
+exit 1

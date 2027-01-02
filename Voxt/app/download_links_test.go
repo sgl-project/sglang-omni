@@ -291,37 +291,53 @@ func TestCheckRollingBeta(t *testing.T) {
 
 	tmp := t.TempDir()
 	dmg := filepath.Join(tmp, "Voxt-2.2.1-arm64.dmg")
-	// A curl that serves $SERVED, or fails as it does on a 404 without one.
-	stub := `#!/usr/bin/env bash
+	// A curl that answers with the next line of $ANSWERS, the last one over and
+	// over. "404" is a missing file: with -f it fails, without it the error page
+	// is saved.
+	curl := `#!/usr/bin/env bash
+fails=false
 while (($#)); do
   case "$1" in
     -o) out="$2"; shift ;;
-    https://*) echo "$1" > "$ASKED" ;;
+    https://*) echo "$1" >> "$ASKED" ;;
+    -*f*) [[ "$1" == --* ]] || fails=true ;;
   esac
   shift
 done
-[[ -n "$SERVED" ]] || exit 22
-printf %s "$SERVED" > "$out"
+n=$(wc -l < "$ASKED")
+answer="$(sed -n "$((n))p" "$ANSWERS")"
+[[ -n "$answer" ]] || answer="$(tail -n 1 "$ANSWERS")"
+[[ "$answer" == 404 && "$fails" == true ]] && exit 22
+printf %s "$answer" > "$out"
 `
-	for name, data := range map[string]string{dmg: "this beta", filepath.Join(tmp, "curl"): stub} {
+	for name, data := range map[string]string{dmg: "this beta", filepath.Join(tmp, "curl"): curl, filepath.Join(tmp, "sleep"): "#!/bin/sh\n"} {
 		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []struct{ name, served, says string }{
-		{"this beta", "this beta", "downloads Voxt-2.2.1-arm64.dmg"},
-		{"an older beta", "the beta before", "gives another file"},
-		{"404", "", "does not download"},
+	for _, c := range []struct {
+		name, answers, says string
+		asks                int
+	}{
+		{"this beta", "this beta", "downloads Voxt-2.2.1-arm64.dmg", 1},
+		{"a 404 for a moment", "404\n404\nthis beta", "downloads Voxt-2.2.1-arm64.dmg", 3},
+		{"the older beta for a moment", "the beta before\nthe beta before\nthis beta", "downloads Voxt-2.2.1-arm64.dmg", 3},
+		{"the older beta", "the beta before", "gives another file", 5},
+		{"404", "404", "does not download", 5},
 	} {
-		asked := filepath.Join(tmp, "asked")
+		asked, answers := filepath.Join(tmp, c.name+".asked"), filepath.Join(tmp, c.name+".answers")
+		if err := os.WriteFile(answers, []byte(c.answers+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.Command("bash", "scripts/check-rolling-beta.sh", "sgl-project/sglang-omni", dmg)
-		cmd.Env = append(os.Environ(), "PATH="+tmp+string(os.PathListSeparator)+os.Getenv("PATH"), "SERVED="+c.served, "ASKED="+asked)
+		cmd.Env = append(os.Environ(), "PATH="+tmp+string(os.PathListSeparator)+os.Getenv("PATH"), "ANSWERS="+answers, "ASKED="+asked)
 		out, err := cmd.CombinedOutput()
-		if (err == nil) != (c.served == "this beta") || !strings.Contains(string(out), c.says) {
+		if (err == nil) != strings.HasPrefix(c.says, "downloads") || !strings.Contains(string(out), c.says) {
 			t.Errorf("%s: %v %s", c.name, err, out)
 		}
-		if url, err := os.ReadFile(asked); strings.TrimSpace(string(url)) != latestBetaDownloadURL {
-			t.Errorf("%s: asked for %q (%v)", c.name, url, err)
+		urls, err := os.ReadFile(asked)
+		if want := strings.Repeat(latestBetaDownloadURL+"\n", c.asks); string(urls) != want {
+			t.Errorf("%s: asked for %q (%v), want %d times", c.name, urls, err, c.asks)
 		}
 	}
 }
