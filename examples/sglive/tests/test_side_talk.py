@@ -315,7 +315,7 @@ def test_a_first_words_hold_ends_with_an_ignore_for_more_of_the_part(
             verdicts = ["stop"]
             talking, go_on = asyncio.Event(), asyncio.Event()
 
-            async def judge(http, url, model, text, *context) -> str:
+            async def judge(http, url, model, text, *context, **options) -> str:
                 return verdicts[-1]
 
             async def reply(prompt: str, step: int) -> str:
@@ -558,7 +558,7 @@ def test_a_send_waits_for_the_verdict_on_all_that_is_being_said(
     async def run() -> None:
         async with session(ORDER_PAGE, [True]) as (gateway, client, _):
 
-            async def judge(*context) -> str:
+            async def judge(*context, **options) -> str:
                 if verdict == "lost":
                     raise httpx.ReadTimeout("no answer")
                 else:

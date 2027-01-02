@@ -917,7 +917,10 @@ REPLY_PROMPT = (
 
 
 def requests_block(requests: Sequence[str]) -> str:
-    """The user's requests so far, ahead of all that changes, so that the prompt keeps its prefix as they grow."""
+    """The user's requests so far.
+
+    The router has them after the session: its prompt starts with "Session so far", which is warmed at startup.
+    """
     if not requests:
         return ""
     else:
@@ -1277,7 +1280,7 @@ async def route_request(
             },
             {
                 "role": "user",
-                "content": f'{requests_block(requests)}Session so far:\n{session}\n{screen}\nThe user now says: "{text}"',
+                "content": f'Session so far:\n{session}\n{requests_block(requests)}{screen}\nThe user now says: "{text}"',
             },
         ],
     }

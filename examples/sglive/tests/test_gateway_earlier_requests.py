@@ -60,9 +60,7 @@ def test_only_far_past_a_usual_session_are_the_oldest_requests_given_up(
     asyncio.run(run())
 
 
-def test_the_prompt_of_each_judge_starts_with_the_requests_and_keeps_that_start() -> (
-    None
-):
+def test_the_judges_have_the_requests_and_the_router_keeps_its_warmed_start() -> None:
     async def run() -> None:
         prompts: list[str] = []
 
@@ -87,7 +85,10 @@ def test_the_prompt_of_each_judge_starts_with_the_requests_and_keeps_that_start(
                 )
                 block = router.requests_block(requests)
                 assert len(prompts) == 3
-                assert all(prompt.startswith(block) for prompt in prompts)
+                # The router's prompt begins as the one warmed at startup; the other judges are not warmed.
+                routed, *judged = prompts
+                assert routed.startswith(f"Session so far:\n(nothing yet)\n{block}")
+                assert all(prompt.startswith(block) for prompt in judged)
                 assert block.startswith(
                     "Every request the user has made to you so far, oldest first. Use them only to understand "
                     "words that are for you, such as 'the second one too'. People also talk to each other about "
