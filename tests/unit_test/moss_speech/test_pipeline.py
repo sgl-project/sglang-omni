@@ -367,6 +367,53 @@ def test_conditioning_uses_independent_token_and_speaker_resampling(
     )
 
 
+@pytest.mark.parametrize(
+    "reference,sample_rate,sample_count",
+    [
+        pytest.param(False, 0, 1600, id="invalid-rate"),
+        pytest.param(False, 16001, 1600, id="token-filter"),
+        pytest.param(False, 1, 3277, id="token-context"),
+        pytest.param(True, 17260, 17260, id="reference-filter"),
+        pytest.param(True, 1482, 1482, id="reference-token-filter"),
+        pytest.param(True, 8000, 30 * 8000 + 1, id="reference-duration"),
+    ],
+)
+def test_chat_rejects_unsafe_resampling_before_allocation(
+    reference: bool, sample_rate: int, sample_count: int
+) -> None:
+    """Small uploads could allocate an oversized filter or waveform before validation."""
+    source = audio_reference()
+    if reference:
+        body = speech_chat(source)
+    else:
+        content = [{"type": "audio_url", "audio_url": {"url": source}}]
+        body = {
+            "messages": [{"role": "user", "content": content}],
+            "modalities": ["text"],
+            "stream": False,
+        }
+    app = create_app(SpeechClient(make_codec()), model_name="moss-speech")
+    with (
+        patch(
+            "sglang_omni.models.moss_speech.codec.decode_audio",
+            return_value=(torch.zeros(sample_count), sample_rate),
+        ),
+        patch.object(
+            torchaudio.transforms, "Resample", side_effect=AssertionError
+        ) as resample,
+        TestClient(app) as http,
+    ):
+        response = http.post("/v1/chat/completions", json=body)
+    resample.assert_not_called()
+    assert response.status_code == 400, response.text
+    assert response.text.count("MOSS-Speech:") == 1
+
+
+def test_speech_question_can_span_multiple_encoder_segments() -> None:
+    question = audio_reference(sample_count=32 * 24000)
+    assert len(make_codec().encode_audio(question)) == 400
+
+
 @pytest.mark.parametrize("sample_count", [1, 31 * 24000])
 def test_reference_duration_is_validated(tmp_path: Path, sample_count: int) -> None:
     path = tmp_path / "invalid-duration.wav"
