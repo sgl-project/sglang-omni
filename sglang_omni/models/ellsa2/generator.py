@@ -37,6 +37,7 @@ PROMPT_HEAD = (
 )
 AUDIO_START = "<|vision_start|>"
 AUDIO_END = "<|vision_end|>"
+BFLOAT16_DEVICE_TYPES = ("cuda", "npu", "xpu")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,7 +108,9 @@ class Ellsa2Generator(nn.Module):
     def autocast(self) -> torch.autocast:
         device = self.motion_embed_weights.device
         return torch.autocast(
-            device.type, dtype=torch.bfloat16, enabled=device.type in ("cuda", "xpu")
+            device.type,
+            dtype=torch.bfloat16,
+            enabled=device.type in BFLOAT16_DEVICE_TYPES,
         )
 
     def attention_backends(self) -> AbstractContextManager[None]:
@@ -228,6 +231,7 @@ class Ellsa2Generator(nn.Module):
 __all__ = [
     "AUDIO_END",
     "AUDIO_START",
+    "BFLOAT16_DEVICE_TYPES",
     "BLOCK_SAMPLES",
     "BLOCK_STEPS",
     "NUM_CODEBOOKS",

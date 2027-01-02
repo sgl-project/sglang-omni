@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
+from safetensors.torch import save_file
 from transformers import LlamaConfig, Qwen2Config
 
 from sglang_omni.models.ellsa2.generator import Ellsa2Generator
+from sglang_omni.models.ellsa2.loading import BACKBONE_PREFIX
 from sglang_omni.models.ellsa2.motion import Tokenizers
 from sglang_omni.models.ellsa2.rvq import RVQVAE, FlameTokenizer
 
@@ -51,6 +55,22 @@ def tiny_generator() -> Ellsa2Generator:
     generator = Ellsa2Generator(tiny_backbone_config(), tiny_encoder_config())
     generator.restore_rope_precision()
     return generator.eval()
+
+
+def write_tiny_generator(directory: Path) -> None:
+    generator = tiny_generator()
+    tiny_backbone_config().save_pretrained(directory)
+    save_file(
+        {
+            (
+                BACKBONE_PREFIX + name.removeprefix("backbone.")
+                if name.startswith("backbone.")
+                else name
+            ): tensor
+            for name, tensor in generator.state_dict().items()
+        },
+        directory / "model.safetensors",
+    )
 
 
 def random_codebooks(model: torch.nn.Module) -> None:

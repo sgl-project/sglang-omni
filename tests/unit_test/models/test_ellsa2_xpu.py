@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ELLSA 2 on Intel XPU: the loaded generator's dtype, a block's codes and frames, and generation through the Session hooks."""
+"""ELLSA 2 on stream accelerators (CUDA, Ascend NPU, Intel XPU): the loaded generator's dtype, a block's codes and frames, and generation through the Session hooks."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from safetensors.torch import save_file
 
 from sglang_omni.models.ellsa2.fbank import NUM_MEL_BINS, LogMelFilterbank
 from sglang_omni.models.ellsa2.formats import FEATURES_PER_FRAME
 from sglang_omni.models.ellsa2.generator import (
+    BFLOAT16_DEVICE_TYPES,
     BLOCK_SAMPLES,
     BLOCK_STEPS,
     MAX_HISTORY_BLOCKS,
@@ -20,41 +20,28 @@ from sglang_omni.models.ellsa2.generator import (
     RETAINED_BLOCKS,
     PromptTokens,
 )
-from sglang_omni.models.ellsa2.loading import (
-    BACKBONE_PREFIX,
-    MotionModels,
-    load_generator,
-)
+from sglang_omni.models.ellsa2.loading import MotionModels, load_generator
 from sglang_omni.models.ellsa2.motion import MotionDecoder, Normalization
 from sglang_omni.models.ellsa2.rvq import CODEBOOK_SIZE, FRAMES_PER_CODE
 from sglang_omni.models.ellsa2.session import MotionHooks, MotionSession
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
+from sglang_omni.utils.device import has_device_streams
+from tests.unit_test.fixtures import accelerator as accelerator_fixture
 from tests.unit_test.fixtures.accelerator import require_device_streams
 from tests.unit_test.fixtures.ellsa2 import (
-    tiny_backbone_config,
     tiny_encoder_config,
-    tiny_generator,
     tiny_tokenizers,
+    write_tiny_generator,
 )
 
 FEATURE_FRAMES_PER_BLOCK = 80
 STYLE_STEPS = 12
-BFLOAT16_DEVICE_TYPES = ("cuda", "xpu")
 
 
-def write_tiny_generator(directory: Path) -> None:
-    generator = tiny_generator()
-    tiny_backbone_config().save_pretrained(directory)
-    save_file(
-        {
-            (
-                BACKBONE_PREFIX + name.removeprefix("backbone.")
-                if name.startswith("backbone.")
-                else name
-            ): tensor
-            for name, tensor in generator.state_dict().items()
-        },
-        directory / "model.safetensors",
+@pytest.fixture(autouse=True)
+def allow_npu_device_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        accelerator_fixture, "supports_device_streams", has_device_streams
     )
 
 

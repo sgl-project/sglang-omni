@@ -371,3 +371,37 @@ Run the same [serving sweep](../developer_reference/full_duplex_guide.md#serving
 ### MiniMax-Music3
 
 See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.
+
+### ELLSA 2
+
+Follow the [ELLSA 2 prerequisites](../cookbook/ellsa2.md#prerequisites) to download `tsinghua-ee/ELLSA2` and the style clip from `tsinghua-ee/ELLSA2_data`. On Ascend NPU the `ellsa2_motion` stage loads the generator in bfloat16 and runs under bfloat16 autocast as on CUDA and XPU, restores float32 backbone rotary frequencies, keeps the RVQ motion tokenizers in float32, and runs the filterbank and the conversion of decoded rotations to SMPL-H pose on the CPU. `--ellsa2_motion.gpu` selects the visible NPU index.
+
+Because `ellsa2_motion` runs in its own stage process without NPU graph capture, scoping `--ellsa2_motion.env.TASK_QUEUE_ENABLE 2` to that worker reduces host dispatch overhead without affecting graph-capturing services. Clear any shell-exported queue variables at launch so the stage default applies, and set `--ellsa2_motion.factory.max_open_sessions` to `4` with queue level 2 (or `3` at the default queue level 1); the bundled profile's `6` was measured on an H100. For multi-device deployments, start the `chat`, `asr`, `tts` and CPU forced-alignment services on the profile's ports first as described in the [cookbook](../cookbook/ellsa2.md#launch), and the cascade will reuse them.
+
+**Launch**
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  python -m sglang_omni.cli serve \
+    --config examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone-motion/launch.yaml \
+    --enable-realtime --port 8765 \
+    --ellsa2_motion.factory.model_path /path/to/ELLSA2 \
+    --ellsa2_motion.factory.data_path /path/to/ELLSA2_data \
+    --ellsa2_motion.factory.max_open_sessions 4 \
+    --ellsa2_motion.env.TASK_QUEUE_ENABLE 2 \
+    --ellsa2_motion.gpu 0
+```
+
+**Request**
+
+```bash
+curl -fS http://127.0.0.1:8765/v1/realtime/capabilities
+```
+
+**Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplh_flame_motion","params":{"fps":30,"follows_replies":true,"reply_media_wait_ms":1000}}]`. Measured on one 64 GiB Ascend 910B (`Ascend910_9362`) with CANN 9.0.0, torch 2.10.0, torch_npu 2.10.0 and SGLang 1.0.0, a motion-only Session graph was ready 35 to 37 s after launch (3.3 to 4.2 s of it the stage's warm-up) and held 2.79 GiB allocated (3.18 to 3.41 GiB reserved; about 6.6 to 6.7 GiB device HBM in `npu-smi` including the CANN runtime context), against 5.01 GiB allocated (5.72 GiB reserved) in float32.
+
+With the stage alone on one Ascend 910B, `benchmarks/eval/ellsa2_streaming.py --device npu:0` measured p50 226 to 233 ms and p95 230 to 241 ms per 0.8 s block for one Session at the default queue level 1, keeping 3 concurrent Sessions inside the 0.8 s block (p95 246 to 252 ms; 4 Sessions fell behind at p95 3856 to 3980 ms). With `--ellsa2_motion.env.TASK_QUEUE_ENABLE 2`, one Session took p50 180 to 186 ms and p95 192 to 196 ms in interleaved fresh-process runs, keeping 4 concurrent Sessions inside the 0.8 s block (p95 197 to 200 ms; 5 Sessions fell behind at p95 3234 to 3364 ms). Over `/v1/session` against the live motion-stage server, 3 concurrent 28-block Sessions at queue level 1 and 4 concurrent 28-block Sessions at queue level 2 each delivered all 28 blocks of 24 finite frames on contiguous 800 ms timestamps with zero errors and rejected an extra concurrent Session when full.
+
+Over 12 test clips covering every duplex category and multi-clip semantic scene (25 blocks each, 32400 code decisions), given the CPU float32 reference history, NPU float32 agreed on 32214 of 32400 codes (99.4 percent, max logit difference 0.189 from Cube float32 accumulation) and NPU bfloat16 agreed on 30656 of 32400 codes (94.6 percent, max logit difference 1.05, all 1744 disagreements where the reference top-1 to top-2 margin was at most 0.67, median 0.042 against 0.475 where they agreed). Both NPU float32 and NPU bfloat16 reproduced 32400 of 32400 free-running codes and every decoded motion row bit for bit across fresh processes, and queue levels 1 and 2 matched bit for bit. Decoded rows kept the root and legs at rest, stayed finite, and matched the float32 kinematic distribution (mean pose amplitude 35.0 degrees against 34.3 in NPU float32 and 33.2 in CPU float32; median rotation distance to recorded clip motion 12.1 / 20.0 degrees at upper body / hands against 11.1 / 18.2 and 11.3 / 18.8; pooled free-running geodesic rotation distance between NPU float32 and NPU bfloat16 p50 11.3, p90 34.3 and p95 46.1 degrees). Encoding the 12 style clips in float32 on NPU flipped 174 of 32400 style codes relative to CPU float32 (79 with `torch.npu.conv.allow_hf32 = False`).
+
+**Unverified on NPU.** The bundled profile's full multi-service launch co-hosting `Qwen3-4B-Instruct-2507`, `Qwen3-ASR-1.7B`, `Qwen3-TTS-12Hz-1.7B-Base` and the forced-alignment worker alongside `ellsa2_motion` was not run together here; only the `ellsa2_motion` stage and its motion-only `/v1/session` server were measured on Ascend 910B, and no outputs were visually inspected or compared against a CUDA run.
