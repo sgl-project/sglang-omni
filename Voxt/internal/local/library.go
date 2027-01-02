@@ -49,7 +49,12 @@ type Library struct {
 	models *models.Manager
 	open   Openers
 	name   func(id string) string
+	queue  *Queue
 }
+
+// SetQueue puts the models this library opens on q (nil: no queue).
+// Set before the library serves callers.
+func (l *Library) SetQueue(q *Queue) { l.queue = q }
 
 // NewLibrary is the models of m, opened by open; name says a model's
 // Name (the UI's words, uitext.ModelName), nil: its id.
@@ -110,7 +115,7 @@ func (l *Library) ASR(ctx context.Context, id string) (asr.Provider, Model, erro
 	if err != nil {
 		return nil, Model{}, err
 	}
-	return p, m, nil
+	return l.queue.WrapASR(p), m, nil
 }
 
 func (l *Library) LLM(ctx context.Context, id string) (Chat, Model, error) {
@@ -126,7 +131,7 @@ func (l *Library) LLM(ctx context.Context, id string) (Chat, Model, error) {
 	if err != nil {
 		return nil, Model{}, err
 	}
-	return c, m, nil
+	return l.queue.WrapChat(c), m, nil
 }
 
 // claim makes sure VoxtNew claims model id (and the VAD a speech model

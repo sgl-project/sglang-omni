@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -23,6 +24,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 // generateMeetingSummary is GenerateMeetingSummary going on from the
 // summary asked while the meeting recorded (ls, nil for none).
 func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, ls *liveSummary) error {
+	ctx = local.Background(ctx)
 	if meetingID == "" {
 		return fmt.Errorf("meeting: missing id")
 	}

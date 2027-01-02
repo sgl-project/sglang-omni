@@ -30,6 +30,15 @@ type Services struct {
 
 	mu    sync.Mutex
 	ready map[local.Kind][]settings.Provider
+	queue *local.Queue
+}
+
+// SetQueue shares the user-priority queue with loopback/local LLMs opened
+// here; cloud LLMs and speech services are never gated by it.
+func (s *Services) SetQueue(q *local.Queue) {
+	s.mu.Lock()
+	s.queue = q
+	s.mu.Unlock()
 }
 
 func (s *Services) Speakers(ctx context.Context) (speaker.Stream, error) {
@@ -107,6 +116,14 @@ func (s *Services) LLM(ctx context.Context, id string) (local.Chat, local.Model,
 	m, ok := local.Choose(s.Installed(local.LLM), id)
 	if p, remote := s.remote(local.LLM, m.ID); ok && remote {
 		c, err := s.openLLM(ctx, p)
+		if err == nil && c != nil && !overNetwork(p) {
+			s.mu.Lock()
+			q := s.queue
+			s.mu.Unlock()
+			if q != nil {
+				c = q.WrapChat(c)
+			}
+		}
 		return c, m, err
 	}
 	return s.base.LLM(ctx, id)

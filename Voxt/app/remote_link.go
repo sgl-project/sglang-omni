@@ -264,6 +264,10 @@ func (a *app) withRemote(base local.Services) local.Services {
 	a.keySpaced = map[string]bool{}
 	a.provTests = map[string]providerTest{}
 	a.remote = providers.NewServices(base, setupName, a.openRemote, a.openSpeech)
+	if a.modelQueue == nil {
+		a.modelQueue = local.NewQueue()
+	}
+	a.remote.SetQueue(a.modelQueue)
 	a.readUnreadKeys()
 	a.syncRemote()
 	a.chatgpt = a.newChatGPTSession() // remote_chatgpt.go

@@ -262,15 +262,23 @@ var errClosed = errors.New("omni: the runtime is closed")
 // speech model retires the other speech models' servers, the same model
 // with another draft among them (they stop once their uses end).
 func (rt *Runtime) acquire(ctx context.Context, spec Spec, dir, draft string) (*lease, error) {
+	// One replacement is enough for a start that was retired while loading.
+	// Two live models can otherwise replace each other's starts forever.
+	retired := 0
+	beforeLoad := true
 	for {
 		s, err := rt.serverFor(spec, dir, draft)
 		if err != nil {
 			return nil, err
 		}
-		l, err := s.acquire(ctx)
-		if !errors.Is(err, errRetired) || ctx.Err() != nil {
+		l, err := s.acquireStart(ctx, beforeLoad)
+		if !errors.Is(err, errRetired) || ctx.Err() != nil || retired >= 1 {
 			return l, err
 		}
+		// A model switch's replacement reserves memory again; a retry
+		// after Unload reuses the reservation BeforeLoad already made.
+		beforeLoad = s.wasSwitched()
+		retired++
 	}
 }
 
@@ -298,7 +306,7 @@ func (rt *Runtime) serverFor(spec Spec, dir, draft string) (*server, error) {
 	}
 	rt.mu.Unlock()
 	for _, o := range retire {
-		o.retire("another speech model is in use")
+		o.retireCause("another speech model is in use", true)
 	}
 	return s, nil
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -62,6 +63,7 @@ var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap
 // final pass are reused, not asked again; the rest join the conversation
 // of the pieces corrected while it recorded, as a dictation's rest does.
 func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
+	ctx = local.Background(ctx)
 	mt, segs, err := m.cfg.Store.Meeting(ctx, id)
 	if err != nil {
 		return err

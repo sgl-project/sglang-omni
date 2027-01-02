@@ -19,6 +19,7 @@ package meeting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -83,7 +85,7 @@ func newLiveSummary(t settings.MeetingTuning, template string, name func([]Segme
 	if t.SummaryLive != summaryLiveWarm && t.SummaryLive != summaryLiveNotes && t.SummaryLive != summaryLiveAppend {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(local.Background(context.Background()))
 	return &liveSummary{mode: t.SummaryLive, every: time.Duration(settings.Or(t.SummaryLiveMinutes, summaryLiveMinutes)) * time.Minute,
 		template: template, name: name, chars: t.SummaryChars, ctx: ctx, cancel: cancel}
 }
@@ -175,20 +177,25 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 // turn asks content as the next turn of the summary's conversation.
 func (s *liveSummary) turn(ctx context.Context, chat SummaryChat, content string, draft func(string)) (string, error) {
 	asked := llm.Message{Role: llm.User, Content: content}
-	req := llm.Request{Messages: append(s.conv.get(), asked)}
-	if draft != nil {
+	base := s.conv.get()
+	for attempt := 0; ; attempt++ {
 		var soFar strings.Builder
-		req.OnDelta = func(d string) {
-			soFar.WriteString(d)
-			draft(soFar.String())
+		req := llm.Request{Messages: append(base, asked)}
+		if draft != nil {
+			req.OnDelta = func(d string) {
+				soFar.WriteString(d)
+				draft(soFar.String())
+			}
+		}
+		resp, err := chat.Chat(ctx, req)
+		if err == nil {
+			s.conv.add(asked, resp.Text)
+			return strings.TrimSpace(resp.Text), nil
+		}
+		if !errors.Is(err, local.ErrPreempted) || attempt >= 1 || ctx.Err() != nil {
+			return "", err
 		}
 	}
-	resp, err := chat.Chat(ctx, req)
-	if err != nil {
-		return "", err
-	}
-	s.conv.add(asked, resp.Text)
-	return strings.TrimSpace(resp.Text), nil
 }
 
 // finish writes the summary from the parts asked while it recorded and

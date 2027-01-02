@@ -33,7 +33,10 @@ type server struct {
 	leases  int      // uses holding proc
 	idle    func()   // stops the idle timer
 	retired bool
-	stopped chan struct{} // closed once retired and no process is left
+	// switched is set when another speech model's server replaced this one
+	// (as opposed to Unload or Close).
+	switched bool
+	stopped  chan struct{} // closed once retired and no process is left
 	// loaded is the process that said it is ready, until it exited
 	// (Config.OnModel's view: tracker).
 	loaded  *process
@@ -41,8 +44,9 @@ type server struct {
 }
 
 type startOp struct {
-	done chan struct{}
-	err  error
+	done       chan struct{}
+	err        error
+	beforeLoad bool
 }
 
 func newServer(rt *Runtime, spec Spec, dir, draft string) *server {
@@ -76,6 +80,10 @@ func (l *lease) broken(why string) {
 
 // acquire leases the running process, starting one when none runs.
 func (s *server) acquire(ctx context.Context) (*lease, error) {
+	return s.acquireStart(ctx, true)
+}
+
+func (s *server) acquireStart(ctx context.Context, beforeLoad bool) (*lease, error) {
 	for {
 		s.mu.Lock()
 		if s.retired {
@@ -95,7 +103,7 @@ func (s *server) acquire(ctx context.Context) (*lease, error) {
 		s.proc = nil
 		op := s.start
 		if op == nil {
-			op = &startOp{done: make(chan struct{})}
+			op = &startOp{done: make(chan struct{}), beforeLoad: beforeLoad}
 			s.start = op
 			go s.launch(op)
 		}
@@ -125,21 +133,25 @@ func (s *server) load(ctx context.Context) error {
 // which the idle timer stops.
 func (s *server) launch(op *startOp) {
 	s.waitDrained()
-	if fn := s.rt.cfg.BeforeLoad; fn != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), beforeLoadTimeout)
-		fn(ctx, s.spec.ID)
-		cancel()
+	if op.beforeLoad {
+		if fn := s.rt.cfg.BeforeLoad; fn != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), beforeLoadTimeout)
+			fn(ctx, s.spec.ID)
+			cancel()
+		}
 	}
 	started := time.Now()
 	p, err := s.startProcess()
 	s.mu.Lock()
 	s.start, s.spawned = nil, nil
 	switch {
-	case err != nil:
-		op.err = &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "the local speech model did not start: " + err.Error(), Err: err}
 	case s.retired:
 		op.err = &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "the speech model was switched", Err: errRetired}
-		go p.stop()
+		if p != nil {
+			go p.stop()
+		}
+	case err != nil:
+		op.err = &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "the local speech model did not start: " + err.Error(), Err: err}
 	default:
 		s.proc, s.loaded = p, p
 		if s.leases == 0 {
@@ -150,10 +162,11 @@ func (s *server) launch(op *startOp) {
 	s.mu.Unlock()
 	if err != nil {
 		s.rt.logf("error", "%s did not start: %v", s.spec.ID, err)
-		if s.isRetired() {
-			s.markStopped()
-		}
-	} else {
+	}
+	if s.isRetired() {
+		s.markStopped()
+	}
+	if err == nil {
 		s.rt.logf("info", "%s ready on %s:%d after %v (pid %d)", s.spec.ID, p.ep.host, p.ep.port, time.Since(started).Round(time.Millisecond), p.ep.pid)
 		go s.watch(p)
 	}
@@ -167,12 +180,12 @@ func (s *server) launch(op *startOp) {
 // calls it, one start at a time, so draft needs no lock.
 func (s *server) startProcess() (*process, error) {
 	p, err := s.spawnReady(s.draft)
-	if err != nil && s.draft != "" {
+	if err != nil && s.draft != "" && !s.isRetired() {
 		s.rt.logf("warning", "%s did not start with its draft (%v): starting without it", s.spec.ID, err)
 		s.draft = ""
 		p, err = s.spawnReady("")
 	}
-	if err != nil && !s.cpuFallback && s.spec.Kind == kindSileroVAD && errors.Is(err, asr.ErrNoGPU) {
+	if err != nil && !s.cpuFallback && !s.isRetired() && s.spec.Kind == kindSileroVAD && errors.Is(err, asr.ErrNoGPU) {
 		if _, ok := resolveBinary(filepath.Dir(s.rt.cfg.Binary), filepath.Base(CPUBinary)); ok {
 			s.rt.logf("info", "%s has no usable GPU; falling back to %s", s.spec.ID, filepath.Base(CPUBinary))
 			s.cpuFallback = true
@@ -183,7 +196,7 @@ func (s *server) startProcess() (*process, error) {
 }
 
 // spawnReady spawns the process verifying draft and waits for its ready
-// line; a server retired meanwhile is killed.
+// line; launch stops the process once ready if the server was retired.
 func (s *server) spawnReady(draft string) (*process, error) {
 	if draft != "" {
 		if info, err := os.Stat(draft); err != nil || !info.IsDir() {
@@ -201,11 +214,7 @@ func (s *server) spawnReady(draft string) (*process, error) {
 	}
 	s.mu.Lock()
 	s.spawned = p
-	retired := s.retired
 	s.mu.Unlock()
-	if retired {
-		p.kill()
-	}
 	if err := p.waitReady(ready, s.rt.cfg.StartTimeout); err != nil {
 		return nil, err
 	}
@@ -289,8 +298,13 @@ func (s *server) rearm() {
 // retire stops the server once its uses end, for why; no new use gets
 // it.
 func (s *server) retire(why string) {
+	s.retireCause(why, false)
+}
+
+func (s *server) retireCause(why string, switched bool) {
 	s.mu.Lock()
 	s.retired = true
+	s.switched = s.switched || switched
 	if s.idle != nil {
 		s.idle()
 		s.idle = nil
@@ -366,6 +380,12 @@ func (s *server) isRetired() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.retired
+}
+
+func (s *server) wasSwitched() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.switched
 }
 
 func (s *server) running() bool {
