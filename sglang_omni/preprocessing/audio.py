@@ -37,7 +37,11 @@ def decode_audio_bytes_av(
     With *max_seconds*, decoding stops with AudioTooLongError as soon as the
     decoded audio is longer, so a long upload costs no more than the limit.
     """
-    container = av.open(io.BytesIO(data))
+    # note (dundysm): PyAV raises av.error.EOFError, not a ValueError, when a container is cut off, so callers would answer a truncated upload with a server error.
+    try:
+        container = av.open(io.BytesIO(data))
+    except av.error.EOFError as error:
+        raise ValueError(f"audio data ends early: {error}") from error
     try:
         audio_stream = next((s for s in container.streams if s.type == "audio"), None)
         if audio_stream is None:
