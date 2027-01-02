@@ -538,3 +538,11 @@ def tools_definitions(
         else:
             updated.append(entry)
     return updated
+
+
+# Measured offline in exactly these words.
+FRESH_VERIFIER_PROMPT = """You check another agent's work. You did not do it. From the request, the actions it says it took and the screenshot of the screen as it is now, decide whether the request was carried out exactly, with nothing wrong, missing or changed that was not asked.
+Write one short line for each name, number, choice and condition in the request:
+- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | yes, no or unseen
+Then one line for anything changed that was not asked, ending in no. An action in the list is not evidence that it worked.
+End with one line: VERDICT yes, VERDICT no or VERDICT unseen."""

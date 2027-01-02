@@ -193,6 +193,11 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    fresh_verifier: bool = option(
+        False,
+        "executor",
+        "ask a model without the task's history to verify the first done, in line style",
+    )
     executor_screens: int | None = option(
         None,
         "executor",
