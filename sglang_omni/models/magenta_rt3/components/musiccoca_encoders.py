@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields
 
 import torch
@@ -110,9 +111,14 @@ class EncoderLayer(nn.Module):
         normalized = layer_norm(
             hidden_states, self.ffn_norm_scale, self.ffn_norm_bias, NORM_EPSILON
         )
-        activations = functional.gelu(
-            functional.linear(normalized, self.ffn_input_weight, self.ffn_input_bias)
+        projected = functional.linear(
+            normalized, self.ffn_input_weight, self.ffn_input_bias
         )
+        if projected.device.type == "npu":
+            # The default NPU GELU approximation can change the nearest style code.
+            activations = 0.5 * projected * (1.0 + torch.erf(projected / math.sqrt(2)))
+        else:
+            activations = functional.gelu(projected)
         if token_keep is not None:
             activations = activations * token_keep
         else:

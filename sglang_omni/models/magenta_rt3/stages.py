@@ -27,13 +27,16 @@ from sglang_omni.utils.device import resolve_concrete_device
 
 
 def use_reference_kernels(device: torch.device) -> None:
-    """Sets the codec's backend flags for the whole stage process before any graph is captured: deterministic cuDNN without TF32 or autotuning on CUDA, deterministic oneDNN on XPU."""
+    """Set the stage's precision and determinism flags before graph capture."""
     if device.type == "cuda":
         # Note (Junnan Li): TF32 convolutions drop the codec decoder to about 55 dB SNR against the reference, 108 dB in float32, while a float32 codec step stays near 3 ms of the 40 ms frame.
         torch.backends.cudnn.allow_tf32 = False
         # Note (Junnan Li): The default transposed-convolution kernels accumulate with atomics, which moved decoded samples by one int16 step between identical runs.
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
+    elif device.type == "npu":
+        # HF32 convolution drops SpectroStream decoder SNR below 65 dB on Ascend 910.
+        torch.npu.conv.allow_hf32 = False
     elif device.type == "xpu":
         # note (anupa): oneDNN's default float32 matmul gives the decoder's 2560-wide shortcut a different result each run, which moved decoded samples by up to 3e-5 and flipped int16 output steps.
         torch.backends.mkldnn.deterministic = True
