@@ -96,7 +96,7 @@ func TestDesktopSearchUsesCompatibleCopy(t *testing.T) {
 			t.Fatalf("update target for %s: %q, %v", version, got, err)
 		}
 	}
-	for _, version := range []string{"0.3.0-rc.5", "0.3.0-rc.6", "0.3.0-rc.10", "0.3.0", "0.3.1", DesktopVersion, "1.0.0+mac"} {
+	for _, version := range []string{"0.3.0-rc.5", "0.3.0-rc.6", "0.3.0-rc.10", "0.3.0", "0.3.1", "0.4.0-rc.1", DesktopVersion, "1.0.0+mac"} {
 		want := makeApp(system, version)
 		if got, err := FindRuntime(system, personal); got != want || err != nil {
 			t.Fatalf("compatible version %s: %q, %v", version, got, err)
