@@ -594,6 +594,8 @@ class Routing:
                 end = len(self.task_words) - len(speech.pending_typed_requests)
                 start = end - sum(typed for _, typed in speech.shown_requests)
                 accepted = set(event["accepted"])
+                for words in event["accepted"]:
+                    self.memory.add_instruction(words)
                 self.task_words[start:end] = [
                     words
                     for words, typed in speech.shown_requests
@@ -652,7 +654,7 @@ class Routing:
         ):
             # Taken before this request is recorded, so these are the ones before it.
             speech = executor.may_act.speech = TaskSpeech(
-                pause_seconds=VAD_EARLY_S, earlier=self.memory.requests()
+                pause_seconds=VAD_EARLY_S, earlier=list(self.memory.instructions)
             )
         else:
             speech = None
@@ -783,7 +785,13 @@ class Routing:
 
     async def answer_when_spoken_to(self, text: str, log: list[str]) -> str | None:
         return await answer_when_spoken_to(
-            self.http, EXECUTOR_URL, EXECUTOR_MODEL, text, log, EXECUTOR_REASONING
+            self.http,
+            EXECUTOR_URL,
+            EXECUTOR_MODEL,
+            text,
+            log,
+            EXECUTOR_REASONING,
+            **self.requests_said(),
         )
 
     async def may_end(self, executor: Executor) -> None:
@@ -1254,6 +1262,7 @@ class Routing:
                     **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"asked": asked} if asked else {}),
                     **({"to_agent": True} if to_agent else {}),
+                    **self.requests_said(),
                 )
         except Exception as exc:
             # Note (Jiaxin Deng): whatever went wrong, the caller gets no verdict and then stops or keeps its question
@@ -1394,6 +1403,7 @@ class Routing:
                     DECISION_REASONING,
                     **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"resume_question": True} if resume_question else {}),
+                    **self.requests_said(),
                     **(
                         {"talk_before": talk_before}
                         if talk_before and words is readings[-1]
@@ -1490,6 +1500,7 @@ class Routing:
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     self.is_typed_window(),
+                    **self.requests_said(),
                 )
                 if not self.is_same_conversation():
                     return {"action": "other"}
@@ -2089,6 +2100,7 @@ class Routing:
                         EXECUTOR_REASONING,
                         is_same_window,
                         **({"allow_stop": True} if is_busy else {}),
+                        **self.requests_said(),
                     )
                 draft = None
                 try:
@@ -2160,6 +2172,7 @@ class Routing:
                             VOCABULARY,
                             EXECUTOR_REASONING,
                             is_same_window,
+                            **self.requests_said(),
                         )
                         if route["action"] != "type_text":
                             route = {"action": "look"}
