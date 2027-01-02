@@ -3,7 +3,11 @@
 
 import base64
 import io
+import sys
+import threading
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import pytest
@@ -11,10 +15,11 @@ import torch
 
 from sglang_omni.client import Client
 from sglang_omni.config.manager import resolve_config_cls_for_model_path
+from sglang_omni.models.indextts2 import stages
 from sglang_omni.models.indextts2.config import IndexTTS2PipelineConfig
 from sglang_omni.models.indextts2.reference import speech_inputs
 from sglang_omni.models.indextts2.request import IndexTTS2SpeechRequestValidator
-from sglang_omni.proto.request import StagePayload
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.serve.speech_errors import SpeechAPIError
 
 MODEL = "IndexTeam/IndexTTS-2"
@@ -69,3 +74,41 @@ def test_untranscribed_reference(validator: IndexTTS2SpeechRequestValidator) -> 
 def test_reject_missing_reference(validator: IndexTTS2SpeechRequestValidator) -> None:
     with pytest.raises(SpeechAPIError, match="exactly one"):
         validator.parse_generation_request({"input": "Hello!"})
+
+
+def test_shutdown_during_decoder_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INDEXTTS_PYTHON", sys.executable)
+    monkeypatch.setattr(stages, "__file__", str(tmp_path / "stages.py"))
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        "import sys\n"
+        "from multiprocessing.connection import Connection\n"
+        "Connection(int(sys.argv[2])).send_bytes(b'ready')\n"
+    )
+    decoder = stages.IndexDecoder(str(tmp_path), torch.device("cuda:0"))
+    decoder.process.wait(timeout=5)
+    worker.write_text("import time\ntime.sleep(10)\n")
+    restarting = threading.Event()
+    poll = Connection.poll
+
+    def wait_for_ready(channel: Connection, timeout: float) -> bool:
+        restarting.set()
+        return poll(channel, timeout)
+
+    monkeypatch.setattr(Connection, "poll", wait_for_ready)
+    payload = StagePayload(
+        request_id="restart", request=OmniRequest(inputs={}), data={}
+    )
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(decoder, payload)
+        try:
+            assert restarting.wait(timeout=5)
+        finally:
+            decoder.close()
+        with pytest.raises((EOFError, OSError)):
+            pending.result(timeout=2)
+    assert decoder.process.poll() is not None
+    with pytest.raises(RuntimeError, match="stopped"):
+        decoder(payload)

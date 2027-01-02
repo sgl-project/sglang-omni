@@ -41,6 +41,7 @@ class IndexTTS2PipelineConfig(PipelineConfig):
         StageConfig(
             name="tts_engine",
             process="tts_engine",
+            allow_child_processes=True,
             gpu_memory_fraction=0.5,
             factory_path="sglang_omni.models.indextts2.stages.create_executor",
             next="vocoder",

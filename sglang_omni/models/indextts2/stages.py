@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import subprocess
+import threading
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -40,11 +41,18 @@ class IndexDecoder:
             self.visible_device = visible_devices.split(",")[device.index].strip()
         else:
             self.visible_device = str(device.index)
+        self.request_lock = threading.Lock()
+        self.lifecycle_lock = threading.Lock()
+        self.stopped = False
         self.start()
 
     def start(self) -> None:
         parent, child = socket.socketpair()
-        with child, parent:
+        with child, parent, self.lifecycle_lock:
+            if self.stopped:
+                raise RuntimeError("IndexTTS-2 decoder is stopped")
+            else:
+                pass
             self.process = subprocess.Popen(
                 [
                     self.interpreter,
@@ -65,10 +73,20 @@ class IndexDecoder:
             else:
                 return
         except BaseException:
-            self.close()
+            self.stop_worker()
             raise
 
     def close(self) -> None:
+        with self.lifecycle_lock:
+            self.stopped = True
+            if self.request_lock.locked():
+                self.process.kill()
+            else:
+                pass
+        with self.request_lock:
+            self.stop_worker()
+
+    def stop_worker(self) -> None:
         self.channel.close()
         try:
             self.process.wait(timeout=SHUTDOWN_TIMEOUT_SECONDS)
@@ -77,13 +95,15 @@ class IndexDecoder:
             self.process.wait()
 
     def __call__(self, payload: StagePayload) -> StagePayload:
-        state = load_state(payload, IndexSpeech)
-        if not self.channel.closed and self.process.poll() is None:
-            return self.decode(state, payload)
-        else:
-            self.close()
-            self.start()
-            return self.decode(state, payload)
+        with self.request_lock:
+            if self.stopped:
+                raise RuntimeError("IndexTTS-2 decoder is stopped")
+            elif self.channel.closed or self.process.poll() is not None:
+                self.stop_worker()
+                self.start()
+            else:
+                pass
+            return self.decode(load_state(payload, IndexSpeech), payload)
 
     def decode(self, state: IndexSpeech, payload: StagePayload) -> StagePayload:
         assert state.semantic is not None and state.emotion is not None
@@ -102,7 +122,7 @@ class IndexDecoder:
             else:
                 response = self.channel.recv_bytes()
         except (EOFError, OSError):
-            self.close()
+            self.stop_worker()
             raise
         if not response:
             raise RuntimeError("IndexTTS-2 speech token generation failed")
