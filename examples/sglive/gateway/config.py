@@ -198,6 +198,11 @@ class Settings(BaseModel):
         "executor",
         'offer select "TEXT" to select that text in a rich-text editor, in line style',
     )
+    fresh_verifier: bool = option(
+        False,
+        "executor",
+        "ask a model without the task's history to verify the first done, in line style",
+    )
     executor_screens: int | None = option(
         None,
         "executor",
