@@ -174,6 +174,19 @@ def test_normalization_declares_downmix_and_resampling(tmp_path: Path) -> None:
     assert np.median(samples) == pytest.approx(0.125 * 32768, abs=2)
 
 
+def test_normalization_can_resample_to_a_higher_profile_rate(tmp_path: Path) -> None:
+    path = tmp_path / "16k.wav"
+    soundfile.write(str(path), FIXTURE_SAMPLES, 16000, subtype="PCM_16")
+    pcm, record = normalize_audio(path, sample_rate=24000)
+    assert len(pcm) == len(FIXTURE_PCM) * 3 // 2
+    assert record["resample"] == {
+        "method": "scipy.signal.resample_poly",
+        "up": 3,
+        "down": 2,
+    }
+    assert record["frames"] == len(pcm) // 2
+
+
 def write_trace(
     path: Path, records: list[dict[str, JsonValue]], tail: str = ""
 ) -> None:
@@ -462,10 +475,10 @@ def test_run_samples_contains_a_preparation_failure_to_its_variant(
     real_normalize = v15_runner.normalize_audio
     broken = (dataset / "user_interruption" / "1" / "input.wav").resolve()
 
-    def flaky_normalize(path: Path):
+    def flaky_normalize(path: Path, **kwargs: int):
         if path == broken:
             raise soundfile.LibsndfileError(0, "decoder failed: ")
-        return real_normalize(path)
+        return real_normalize(path, **kwargs)
 
     async def handler(websocket: ServerConnection) -> None:
         await DuplexPeer().handler(websocket)

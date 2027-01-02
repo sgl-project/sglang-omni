@@ -400,6 +400,7 @@ def test_profile_declares_the_turn_based_protocol() -> None:
         stop_requires_eos=False,
         continuous_output=False,
         protocol="turn_based",
+        input_sample_rate=16000,
     )
 
 

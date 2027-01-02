@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import wave
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path, PosixPath
 from typing import Literal
@@ -33,6 +34,7 @@ from benchmarks.duplex.client import (
     run_session,
 )
 from benchmarks.duplex.oracle import evaluate_trace
+from benchmarks.duplex.profiles import DEFAULT_PROFILE, PROFILES
 from tests.unit_test.fixtures.duplex_fakes import (
     FATAL_CLOSE_DELAY_S,
     FIXTURE_PACKETS,
@@ -112,6 +114,39 @@ def test_client_records_complete_native_session(tmp_path: Path) -> None:
     )
 
     assert "response.cancel" not in [event["type"] for event in peer.received]
+
+
+def test_client_sends_appends_at_the_profile_input_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        PROFILES,
+        DEFAULT_PROFILE,
+        replace(PROFILES[DEFAULT_PROFILE], input_sample_rate=24000),
+    )
+    peer = DuplexPeer(input_rate=24000)
+    records = asyncio.run(capture_session(peer, tmp_path / "trace.jsonl"))
+    result = evaluate_trace(records)
+
+    assert result["status"] == "pass", result
+    appends = input_append_records(records)
+    assert [len(base64.b64decode(r["event"]["audio"])) for r in appends] == [
+        3840,
+        3840,
+        3840,
+        3840,
+        3840,
+        1280,
+    ]
+    assert [r["event"]["sglang"]["t_start_ms"] for r in appends] == [
+        0,
+        80,
+        160,
+        240,
+        320,
+        400,
+    ]
+    assert bytes(peer.pcm) == FIXTURE_PCM
 
 
 NON_ASCII_TRANSCRIPT = "fixturé 你好"

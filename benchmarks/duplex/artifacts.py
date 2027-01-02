@@ -33,7 +33,8 @@ class InputArtifact(BaseModel):
 
     file: str
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    sample_rate: Literal[16000]
+    # The caller rate the run's input carries; see DuplexProfile.input_sample_rate.
+    sample_rate: int
 
 
 class CaseArtifact(BaseModel):
@@ -242,6 +243,11 @@ def replay_run(run_dir: Path) -> dict[str, JsonValue]:
             pass
     except (OSError, ValueError) as exc:
         input_errors.append(f"input artifact unavailable: {exc}")
+
+    if manifest.input.sample_rate != PROFILES[manifest.profile].input_sample_rate:
+        input_errors.append("input sample rate differs from the profile")
+    else:
+        pass
 
     admission_retries = manifest.config.get("transport", {}).get("admission_retries")
     if admission_retries is None:

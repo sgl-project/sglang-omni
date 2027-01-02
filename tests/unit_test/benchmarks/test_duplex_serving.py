@@ -16,7 +16,12 @@ from benchmarks.duplex.client import (
     SEND_RECEIPTS_FILE,
 )
 from benchmarks.duplex.oracle import evaluate_trace
-from benchmarks.duplex.serving import score_session, serving_report, summarize_level
+from benchmarks.duplex.serving import (
+    input_units,
+    score_session,
+    serving_report,
+    summarize_level,
+)
 from benchmarks.eval import benchmark_duplex_serving
 
 # MiniCPM-o: 1000 ms units, 24 kHz output.
@@ -706,3 +711,9 @@ for module in ("benchmarks.eval.benchmark_duplex_v10", "silero_vad", "torch"):
         check=False,
     )
     assert process.returncode == 0, process.stderr
+
+
+def test_input_units_follows_the_input_sample_rate(tmp_path: Path) -> None:
+    (tmp_path / "input.pcm").write_bytes(b"\x00\x00" * 24000)
+    assert input_units(tmp_path, 80, 24000) == 13
+    assert input_units(tmp_path, 80, 16000) == 19

@@ -21,8 +21,8 @@ from benchmarks.duplex.artifacts import (
 from benchmarks.duplex.client import (
     MAX_TIMEOUT_S,
     PACKET_MS,
-    SAMPLE_RATE,
     TRANSPORT,
+    input_rate,
     run_session,
 )
 from benchmarks.duplex.profiles import DEFAULT_PROFILE, PROFILES, ProfileName
@@ -37,6 +37,7 @@ async def run(
     profile: ProfileName,
     timeout_s: float,
 ) -> dict[str, JsonValue]:
+    rate = input_rate(profile)
     output.mkdir(parents=True, exist_ok=False)
     (output / "input.pcm").write_bytes(pcm)
     cases = [
@@ -55,7 +56,7 @@ async def run(
             "packet_ms": PACKET_MS,
             "paced": True,
             "timeout_s": timeout_s,
-            "input_duration_s": len(pcm) / (SAMPLE_RATE * 2),
+            "input_duration_s": len(pcm) / (rate * 2),
             "transport": TRANSPORT,
             "unsupported": [
                 "response_cancel",
@@ -74,7 +75,7 @@ async def run(
         "input": {
             "file": "input.pcm",
             "sha256": hashlib.sha256(pcm).hexdigest(),
-            "sample_rate": SAMPLE_RATE,
+            "sample_rate": rate,
         },
         "cases": cases,
     }
@@ -105,7 +106,7 @@ def main() -> None:
         "--audio",
         type=Path,
         required=True,
-        help="PCM16 mono 16 kHz WAV with trailing silence",
+        help="PCM16 mono WAV at the profile's input rate, with trailing silence",
     )
     parser.add_argument(
         "--output", type=Path, required=True, help="New immutable run directory"
@@ -126,20 +127,21 @@ def main() -> None:
         parser.error(f"--timeout must be positive and at most {MAX_TIMEOUT_S} seconds")
     else:
         pass
+    rate = PROFILES[args.profile].input_sample_rate
     try:
         with wave.open(str(args.audio), "rb") as audio:
             if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (
                 1,
                 2,
-                SAMPLE_RATE,
+                rate,
             ):
-                parser.error("--audio must be PCM16 mono at 16000 Hz")
+                parser.error(f"--audio must be PCM16 mono at {rate} Hz")
             else:
                 pass
             pcm = audio.readframes(audio.getnframes())
     except (OSError, wave.Error) as exc:
         parser.error(f"--audio is unreadable: {exc}")
-    duration_s = len(pcm) / (SAMPLE_RATE * 2)
+    duration_s = len(pcm) / (rate * 2)
     if not 0 < duration_s < MAX_TIMEOUT_S:
         parser.error(
             f"--audio duration must be positive and below {MAX_TIMEOUT_S} seconds"
