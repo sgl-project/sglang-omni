@@ -52,8 +52,12 @@ def direct_ipc_producer(data_queue: Any, done: Any) -> None:
 
     torch.cuda.set_device(0)
     monkey_patch_torch_reductions()
-    tensor = torch.arange(8, dtype=torch.float32, device="cuda")
-    data_queue.put(stage_io.serialize_direct_cuda_ipc_stream_chunk(tensor, None))
+    tensor = torch.arange(16, dtype=torch.float32, device="cuda")
+    data_queue.put(stage_io.serialize_direct_cuda_ipc_stream_chunk(tensor[:8], None))
+    metadata = {"modality": "audio_codes", "stream": True, "num_quantizers": 8}
+    reference = stage_io.serialize_direct_cuda_ipc_stream_chunk(tensor[8:], metadata)
+    metadata.clear()
+    data_queue.put(reference)
     wait(done, "direct CUDA IPC consumer")
 
 
@@ -64,8 +68,20 @@ def direct_ipc_consumer_factory(data_queue: Any, done: Any) -> None:
     assert isinstance(tensor, torch.Tensor)
     assert torch.equal(tensor, torch.arange(8, dtype=torch.float32, device="cuda"))
     assert metadata is None
+    tensor, metadata = stage_io.deserialize_direct_cuda_ipc_stream_chunk(
+        data_queue.get(timeout=60)
+    )
+    assert torch.equal(tensor, torch.arange(8, 16, dtype=torch.float32, device="cuda"))
+    assert metadata == {"modality": "audio_codes", "stream": True, "num_quantizers": 8}
     done.set()
     raise SystemExit(0)
+
+
+def test_direct_ipc_rejects_large_scalar_metadata_and_nested_cpu_tensors() -> None:
+    tensor = torch.zeros(1, device="cuda")
+    for metadata in ({"text": "\u97f3" * 32768}, {"nested": [torch.ones(1)]}):
+        with pytest.raises(ValueError, match="not direct-IPC eligible"):
+            stage_io.serialize_direct_cuda_ipc_stream_chunk(tensor, metadata)
 
 
 def test_weight_share_stage_bootstrap_supports_direct_cuda_ipc(
