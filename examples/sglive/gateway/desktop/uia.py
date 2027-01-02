@@ -356,8 +356,8 @@ def _is_checkout_url(url: str) -> bool:
         return False
 
 
-def _control_risk(control, labels: tuple[str, ...], walker) -> tuple[bool, bool]:
-    """Return (checkout, has_contextual_risk) for a Windows UIA button control."""
+def _control_risk(control, labels: tuple[str, ...], walker) -> dict[str, bool]:
+    """Add only the risk flags that apply to this Windows UIA button."""
     has_contextual_risk = False
     nearby: str | None = None
     for text in labels:
@@ -377,7 +377,12 @@ def _control_risk(control, labels: tuple[str, ...], walker) -> tuple[bool, bool]
     checkout = not any(LEAVES.search(text) for text in labels) and any(
         _is_checkout_url(url) for url in _page_urls(control, walker)
     )
-    return checkout, has_contextual_risk
+    flags = {}
+    if checkout:
+        flags["checkout"] = True
+    if has_contextual_risk:
+        flags["contextual_risk"] = True
+    return flags
 
 
 def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
@@ -398,9 +403,10 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
         _normalized_name(element) if leaf_type in BUTTON_CONTENT_TYPES else ""
     )
     leaf_disabled = _is_disabled(element)
+    custom_button = None
     chain: list[tuple[int, ...]] = []
-    pressed: tuple[tuple[int, ...], str, bool, object, int] | None = None
-    fallback: tuple[tuple[int, ...], str, bool, object, bool] | None = None
+    pressed: tuple[tuple[int, ...], str, bool] | None = None
+    fallback: tuple[tuple[int, ...], str, bool] | None = None
     current = element
     for _ in range(MAX_HIT_DEPTH):
         if not current:
@@ -412,22 +418,10 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
         if current_id:
             chain.append(current_id)
         if control_type in PRESSED_CONTROL_TYPES:
-            pressed = (
-                current_id,
-                _normalized_name(current),
-                _is_disabled(current),
-                current,
-                control_type,
-            )
+            pressed = (current_id, _normalized_name(current), _is_disabled(current))
             break
         if fallback is None and control_type in TOGGLE_CONTROL_TYPES:
-            fallback = (
-                current_id,
-                _normalized_name(current),
-                _is_disabled(current),
-                current,
-                False,
-            )
+            fallback = (current_id, _normalized_name(current), _is_disabled(current))
         elif (
             fallback is None
             and control_type in CUSTOM_INVOKABLE_TYPES
@@ -437,91 +431,55 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
             # only treat a custom invokable element as a clickable control when it carries its own name.
             invokable_name = _normalized_name(current)
             if invokable_name:
-                fallback = (
-                    current_id,
-                    invokable_name,
-                    _is_disabled(current),
-                    current,
-                    True,
-                )
+                custom_button = current
+                fallback = (current_id, invokable_name, _is_disabled(current))
         current = walker.GetParentElement(current)
     if pressed is not None:
-        (
-            control_id,
-            control_name,
-            control_disabled,
-            control_element,
-            control_type,
-        ) = pressed
+        control_id, control_name, control_disabled = pressed
         labels = tuple(
             dict.fromkeys(text for text in (leaf_content, control_name) if text)
         )
-        result: dict[str, object] = {
+        return {
             "runtime_id": control_id or leaf_id,
             "chain": tuple(dict.fromkeys(chain)),
             "labels": labels,
             "disabled": control_disabled or leaf_disabled,
             "is_page": False,
+            **(
+                _control_risk(current, labels, walker)
+                if control_type in CHECKOUT_BUTTON_TYPES
+                else {}
+            ),
         }
-        if control_type in CHECKOUT_BUTTON_TYPES:
-            checkout, has_contextual_risk = _control_risk(
-                control_element, labels, walker
-            )
-            if checkout:
-                result["checkout"] = True
-            if has_contextual_risk:
-                result["contextual_risk"] = True
-        else:
-            pass
-        return result
     if fallback is not None:
-        (
-            control_id,
-            control_name,
-            control_disabled,
-            control_element,
-            is_button,
-        ) = fallback
+        control_id, control_name, control_disabled = fallback
         labels = tuple(
             dict.fromkeys(text for text in (leaf_content, control_name) if text)
         )
-        result = {
+        return {
             "runtime_id": control_id or leaf_id,
             "chain": tuple(dict.fromkeys(chain)),
             "labels": labels,
             "disabled": control_disabled or leaf_disabled,
             "is_page": False,
+            **(
+                _control_risk(custom_button, labels, walker)
+                if custom_button is not None
+                else {}
+            ),
         }
-        if is_button:
-            checkout, has_contextual_risk = _control_risk(
-                control_element, labels, walker
-            )
-            if checkout:
-                result["checkout"] = True
-            if has_contextual_risk:
-                result["contextual_risk"] = True
-        else:
-            pass
-        return result
     if for_focus and leaf_type in CUSTOM_INVOKABLE_TYPES:
         focus_name = _normalized_name(element)
         if focus_name:
-            result = {
+            return {
                 "runtime_id": leaf_id,
                 "chain": tuple(dict.fromkeys(chain)),
                 "labels": (focus_name,),
                 "disabled": leaf_disabled,
                 "is_page": False,
+                **_control_risk(element, (focus_name,), walker),
             }
-            checkout, has_contextual_risk = _control_risk(
-                element, (focus_name,), walker
-            )
-            if checkout:
-                result["checkout"] = True
-            if has_contextual_risk:
-                result["contextual_risk"] = True
-            return result
-    result = {
+    result: dict[str, object] = {
         "runtime_id": leaf_id,
         "chain": tuple(dict.fromkeys(chain)),
         "labels": (),
@@ -534,8 +492,6 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
         and any(_is_checkout_url(url) for url in _page_urls(element, walker))
     ):
         result["checkout_enter"] = True
-    else:
-        pass
     return result
 
 

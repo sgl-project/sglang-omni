@@ -481,80 +481,6 @@ def test_windows_page_same_hits() -> None:
     assert same_hits(1, (btn,), (page_hit,)) is False
 
 
-@ON_WINDOWS
-def test_real_windows_page_allowed_end_to_end(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    patch_windows_desktop(monkeypatch)
-    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
-    page.mouse = SimpleNamespace(size=(1000, 1000))
-    page.no_controls = set()
-    page.monitor = None
-    monkeypatch.setattr(page, "foreground", lambda: 123)
-
-    current_hits = [
-        {
-            "runtime_id": (10,),
-            "chain": ((10,),),
-            "labels": ("Card",),
-            "disabled": False,
-            "is_page": False,
-        },
-        {
-            "runtime_id": (20,),
-            "chain": ((20,),),
-            "labels": ("Delete forever",),
-            "disabled": False,
-            "is_page": False,
-        },
-    ]
-    call_index = 0
-
-    def fake_hit_point(x: int, y: int) -> dict | None:
-        nonlocal call_index
-        result = current_hits[min(call_index, len(current_hits) - 1)]
-        call_index += 1
-        return result
-
-    monkeypatch.setattr(uia, "hit_point", fake_hit_point)
-
-    async def run() -> None:
-        asked: list[dict] = []
-
-        async def confirm(prompt: dict) -> bool:
-            asked.append(prompt)
-            # Simulate the destination shifting to a different control while the user confirms.
-            current_hits.extend(
-                [
-                    {
-                        "runtime_id": (10,),
-                        "chain": ((10,),),
-                        "labels": ("Card",),
-                        "disabled": False,
-                        "is_page": False,
-                    },
-                    {
-                        "runtime_id": (99,),
-                        "chain": ((99,),),
-                        "labels": ("Pay now",),
-                        "disabled": False,
-                        "is_page": False,
-                    },
-                ]
-            )
-            return True
-
-        runner = Executor("", "", Tabs([page]), no_events, confirm)
-        runner.may_act.set()
-        with pytest.raises(PlaywrightError, match="confirmation target changed"):
-            await runner.allowed(
-                {"action": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500}, 123
-            )
-        assert asked[0]["target"] == "Delete forever"
-
-    asyncio.run(run())
-
-
 class FakeTreeElement(FakeUIAElement):
     def __init__(
         self,
@@ -1056,3 +982,110 @@ def test_describe_hit_ignores_malformed_document_urls_and_nested_password_text()
     del_hit = uia.describe_hit(del_btn, FakeTreeWalker)
     assert del_hit is not None
     assert not del_hit.get("contextual_risk")
+
+
+@ON_WINDOWS
+def test_checkout_custom_controls_do_not_match_through_a_shared_group() -> None:
+    document = FakeTreeElement(
+        uia.UIA.UIA_DocumentControlTypeId,
+        "Shop",
+        (1,),
+        value="https://shop.test/checkout",
+    )
+    group = FakeTreeElement(uia.UIA.UIA_GroupControlTypeId, "", (2,), parent=document)
+    first, second = [
+        FakeTreeElement(
+            uia.UIA.UIA_CustomControlTypeId,
+            "Continue",
+            (number,),
+            invoke=True,
+            parent=group,
+        )
+        for number in (3, 4)
+    ]
+    label = FakeTreeElement(
+        uia.UIA.UIA_TextControlTypeId, "Continue", (5,), parent=first
+    )
+
+    def hit(element: FakeTreeElement) -> tuple:
+        entry = windows_desktop.hit_entry(uia.describe_hit(element, FakeTreeWalker))
+        assert entry is not None and entry[0].checkout
+        return (entry,)
+
+    same_hits = windows_desktop.DesktopPage.same_hits
+    assert same_hits(1, hit(first), hit(label))
+    assert not same_hits(1, hit(first), hit(second))
+
+
+@ON_WINDOWS
+def test_real_windows_page_allowed_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = SimpleNamespace(size=(1000, 1000))
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    current_hits = [
+        {
+            "runtime_id": (10,),
+            "chain": ((10,),),
+            "labels": ("Card",),
+            "disabled": False,
+            "is_page": False,
+        },
+        {
+            "runtime_id": (20,),
+            "chain": ((20,),),
+            "labels": ("Delete forever",),
+            "disabled": False,
+            "is_page": False,
+        },
+    ]
+    call_index = 0
+
+    def fake_hit_point(x: int, y: int) -> dict | None:
+        nonlocal call_index
+        result = current_hits[min(call_index, len(current_hits) - 1)]
+        call_index += 1
+        return result
+
+    monkeypatch.setattr(uia, "hit_point", fake_hit_point)
+
+    async def run() -> None:
+        asked: list[dict] = []
+
+        async def confirm(prompt: dict) -> bool:
+            asked.append(prompt)
+            # Simulate the destination shifting to a different control while the user confirms.
+            current_hits.extend(
+                [
+                    {
+                        "runtime_id": (10,),
+                        "chain": ((10,),),
+                        "labels": ("Card",),
+                        "disabled": False,
+                        "is_page": False,
+                    },
+                    {
+                        "runtime_id": (99,),
+                        "chain": ((99,),),
+                        "labels": ("Pay now",),
+                        "disabled": False,
+                        "is_page": False,
+                    },
+                ]
+            )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(
+                {"action": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500}, 123
+            )
+        assert asked[0]["target"] == "Delete forever"
+
+    asyncio.run(run())
