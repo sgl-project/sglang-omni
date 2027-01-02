@@ -947,6 +947,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     return None
                 else:
                     pass
+                self.single_action = (
+                    self.metrics[-1].action
+                    if last_screen_action_id is not None
+                    and self.metrics
+                    and self.metrics[-1].step == step - 1
+                    else None
+                )
                 screen_history = (
                     history[: last_screen_history_index + 1]
                     if last_screen_history_index is not None
@@ -1521,7 +1528,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else 0
                     )
                     if note:
-                        history[last_screen_history_index] += "   " + note
+                        history[last_screen_history_index] = self.noted_action(
+                            screen_action, note, sample is previous_shot
+                        )
                     else:
                         pass
                     if change:
@@ -1607,11 +1616,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
                 context = (self.page, fence if DESKTOP or CLIENT else planned_url)
                 retry = (
-                    self.metrics[-1].action
-                    if last_screen_action_id is not None
-                    and self.metrics
-                    and self.metrics[-1].step == step - 1
-                    and previous_shot is not None
+                    self.single_action
+                    if previous_shot is not None
                     and previous_shot.data == shot
                     and context == last_context
                     and not change
