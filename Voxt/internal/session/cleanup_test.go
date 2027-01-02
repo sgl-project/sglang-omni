@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,22 @@ func TestLongDictation(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestLongDictationKeepsItsSpaces: the pieces' answers are inserted with the
+// space that the dictation has between them, in a script other than Latin too.
+func TestLongDictationKeepsItsSpaces(t *testing.T) {
+	text := strings.TrimSpace(strings.Repeat("हम मंगलवार को मिले और अगले साल की योजना पर बात की। ", 30))
+	model := &fakeLLM{}
+	for _, p := range compose.Pieces(text) {
+		model.texts = append(model.texts, p.Text)
+	}
+	h := newHarness(t, &fakeFile{text: text}, model, nil)
+	h.speak(h.start(), 5)
+	h.rec.wait(t)
+	if got := h.text.pastes(); len(model.texts) != 2 || !slices.Equal(got, []string{text}) {
+		t.Errorf("%d pieces, inserted %q, want %q", len(model.texts), got, text)
 	}
 }
 

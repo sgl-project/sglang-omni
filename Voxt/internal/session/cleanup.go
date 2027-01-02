@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
@@ -393,16 +393,14 @@ func (r *run) publishCleanupDraft(request cleanupRequest, draft string) bool {
 
 // note (luojiaxuan): joinRedo is the cleaned sentences asked again (redo,
 // without the snippets' marks, which the request marks again) and the text
-// left after them, joined as the clean-up joins Latin text (a space) or
-// Chinese (nothing).
+// left after them (tail, with the white space before it), joined as the
+// clean-up joins two sentences.
 func joinRedo(redo, tail string) string {
+	rest := strings.TrimLeftFunc(tail, unicode.IsSpace)
 	if redo = snippet.Unmark(redo); redo == "" {
-		return tail
+		return rest
 	}
-	if last, _ := utf8.DecodeLastRuneInString(redo); last < utf8.RuneSelf {
-		return redo + " " + tail
-	}
-	return redo + tail
+	return redo + compose.Space(redo, rest, tail[:len(tail)-len(rest)]) + rest
 }
 
 // cleanUpOutput runs the language model over text, one request per part.

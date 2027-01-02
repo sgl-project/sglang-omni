@@ -115,6 +115,39 @@ func TestEarlyCleanCatchesUpAt45Seconds(t *testing.T) {
 	llmtest.Conversation(t, reqs)
 }
 
+// TestEarlyCleanKeepsTheSpaces: the stretches cleaned while the recording
+// goes on, and the text after them, join with the white space that the text
+// has between them, in a script other than Latin too.
+func TestEarlyCleanKeepsTheSpaces(t *testing.T) {
+	for _, said := range [][]string{
+		{"हम मंगलवार को मिले।", " फिर हम घर गए।", " कल बात करेंगे।"},
+		{"हम मंगलवार को मिले।", "फिर हम घर गए।", "कल बात करेंगे।"},
+		{"हम मंगलवार को मिले।", "\nफिर हम घर गए।"},
+	} {
+		full := strings.Join(said, "")
+		for stretches := 1; stretches <= len(said); stretches++ {
+			if strings.HasPrefix(said[stretches-1], "\n") {
+				continue // a line break comes only before the rest
+			}
+			model := &fakeLLM{texts: append(slices.Clone(said[:stretches]), strings.Join(said[stretches:], ""))}
+			r := newLongHeadRun(t, model)
+			record(r, 50*time.Second)
+			for i := range stretches {
+				r.hearPiece(strings.Join(said[:i+1], ""))
+				waitEarly(t, model, i+1)
+			}
+			waitCleaned(t, r)
+			if stretches == len(said) {
+				if out, _, ok := r.earlyCleanup().completedCompatible(full, r.now().Add(time.Hour)); !ok || out.text != full {
+					t.Errorf("all of it cleaned while recording: %t, %q, want %q", ok, out.text, full)
+				}
+			} else if out := r.cleanUpFirst(full); out.err != nil || out.text != full {
+				t.Errorf("%d stretches and the rest: %q, %v, want %q", stretches, out.text, out.err, full)
+			}
+		}
+	}
+}
+
 // TestEarlyCleanShortRecordingAsMain: a recording stopped before 45 s
 // sends main's one request of the whole text, without the conversation.
 func TestEarlyCleanShortRecordingAsMain(t *testing.T) {
