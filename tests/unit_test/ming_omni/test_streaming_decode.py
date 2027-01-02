@@ -5,6 +5,7 @@ All tests run without a real Ming-Omni model — a mock tokenizer is used.
 """
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ import torch
 from sglang_omni.models.ming_omni.bootstrap import make_text_stream_output_builder
 from sglang_omni.models.ming_omni.components.streaming_detokenizer import (
     _STATE_MAX,
+    MingDecodeResult,
     MingStreamingDetokenizeScheduler,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -518,3 +520,413 @@ def test_text_stream_builder_silent_when_not_streaming():
     builder = make_text_stream_output_builder()
     msgs = builder("req-1", make_req_data(stream=False), make_req_output(42))
     assert msgs == []
+
+
+def test_queued_messages_after_abort_do_not_resurrect_state_or_emit() -> None:
+    """Queued stream_chunk/stream_done/new_request for an aborted id are skipped."""
+    tokenizer = SimpleTokenizer({1: "A", 2: "B"})
+    scheduler = MingStreamingDetokenizeScheduler(tokenizer, eos_token_id=None)
+
+    aborted_request_id = "req-aborted"
+    send(
+        scheduler,
+        IncomingMessage(
+            request_id=aborted_request_id, type="stream_chunk", data=StreamItem(1)
+        ),
+    )
+    send(
+        scheduler,
+        IncomingMessage(request_id=aborted_request_id, type="stream_done", data=None),
+    )
+    send(
+        scheduler,
+        IncomingMessage(
+            request_id=aborted_request_id,
+            type="new_request",
+            data=make_payload(aborted_request_id, stream=True, output_ids=[1]),
+        ),
+    )
+    scheduler.abort(aborted_request_id)
+
+    good_request_id = "req-good"
+    send(
+        scheduler,
+        IncomingMessage(request_id=good_request_id, type="stream_done", data=None),
+    )
+    send(
+        scheduler,
+        IncomingMessage(
+            request_id=good_request_id,
+            type="new_request",
+            data=make_payload(good_request_id, stream=False, output_ids=[2]),
+        ),
+    )
+
+    worker_thread = run_scheduler(scheduler)
+    try:
+        messages = collect(scheduler, expect=1)
+    finally:
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert len(messages) == 1
+    assert messages[0].request_id == good_request_id
+    assert messages[0].type == "result"
+    assert drain_outbox(scheduler) == []
+    assert aborted_request_id not in scheduler.state
+    assert aborted_request_id not in scheduler.done_seen
+
+
+def test_abort_during_decode_does_not_block_and_suppresses_delta() -> None:
+    """Concurrent abort() while tokenizer.decode() blocks must not deadlock or emit."""
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+
+    class BlockingTokenizer:
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            entered.set()
+            if not release.wait(timeout=2.0):
+                wait_timed_out.set()
+            else:
+                pass
+            return "late"
+
+    scheduler = MingStreamingDetokenizeScheduler(BlockingTokenizer(), eos_token_id=None)
+    worker_thread = run_scheduler(scheduler)
+    aborted_request_id = "req-mid-decode"
+    try:
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=aborted_request_id, type="stream_chunk", data=StreamItem(1)
+            ),
+        )
+        assert entered.wait(timeout=2.0)
+        scheduler.abort(aborted_request_id)
+        assert not wait_timed_out.is_set()
+        release.set()
+
+        good_request_id = "req-after"
+        send(
+            scheduler,
+            IncomingMessage(request_id=good_request_id, type="stream_done", data=None),
+        )
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=good_request_id,
+                type="new_request",
+                data=make_payload(good_request_id, stream=False, output_ids=[2]),
+            ),
+        )
+        messages = collect(scheduler, expect=1)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert messages[0].request_id == "req-after"
+    assert messages[0].type == "result"
+    assert drain_outbox(scheduler) == []
+    assert aborted_request_id not in scheduler.state
+
+
+def test_abort_during_finalize_suppresses_leftover_and_result() -> None:
+    """Concurrent abort() during finalize() drops both leftover delta and result."""
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+
+    class BlockingLeftoverTokenizer(ByteTokenizer):
+        def __init__(self, vocab: dict[int, bytes]) -> None:
+            super().__init__(vocab=vocab)
+            self.block_on_finalize = False
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            if self.block_on_finalize and ids == [1, 2]:
+                entered.set()
+                if not release.wait(timeout=2.0):
+                    wait_timed_out.set()
+                else:
+                    pass
+            else:
+                pass
+            return super().decode(ids, skip_special_tokens=skip_special_tokens)
+
+    tokenizer = BlockingLeftoverTokenizer(vocab={1: b"\xe4", 2: b"\xbd", 3: b"ok"})
+    scheduler = MingStreamingDetokenizeScheduler(tokenizer, eos_token_id=None)
+    aborted_request_id = "req-finalize-abort"
+    scheduler.on_stream_chunk(aborted_request_id, StreamItem(1))
+    scheduler.on_stream_chunk(aborted_request_id, StreamItem(2))
+    assert drain_outbox(scheduler) == []
+    tokenizer.block_on_finalize = True
+
+    worker_thread = run_scheduler(scheduler)
+    try:
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=aborted_request_id, type="stream_done", data=None
+            ),
+        )
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=aborted_request_id,
+                type="new_request",
+                data=make_payload(aborted_request_id, stream=True, output_ids=[1, 2]),
+            ),
+        )
+        assert entered.wait(timeout=2.0)
+        scheduler.abort(aborted_request_id)
+        assert not wait_timed_out.is_set()
+        release.set()
+
+        good_request_id = "req-after-finalize"
+        send(
+            scheduler,
+            IncomingMessage(request_id=good_request_id, type="stream_done", data=None),
+        )
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=good_request_id,
+                type="new_request",
+                data=make_payload(good_request_id, stream=False, output_ids=[3]),
+            ),
+        )
+        messages = collect(scheduler, expect=1)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert messages[0].request_id == "req-after-finalize"
+    assert messages[0].type == "result"
+    assert drain_outbox(scheduler) == []
+    assert aborted_request_id not in scheduler.state
+
+
+def test_abort_during_build_result_survives_aborted_seen_eviction() -> None:
+    """In-flight abort suppresses result even if aborted_seen evicts the request id."""
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+
+    class BlockingBuildScheduler(MingStreamingDetokenizeScheduler):
+        def build_result(
+            self, payload: StagePayload, *, is_streaming: bool = False
+        ) -> MingDecodeResult:
+            if payload.request_id == "req-build-abort":
+                entered.set()
+                if not release.wait(timeout=2.0):
+                    wait_timed_out.set()
+                else:
+                    pass
+            else:
+                pass
+            return super().build_result(payload, is_streaming=is_streaming)
+
+    scheduler = BlockingBuildScheduler(SimpleTokenizer({1: "A"}), eos_token_id=None)
+    worker_thread = run_scheduler(scheduler)
+    aborted_request_id = "req-build-abort"
+    try:
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=aborted_request_id, type="stream_done", data=None
+            ),
+        )
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=aborted_request_id,
+                type="new_request",
+                data=make_payload(aborted_request_id, stream=False, output_ids=[1]),
+            ),
+        )
+        assert entered.wait(timeout=2.0)
+        scheduler.abort(aborted_request_id)
+        assert not wait_timed_out.is_set()
+        for index in range(10005):
+            scheduler.abort(f"evict-{index}")
+        assert aborted_request_id not in scheduler.aborted_seen
+        release.set()
+
+        good_request_id = "req-after-build"
+        send(
+            scheduler,
+            IncomingMessage(request_id=good_request_id, type="stream_done", data=None),
+        )
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=good_request_id,
+                type="new_request",
+                data=make_payload(good_request_id, stream=False, output_ids=[1]),
+            ),
+        )
+        messages = collect(scheduler, expect=1)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert messages[0].request_id == good_request_id
+    assert messages[0].type == "result"
+    assert drain_outbox(scheduler) == []
+
+
+def test_abort_during_failing_decode_suppresses_error_message() -> None:
+    """If a request is aborted while failing in decode(), suppress spurious error."""
+    entered = threading.Event()
+    release = threading.Event()
+    wait_timed_out = threading.Event()
+
+    class FailingTokenizer:
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            entered.set()
+            if not release.wait(timeout=2.0):
+                wait_timed_out.set()
+            else:
+                pass
+            raise RuntimeError("boom after abort")
+
+    scheduler = MingStreamingDetokenizeScheduler(FailingTokenizer(), eos_token_id=None)
+    worker_thread = run_scheduler(scheduler)
+    aborted_request_id = "req-fail-after-abort"
+    try:
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=aborted_request_id, type="stream_chunk", data=StreamItem(1)
+            ),
+        )
+        assert entered.wait(timeout=2.0)
+        scheduler.abort(aborted_request_id)
+        assert not wait_timed_out.is_set()
+        release.set()
+
+        good_request_id = "req-good-after-fail"
+        send(
+            scheduler,
+            IncomingMessage(request_id=good_request_id, type="stream_done", data=None),
+        )
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id=good_request_id,
+                type="new_request",
+                data=make_payload(good_request_id, stream=True, output_ids=[]),
+            ),
+        )
+        messages = collect(scheduler, expect=1)
+    finally:
+        release.set()
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert messages[0].request_id == good_request_id
+    assert messages[0].type == "result"
+    assert drain_outbox(scheduler) == []
+
+
+def test_stop_before_start_latches_and_does_not_process_inbox() -> None:
+    """stop() called before start() prevents the scheduler loop from starting."""
+    scheduler = MingStreamingDetokenizeScheduler(
+        SimpleTokenizer({1: "A"}), eos_token_id=None
+    )
+    send(
+        scheduler,
+        IncomingMessage(request_id="r1", type="stream_chunk", data=StreamItem(1)),
+    )
+    scheduler.stop()
+
+    worker_thread = run_scheduler(scheduler)
+    worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert not scheduler.running
+    assert drain_outbox(scheduler) == []
+
+
+def test_stop_before_dispatch_skips_dequeued_message() -> None:
+    """If stop() races with inbox.get(), the dequeued message is not dispatched."""
+    waiting = threading.Event()
+    resume = threading.Event()
+    wait_timed_out = threading.Event()
+
+    class ControlledInbox(queue.Queue):
+        def get(
+            self, block: bool = True, timeout: float | None = None
+        ) -> IncomingMessage:
+            waiting.set()
+            if not resume.wait(timeout=2.0):
+                wait_timed_out.set()
+            else:
+                pass
+            return super().get(block=block, timeout=timeout)
+
+    scheduler = MingStreamingDetokenizeScheduler(
+        SimpleTokenizer({1: "A"}), eos_token_id=None
+    )
+    scheduler.inbox = ControlledInbox()
+    worker_thread = run_scheduler(scheduler)
+    try:
+        assert waiting.wait(timeout=2.0)
+        send(
+            scheduler,
+            IncomingMessage(
+                request_id="queued", type="stream_chunk", data=StreamItem(1)
+            ),
+        )
+        scheduler.stop()
+        assert not wait_timed_out.is_set()
+        resume.set()
+        worker_thread.join(timeout=2.0)
+    finally:
+        resume.set()
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+    assert not worker_thread.is_alive()
+    assert not wait_timed_out.is_set()
+    assert drain_outbox(scheduler) == []
+    assert "queued" not in scheduler.state
+
+
+def test_stop_wakes_blocked_inbox_get() -> None:
+    """stop() enqueues a wakeup sentinel so a blocked inbox.get() exits without timeout."""
+    waiting = threading.Event()
+
+    class BlockingInbox(queue.Queue):
+        def get(
+            self, block: bool = True, timeout: float | None = None
+        ) -> IncomingMessage:
+            waiting.set()
+            return super().get(block=block, timeout=10.0)
+
+    scheduler = MingStreamingDetokenizeScheduler(SimpleTokenizer({}), eos_token_id=None)
+    scheduler.inbox = BlockingInbox()
+    worker_thread = run_scheduler(scheduler)
+    try:
+        assert waiting.wait(timeout=2.0)
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+        assert not worker_thread.is_alive()
+    finally:
+        scheduler.stop()
+        worker_thread.join(timeout=2.0)
+
+
+def test_aborted_seen_evicts_oldest_when_exceeding_cap() -> None:
+    """aborted_seen stays bounded and retains the newest aborted request ids."""
+    scheduler = MingStreamingDetokenizeScheduler(SimpleTokenizer({}), eos_token_id=None)
+    for index in range(10005):
+        scheduler.abort(f"aborted-{index}")
+    assert len(scheduler.aborted_seen) <= 10000
+    assert "aborted-10004" in scheduler.aborted_seen
+    assert "aborted-0" not in scheduler.aborted_seen

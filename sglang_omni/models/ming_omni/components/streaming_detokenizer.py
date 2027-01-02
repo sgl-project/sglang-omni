@@ -68,6 +68,16 @@ class RequestState:
     last_seen: float = 0.0
 
 
+def record_bounded(seen: OrderedDict[str, None], request_id: str) -> None:
+    seen[request_id] = None
+    seen.move_to_end(request_id)
+    if len(seen) > _DONE_SEEN_MAX:
+        for _ in range(len(seen) - _DONE_SEEN_EVICT_TO):
+            seen.popitem(last=False)
+    else:
+        pass
+
+
 class MingStreamingDetokenizeScheduler:
     """Stream-aware decode stage for Ming-Omni text-only pipelines.
 
@@ -88,22 +98,63 @@ class MingStreamingDetokenizeScheduler:
         self.eos_token_id = eos_token_id
         self.stage_name = stage_name
         self.running = False
+        self.stopped = False
         self.state: dict[str, RequestState] = {}
         self.done_seen: OrderedDict[str, None] = OrderedDict()
-        # abort() runs on the stage's event-loop thread while start() runs on
-        # the scheduler thread; guards iteration/multi-op sections.
+        self.aborted_seen: OrderedDict[str, None] = OrderedDict()
+        self.in_flight_request_id: str | None = None
+        self.in_flight_aborted = False
+        # abort() and stop() run on the stage's event-loop thread while start()
+        # runs on the scheduler thread; guards all shared scheduler state.
         self.state_lock = threading.Lock()
 
     def warm_up_serving_thread(self) -> None:
         pass
 
+    def is_aborted_locked(self, request_id: str) -> bool:
+        return request_id in self.aborted_seen or (
+            self.in_flight_request_id == request_id and self.in_flight_aborted
+        )
+
+    def record_abort_locked(self, request_id: str) -> None:
+        if self.in_flight_request_id == request_id:
+            self.in_flight_aborted = True
+        else:
+            pass
+        self.state.pop(request_id, None)
+        self.done_seen.pop(request_id, None)
+        record_bounded(self.aborted_seen, request_id)
+
     def start(self) -> None:
-        self.running = True
-        while self.running:
+        with self.state_lock:
+            if self.stopped:
+                return
+            else:
+                pass
+            self.running = True
+        while True:
+            with self.state_lock:
+                if not self.running:
+                    return
+                else:
+                    pass
             try:
                 msg = self.inbox.get(timeout=0.1)
             except _queue_mod.Empty:
                 continue
+            if msg.type == "wakeup":
+                continue
+            else:
+                pass
+            with self.state_lock:
+                if not self.running:
+                    return
+                elif msg.request_id in self.aborted_seen:
+                    continue
+                else:
+                    pass
+                self.in_flight_request_id = msg.request_id
+                self.in_flight_aborted = False
             try:
                 if msg.type == "new_request":
                     self.on_new_request(msg.request_id, msg.data)
@@ -118,66 +169,116 @@ class MingStreamingDetokenizeScheduler:
                     "MingStreamingDetokenizeScheduler failed request %s",
                     msg.request_id,
                 )
-                self.abort(msg.request_id)
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=msg.request_id,
-                        type="error",
-                        data=exc,
-                    )
-                )
+                with self.state_lock:
+                    was_aborted = self.is_aborted_locked(msg.request_id)
+                    self.record_abort_locked(msg.request_id)
+                    if not was_aborted:
+                        self.outbox.put(
+                            OutgoingMessage(
+                                request_id=msg.request_id,
+                                type="error",
+                                data=exc,
+                            )
+                        )
+                    else:
+                        pass
+            finally:
+                with self.state_lock:
+                    self.in_flight_request_id = None
+                    self.in_flight_aborted = False
 
     def stop(self) -> None:
-        self.running = False
+        with self.state_lock:
+            self.stopped = True
+            self.running = False
+        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
 
     def abort(self, request_id: str) -> None:
         with self.state_lock:
-            self.state.pop(request_id, None)
-            self.done_seen.pop(request_id, None)
+            self.record_abort_locked(request_id)
 
-    def ensure_state(self, request_id: str) -> RequestState:
+    def log_evicted_orphans(self, count: int) -> None:
+        if count:
+            logger.warning(
+                f"Evicted {count} idle orphan stream states (cap {_STATE_MAX} exceeded)"
+            )
+        else:
+            pass
+
+    def ensure_state_locked(self, request_id: str) -> tuple[RequestState, int]:
+        evicted = 0
         s = self.state.get(request_id)
         if s is None:
             s = RequestState(last_seen=time.monotonic())
             self.state[request_id] = s
             if len(self.state) > _STATE_MAX:
-                self.evict_idle_orphans()
+                evicted = self.evict_idle_orphans_locked()
             else:
                 pass
         else:
             pass
         s.last_seen = time.monotonic()
+        return s, evicted
+
+    def ensure_state(self, request_id: str) -> RequestState:
+        with self.state_lock:
+            s, evicted = self.ensure_state_locked(request_id)
+        self.log_evicted_orphans(evicted)
         return s
 
-    def evict_idle_orphans(self) -> None:
+    def evict_idle_orphans_locked(self) -> int:
         cutoff = time.monotonic() - _STATE_ORPHAN_IDLE_S
+        stale = [
+            rid
+            for rid, st in self.state.items()
+            if st.payload is None and not st.done and st.last_seen < cutoff
+        ]
+        for rid in stale:
+            self.state.pop(rid, None)
+        return len(stale)
+
+    def evict_idle_orphans(self) -> None:
         with self.state_lock:
-            stale = [
-                rid
-                for rid, st in self.state.items()
-                if st.payload is None and not st.done and st.last_seen < cutoff
-            ]
-            for rid in stale:
-                self.state.pop(rid, None)
-        if stale:
-            logger.warning(
-                "Evicted %d idle orphan stream states (cap %d exceeded)",
-                len(stale),
-                _STATE_MAX,
+            evicted = self.evict_idle_orphans_locked()
+        self.log_evicted_orphans(evicted)
+
+    def emit_text_delta(self, request_id: str, text: str) -> None:
+        self.outbox.put(
+            OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                target=None,  # terminal stream → Coordinator
+                data={
+                    "text": text,
+                    "modality": "text",
+                    "stage_name": self.stage_name,
+                },
+                metadata={"modality": "text"},
             )
-        else:
-            pass
+        )
 
     def on_stream_chunk(self, request_id: str, item: StreamItem) -> None:
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
         # item is the StreamItem the runtime wraps around the thinker's
         # torch.tensor([token_id], dtype=torch.long)
         data = item.data
         token_id = int(data.item()) if hasattr(data, "item") else int(data)
 
-        s = self.ensure_state(request_id)
-        s.pending_tokens.append(token_id)
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            s, evicted = self.ensure_state_locked(request_id)
+            s.pending_tokens.append(token_id)
+            tokens_to_decode = list(s.pending_tokens)
+        self.log_evicted_orphans(evicted)
 
-        candidate = self.tokenizer.decode(s.pending_tokens, skip_special_tokens=True)
+        candidate = self.tokenizer.decode(tokens_to_decode, skip_special_tokens=True)
         # A trailing U+FFFD means an incomplete multi-byte UTF-8 char; hold
         # until the next token. Interior U+FFFD (model emitting a literal
         # replacement char) flushes normally — holding would stall streaming
@@ -187,101 +288,103 @@ class MingStreamingDetokenizeScheduler:
         else:
             pass
 
-        s.pending_tokens.clear()
-        if not candidate:
-            return
-        else:
-            pass
-
-        self.outbox.put(
-            OutgoingMessage(
-                request_id=request_id,
-                type="stream",
-                target=None,  # terminal stream → Coordinator
-                data={
-                    "text": candidate,
-                    "modality": "text",
-                    "stage_name": self.stage_name,
-                },
-                metadata={"modality": "text"},
-            )
-        )
-
-    def on_stream_done(self, request_id: str) -> None:
-        s = self.state.get(request_id)
-        if s is None:
-            # Zero-token generation or late duplicate done — latch for
-            # _on_new_request to consume.
-            self.done_seen[request_id] = None
-            if len(self.done_seen) > _DONE_SEEN_MAX:
-                with self.state_lock:
-                    while len(self.done_seen) > _DONE_SEEN_EVICT_TO:
-                        self.done_seen.popitem(last=False)
+        with self.state_lock:
+            if (
+                self.is_aborted_locked(request_id)
+                or self.state.get(request_id) is not s
+            ):
+                return
             else:
                 pass
-            return
-        else:
-            pass
-        s.done = True
-        if s.payload is not None:
+            s.pending_tokens.clear()
+            if candidate:
+                self.emit_text_delta(request_id, candidate)
+            else:
+                pass
+
+    def on_stream_done(self, request_id: str) -> None:
+        should_finalize = False
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            s = self.state.get(request_id)
+            if s is None:
+                # Zero-token generation or late duplicate done — latch for
+                # on_new_request to consume.
+                record_bounded(self.done_seen, request_id)
+                return
+            else:
+                pass
+            s.done = True
+            should_finalize = s.payload is not None
+        if should_finalize:
             self.finalize(request_id)
         else:
             pass
 
     def on_new_request(self, request_id: str, payload: StagePayload) -> None:
-        s = self.ensure_state(request_id)
-        s.payload = payload
-        if request_id in self.done_seen:
-            s.done = True
-            self.done_seen.pop(request_id, None)
-        else:
-            pass
-        is_streaming = bool((payload.request.params or {}).get("stream", False))
-        if s.done or not is_streaming:
+        should_finalize = False
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            s, evicted = self.ensure_state_locked(request_id)
+            s.payload = payload
+            if request_id in self.done_seen:
+                s.done = True
+                self.done_seen.pop(request_id, None)
+            else:
+                pass
+            is_streaming = bool((payload.request.params or {}).get("stream", False))
+            should_finalize = s.done or not is_streaming
+        self.log_evicted_orphans(evicted)
+        if should_finalize:
             self.finalize(request_id)
         else:
             pass
 
     def finalize(self, request_id: str) -> None:
-        s = self.state.pop(request_id, None)
-        self.done_seen.pop(request_id, None)
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            s = self.state.pop(request_id, None)
+            self.done_seen.pop(request_id, None)
         if s is None or s.payload is None:
             return
         else:
             pass
 
         # Flush any remaining pending tokens (e.g. truncated UTF-8 on max_tokens).
+        leftover = ""
         if s.pending_tokens:
             leftover = self.tokenizer.decode(s.pending_tokens, skip_special_tokens=True)
-            if leftover:
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=request_id,
-                        type="stream",
-                        target=None,
-                        data={
-                            "text": leftover,
-                            "modality": "text",
-                            "stage_name": self.stage_name,
-                        },
-                        metadata={"modality": "text"},
-                    )
-                )
-            else:
-                pass
         else:
             pass
 
         is_streaming = bool((s.payload.request.params or {}).get("stream", False))
         result = self.build_result(s.payload, is_streaming=is_streaming)
         s.payload.data = result
-        self.outbox.put(
-            OutgoingMessage(
-                request_id=request_id,
-                type="result",
-                data=s.payload,
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            if leftover:
+                self.emit_text_delta(request_id, leftover)
+            else:
+                pass
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="result",
+                    data=s.payload,
+                )
             )
-        )
 
     def build_result(
         self, payload: StagePayload, *, is_streaming: bool = False
