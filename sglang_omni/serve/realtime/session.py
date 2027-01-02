@@ -14,6 +14,7 @@ from typing_extensions import Unpack
 from sglang_omni.audio.semantic_vad import SemanticEOUModel, SemanticVADConfig
 from sglang_omni.audio.vad import Emit, StreamingVAD, VADConfig, VADEvent, offsets_to_ms
 from sglang_omni.client import Client, GenerateRequest, Message, SamplingParams
+from sglang_omni.client.types import UsageInfo
 from sglang_omni.serve.realtime.audio_buffer import RealtimeAudioBuffer
 from sglang_omni.serve.realtime.events import (
     ClientEvent,
@@ -728,7 +729,7 @@ class RealtimeSession:
         self.active_response_has_audio = wants_audio
         text_acc: list[str] = []
         finish_reason = "stop"
-        usage: dict[str, int | float | None] | None = None
+        usage: UsageInfo | None = None
         saw_audio = False
         text_done = False
         audio_done = False
@@ -891,10 +892,11 @@ class RealtimeSession:
                         finish_reason = chunk.finish_reason
                     else:
                         pass
-                    if chunk.usage is not None:
-                        usage = dataclasses.asdict(chunk.usage)
-                    else:
-                        pass
+                else:
+                    pass
+                # note (panxyz123): engine usage is cumulative, so keep the latest one whichever chunk carries it.
+                if chunk.usage is not None:
+                    usage = chunk.usage
                 else:
                     pass
 
@@ -1053,7 +1055,7 @@ class RealtimeSession:
         include_audio: bool,
         status: str,
         reason: str,
-        usage: dict[str, int | float | None] | None,
+        usage: UsageInfo | None,
     ) -> None:
         content: list[dict[str, str]] = [{"type": "text", "text": response_text}]
         if include_audio:
@@ -1077,7 +1079,7 @@ class RealtimeSession:
                             "content": content,
                         }
                     ],
-                    "usage": usage,
+                    "usage": (usage.to_response_usage() if usage is not None else None),
                 },
             )
         )
