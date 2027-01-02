@@ -221,7 +221,7 @@ LAYOUT_JS = (
 # What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
 # click lands on the element that was there, with the same text but for digits.
 IN_PLACE_JS = (
-    f"([layout,points,eased,again,checkContext,repeatWords])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
+    f"([layout,points,eased,again,checkContext,repeatWords,clickId])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
     "const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
     # Whether the text of a row, more than the control's own, only grew in one place after its start.
@@ -229,6 +229,24 @@ IN_PLACE_JS = (
     "while(i<a.length&&a[i]===b[i])i++;return again&&i>0&&a!==own&&b.slice(i).endsWith(a.slice(i))};"
     "let current;const controls=()=>current??=all();const target=()=>{"
     "const found=points.map(([aim,land])=>{const path=under(...land),cover=path.at(-1);"
+    # Note (Ziyue Tao): read at the final hit test, since an earlier click can change the next control.
+    "if(clickId){"
+    "const target=()=>{const e=up(under(...land).at(-1),'label,input,[aria-checked],[aria-pressed]');"
+    "return e?.matches('label')?e.control:e};"
+    "const node=target();"
+    "if(node&&node.matches('input[type=radio],input[type=checkbox],[aria-pressed],[aria-checked]')){const parent=node.parentElement;"
+    "const key=()=>['id','role','type','aria-label','aria-labelledby','data-key','data-id','aria-rowindex'].map(a=>node.getAttribute(a));"
+    "const identity=JSON.stringify(key());"
+    "const read=()=>{if(!node.isConnected||node.parentElement!==parent||JSON.stringify(key())!==identity||"
+    "!enabled(node)||node.indeterminate||node.closest('[aria-busy=true],[aria-hidden=true],[hidden]'))return null;"
+    "const native=node.matches('input[type=checkbox],input[type=radio]');"
+    "const checked=node.getAttribute('aria-checked'),pressed=node.getAttribute('aria-pressed');"
+    "if((native||checked!==null)&&pressed!==null)return null;"
+    "if(native&&checked!==null&&checked!==String(node.checked))return null;"
+    "const value=native?String(node.checked):checked??pressed;"
+    "return value==='true'||value==='false'?value:null};"
+    "const before=read();if(before!==null)(layout.clicks??=new Map()).set(clickId,"
+    "{node,before,now:()=>target()===node?read():null});}}"
     "const still=e=>{const before=layout.seen.get(e);if(!before||!on(before[0],...land))return false;"
     "const [name,old,visible,label]=before[1],[next,now,seen]=mark(e);"
     "return bare(next)===bare(name)&&seen===visible&&(bare(now)===bare(old)||grown(old,now,label))};"
@@ -266,6 +284,13 @@ IN_PLACE_JS = (
     "const key=actionKey(c);if(key)add(after,key,enabled(c))}"
     "return [placed,before.size!==after.size||[...before].some(([key,count])=>after.get(key)!==count)]}"
 )
+UNCHANGED_CLICKS_JS = """(layout,ids)=>{
+  const clicks=ids.map(id=>layout.clicks?.get(id));
+  const distinct=clicks.filter(c=>c&&clicks.filter(d=>d?.node===c.node).length===1);
+  if(distinct.length<2)return [];
+  return clicks.map(c=>distinct.includes(c)&&c.before===c.now() ? (c.before==='true'?'on':'off') : null);
+}"""
+
 # The element at a point of a document, or the one with the focus, through its open shadow roots.
 INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"

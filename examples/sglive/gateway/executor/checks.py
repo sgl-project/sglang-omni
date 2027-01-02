@@ -1437,6 +1437,15 @@ class PageChecks:
             # The element went away with its page or frame.
             return True
 
+    @property
+    def observe_clicks(self) -> bool:
+        return (
+            settings.action_observation
+            and not DESKTOP
+            and not CLIENT
+            and STYLE == "line"
+        )
+
     async def laid_out(self) -> JSHandle | None:
         """The page's controls and their places, or None while the page cannot be read."""
         return await self.held(LAYOUT_JS)
@@ -1450,13 +1459,22 @@ class PageChecks:
         *,
         check_context: bool = False,
         repeat_words: list[str] | None = None,
+        click_id: int | None = None,
     ) -> tuple[bool | None, bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
             return None, False
-        arguments = [layout, points, again or acted, again, check_context, repeat_words]
+        arguments = [
+            layout,
+            points,
+            again or acted,
+            again,
+            check_context,
+            repeat_words,
+            click_id,
+        ]
         try:
             result = await self.answered(self.page.evaluate(IN_PLACE_JS, arguments))
             return result if check_context else (result, False)
@@ -1564,6 +1582,13 @@ class PageChecks:
                         and not spatial
                         and (not changed or again),
                         repeat_words=repeat_words,
+                        click_id=(
+                            self.action_id
+                            if self.observe_clicks
+                            and action["action"] == "click"
+                            and not action.get("modifiers")
+                            else None
+                        ),
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
