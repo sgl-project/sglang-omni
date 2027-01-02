@@ -107,7 +107,7 @@ from gateway.executor.screen import (
     reacted_to_send,
     screen_change,
 )
-from gateway.executor.tabs import DOWNLOAD_ENDS, DOWNLOAD_FAILED, DOWNLOAD_STARTED, Tabs
+from gateway.executor.tabs import DOWNLOAD_ENDS, DOWNLOAD_STARTED, Tabs
 from gateway.executor.targets import changed_under, control_key
 from gateway.executor.task_speech import (
     PlannedClick,
@@ -1253,6 +1253,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 # Drawing and later actions in the same reply can refresh the screenshot before dispatch.
                 planned_zoom = self.browser_zoom
                 # What judging this look changes, for a new look at the same step.
+                dialogs = self.tabs.dialogs
                 before_look = (
                     history.copy(),
                     outcome,
@@ -1260,7 +1261,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.table,
                     self.page_lines,
                     self.load_stopped,
-                    self.tabs.dialogs,
+                    dialogs,
                     idle_waits,
                     idle_scrolls_since,
                     held_for_note,
@@ -1597,10 +1598,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     is_download = history_parts(recent_screen_actions[-1])[
                         1
                     ].startswith(DOWNLOAD_STARTED)
+                    first_download = next(
+                        (name for kind, name in dialogs if kind == "download"), None
+                    )
                     is_unsaved = (
                         is_download
-                        and DOWNLOAD_FAILED
-                        in history[screen_action_history_indices[-1]]
+                        and first_download is not None
+                        and ("download failed", first_download) in dialogs
                     )
                     await self.emit(
                         {
