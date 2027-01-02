@@ -154,7 +154,7 @@ DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 
-EVENT_DRIVEN = os.environ.get("EXECUTOR_EVENT_DRIVEN", "0") == "1"
+EVENT_DRIVEN = os.environ.get("EXECUTOR_EVENT_DRIVEN", "1") == "1"
 WAIT_INSTRUCTION = (
     "wait                 the requested task is active but the page or opponent is not ready; "
     "wait for a new observation and decide again. Do not use ignore or done just because no action is available."
@@ -776,7 +776,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             return True
 
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
-        if EVENT_DRIVEN and wait_pace is None:
+        if (
+            EVENT_DRIVEN
+            and wait_pace is None
+            and os.environ.get("EXECUTOR_EVENT_DRIVEN") == "1"
+        ):
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame = None
         pending_pure_wait = False

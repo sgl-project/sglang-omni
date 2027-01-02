@@ -113,10 +113,20 @@ class Run:
         )
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
+        self.real_observe_settle, self.agent.observe_settle = (
+            self.agent.observe_settle,
+            self.observe_settle,
+        )
 
     async def settle(self, *args) -> bytes | None:
         self.settling = True
         shot = await self.real_settle(*args)
+        self.settling = False
+        return shot
+
+    async def observe_settle(self, *args, **kwargs) -> ScreenSample | None:
+        self.settling = True
+        shot = await self.real_observe_settle(*args, **kwargs)
         self.settling = False
         return shot
 

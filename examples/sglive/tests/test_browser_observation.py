@@ -3,6 +3,9 @@
 import asyncio
 import base64
 import io
+import os
+import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -1534,6 +1537,25 @@ def test_adaptive_wait_eligibility_and_prompt(
                 assert prompt == upstream_prompt
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("setting,enabled", [(None, True), ("0", False), ("1", True)])
+def test_event_driven_shipped_default(setting: str | None, enabled: bool) -> None:
+    environment = os.environ.copy()
+    environment.pop("EXECUTOR_EVENT_DRIVEN", None)
+    if setting is not None:
+        environment["EXECUTOR_EVENT_DRIVEN"] = setting
+    result = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            "from gateway.executor.executor import EVENT_DRIVEN; print(EVENT_DRIVEN)",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env=environment,
+        text=True,
+    )
+    assert result.strip() == str(enabled)
 
 
 @pytest.mark.parametrize("event_driven", [False, True])
