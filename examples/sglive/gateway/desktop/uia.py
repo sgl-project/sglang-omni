@@ -318,6 +318,7 @@ def _nearby_text(control, walker) -> str:
                             if (
                                 nested.CurrentControlType == UIA.UIA_TextControlTypeId
                                 and not _is_offscreen(nested)
+                                and not _is_password(nested)
                             ):
                                 nested_text = _normalized_name(nested) or (
                                     " ".join(_element_value(nested).split())[
@@ -348,6 +349,13 @@ def _nearby_text(control, walker) -> str:
     return "\n".join(texts)
 
 
+def _is_checkout_url(url: str) -> bool:
+    try:
+        return is_checkout(url)
+    except ValueError:
+        return False
+
+
 def _control_risk(control, labels: tuple[str, ...], walker) -> tuple[bool, bool]:
     """Return (checkout, has_contextual_risk) for a Windows UIA button control."""
     has_contextual_risk = False
@@ -367,7 +375,7 @@ def _control_risk(control, labels: tuple[str, ...], walker) -> tuple[bool, bool]
         else:
             pass
     checkout = not any(LEAVES.search(text) for text in labels) and any(
-        is_checkout(url) for url in _page_urls(control, walker)
+        _is_checkout_url(url) for url in _page_urls(control, walker)
     )
     return checkout, has_contextual_risk
 
@@ -523,7 +531,7 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
     if (
         for_focus
         and leaf_type in LINE_CONTROL_TYPES
-        and any(is_checkout(url) for url in _page_urls(element, walker))
+        and any(_is_checkout_url(url) for url in _page_urls(element, walker))
     ):
         result["checkout_enter"] = True
     else:

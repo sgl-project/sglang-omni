@@ -961,3 +961,98 @@ def test_windows_checks_ask_mark_on_checkout_button_is_not_marked_extra(
         assert runner.irreversible == []
 
     asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_same_hits_rejects_empty_label_transitions_for_checkout_and_contextual() -> (
+    None
+):
+    Hit = windows_desktop.WindowsHit
+    same_hits = windows_desktop.DesktopPage.same_hits
+
+    checkout_named = (Hit((4,), ((4,),), checkout=True), "Continue")
+    checkout_empty = (Hit((4,), ((4,),), checkout=True), "")
+    contextual_named = (Hit((4,), ((4,),), contextual_risk=True), "Delete")
+    contextual_empty = (Hit((4,), ((4,),), contextual_risk=True), "")
+    ordinary_named = (Hit((4,), ((4,),)), "Settings")
+    ordinary_empty = (Hit((4,), ((4,),)), "")
+
+    assert same_hits(1, (checkout_named,), (checkout_named,)) is True
+    assert same_hits(1, (checkout_empty,), (checkout_named,)) is False
+    assert same_hits(1, (checkout_named,), (checkout_empty,)) is False
+    assert same_hits(1, (contextual_empty,), (contextual_named,)) is False
+    assert same_hits(1, (contextual_named,), (contextual_empty,)) is False
+    # Ordinary non-risky controls keep the existing empty-label compatibility behavior.
+    assert same_hits(1, (ordinary_empty,), (ordinary_named,)) is True
+    assert same_hits(1, (ordinary_named,), (ordinary_empty,)) is True
+
+
+@ON_WINDOWS
+def test_describe_hit_ignores_malformed_document_urls_and_nested_password_text() -> (
+    None
+):
+    window = FakeTreeElement(uia.UIA.UIA_WindowControlTypeId, "Chrome", (1,))
+    outer_doc = FakeTreeElement(
+        uia.UIA.UIA_DocumentControlTypeId,
+        "Checkout",
+        (2,),
+        parent=window,
+        value="https://shop.test/checkout",
+    )
+    bad_iframe = FakeTreeElement(
+        uia.UIA.UIA_DocumentControlTypeId,
+        "Broken Frame",
+        (3,),
+        parent=outer_doc,
+        value="http://[::1",
+    )
+    cont_btn = FakeTreeElement(
+        uia.UIA.UIA_ButtonControlTypeId, "Continue", (4,), parent=bad_iframe
+    )
+    card_input = FakeTreeElement(
+        uia.UIA.UIA_EditControlTypeId, "Card number", (5,), parent=bad_iframe
+    )
+    btn_hit = uia.describe_hit(cont_btn, FakeTreeWalker)
+    assert btn_hit is not None
+    assert btn_hit.get("checkout") is True
+
+    input_hit = uia.describe_hit(card_input, FakeTreeWalker, for_focus=True)
+    assert input_hit is not None
+    assert input_hit.get("checkout_enter") is True
+
+    # Standalone malformed Document URL must not raise ValueError.
+    solo_bad_doc = FakeTreeElement(
+        uia.UIA.UIA_DocumentControlTypeId,
+        "Bad",
+        (6,),
+        parent=window,
+        value="http://[::1/checkout",
+    )
+    solo_btn = FakeTreeElement(
+        uia.UIA.UIA_ButtonControlTypeId, "Continue", (7,), parent=solo_bad_doc
+    )
+    solo_hit = uia.describe_hit(solo_btn, FakeTreeWalker)
+    assert solo_hit is not None
+    assert not solo_hit.get("checkout")
+
+    # Nested password-marked Text inside an unnamed Group must not trigger contextual risk.
+    settings_win = FakeTreeElement(uia.UIA.UIA_WindowControlTypeId, "Settings", (10,))
+    panel = FakeTreeElement(
+        uia.UIA.UIA_GroupControlTypeId, "", (11,), parent=settings_win
+    )
+    nested_group = FakeTreeElement(
+        uia.UIA.UIA_GroupControlTypeId, "", (12,), parent=panel
+    )
+    FakeTreeElement(
+        uia.UIA.UIA_TextControlTypeId,
+        "permanently deleted $99",
+        (13,),
+        parent=nested_group,
+        password=True,
+    )
+    del_btn = FakeTreeElement(
+        uia.UIA.UIA_ButtonControlTypeId, "Delete", (14,), parent=panel
+    )
+    del_hit = uia.describe_hit(del_btn, FakeTreeWalker)
+    assert del_hit is not None
+    assert not del_hit.get("contextual_risk")
