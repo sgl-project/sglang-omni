@@ -52,3 +52,32 @@ func TestBackupModelsWording(t *testing.T) {
 		t.Fatalf("old Chinese Backup services wording is still shown: %q", tt.Texts())
 	}
 }
+
+// TestBackupModelsTip: the ⓘ after the title says what the backup models are for.
+// A click on it opens the words and not the list.
+func TestBackupModelsTip(t *testing.T) {
+	previous := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previous) })
+	a, tt := newBackupModelsTestApp(t)
+	i18n.SetLocale("zh-Hans")
+	tt.SetSize(windowWidth, 1700)
+	a.navigate(modelsPath)
+	frames(tt)
+	const words = "语言模型出错或打不开时，按这里的顺序换下一个。只用于转录、翻译和改写，不用于会议和 SGLive。"
+	tip, ok := tt.Find(words)
+	if !ok {
+		t.Fatal("no ⓘ")
+	}
+	const list = "Qwen3.5 4B OptiQ (4bit)" // the first model of the order
+	tt.ClickAt(tip.X+tip.W/2, tip.Y+tip.H/2)
+	frames(tt)
+	if !tt.HasText(words) || has(tt, list) {
+		t.Fatalf("after a click on the ⓘ: words %v, list %v", tt.HasText(words), has(tt, list))
+	}
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	click(t, tt, "备用模型")
+	if !has(tt, list) {
+		t.Fatalf("a click on the row does not open the list: %q", tt.Texts())
+	}
+}

@@ -13,6 +13,9 @@ from io import FileIO
 from types import ModuleType
 from typing import Literal
 
+# Loading these takes most of a start. gateway.server needs them after the start line, which Voxt sends to a process that already waits for it.
+import anthropic  # noqa: F401
+import playwright.async_api  # noqa: F401
 import uvicorn
 from fastapi import FastAPI
 from gateway import config
@@ -22,6 +25,10 @@ from gateway.vocode import Vocode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
+
+if sys.platform == "darwin":
+    import ApplicationServices  # noqa: F401
+    import ScreenCaptureKit  # noqa: F401
 
 HOST = "127.0.0.1"
 STDIN, STDOUT, STDERR = 0, 1, 2

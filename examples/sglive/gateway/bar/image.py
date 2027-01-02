@@ -23,6 +23,9 @@ from gateway.bar.state import (
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
+    PREVIEW_LINES,
+    REQUEST_LINES,
+    SELECTION_OPACITY,
     STEP_HEIGHT,
     STEP_WIDTH,
     TEXT_SIZE,
@@ -43,6 +46,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 # Shapes are drawn this many times too large and scaled down, which is what smooths their edges.
 OVERSAMPLING = 4
+# The button that copies the selected text, as on a Mac: its height, and the gaps to the right edge of the box and to the cross over it.
+COPY_TEXT_SIZE, COPY_HEIGHT = 11, 19
+COPY_MARGIN, COPY_GAP = 7, 3
 CLEAR = (0, 0, 0, 0)
 BAR_TOP = CARD_HEIGHT + GAP
 PILL_TOP = BAR_TOP + (BAR_HEIGHT - PILL_HEIGHT) / 2
@@ -54,7 +60,7 @@ BUTTON_LEFT = CLOSE_LEFT - CIRCLE - 6
 NOT_AT_LINE_START = "，。、；：？！…—）》〉」』】〕”’％,.;:?!)]}%"
 # The cross of the box: the side of what a click reaches, and its middle from the top and the right.
 DISMISS_SIZE, DISMISS_MIDDLE = 32, 28
-# The state above the request: its middle under the top of the capsule, and where the request starts.
+# The state above the words of the user: its middle under the top of the capsule, and where the words start.
 BRIEF_MIDDLE, COMMAND_TOP = 13, 22
 
 
@@ -115,7 +121,7 @@ def draw_controls(
     top: float,
     unit: float,
 ) -> None:
-    """Draws the two round buttons with a microphone or a stop square, and a cross."""
+    """Draws the two round buttons, one with a microphone, a stop square or the signs for pause and play, and a cross."""
     middle = top + BAR_HEIGHT / 2
     command = button_command(view)
     listening = view.mic_active and command == "toggle_mic"
@@ -131,7 +137,21 @@ def draw_controls(
             fill=blend(COLORS.text, 0.12),
         )
     center = BUTTON_LEFT + CIRCLE / 2
-    if command == "stop" or listening:
+    if command == "pause":
+        for left in (center - 4, center + 1):
+            pen.rounded_rectangle(
+                box(left, middle - 4.5, left + 3, middle + 4.5), unit, fill=glyph
+            )
+    elif command == "resume":
+        pen.polygon(
+            [
+                box(center - 3, middle - 5, 0, 0)[:2],
+                box(center - 3, middle + 5, 0, 0)[:2],
+                box(center + 5, middle, 0, 0)[:2],
+            ],
+            fill=glyph,
+        )
+    elif command == "stop" or listening:
         pen.rounded_rectangle(
             box(center - 4.5, middle - 4.5, center + 4.5, middle + 4.5),
             1.5 * unit,
@@ -175,6 +195,12 @@ class BarFonts:
             size=round(self.body.size * TITLE_SIZE / TEXT_SIZE)
         )
 
+    @cached_property
+    def button(self) -> ImageFont.FreeTypeFont:
+        return self.body.font_variant(
+            size=round(self.body.size * COPY_TEXT_SIZE / TEXT_SIZE)
+        )
+
 
 def blend(hex_color: str, alpha: float) -> str:
     """The color over the glass at this opacity, as one opaque color."""
@@ -214,25 +240,30 @@ def line_end(line: str, following: str) -> int:
     return cut
 
 
+def whole_characters(text: str) -> list[str]:
+    """What a reader sees as one character each, such as an emoji of several."""
+    clusters: list[str] = []
+    for character in text:
+        if clusters and (
+            unicodedata.category(character) in ("Mn", "Mc", "Me")
+            or character in "\u200d\ufe0e\ufe0f"
+            or clusters[-1].endswith("\u200d")
+        ):
+            clusters[-1] += character
+        else:
+            clusters.append(character)
+    return clusters
+
+
 def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list[str]:
     """Wrap measured Unicode text, including CJK and words without spaces."""
     lines = []
     # Note (Jiaxin Deng): measuring at every character took a second for a long reply. None is wider than this.
     widest = 4 * font.size
     for paragraph in text.split("\n"):
-        clusters: list[str] = []
-        for character in paragraph:
-            if clusters and (
-                unicodedata.category(character) in ("Mn", "Mc", "Me")
-                or character in "\u200d\ufe0e\ufe0f"
-                or clusters[-1].endswith("\u200d")
-            ):
-                clusters[-1] += character
-            else:
-                clusters.append(character)
         line = ""
         room = 0.0
-        for cluster in clusters:
+        for cluster in whole_characters(paragraph):
             room -= widest * len(cluster)
             if room < 0:
                 room = width - font.getlength(line + cluster)
@@ -265,27 +296,17 @@ def command_line_height(scale: float, fonts: BarFonts) -> int:
     return sum(fonts.body.getmetrics()) + math.ceil(scale)
 
 
-def command_lines(
-    view: BarView, scale: float, fonts: BarFonts, max_height: int | None = None
-) -> list[str]:
-    """The whole request, or as much of it as fits in half of the height there is."""
-    if not view.command:
+def command_lines(view: BarView, scale: float, fonts: BarFonts) -> list[str]:
+    """All that the user is saying, of which the capsule shows some lines."""
+    if not view.preview:
         return []
     else:
         width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
-        lines = wrapped_lines(view.command, fonts.body, width)
-    if max_height is not None:
-        room = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
-    else:
-        room = len(lines)
-    if len(lines) > room:
-        return [*lines[: room - 1], fit(lines[room - 1] + "…", fonts.body, width)]
-    else:
-        return lines
+        return wrapped_lines(view.preview, fonts.body, width)
 
 
 def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:
-    """In points. The first line of the request fits in the usual height."""
+    """In points. The first line of the words fits in the usual height."""
     more_lines = max(0, len(lines) - 1)
     return BAR_HEIGHT + more_lines * command_line_height(scale, fonts) / scale
 
@@ -294,9 +315,9 @@ def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:
 class BoxLayout:
     """The box in pixels. It shows as many lines as fit, and the user scrolls to the others."""
 
+    text: str
     lines: list[str]
     width: int
-    reply_line: int
     line_height: int
     header_height: int
     needs_height: int
@@ -306,6 +327,27 @@ class BoxLayout:
     @property
     def last_first_line(self) -> int:
         return max(0, len(self.lines) - self.visible_lines)
+
+    def line_starts(self) -> list[int]:
+        """Where each line starts in the text."""
+        starts = []
+        position = 0
+        for line in self.lines:
+            starts.append(position)
+            position += len(line)
+            # A wrapped line goes on with the next character, and a whole one ends before this.
+            position += self.text[position : position + 1] == "\n"
+        return starts
+
+
+@dataclass(kw_only=True, frozen=True)
+class Selection:
+    """The characters that the user selected, and what the button beside them says, if it shows."""
+
+    start: int
+    end: int
+    label: str = ""
+    is_copied: bool = False
 
 
 def box_layout(
@@ -342,9 +384,9 @@ def box_layout(
         pass
     visible_lines = max(1, min(len(lines), int((limit - around) / line_height)))
     return BoxLayout(
+        text=content.text,
         lines=lines,
         width=round(box_size[0] * scale),
-        reply_line=len(before_lines),
         line_height=line_height,
         header_height=header_height,
         needs_height=needs_height,
@@ -357,47 +399,165 @@ def box_layout(
     )
 
 
-def draw_box(
+def request_layout(
+    request: str, width: int, scale: float, fonts: BarFonts, max_height: float
+) -> BoxLayout:
+    """The last request that SGLive took, in a box as wide as the capsule, in pixels."""
+    lines = wrapped_lines(request, fonts.body, width - (PADDING + CROSS_ROOM) * scale)
+    line_height = round(LINE_HEIGHT * scale)
+    around = 2 * PADDING * scale
+    room = max(1, int((max_height - around) / line_height))
+    visible_lines = min(len(lines), REQUEST_LINES, room)
+    return BoxLayout(
+        text=request,
+        lines=lines,
+        width=width,
+        line_height=line_height,
+        header_height=0,
+        needs_height=0,
+        height=round(around + visible_lines * line_height),
+        visible_lines=visible_lines,
+    )
+
+
+def line_at(layout: BoxLayout, first_line: int, y: float, scale: float) -> int:
+    """The shown line at this height, or the nearest one."""
+    index = math.floor(
+        (y - PADDING * scale - layout.header_height) / layout.line_height
+    )
+    return first_line + max(0, min(index, layout.visible_lines - 1))
+
+
+def is_over_text(
+    layout: BoxLayout,
+    first_line: int,
+    point: tuple[float, float],
+    scale: float,
+    fonts: BarFonts,
+) -> bool:
+    x, y = point[0] - PADDING * scale, point[1] - PADDING * scale - layout.header_height
+    if not 0 <= y < layout.visible_lines * layout.line_height:
+        return False
+    else:
+        line = layout.lines[line_at(layout, first_line, point[1], scale)]
+        return 0 <= x < fonts.body.getlength(drawable(line))
+
+
+def character_at(
+    layout: BoxLayout,
+    first_line: int,
+    point: tuple[float, float],
+    scale: float,
+    fonts: BarFonts,
+) -> int:
+    """The place between two characters of the text that is nearest to this point."""
+    index = line_at(layout, first_line, point[1], scale)
+    line = layout.lines[index]
+    places = [0]
+    for cluster in whole_characters(line):
+        places.append(places[-1] + len(cluster))
+    x = point[0] - PADDING * scale
+    return layout.line_starts()[index] + min(
+        places,
+        key=lambda place: abs(fonts.body.getlength(drawable(line[:place])) - x),
+    )
+
+
+def copy_button_frame(
+    layout: BoxLayout, label: str, scale: float, fonts: BarFonts
+) -> tuple[float, float, float, float]:
+    """The left, top, right and bottom of the button under the cross, or beside it in a box of one line."""
+    right = layout.width - COPY_MARGIN * scale
+    width = math.ceil(fonts.button.getlength(label)) + 10 * scale
+    top = min(
+        (DISMISS_MIDDLE + DISMISS_SIZE / 4 + COPY_GAP) * scale,
+        layout.height - (COPY_HEIGHT + COPY_GAP) * scale,
+    )
+    return right - width, top, right, top + COPY_HEIGHT * scale
+
+
+def draw_copy_button(
+    base: Image.Image,
+    layout: BoxLayout,
+    selection: Selection,
+    scale: float,
+    fonts: BarFonts,
+) -> None:
+    frame = copy_button_frame(layout, selection.label, scale, fonts)
+    left, top, right, bottom = map(round, frame)
+    large = Image.new(
+        "RGBA", ((right - left) * OVERSAMPLING, (bottom - top) * OVERSAMPLING), CLEAR
+    )
+    ImageDraw.Draw(large).rounded_rectangle(
+        (0, 0, large.width - 1, large.height - 1),
+        large.height / 2,
+        fill=COLORS.control,
+    )
+    base.alpha_composite(scaled_down(large), (left, top))
+    ImageDraw.Draw(base).text(
+        ((left + right) / 2, (top + bottom) / 2),
+        selection.label,
+        font=fonts.button,
+        fill=COLORS.secondary,
+        anchor="mm",
+    )
+
+
+def draw_request(
+    layout: BoxLayout, first_line: int, scale: float, fonts: BarFonts
+) -> Image.Image:
+    size = layout.width * OVERSAMPLING, int(layout.height) * OVERSAMPLING
+    large = Image.new("RGBA", size, CLEAR)
+    ImageDraw.Draw(large).rounded_rectangle(
+        (0, 0, large.width - 1, large.height - 1),
+        16 * scale * OVERSAMPLING,
+        fill=COLORS.face + f"{round(255 * GLASS_OPACITY):02x}",
+        outline=COLORS.edge,
+        width=round(1.4 * scale * OVERSAMPLING),
+    )
+    picture = scaled_down(large)
+    draw_lines(ImageDraw.Draw(picture), layout, first_line, scale, fonts)
+    return picture
+
+
+def draw_lines(
     pen: ImageDraw.ImageDraw,
-    view: BarView,
     layout: BoxLayout,
     first_line: int,
     scale: float,
     fonts: BarFonts,
+    selection: Selection | None = None,
 ) -> None:
-    content = box_content(view)
+    """The lines that fit, and where they are among all of them."""
     padding = PADDING * scale
-    width = layout.width - 2 * padding
-    half_line = LINE_HEIGHT * scale / 2
-    pen.text(
-        (padding, padding + half_line),
-        fit(content.title, fonts.small, width - (CROSS_ROOM - PADDING) * scale),
-        font=fonts.small,
-        fill=COLORS.secondary,
-        anchor="lm",
-    )
     top = padding + layout.header_height
     shown = layout.lines[first_line : first_line + layout.visible_lines]
+    starts = layout.line_starts()[first_line:] if selection is not None else []
+    for start, (index, line) in zip(starts, enumerate(shown)):
+        left, right = (
+            padding
+            + fonts.body.getlength(
+                drawable(line[: max(0, min(place - start, len(line)))])
+            )
+            for place in (selection.start, selection.end)
+        )
+        if right > left:
+            line_top = top + index * layout.line_height
+            pen.rectangle(
+                (left, line_top, right - 1, line_top + layout.line_height - 1),
+                fill=blend(COLORS.accent, SELECTION_OPACITY),
+            )
+        else:
+            pass
     for index, line in enumerate(shown):
         pen.text(
-            (padding, top + index * layout.line_height + half_line),
+            (padding, top + index * layout.line_height + LINE_HEIGHT * scale / 2),
             drawable(line),
             font=fonts.body,
             fill=COLORS.text,
             anchor="lm",
         )
-    if content.needs:
-        pen.text(
-            (padding, layout.height - padding - half_line),
-            fit(content.needs, fonts.small, width),
-            font=fonts.small,
-            fill=PHASE_COLORS[Phase.CONFIRMING],
-            anchor="lm",
-        )
-    else:
-        pass
     if layout.last_first_line:
-        # Where the shown lines are among all of them.
         track = layout.visible_lines * layout.line_height / len(layout.lines)
         right = layout.width - 5 * scale
         pen.rounded_rectangle(
@@ -414,6 +574,39 @@ def draw_box(
         pass
 
 
+def draw_box(
+    pen: ImageDraw.ImageDraw,
+    view: BarView,
+    layout: BoxLayout,
+    first_line: int,
+    scale: float,
+    fonts: BarFonts,
+    selection: Selection | None,
+) -> None:
+    content = box_content(view)
+    padding = PADDING * scale
+    width = layout.width - 2 * padding
+    half_line = LINE_HEIGHT * scale / 2
+    pen.text(
+        (padding, padding + half_line),
+        fit(content.title, fonts.small, width - (CROSS_ROOM - PADDING) * scale),
+        font=fonts.small,
+        fill=COLORS.secondary,
+        anchor="lm",
+    )
+    draw_lines(pen, layout, first_line, scale, fonts, selection)
+    if content.needs:
+        pen.text(
+            (padding, layout.height - padding - half_line),
+            fit(content.needs, fonts.small, width),
+            font=fonts.small,
+            fill=PHASE_COLORS[Phase.CONFIRMING],
+            anchor="lm",
+        )
+    else:
+        pass
+
+
 def draw_base(
     view: BarView,
     scale: float,
@@ -425,13 +618,20 @@ def draw_base(
     box: BoxLayout | None = None,
     capsule_left: float = 0,
     capsule_size: tuple[float, float] = (WIDTH, BAR_HEIGHT),
+    selection: Selection | None = None,
+    words: list[str] | None = None,
 ) -> Image.Image:
-    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which a long request makes higher than this size."""
-    request = command_lines(view, scale, fonts, max_height) if controls else []
+    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which long words make higher than this size. Without the lines of the live words it shows the newest."""
+    if not controls:
+        words = []
+    elif words is None:
+        words = command_lines(view, scale, fonts)[-PREVIEW_LINES:]
+    else:
+        pass
     capsule_width = capsule_size[0]
-    bar_height = max(capsule_size[1], capsule_height(request, scale, fonts))
+    bar_height = max(capsule_size[1], capsule_height(words, scale, fonts))
     if max_height is not None:
-        # What the request adds to the capsule is taken from the box or the card.
+        # What the words add to the capsule is taken from the box or the card.
         max_height -= round((bar_height - BAR_HEIGHT) * scale)
     else:
         pass
@@ -528,7 +728,9 @@ def draw_base(
             width=round(1.4 * unit),
         )
 
-    if question or view.voice or box is not None:
+    # With controls the request has a box of its own, under the capsule.
+    voice = "" if controls else view.voice
+    if question or voice or box is not None:
         edge = COLORS.edge if box is not None else blend(COLORS.accent, 0.72)
         rounded(0, 0, width, drawn_height, 16, glass, edge)
         if box is not None:
@@ -580,7 +782,11 @@ def draw_base(
     pen = ImageDraw.Draw(base)
     middle = (controls_top + BAR_HEIGHT / 2) * scale + repeated
     if box is not None:
-        draw_box(pen, view, box, first_line, scale, fonts)
+        draw_box(pen, view, box, first_line, scale, fonts, selection)
+        if selection is not None and selection.label:
+            draw_copy_button(base, box, selection, scale, fonts)
+        else:
+            pass
     elif question:
         for index, line in enumerate(lines):
             pen.text(
@@ -597,7 +803,7 @@ def draw_base(
             fill=COLORS.secondary,
             anchor="lt",
         )
-    elif view.voice:
+    elif voice:
         pen.text(
             (26 * scale, 18 * scale),
             VOICE_TITLE,
@@ -607,7 +813,7 @@ def draw_base(
         )
         pen.text(
             (14 * scale, (CARD_HEIGHT - 18) * scale),
-            fit(drawable(view.voice), fonts.body, (WIDTH - 28) * scale),
+            fit(drawable(voice), fonts.body, (WIDTH - 28) * scale),
             font=fonts.body,
             fill=COLORS.secondary,
             anchor="lm",
@@ -622,7 +828,7 @@ def draw_base(
     status_width = (status_right - STATUS_LEFT) * scale
     text_left = (capsule_left + STATUS_LEFT) * scale
     text_top = bar_top * scale + repeated
-    if request:
+    if words:
         pen.text(
             (text_left, text_top + BRIEF_MIDDLE * scale),
             fit(drawable(view.brief), fonts.small, status_width),
@@ -630,7 +836,7 @@ def draw_base(
             fill=COLORS.secondary,
             anchor="lm",
         )
-        for index, line in enumerate(request):
+        for index, line in enumerate(words):
             line_top = COMMAND_TOP * scale + index * command_line_height(scale, fonts)
             pen.text(
                 (text_left, text_top + line_top),

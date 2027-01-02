@@ -38,6 +38,10 @@ func TestGlobalResultShowsOneVisibleMatch(t *testing.T) {
 		navRowMark(c, "row", "Dictionary", "Helps polishing", "Off", nil, func() {}, "Family name")
 	}
 	tip := func(c *ui.Context) { settingRowNoteTip(c, "row", "Hints", "Secret tip", "Shown note", func() {}) }
+	library := func(c *ui.Context) {
+		state := settingsStorageViewState{ModelPath: "~/models", ModelNote: "Shared by all apps"}
+		modelFolderRows(c, state, nil, &settingsStorageLocalUI{}, func(string, string, string) {})
+	}
 	for _, test := range []struct {
 		query, title, text string
 		build              func(*ui.Context)
@@ -48,6 +52,7 @@ func TestGlobalResultShowsOneVisibleMatch(t *testing.T) {
 		{"family", "Dictionary", "", row},
 		{"secret", "Hints", "", tip},
 		{"shown", "Hints", "Shown note", tip},
+		{"shared", "Model library", "Shared by all apps", library},
 	} {
 		settingsSearchQuery, settingsSearchIndexing, settingsSearchIndexResults = test.query, true, nil
 		ui.NewTester(func(c *ui.Context) {

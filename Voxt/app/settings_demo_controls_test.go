@@ -48,12 +48,12 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "keep history", fixture: "en/settings-storage-normal", scroll: "Keep a history", steps: historySteps("Keep a history"), want: []string{"setKeepHistory false"}},
 		{name: "keep audio", fixture: "en/settings-storage-normal", scroll: "Keep recordings", steps: historySteps("Keep recordings"), want: []string{"setKeepAudio false"}},
 		{name: "privacy history settings", fixture: "en/settings-storage-normal", scroll: "Keep for", steps: settingsDemoSelect("Keep for", ui.KeyEnd), want: []string{"setHistoryKeep 7"}},
-		{name: "clear history", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history…", "Delete history"), want: []string{"clearHistory"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "clear history", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history", "Delete history"), want: []string{"clearHistory"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsForm.clearHistoryAsk {
 				t.Fatal("clear confirmation stayed open")
 			}
 		}},
-		{name: "clear history cancel", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history…", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "clear history cancel", fixture: "en/settings-storage-normal", scroll: "Clear history", steps: historySteps("Clear history", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsForm.clearHistoryAsk {
 				t.Fatal("clear confirmation stayed open")
 			}

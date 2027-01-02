@@ -26,9 +26,7 @@ func TestStorageHasOneSimpleLibraryExportEntry(t *testing.T) {
 	oldSave := chooseExportFile
 	chooseExportFile = func(_ *app, _, name string, _ func(string)) { suggested = name }
 	t.Cleanup(func() { chooseExportFile = oldSave })
-	clickControl(t, tt, "Library")
-	frames(tt)
-	click(t, tt, "Export…")
+	click(t, tt, "Export")
 	click(t, tt, "Choose location…")
 	if filepath.Ext(suggested) != ".voxtlibrary" {
 		t.Fatalf("export suggested %q, want a .voxtlibrary file", suggested)

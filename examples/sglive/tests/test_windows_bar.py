@@ -98,7 +98,7 @@ def test_a_click_reaches_the_button_that_is_drawn_under_it() -> None:
 
 
 class FakeWindow:
-    """One of the windows beside the pointer."""
+    """One of the windows beside the capsule."""
 
     def __init__(self, handle: int) -> None:
         self.tk = MagicMock(winfo_id=lambda: handle)
@@ -125,7 +125,10 @@ class FakeWindows:
     """The bar's program on a Tk without a window: the test sends views and mouse events, and reads what the bar writes."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, has_field: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        has_field: bool = False,
+        types_replies: bool = False,
     ) -> None:
         self.user = MagicMock()
         gdi, shcore = MagicMock(), MagicMock()
@@ -143,15 +146,20 @@ class FakeWindows:
         specification.loader.exec_module(self.module)
         self.style = 0
         self.places: list[tuple[int, int]] = []
+        self.size = 0, 0
+        self.picture = b""
         self.handlers: dict[str, Callable[[SimpleNamespace], None]] = {}
-        # The windows beside the pointer, made in this order.
-        self.reply, self.step = FakeWindow(2), FakeWindow(3)
-        self.toplevels = [self.reply, self.step]
+        # The windows beside the capsule, made in this order.
+        self.reply, self.step, self.request = map(FakeWindow, (2, 3, 4))
+        self.toplevels = [self.reply, self.step, self.request]
         self.user.ShowWindow.side_effect = self.show_window
         self.polls: list[Callable[[], None]] = []
         self.views: queue.Queue[BarView | None] = queue.Queue()
         self.output = io.StringIO()
         self.buffers: list[ctypes.Array[ctypes.c_char]] = []
+        # A window keeps its bitmap until its picture has another size.
+        self.bitmaps: dict[int, ctypes.Array[ctypes.c_char]] = {}
+        self.new_bitmap: ctypes.Array[ctypes.c_char] | None = None
         self.user.GetWindowLongW.side_effect = lambda window, index: (
             self.window(window) or self
         ).style
@@ -182,11 +190,15 @@ class FakeWindows:
             pass
         monkeypatch.setattr(self.module, "load_font", lambda names, size: FONTS.body)
         monkeypatch.setattr(self.module, "start_reading", lambda: self.views)
+        if not types_replies:
+            monkeypatch.setattr(self.module.ReplyTyping, "shown", lambda _, view, now: view)  # fmt: skip
+        else:
+            pass
         monkeypatch.setattr(sys, "argv", ["windows", "--controls"])
         monkeypatch.setattr(sys, "stdout", self.output)
 
     def window(self, handle: int) -> FakeWindow | None:
-        return {2: self.reply, 3: self.step}.get(handle)
+        return {2: self.reply, 3: self.step, 4: self.request}.get(handle)
 
     def set_style(self, window: int, index: int, style: int) -> None:
         shown = self.window(window)
@@ -208,18 +220,26 @@ class FakeWindows:
         area._obj.right, area._obj.bottom = 1280, 800
 
     def place(self, window: int, screen: int, corner, size, *_: int) -> None:
+        if self.new_bitmap is not None:
+            self.bitmaps[window], self.new_bitmap = self.new_bitmap, None
+        else:
+            pass
+        picture = self.bitmaps[window].raw
         shown = self.window(window)
         if shown is None:
             self.places.append((corner._obj.x, corner._obj.y))
+            self.size = size._obj.cx, size._obj.cy
+            self.picture = picture
         else:
             shown.frame = corner._obj.x, corner._obj.y, size._obj.cx, size._obj.cy
-            shown.picture = self.buffers[-1].raw
+            shown.picture = picture
 
     def create_bitmap(
         self, memory: int, header: ctypes.c_void_p, kind: int, pixels, *_: int | None
     ) -> int:
         size = header._obj.biWidth * -header._obj.biHeight * 4
-        self.buffers.append(ctypes.create_string_buffer(size))
+        self.new_bitmap = ctypes.create_string_buffer(size)
+        self.buffers.append(self.new_bitmap)
         pixels._obj.value = ctypes.addressof(self.buffers[-1])
         return 100 + len(self.buffers)
 

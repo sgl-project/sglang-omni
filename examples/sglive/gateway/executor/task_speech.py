@@ -139,7 +139,12 @@ class TaskSpeech:
     observed: str = ""
     pending: list[str] = field(default_factory=list)
     shown: list[str] = field(default_factory=list)
+    # Note (XXXXRT666): a typed request that resumes a pause counts for routing even before the next step.
+    pending_typed_requests: set[int] = field(default_factory=set)
+    shown_requests: list[tuple[str, bool]] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+    # The words that the last reply took as corrections and those that it dismissed, until the user is told.
+    verdict: tuple[list[str], list[str]] | None = None
 
     def reset_clicks(self) -> None:
         self.click_label = ""
@@ -210,9 +215,15 @@ class TaskSpeech:
         # Note (Zihao Wang): the matching final can clear observed while the model is still choosing the new button.
         self.revised_choice = bool(self.revised and self.preview)
         self.observed = self.preview
-        for words in self.pending:
-            self.shown.extend(sentences(words))
+        for index, words in enumerate(self.pending):
+            parts = sentences(words)
+            self.shown.extend(parts)
+            if index in self.pending_typed_requests:
+                self.shown_requests.append((words, True))
+            else:
+                self.shown_requests.extend((part, False) for part in parts)
         self.pending.clear()
+        self.pending_typed_requests.clear()
         self.revised = False
         task = ""
         if self.recheck:
@@ -321,6 +332,7 @@ class TaskSpeech:
         if first == "retain none":
             self.revised_choice = False
             self.check_progress = False
+            self.verdict = [], list(self.shown)
             self.shown.clear()
             return True
         elif not first.startswith(("retain [", 'retain "')):
@@ -363,6 +375,10 @@ class TaskSpeech:
             pass
         self.revised_choice = bool(selected) and self.total is None
         self.check_progress &= self.revised_choice
-        self.corrections.extend(words for words in self.shown if words in selected)
+        accepted = [words for words in self.shown if words in selected]
+        self.verdict = accepted, [
+            words for words in self.shown if words not in selected
+        ]
+        self.corrections.extend(accepted)
         self.shown.clear()
         return False
