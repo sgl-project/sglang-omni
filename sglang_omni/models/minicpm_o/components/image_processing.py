@@ -268,17 +268,26 @@ class MetadataOnlyImageProcessor:
         }
 
 
-@triton.jit
+# note (YzXiao101): A live stream can switch resolutions at any frame. Reuse the two axis kernels across image sizes and filter widths.
+@triton.jit(
+    do_not_specialize=[
+        "input_width",
+        "input_height",
+        "output_width",
+        "output_height",
+        "taps",
+    ]
+)
 def resize_pass(
     pixels: tl.tensor,
     coefficients: tl.tensor,
     starts: tl.tensor,
     output: tl.tensor,
-    input_width: tl.constexpr,
-    input_height: tl.constexpr,
-    output_width: tl.constexpr,
-    output_height: tl.constexpr,
-    taps: tl.constexpr,
+    input_width: tl.tensor,
+    input_height: tl.tensor,
+    output_width: tl.tensor,
+    output_height: tl.tensor,
+    taps: tl.tensor,
     horizontal: tl.constexpr,
     block_size: tl.constexpr,
     precision_bits: tl.constexpr,
