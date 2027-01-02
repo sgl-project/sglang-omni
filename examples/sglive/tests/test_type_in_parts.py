@@ -318,6 +318,80 @@ def test_a_field_that_stops_answering_is_reported(
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
 
 
+COURSE_TITLE = "Introduction to applied mathematics for engineers"
+TITLE_LIMIT = f"maxlength={len(COURSE_TITLE)}"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "third", "title", "expected", "error"),
+    [
+        ("readonly", "", "", "CS101", ["CS102", "", ""], "read-only"),
+        ("", "readonly", "", "CS101", ["CS101", "", ""], "read-only"),
+        ("", "maxlength=2", "", "CS101", ["CS101", "", ""], "maxlength"),
+        ("", "disabled", "readonly", "CS101", ["CS101", "", ""], "focus did not move"),
+        ("readonly", "", "", "", ["CS102", "A😀", "East"], ""),
+        (
+            "maxlength=5",
+            "maxlength=3 value=Mon",
+            "",
+            "CS101",
+            ["CS101", "A😀", "East"],
+            "",
+        ),
+        (TITLE_LIMIT, "", "", COURSE_TITLE, [COURSE_TITLE, "A😀", "East"], ""),
+        (
+            TITLE_LIMIT,
+            "readonly",
+            "",
+            COURSE_TITLE,
+            [COURSE_TITLE, "", ""],
+            "read-only",
+        ),
+    ],
+)
+def test_grid_cells_check_only_their_own_text(
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    second: str,
+    third: str,
+    title: str,
+    expected: list[str],
+    error: str,
+) -> None:
+    """A grid filled later cells after a rejected value or charged them to the first cell's limit."""
+    html = f"""<table><tr><td><input {first} value=CS102><td><input {second}><td><input {third}>
+    <tr><td>ENG<td>Fri<td>West<tr><td>ART<td>Wed<td>Hall</table>
+    <script>document.querySelector("input").focus();window.enters=0;
+    document.onkeydown=e=>{{if(e.key==="Enter")enters++}}</script>"""
+    pieces = [f'type_json "{title}\\tA', '😀\\tEast\\n"\n']
+
+    async def between(page: Page, runner: Executor) -> None:
+        before = title if title == COURSE_TITLE else "CS102"
+        assert await page.locator("input").first.input_value() == before
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        values = await page.locator("input").evaluate_all(
+            "fields => fields.map(e => e.value)"
+        )
+        assert values == expected
+        assert await page.evaluate("enters") == (0 if error else 1)
+        if error:
+            (failure,) = [e for e in events if e.get("status") == "failed"]
+            assert error in failure["message"]
+            assert failure["type"] == (
+                "action_feedback" if title == COURSE_TITLE else "action"
+            )
+        else:
+            assert not any(e.get("status") in ("failed", "skipped") for e in events)
+
+    run_typing(monkeypatch, [pieces, ["done"]], between, check, html)
+
+
 def test_maxlength_rejects_the_first_part_and_allows_a_shorter_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

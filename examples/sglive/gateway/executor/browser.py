@@ -71,6 +71,15 @@ from playwright.async_api import Page
 
 NUMBER_KEYS = str.maketrans("０１２３４５６７８９．－＋−", "0123456789.-+-")
 NUMBER_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+FIELD_LIMITS = (
+    "field=>!field||field.matches('body,html')?[]:"
+    "field.matches('input[type=number]:read-write')?['input','number']:"
+    "field.matches('input,textarea')&&field.maxLength>=0&&"
+    "['text','search','url','tel','email','password','textarea'].includes(field.type)"
+    "?[field.localName,field.maxLength,field.value.length,"
+    "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
+    ":[field.localName]"
+)
 READ_NUMBER = (
     "field=>field.isConnected&&field.ownerDocument.hasFocus()&&field.getRootNode().activeElement===field"
     "&&field.matches('input[type=number]:read-write')?[field.value,field.ownerDocument.getSelection().toString()]:null"
@@ -766,6 +775,10 @@ class WaitCapture:
         )
 
 
+class GridCellLocked(PlaywrightError):
+    """The focused grid input is read-only or disabled."""
+
+
 class TextTooLong(PlaywrightError):
     """The focused field cannot take this text without truncating it."""
 
@@ -1066,15 +1079,7 @@ class BrowserActions:
 
     async def focused_field_limits(self) -> list[str | int]:
         """An empty list while waiting for autofocus, otherwise the tag and any native limit."""
-        return await self.read_pressed(
-            "field=>!field||field.matches('body,html')?[]:"
-            "field.matches('input[type=number]:read-write')?['input','number']:"
-            "field.matches('input,textarea')&&field.maxLength>=0&&"
-            "['text','search','url','tel','email','password','textarea'].includes(field.type)"
-            "?[field.localName,field.maxLength,field.value.length,"
-            "field.selectionStart===null?field.ownerDocument.getSelection().toString().length:field.selectionEnd-field.selectionStart]"
-            ":[field.localName]"
-        )
+        return await self.read_pressed(FIELD_LIMITS)
 
     async def check_text_length(
         self,
@@ -1102,7 +1107,11 @@ class BrowserActions:
                 else:
                     return field
             case ["input", int(maximum), int(used), int(selected)]:
-                text = text.rstrip("\r\n")
+                # A grid distributes the rest to other fields with their own limits.
+                if "\t" in text.partition("\n")[0] and await self.grid_cell():
+                    text = text.partition("\t")[0]
+                else:
+                    text = text.rstrip("\r\n")
             case ["textarea", int(maximum), int(used), int(selected)]:
                 pass
             case _:
@@ -1295,7 +1304,7 @@ class BrowserActions:
         cell = None
         if not DESKTOP and "\t" in text_rows[0]:
             grid_page, grid_generation = self.page, self.may_act.generation
-            cell = await self.grid_cell()
+            cell = await self.grid_cell(value=text_rows[0].partition("\t")[0])
         check_dispatch(self.dispatch_permission)
         self.untyped_dictation = None
         if cell:
@@ -1330,16 +1339,21 @@ class BrowserActions:
         return cell is not None
 
     async def grid_cell(
-        self, grid: ElementHandle | None = None
+        self,
+        expected: tuple[ElementHandle, int, int] | None = None,
+        *,
+        value: str = "",
     ) -> tuple[ElementHandle, int, int] | None:
-        """The grid, row and column of the focused cell, or None if focus left the original grid."""
+        """Check the focused cell's position before checking whether its value will fit."""
+        grid = expected[0] if expected else None
         try:
             target = grid or await self.answered(self.innermost())
             if target is None:
                 return None
             position = await self.answered(
                 target.evaluate(
-                    f"(target, knownGrid) => {{const e = knownGrid ? ({INNERMOST_JS})([]) : target;"
+                    f"(target, [knownGrid, writing]) => {{const e = knownGrid ? ({INNERMOST_JS})([]) : target;"
+                    f"const limits = {FIELD_LIMITS};"
                     """
                         if (!e?.matches(":focus")) return null;
                         const cell = e.matches("input,[role=gridcell]") && !e.closest("form") && e.closest("td,[role=gridcell]");
@@ -1347,6 +1361,8 @@ class BrowserActions:
                         if (!grid || !row || (knownGrid && grid !== target)) return null;
                         const rows = [...grid.querySelectorAll("tr,[role=row]")];
                         if (!grid.matches("[role=grid]") && (rows.length < 3 || row.children.length < 3)) return null;
+                        const position = column => [rows.indexOf(row), column, writing && e.matches("input[readonly],input:disabled"),
+                            writing && e.maxLength >= 0 && e.type !== "number" ? limits(e) : null];
                         const section = row.parentElement;
                         if (cell instanceof HTMLTableCellElement && section?.rows && section.querySelector("[rowspan],[colspan]")) {
                             const coveredUntil = [];
@@ -1354,7 +1370,7 @@ class BrowserActions:
                                 let column = 0;
                                 for (const entry of line.cells) {
                                     while (coveredUntil[column] > index) column++;
-                                    if (entry === cell) return [rows.indexOf(row), column];
+                                    if (entry === cell) return position(column);
                                     if (entry.rowSpan !== 1) {
                                         const end = index + (entry.rowSpan || Infinity);
                                         for (let i = 0; i < entry.colSpan; i++) coveredUntil[column + i] = end;
@@ -1363,9 +1379,9 @@ class BrowserActions:
                                 }
                             }
                         }
-                        return [rows.indexOf(row), [...row.children].indexOf(cell)];
+                        return position([...row.children].indexOf(cell));
                     }""",
-                    grid is not None,
+                    [grid is not None, bool(value)],
                 )
             )
             if not position:
@@ -1383,9 +1399,18 @@ class BrowserActions:
                     grid = handle
             else:
                 pass
-            return grid, position[0], position[1]
         except PlaywrightError:
             return None
+        row, column, locked, limits = position
+        if expected and (grid, row, column) != expected:
+            return None
+        elif locked:
+            raise GridCellLocked("The grid cell is read-only or disabled")
+        elif limits:
+            await self.check_text_length(value, mode="dictate", limits=limits)
+        else:
+            pass
+        return grid, row, column
 
     async def type_cells(
         self,
@@ -1406,7 +1431,7 @@ class BrowserActions:
                 if down or right:
                     self.check_typing(page, generation)
                     await page.keyboard.press("Tab" if right else "Enter")
-                    if await self.grid_cell(grid) != expected:
+                    if await self.grid_cell(expected, value=value) is None:
                         raise PlaywrightError(
                             f"Typed {down} rows and {right} cells, then the focus did not move to the next cell. "
                             "Check the cells and type the rest one at a time"
@@ -1416,7 +1441,7 @@ class BrowserActions:
                 if (
                     value
                     and (commit or right + 1 < len(values) or down + 1 < len(text_rows))
-                    and await self.grid_cell(grid) != expected
+                    and await self.grid_cell(expected) is None
                 ):
                     raise PlaywrightError(
                         "Focus moved while typing. Check the cells before continuing."
@@ -1550,9 +1575,13 @@ class BrowserActions:
 
     async def type_into_page(self, text: str) -> None:
         """Types where no text field has the focus, as into a game; fails if neither the screen nor the focus changes."""
-        text = text.lstrip()
-        # Note (Jiaxin Deng): a space scrolls the page, which would look like a reaction.
-        first = text if "\n" in text.rstrip() else text.split(" ")[0]
+        # A read-only first cell may need a leading Tab to skip it.
+        if "\t" in text.partition("\n")[0] and await self.grid_cell():
+            first = text
+        else:
+            text = text.lstrip()
+            # Note (Jiaxin Deng): a space scrolls the page, which would look like a reaction.
+            first = text if "\n" in text.rstrip() else text.split(" ")[0]
         before = await self.glimpse()
         self.check_uninterrupted()
         number = await self.check_text_length(first, mode="dictate")
