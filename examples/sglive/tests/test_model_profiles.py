@@ -42,6 +42,7 @@ def anthropic_profile(**params: object) -> ModelProfile:
                 custom_temperature=False,
                 thinking_switch=False,
                 kept_screens=12,
+                faster_defaults=True,
             ),
         ),
         (
