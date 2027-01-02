@@ -59,7 +59,7 @@ func (output *windowsOutput) watchLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(output.done)
-	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+	if err := initializeAudioCOM(); err != nil {
 		fmt.Fprintln(os.Stderr, "output watch COM initialization:", err)
 		return
 	}
@@ -169,7 +169,7 @@ func (server *helperServer) serveOutputCall(id string, action func() (any, *prot
 func runOutputCOM(action func()) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+	if err := initializeAudioCOM(); err != nil {
 		return err
 	}
 	defer windows.CoUninitialize()
