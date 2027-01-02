@@ -15,14 +15,18 @@ from gateway.executor.screen import (
     VisualChange,
     action_visual_effect,
     classify_wait_change,
+    classify_wait_observation,
     localized_visual_change,
     spatial_visual_change,
 )
 
 WAIT_TIMEOUT_S = 1.5
 WAIT_FIRST_WAKE_S = 0.12
-WAIT_POLL_S = 0.2
-MIXED_WEAK_COALESCE_S = WAIT_FIRST_WAKE_S + 2 * WAIT_POLL_S
+WAIT_POLL_S = 0.1
+BOUNDED_OBSERVATION_POLL_S = 0.25
+# Weak mixed signals need time to settle independently
+# of the polling cadence.
+MIXED_WEAK_COALESCE_S = 0.52
 MAX_WAIT_COMPENSATION_S = 0.5
 MAX_WAIT_PRESSURE = 4
 MAX_SAVED_WAIT_S = 4.0
@@ -32,6 +36,60 @@ CREDIT_TOLERANCE_S = 1e-9
 
 class CaptureSample(Protocol):
     async def __call__(self, deadline: float, /) -> ScreenSample | None: ...
+
+
+def strong_previews_agree(
+    reference: ScreenSample, previous: ScreenSample, latest: ScreenSample
+) -> bool:
+    return (
+        classify_wait_change(reference, previous, strong_only=True)
+        is VisualChange.STRONG
+        and classify_wait_change(reference, latest, strong_only=True)
+        is VisualChange.STRONG
+        and classify_wait_change(previous, latest, strong_only=True)
+        is not VisualChange.STRONG
+    )
+
+
+async def confirm_preview(
+    sample: ScreenSample,
+    capture: CaptureSample,
+    deadline: float | None = None,
+    *,
+    require_agreement: bool = False,
+    reference: ScreenSample | None = None,
+) -> ScreenSample | None:
+    """Return the latest valid consecutive preview within one bounded window."""
+    started = monotonic()
+    deadline = (
+        min(deadline, started + BOUNDED_OBSERVATION_POLL_S)
+        if deadline is not None
+        else started + BOUNDED_OBSERVATION_POLL_S
+    )
+    previous = sample
+    for offset in (WAIT_POLL_S, 2 * WAIT_POLL_S):
+        at = started + offset
+        if at + CREDIT_TOLERANCE_S >= deadline:
+            return None
+        await sleep(max(0, at - monotonic()))
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            async with timeout(remaining):
+                newer = await capture(deadline)
+        except TimeoutError:
+            return None
+        if newer is None or monotonic() >= deadline:
+            return None
+        if (
+            strong_previews_agree(reference, previous, newer)
+            if reference is not None
+            else previous.same_image(newer)
+        ):
+            return newer
+        previous = newer
+    return None if require_agreement else previous
 
 
 @dataclass
@@ -52,6 +110,8 @@ class WaitPace:
     late_wake_used: bool = False
     last_wake_change: VisualChange | None = None
     observed_at: float | None = None
+    last_wait_eligible: bool = field(default=False, init=False)
+    last_wait_deadline: bool = field(default=False, init=False)
     _pending_effect: tuple[ScreenSample, ScreenSample | None] | None = field(
         default=None, init=False, repr=False
     )
@@ -184,6 +244,9 @@ class WaitPace:
         post_action_surface: Hashable | None = None,
         release_not_before: float | None = None,
     ) -> ScreenSample | None:
+        self.last_wait_eligible = False
+        confirmation_started = False
+        self.last_wait_deadline = False
         self._materialize_effect()
         baseline = self.baseline
         assert baseline is not None
@@ -262,6 +325,28 @@ class WaitPace:
             next_poll = entered + WAIT_FIRST_WAKE_S
         else:
             pass
+        admission = (
+            post_action_surface is None
+            and release_not_before is None
+            and can_probe
+            and not protect_decision_budget
+            and not self.action_pending
+            and not self.progress_credit
+            and self.remaining_steps > FINAL_DECISION_RESERVE + 1
+        )
+        self.last_wait_eligible = admission
+        bounded_observation = admission
+        weak_admissible_at = max(
+            ordinary_deadline,
+            ordinary_deadline + self.episode_saved_wait_s - weak_limit_s,
+        )
+        if bounded_observation:
+            regular_first_poll = min(
+                regular_first_poll, entered + BOUNDED_OBSERVATION_POLL_S
+            )
+            next_poll = min(next_poll, regular_first_poll)
+        else:
+            pass
         first_poll = next_poll
         observation_age_s = (
             max(0.0, entered - self.observed_at)
@@ -284,36 +369,56 @@ class WaitPace:
         released = None
         used_progress_credit = False
         observed_late_effect = False
+        confirmed_sample = None
+        previous_poll = None
         while True:
-            await sleep(max(0, min(next_poll, deadline) - monotonic()))
-            remaining = deadline - monotonic()
-            if remaining <= 0 or next_poll >= deadline:
-                break
-            probe_started = monotonic()
-            if release_not_before is not None and probe_started < release_not_before:
-                next_poll = release_not_before
-                continue
+            selected_preview = confirmed_sample is not None
+            if selected_preview:
+                sample, confirmed_sample = confirmed_sample, None
+                probe_started = monotonic()
+                accelerated_probe = False
+                strong_only = True
             else:
-                pass
-            accelerated_probe = (
-                accelerated_probe_pending
-                and probe_started + CREDIT_TOLERANCE_S < first_poll
-            )
-            accelerated_probe_pending = False
-            strong_only = accelerated_probe or (
-                fast_probe_pending
-                and probe_started + CREDIT_TOLERANCE_S < regular_first_poll
-            )
-            fast_probe_pending = fast_probe_pending and accelerated_probe
-            try:
-                async with timeout(remaining):
-                    sample = await capture(deadline)
-            except TimeoutError:
-                break
+                await sleep(max(0, min(next_poll, deadline) - monotonic()))
+                remaining = deadline - monotonic()
+                if remaining <= 0 or next_poll >= deadline:
+                    break
+                probe_started = monotonic()
+                if (
+                    release_not_before is not None
+                    and probe_started < release_not_before
+                ):
+                    next_poll = release_not_before
+                    continue
+                else:
+                    pass
+                accelerated_probe = (
+                    accelerated_probe_pending
+                    and probe_started + CREDIT_TOLERANCE_S < first_poll
+                )
+                accelerated_probe_pending = False
+                strong_only = accelerated_probe or (
+                    fast_probe_pending
+                    and probe_started + CREDIT_TOLERANCE_S < regular_first_poll
+                )
+                fast_probe_pending = fast_probe_pending and accelerated_probe
+                try:
+                    async with timeout(remaining):
+                        sample = await capture(deadline)
+                except TimeoutError:
+                    break
             if monotonic() >= deadline:
                 break
-            elif sample is not None:
+            agreed_poll = False
+            previous_candidate, previous_poll = previous_poll, None
+            if sample is not None:
+                effect_before = (
+                    self.action_effect_sample,
+                    self.effect_needs_spatial_change,
+                    observed_late_effect,
+                )
                 evidence = self.action_effect_sample
+                reference = baseline
                 if accelerated_probe:
                     change = classify_wait_change(baseline, sample, strong_only=True)
                     if change is VisualChange.STRONG:
@@ -328,9 +433,33 @@ class WaitPace:
                         reference = recovery_origin
                     else:
                         pass
-                    change = classify_wait_change(
-                        reference, sample, strong_only=strong_only
-                    )
+                    if selected_preview:
+                        change = classify_wait_change(
+                            reference, sample, strong_only=True
+                        )
+                    elif (
+                        admission
+                        and not strong_only
+                        and monotonic() + CREDIT_TOLERANCE_S < weak_admissible_at
+                    ):
+                        change = classify_wait_observation(reference, sample)
+                    else:
+                        change = classify_wait_change(
+                            reference, sample, strong_only=strong_only
+                        )
+                if admission and confirmation_started and not selected_preview:
+                    if change is VisualChange.STRONG:
+                        agreed_poll = (
+                            previous_candidate is not None
+                            and strong_previews_agree(
+                                reference, previous_candidate, sample
+                            )
+                        )
+                        previous_poll = sample
+                    else:
+                        pass
+                else:
+                    pass
                 confirms_existing_progress = (
                     change is VisualChange.STRONG
                     and evidence is not None
@@ -370,6 +499,17 @@ class WaitPace:
                     observed_late_effect = True
                 else:
                     pass
+            if (
+                bounded_observation
+                and sample is not None
+                and change is VisualChange.STRONG
+            ):
+                bounded_observation = False
+            else:
+                pass
+            poll_interval = (
+                BOUNDED_OBSERVATION_POLL_S if bounded_observation else WAIT_POLL_S
+            )
             now = monotonic()
             if accelerated_probe and now + CREDIT_TOLERANCE_S < first_poll:
                 next_poll = first_poll
@@ -377,29 +517,54 @@ class WaitPace:
                 next_poll = (
                     regular_first_poll
                     if now + CREDIT_TOLERANCE_S < regular_first_poll
-                    else now + WAIT_POLL_S
+                    else now + poll_interval
                 )
                 fast_probe_pending = False
             else:
                 next_poll = (
                     regular_first_poll
                     if strong_only and not accelerated_probe
-                    else now + WAIT_POLL_S
+                    else now + poll_interval
                 )
+            if admission and now + CREDIT_TOLERANCE_S < weak_admissible_at < deadline:
+                next_poll = min(next_poll, weak_admissible_at)
             if now >= deadline:
                 break
-            elif sample is None:
+            if (
+                admission
+                and confirmation_started
+                and not selected_preview
+                and not agreed_poll
+                and sample is not None
+                and change is VisualChange.STRONG
+            ):
+                # Keep polling, but do not commit effects from an unagreed frame.
+                (
+                    self.action_effect_sample,
+                    self.effect_needs_spatial_change,
+                    observed_late_effect,
+                ) = effect_before
+                continue
+            if sample is None:
                 continue
             elif change is VisualChange.UNCHANGED or (
                 strong_only and change is VisualChange.WEAK
             ):
+                if selected_preview:
+                    (
+                        self.action_effect_sample,
+                        self.effect_needs_spatial_change,
+                        observed_late_effect,
+                    ) = effect_before
+                    next_poll = now + WAIT_POLL_S
+                    previous_poll = None
                 continue
-            elif confirms_existing_progress:
-                self._start_episode()
             else:
                 pass
 
-            use_progress_credit = self.progress_credit and change is VisualChange.STRONG
+            use_progress_credit = (
+                self.progress_credit or confirms_existing_progress
+            ) and change is VisualChange.STRONG
             limit_s = hard_limit_s if change is VisualChange.STRONG else weak_limit_s
             credit_available_at = ordinary_deadline + (
                 self.episode_saved_wait_s - limit_s
@@ -415,6 +580,10 @@ class WaitPace:
                 if coalesce_weak
                 else credit_available_at
             )
+            if admission and change is VisualChange.WEAK:
+                release_at = max(release_at, ordinary_deadline)
+            else:
+                pass
             if protect_decision_budget and not use_progress_credit:
                 release_at = max(release_at, deadline)
             projected_episode_debt = max(
@@ -438,6 +607,37 @@ class WaitPace:
                     )
                 )
             ):
+                if (
+                    admission
+                    and change is VisualChange.STRONG
+                    and not confirmation_started
+                ):
+                    confirmation_started = True
+                    (
+                        self.action_effect_sample,
+                        self.effect_needs_spatial_change,
+                        observed_late_effect,
+                    ) = effect_before
+                    confirmed = await confirm_preview(
+                        sample,
+                        capture,
+                        deadline,
+                        require_agreement=True,
+                        reference=reference,
+                    )
+                    if confirmed is None:
+                        previous_poll = None
+                        next_poll = monotonic() + WAIT_POLL_S
+                        continue
+                    # Reevaluate tracking and admission using only the selected frame.
+                    confirmed_sample = confirmed
+                    continue
+                else:
+                    pass
+                if confirms_existing_progress:
+                    self._start_episode()
+                else:
+                    pass
                 if now < ordinary_deadline:
                     self.pressure = min(MAX_WAIT_PRESSURE, self.pressure + 1)
                 else:
@@ -450,11 +650,21 @@ class WaitPace:
                 else:
                     pass
                 break
+            elif selected_preview:
+                (
+                    self.action_effect_sample,
+                    self.effect_needs_spatial_change,
+                    observed_late_effect,
+                ) = effect_before
+                next_poll = now + WAIT_POLL_S
+                previous_poll = None
+                continue
             elif not strong_only:
                 next_poll = min(next_poll, max(now, release_at))
             else:
                 pass
 
+        self.last_wait_deadline = released is None
         # Only time spent in WAIT repays the time saved by earlier visual releases.
         delta_s = WAIT_TIMEOUT_S - (monotonic() - entered)
         self.saved_wait_s = max(0.0, self.saved_wait_s + delta_s)

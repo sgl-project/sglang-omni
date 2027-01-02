@@ -105,7 +105,7 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         else:
             return await route_request(*args, **options)
 
-    async def answer(*args) -> None:
+    async def answer(*args, **options: object) -> None:
         return None
 
     monkeypatch.setattr(routing, "route_request", route)
@@ -161,7 +161,7 @@ def script_models(
     monkeypatch.setattr(routing, "judge_for_task", judge_by(route_request))
 
 
-async def ask(gateway: Gateway, text: str) -> None:
+async def ask(gateway: Gateway, text: str, **options: object) -> None:
     gateway.start_text(text, 0)
     await asyncio.wait_for(gateway.pending, timeout=30)
 
@@ -785,7 +785,7 @@ def test_switch_to_tab_after_a_detail_closes_before_the_next_preview(
                     else:
                         pass
 
-                async def judge(*args) -> str:
+                async def judge(*args, **options: object) -> str:
                     await first.close()
                     await original
                     return "other"
@@ -4207,7 +4207,7 @@ def test_a_slow_verdict_holds_only_what_cannot_be_undone(
         async with session(LIST_PAGE) as (gateway, client, page):
             asked, answered = [], asyncio.Event()
 
-            async def judge(http, url, model, text, *context) -> str:
+            async def judge(http, url, model, text, *context, **options: object) -> str:
                 asked.append(text)
                 await answered.wait()
                 if words == "lost":
@@ -4272,7 +4272,7 @@ def test_words_heard_so_far_can_hold_the_task(
                 else:
                     return words
 
-            async def judge(http, url, model, text, *context) -> str:
+            async def judge(http, url, model, text, *context, **options: object) -> str:
                 assert verdict is not None, "a plain stop needs no model"
                 return verdict
 
@@ -4321,11 +4321,11 @@ def test_a_verdict_on_the_first_words_outlives_a_pause_but_not_the_whole_verdict
         async with session(LIST_PAGE) as (gateway, client, page):
             early, final = asyncio.Event(), asyncio.Event()
 
-            async def judge_early(*context: object) -> str:
+            async def judge_early(*context: object, **options: object) -> str:
                 await early.wait()
                 return "stop"
 
-            async def judge(*context: object) -> str:
+            async def judge(*context: object, **options: object) -> str:
                 await final.wait()
                 return "ignore"
 
@@ -4418,7 +4418,7 @@ def test_long_talk_is_not_transcribed_from_its_start_every_time(
                 heard_s.append(len(audio) / 2 / speech.MIC_RATE)
                 return f"part{len(heard_s)}"
 
-            async def judge(http, url, model, text, *context) -> str:
+            async def judge(http, url, model, text, *context, **options: object) -> str:
                 judged.append(text)
                 return "ignore"
 
@@ -4820,7 +4820,7 @@ def test_a_task_reports_its_end_after_typed_words_are_judged(
                     gateway.set_composing(True)
                 return "done"
 
-            async def judge(*request: object) -> str:
+            async def judge(*request: object, **options: object) -> str:
                 await judged.wait()
                 return "change"
 

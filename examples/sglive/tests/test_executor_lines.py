@@ -47,6 +47,7 @@ def run_script(
     reply_s: float = 0,
     events: list[dict] | None = None,
     *,
+    settle_s: float = 0,
     requested_clicks: int | None = None,
     group_width: int = 1,
     on_request=None,
@@ -63,7 +64,7 @@ def run_script(
         yield replies[len(texts) - 1] if len(texts) <= len(replies) else "done"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", settle_s)
     # Some tests change the page at every look, and a draft looks once more.
     monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
@@ -3991,7 +3992,14 @@ def test_a_dead_click_followed_by_a_wait_is_stuck(
 
     events: list[dict] = []
     monkeypatch.setattr(Executor, "wait_still", still)
-    run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
+    run_script(
+        monkeypatch,
+        [turn] * 6 + ["done"],
+        check,
+        html,
+        events=events,
+        settle_s=executor_browser.SETTLE_S,
+    )
 
 
 def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
@@ -4699,6 +4707,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     )
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
@@ -4747,6 +4756,7 @@ def two_acts_on_a_mac(
         image_point=Mock(side_effect=lambda point: point),
     )
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Mail")
     page.act = AsyncMock(return_value=None)
@@ -4892,6 +4902,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
+    page.has_open_edit.return_value = False
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()

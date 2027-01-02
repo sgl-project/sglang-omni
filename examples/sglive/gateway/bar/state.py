@@ -845,6 +845,8 @@ class Bar:
         self.mic_active = False
         self.mic_pending = False
         self.mic_message = ""
+        # Whether the bar still says that SGLive has just started.
+        self.is_new = False
         self.pointer_lock_id: int | None = None
         self.last_pointer_lock_id = -1
         self.cursor_point: tuple[float, float] | None = None
@@ -1090,6 +1092,7 @@ class Bar:
                 self.pointer_lock_id = None
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
+                self.is_new = False
                 self.heard = self.task = self.asked_row = ""
                 self.live = self.request = self.earlier_request = ""
                 self.is_unread = False
@@ -1101,6 +1104,8 @@ class Bar:
                 self.is_hearing = self.is_looking = self.is_dictating = False
                 self.phase = Phase.IDLE
                 self.status = "等待指令" if chinese else READY
+        elif kind == "started":
+            self.is_new = event["shown"]
         elif kind == "mic_state" and self.connected:
             self.mic_active = event["active"]
             self.mic_pending = event.get("pending", False)
@@ -1597,6 +1602,8 @@ class Bar:
             return "没有完成" if chinese else "Not finished"
         elif self.mic_message and not self.mic_active:
             return self.mic_message
+        elif self.is_new:
+            return "SGLive 启动成功" if chinese else "SGLive is ready"
         elif self.outcome:
             return self.outcome
         elif self.mic_active:

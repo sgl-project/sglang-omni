@@ -5,8 +5,9 @@ from __future__ import annotations
 import io
 import json
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cached_property
 from math import ceil, floor
@@ -35,17 +36,71 @@ class ScreenSample:
     """Keep the comparison image only while this screenshot is in use."""
 
     data: bytes
+    _comparison_active: bool = field(
+        default=False, init=False, repr=False, compare=False
+    )
+    _source_image: Image.Image | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    @contextmanager
+    def _comparison_scope(self) -> Iterator[None]:
+        owner = not self._comparison_active
+        if owner:
+            self._comparison_active = True
+        try:
+            yield
+        finally:
+            if owner:
+                if self._source_image is not None:
+                    self._source_image.close()
+                    self._source_image = None
+                self._comparison_active = False
+
+    def _original_image(self) -> Image.Image:
+        if not self._comparison_active:
+            return Image.open(io.BytesIO(self.data))
+        if self._source_image is None:
+            self._source_image = Image.open(io.BytesIO(self.data))
+            self._source_image.load()
+        return self._source_image
 
     def same_image(self, other: ScreenSample) -> bool:
         return self.data == other.data
 
     @cached_property
+    def reduced_observation(
+        self,
+    ) -> tuple[tuple[int, int], tuple[int, int], Image.Image, Image.Image] | None:
+        try:
+            with Image.open(io.BytesIO(self.data)) as image:
+                original_size = image.size
+                if image.format != "JPEG" or image.mode != "RGB":
+                    return None
+                target = (
+                    max(128, (image.width + 7) // 8),
+                    max(80, (image.height + 7) // 8),
+                )
+                image.draft("RGB", target)
+                if image.mode != "RGB" or image.size == original_size:
+                    return None
+                image.load()
+                return (
+                    original_size,
+                    image.size,
+                    image.convert("L").resize((128, 80)),
+                    image.resize((128, 80)),
+                )
+        except (OSError, ValueError):
+            return None
+
+    @cached_property
     def gray_image(self) -> Image.Image:
-        return Image.open(io.BytesIO(self.data)).convert("L")
+        return self._original_image().convert("L")
 
     @property
     def comparison_image(self) -> Image.Image:
-        return Image.open(io.BytesIO(self.data)).convert("RGB")
+        return self._original_image().convert("RGB")
 
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
@@ -60,15 +115,11 @@ class ScreenSample:
 
     @cached_property
     def thumbnail(self) -> Image.Image:
-        return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+        return self._original_image().convert("L").resize((128, 80))
 
     @cached_property
     def pacing_thumbnail(self) -> Image.Image:
-        return (
-            Image.open(io.BytesIO(self.data))
-            .convert("RGB")
-            .resize(PACING_THUMBNAIL_SIZE)
-        )
+        return self._original_image().convert("RGB").resize(PACING_THUMBNAIL_SIZE)
 
 
 # On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
@@ -187,27 +238,28 @@ def small_change(
     grayscale_only: bool = False,
 ) -> str:
     """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
-    first, second = a.gray_image, b.gray_image
-    if first.size != second.size:
-        return ""
-    bounds = changed_bounds(ImageChops.difference(first, second))
-    if bounds is None and not grayscale_only and not a.same_image(b):
-        red, green, blue = ImageChops.difference(
-            a.comparison_image, b.comparison_image
-        ).split()
-        bounds = changed_bounds(
-            ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    with a._comparison_scope(), b._comparison_scope():
+        first, second = a.gray_image, b.gray_image
+        if first.size != second.size:
+            return ""
+        bounds = changed_bounds(ImageChops.difference(first, second))
+        if bounds is None and not grayscale_only and not a.same_image(b):
+            red, green, blue = ImageChops.difference(
+                a.comparison_image, b.comparison_image
+            ).split()
+            bounds = changed_bounds(
+                ImageChops.lighter(ImageChops.lighter(red, green), blue)
+            )
+        if bounds is None:
+            return ""
+        left, top, right, bottom = bounds
+        if pixels:
+            return f"{left} {top} to {right} {bottom}"
+        width, height = first.size
+        return (
+            f"{left * 1000 // width} {top * 1000 // height} to "
+            f"{right * 1000 // width} {bottom * 1000 // height}"
         )
-    if bounds is None:
-        return ""
-    left, top, right, bottom = bounds
-    if pixels:
-        return f"{left} {top} to {right} {bottom}"
-    width, height = first.size
-    return (
-        f"{left * 1000 // width} {top * 1000 // height} to "
-        f"{right * 1000 // width} {bottom * 1000 // height}"
-    )
 
 
 def rgb_mean_difference(difference: Image.Image) -> float:
@@ -219,17 +271,35 @@ def strong_rgb_change(before: ScreenSample, after: ScreenSample) -> bool:
     return rgb_mean_difference(difference) >= STRONG_RGB_CHANGE
 
 
+def classify_wait_observation(
+    before: ScreenSample, after: ScreenSample
+) -> VisualChange:
+    """Screen clearly unchanged eligible observations before exact classification."""
+    if type(before) is not ScreenSample or type(after) is not ScreenSample:
+        return classify_wait_change(before, after, strong_only=True)
+    if before.same_image(after):
+        return VisualChange.UNCHANGED
+    first, second = before.reduced_observation, after.reduced_observation
+    if first is not None and second is not None and first[:2] == second[:2]:
+        gray = ImageStat.Stat(ImageChops.difference(first[2], second[2])).mean[0]
+        rgb = rgb_mean_difference(ImageChops.difference(first[3], second[3]))
+        if max(gray, rgb) < 0.45:
+            return VisualChange.UNCHANGED
+    return classify_wait_change(before, after, strong_only=True)
+
+
 def classify_wait_change(
     before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
 ) -> VisualChange:
-    if before.same_image(after):
-        return VisualChange.UNCHANGED
-    elif not looks_same(before, after) or strong_rgb_change(before, after):
-        return VisualChange.STRONG
-    elif not strong_only and small_change(before, after, grayscale_only=True):
-        return VisualChange.WEAK
-    else:
-        return VisualChange.UNCHANGED
+    with before._comparison_scope(), after._comparison_scope():
+        if before.same_image(after):
+            return VisualChange.UNCHANGED
+        elif not looks_same(before, after) or strong_rgb_change(before, after):
+            return VisualChange.STRONG
+        elif not strong_only and small_change(before, after, grayscale_only=True):
+            return VisualChange.WEAK
+        else:
+            return VisualChange.UNCHANGED
 
 
 def action_visual_effect(
@@ -303,67 +373,72 @@ def structural_change(residual: Image.Image) -> bool:
 def ordinary_settle_ready(
     before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
 ) -> bool:
-    if classify_wait_change(before, after, strong_only=True) is not VisualChange.STRONG:
-        return False
-    else:
-        pass
-    residual = structural_residual(before, after)
-    if structural_change(residual):
-        return True
-    elif region is not None:
-        left, top, right, bottom = region
-        width, height = residual.size
-        bounds = (
-            floor(left * width),
-            floor(top * height),
-            ceil(right * width),
-            ceil(bottom * height),
-        )
-        if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+    with before._comparison_scope(), after._comparison_scope():
+        if (
+            classify_wait_change(before, after, strong_only=True)
+            is not VisualChange.STRONG
+        ):
             return False
-        elif ImageStat.Stat(residual.crop(bounds)).mean[0] >= MIN_ACTION_CHANGE:
-            return True
         else:
-            difference = ImageChops.difference(
-                before.pacing_thumbnail, after.pacing_thumbnail
+            pass
+        residual = structural_residual(before, after)
+        if structural_change(residual):
+            return True
+        elif region is not None:
+            left, top, right, bottom = region
+            width, height = residual.size
+            bounds = (
+                floor(left * width),
+                floor(top * height),
+                ceil(right * width),
+                ceil(bottom * height),
             )
-            return rgb_mean_difference(
-                difference.crop(bounds)
-            ) < MIN_ACTION_CHANGE and localized_visual_change(before, after)
-    else:
-        return False
+            if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+                return False
+            elif ImageStat.Stat(residual.crop(bounds)).mean[0] >= MIN_ACTION_CHANGE:
+                return True
+            else:
+                difference = ImageChops.difference(
+                    before.pacing_thumbnail, after.pacing_thumbnail
+                )
+                return rgb_mean_difference(
+                    difference.crop(bounds)
+                ) < MIN_ACTION_CHANGE and localized_visual_change(before, after)
+        else:
+            return False
 
 
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     """Detect localized structural or chromatic visual progress."""
-    if before.same_image(after):
-        return False
-    elif localized_visual_change(before, after):
-        return True
-    else:
-        pass
+    with before._comparison_scope(), after._comparison_scope():
+        if before.same_image(after):
+            return False
+        elif localized_visual_change(before, after):
+            return True
+        else:
+            pass
 
-    residual = structural_residual(before, after)
-    if structural_change(residual):
-        return True
-    else:
-        pass
+        residual = structural_residual(before, after)
+        if structural_change(residual):
+            return True
+        else:
+            pass
 
-    # A meaningful local color transition may be obscured by unrelated luminance changes.
-    a = before.pacing_thumbnail.convert("YCbCr")
-    b = after.pacing_thumbnail.convert("YCbCr")
-    difference = ImageChops.lighter(
-        ImageChops.difference(a.getchannel("Cb"), b.getchannel("Cb")),
-        ImageChops.difference(a.getchannel("Cr"), b.getchannel("Cr")),
-    )
-    mean = ImageStat.Stat(difference).mean[0]
-    bounds = difference.getbbox()
-    return (
-        mean >= STRONG_RGB_CHANGE
-        and bounds is not None
-        and ImageStat.Stat(difference.crop(bounds)).mean[0]
-        >= max(MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean)
-    )
+        # A meaningful local color transition may be obscured by unrelated luminance changes.
+        a = before.pacing_thumbnail.convert("YCbCr")
+        b = after.pacing_thumbnail.convert("YCbCr")
+        difference = ImageChops.lighter(
+            ImageChops.difference(a.getchannel("Cb"), b.getchannel("Cb")),
+            ImageChops.difference(a.getchannel("Cr"), b.getchannel("Cr")),
+        )
+        mean = ImageStat.Stat(difference).mean[0]
+        bounds = difference.getbbox()
+        return (
+            mean >= STRONG_RGB_CHANGE
+            and bounds is not None
+            and ImageStat.Stat(difference.crop(bounds)).mean[0]
+            >= max(MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean)
+        )
 
 
 def sequence_feedback(

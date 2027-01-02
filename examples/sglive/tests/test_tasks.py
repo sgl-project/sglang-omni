@@ -198,6 +198,9 @@ class ScriptedMac:
     def in_place(self, target: Target, control: dict, action: dict) -> bool:
         return self.control(action["x"], action["y"]) == control["name"]
 
+    def has_open_edit(self, target: Target) -> bool:
+        return False
+
     def apps_on_other_screens(self) -> list[str]:
         return []
 

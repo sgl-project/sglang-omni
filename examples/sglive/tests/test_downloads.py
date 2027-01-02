@@ -13,7 +13,7 @@ import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor import tabs as executor_tabs
-from gateway.executor.executor import Executor
+from gateway.executor.executor import EVENT_DRIVEN, Executor
 from gateway.executor.tabs import Tabs, keep_download
 from gateway.session.failures import ending_sentence
 from patching import patch_all
@@ -348,7 +348,11 @@ def test_a_download_that_runs_is_told_at_every_look_until_it_ends(
         assert downloaded("report.pdf") in looks[4] and RUNNING not in looks[4]
         assert "NOTHING HAPPENED" not in newest(looks[4])
         assert "DOWNLOAD" not in newest(looks[5])
-        assert "NOTHING HAPPENED" in newest(looks[5])
+        # Observed waits omit the redundant unchanged-screen note.
+        if EVENT_DRIVEN:
+            assert newest(looks[5]) == "wait"
+        else:
+            assert "NOTHING HAPPENED" in newest(looks[5])
 
     asyncio.run(scenario())
     assert files(downloads) == {"report.pdf": 2 * HALF}
