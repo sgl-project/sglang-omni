@@ -46,8 +46,6 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.tasks_before = asyncio.all_tasks()
         for name, value in {
             "LISTEN_PREFILL": True,
-            # Prefill alone: with Listen Ahead every request is given the earlier ones.
-            "LISTEN_AHEAD": False,
             "SPECULATE": False,
             "LISTEN_PREFILL_PERIOD_S": 0.005,
             "route_request": self.route_request,

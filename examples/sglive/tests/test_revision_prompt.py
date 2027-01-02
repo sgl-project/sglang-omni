@@ -11,7 +11,6 @@ from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
-from patching import patch_all
 
 
 @pytest.mark.parametrize("speculate", [False, True])
@@ -273,12 +272,8 @@ async def prompts_of(
     return started
 
 
-def test_a_request_of_its_own_gets_the_prompt_of_a_first_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_request_of_its_own_gets_the_prompt_of_a_first_one() -> None:
     """With 2,000 characters of finished requests in the prompt, Qwen3.8-27B clicked one row off and called unfinished tasks done."""
-    # With Listen Ahead every request is given the earlier ones.
-    patch_all(monkeypatch, "session", "LISTEN_AHEAD", False)
     started = asyncio.run(
         prompts_of(
             "Turn the volume down.",
@@ -297,12 +292,8 @@ async def prompt_of_a_first_request(words: str) -> str:
     return prompt
 
 
-def test_words_that_point_back_get_the_session(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_words_that_point_back_get_the_session() -> None:
     """The step that began without the earlier requests is dropped, and the one that acts has them."""
-    # With Listen Ahead every request is given the earlier ones.
-    patch_all(monkeypatch, "session", "LISTEN_AHEAD", False)
     started = asyncio.run(
         prompts_of("Two more of those.", {"action": "look"}, EventKind.RESULT)
     )
