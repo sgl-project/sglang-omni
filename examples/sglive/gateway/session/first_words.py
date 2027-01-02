@@ -264,6 +264,7 @@ class FirstWords(AsrPartials):
                 VOCABULARY,
                 DECISION_REASONING,
                 **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                **gateway.requests_said(),
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None

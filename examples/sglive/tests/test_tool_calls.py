@@ -222,7 +222,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             await agent.may_act.wait()
             screen_actions.append(task)
 
-        async def route(http, url, model, text, *context) -> dict:
+        async def route(http, url, model, text, *context, **options) -> dict:
             await planning.wait()
             if text == "Open sound settings.":
                 return {"action": "look"}
