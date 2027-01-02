@@ -2017,7 +2017,7 @@ def test_a_scroll_on_a_page_that_hangs_still_succeeds():
         "deadline-resumed",
         "deadline-stop",
         "changed_twice",
-        "changed_twice_expired",
+        "new-wait",
         "expired-changed",
     ],
 )
@@ -2091,8 +2091,6 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 shot = await screenshot()
                 if len(frames) == 2:
                     normal_shots.append(shot)
-                elif len(frames) == 3 and scenario == "changed_twice_expired":
-                    normal_shots.append(shot)
                 elif len(frames) == 1:
                     fallback_shots.append(shot)
                 return shot
@@ -2107,6 +2105,8 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 async def capture_transition(deadline):
                     nonlocal first, attempts
                     attempts += 1
+                    if scenario == "new-wait" and len(frames) == 3:
+                        return None
                     if scenario == "deadline-after-failed" and attempts == 3:
                         await page.evaluate("document.body.style.background = 'red'")
                         return None
@@ -2144,6 +2144,9 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         "deadline-stop",
                     ):
                         await page.evaluate("document.body.style.background = 'blue'")
+                elif scenario == "new-wait" and len(frames) == 3:
+                    assert result is None
+                    await page.evaluate("document.body.style.background = 'purple'")
                 elif scenario == "expired-changed":
                     assert result is not None
                     capture.__self__.started_at -= 1
@@ -2151,14 +2154,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
 
             async def probe(self, deadline):
                 nonlocal proposing
-                if (
-                    proposing
-                    or (scenario == "changed" and len(frames) == 2)
-                    or (
-                        scenario in ("changed_twice", "changed_twice_expired")
-                        and len(frames) in (2, 3)
-                    )
-                ):
+                if proposing or (scenario == "changed" and len(frames) == 2):
                     proposing = False
                     if scenario == "unavailable":
                         refreshes.append(None)
@@ -2171,8 +2167,6 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                             page, runner.tabs.generation, runner.may_act.generation
                         )
                         assert time.monotonic() < deadline
-                    elif scenario == "changed_twice_expired" and len(frames) == 3:
-                        self.started_at -= 0.2
                     elif scenario == "popup-during":
                         runner.tabs.opening.add(popup)
                     refreshes.append(sample)
@@ -2221,7 +2215,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     if scenario in (
                         "changed",
                         "changed_twice",
-                        "changed_twice_expired",
+                        "new-wait",
                         "slow-changed",
                         "deadline-changed",
                         "deadline-after-failed",
@@ -2246,7 +2240,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         in (
                             "changed",
                             "changed_twice",
-                            "changed_twice_expired",
+                            "new-wait",
                             "slow-changed",
                             "deadline-changed",
                             "deadline-after-failed",
@@ -2260,24 +2254,21 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 ):
                     assert not any(e.get("status") == "completed" for e in events)
                     yield "click 500 500 Finish\n"
-                elif (
-                    scenario in ("changed_twice", "changed_twice_expired")
-                    and len(frames) == 3
-                ):
+                elif scenario == "changed_twice" and len(frames) == 3:
                     assert frames[-1] == refreshes[0].data
-                    assert not any(e.get("status") == "completed" for e in events)
                     await page.evaluate("document.body.style.background = 'purple'")
+                    yield "done new answer\n"
+                elif scenario == "new-wait" and len(frames) == 3:
+                    assert frames[-1] == refreshes[0].data
+                    yield "wait\n"
+                elif scenario == "new-wait" and len(frames) == 4:
+                    assert len(fallback_confirmations) == 1
+                    assert frames[-1] == fallback_confirmations[0][1].data
+                    await page.evaluate("document.body.style.background = 'lime'")
                     proposing = True
-                    yield "progress Checking again\nnote Page changed again\ndone second old answer\n"
-                elif (
-                    scenario in ("changed_twice", "changed_twice_expired")
-                    and len(frames) == 4
-                ):
-                    assert len(refreshes) == 2
-                    if scenario == "changed_twice_expired":
-                        assert frames[-1] == normal_shots[-1]
-                    else:
-                        assert frames[-1] == refreshes[-1].data
+                    yield "done second old answer\n"
+                elif scenario == "new-wait" and len(frames) == 5:
+                    assert len(refreshes) == 2 and frames[-1] == refreshes[-1].data
                     assert not any(e.get("status") == "completed" for e in events)
                     yield "click 500 500 Finish\n"
                 elif (
@@ -2285,7 +2276,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     in (
                         "changed",
                         "changed_twice",
-                        "changed_twice_expired",
+                        "new-wait",
                         "slow-changed",
                         "deadline-changed",
                         "deadline-after-failed",
@@ -2312,15 +2303,13 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     if scenario in (
                         "changed",
                         "changed_twice",
-                        "changed_twice_expired",
+                        "new-wait",
                         "slow-changed",
                         "deadline-changed",
                         "deadline-after-failed",
                         "expired-changed",
                     ):
                         assert await page.evaluate("window.finished === 1")
-                    if scenario in ("changed_twice", "changed_twice_expired"):
-                        assert await page.evaluate("window.finished") == 1
                     yield "done new answer\n"
 
             async def resume_after_pause():
@@ -2380,15 +2369,17 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         len(frames) == 4 and await page.evaluate("window.finished") == 1
                     )
                     assert len(refreshes) == 1
-                elif scenario in ("changed_twice", "changed_twice_expired"):
-                    assert len(refreshes) == 2 and len(frames) == 5
+                elif scenario == "changed_twice":
+                    assert len(refreshes) == 1 and len(frames) == 3
+                elif scenario == "new-wait":
+                    assert len(refreshes) == 2 and len(frames) == 6
                 else:
                     assert len(refreshes) == int(
                         scenario
                         in (
                             "changed",
                             "changed_twice",
-                            "changed_twice_expired",
+                            "new-wait",
                             "slow-changed",
                             "deadline-changed",
                             "deadline-after-failed",

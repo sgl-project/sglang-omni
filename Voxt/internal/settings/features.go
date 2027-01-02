@@ -189,6 +189,10 @@ type Transcribe struct {
 	// session's live and early clean-ups). The Transcribe page sets both
 	// through CleanWhen.
 	CleanAfterStop bool `json:"cleanAfterStop,omitempty"`
+	// CleanAskOnPunctuation, with the head start, asks about the Final again
+	// when it has the words of the text asked about but other commas or full
+	// stops within. Off by default: the early answer is taken.
+	CleanAskOnPunctuation bool `json:"cleanAskOnPunctuation,omitempty"`
 	// CleanByTurn, with CleanAfterStop off, cleans up while the user speaks
 	// one turn at a time only: no head start request for the whole text at
 	// pauses (session's headstart.go). Off: both, the fastest and costliest.

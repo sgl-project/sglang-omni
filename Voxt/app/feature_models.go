@@ -47,6 +47,7 @@ func polishSetting(c *ui.Context, state *featureCleanupViewState, actions featur
 
 func polishTiming(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
 	cleanup, structure, when := state.Cleanup, state.Structure, state.When.Value
+	recheck := state.Recheck
 	note := ""
 	for _, option := range state.When.Options {
 		if option.Label == when {
@@ -67,6 +68,16 @@ func polishTiming(c *ui.Context, state *featureCleanupViewState, actions feature
 				actions.setFeatureCleanWhen(state.When.Options[selected].Value)
 			}
 		})
+	// It is about the early answers, which only Fastest takes.
+	if len(state.When.Options) > 0 && when == state.When.Options[0].Label {
+		title := i18n.T("Ask again when punctuation changes")
+		settingRowNoteTip(c, "tr-recheck", title,
+			i18n.T("If the final text is punctuated differently from what was heard at a pause, it is sent again, and the result comes a little later."), i18n.T("For fewer wrong commas and full stops"), func() {
+				if toggle(c.Key("tr-recheck-switch"), &recheck).Label(title).Changed() {
+					actions.setFeatureCleanRecheck(recheck)
+				}
+			})
+	}
 	settingRow(c, "tr-cleanup", i18n.T("Voxt’s clean-up rules"),
 		i18n.T("Take out ums and false starts, and add punctuation. Turn them off to send only your own rules."), func() {
 			if toggle(c.Key("tr-cleanup-switch"), &cleanup).Label(i18n.T("Voxt’s clean-up rules")).Changed() {
