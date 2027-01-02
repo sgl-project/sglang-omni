@@ -5,15 +5,19 @@ import io
 import json
 import time
 from array import array
+from collections.abc import AsyncIterator
+from itertools import groupby
+from typing import Literal
 from unittest.mock import patch
 
 import anthropic
 import httpx
 import pytest
+from gateway.bar.state import Bar
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, options, prefill, wait
 from gateway.executor.executor import Executor
-from gateway.executor.requests import data_url
+from gateway.executor.requests import LineImages, data_url
 from gateway.executor.tabs import Tabs
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
@@ -323,6 +327,147 @@ def test_draft_is_performed_at_commit_without_the_router(queued: bool) -> None:
         assert session.calls["verify"] == (1 if queued else 0)
 
     run(check, lambda text: state["line"])
+
+
+@pytest.mark.parametrize(
+    "mode,limit,plan,expected_clicks",
+    [
+        ("speculate", 2, ["left", "right", "left"], ["left", "right"]),
+        ("speculate", 1, ["right", "done"], ["left"]),
+        ("fresh", 1, ["right"], ["left"]),
+        ("fresh", 2, ["right", "left"], ["left", "right"]),
+        ("replan", 1, ["interrupt", "right"], ["left"]),
+        ("replan", 2, ["interrupt", "right", "left"], ["left", "right"]),
+        (
+            "replan",
+            3,
+            ["left", "progress", "interrupt", "right", "left"],
+            ["left", "right"],
+        ),
+        ("discard", 1, ["right", "left"], ["right"]),
+    ],
+)
+def test_a_draft_click_counts_as_the_first_step(
+    mode: Literal["speculate", "fresh", "replan", "discard"],
+    limit: int,
+    plan: list[str],
+    expected_clicks: list[str],
+) -> None:
+    """A fresh plan after a draft could click once more than the step limit."""
+    replies: list[str] = []
+
+    async def deltas(
+        self: Executor,
+        client: httpx.AsyncClient,
+        image: str,
+        text: str,
+        system: str = "",
+    ) -> AsyncIterator[str]:
+        if system:
+            assert "out of steps" in system
+            yield "Purple is missing."
+            return
+        else:
+            reply = replies.pop(0)
+        if reply == "interrupt":
+            await self.page.wait_for_function("window.clicks.length > 0")
+            raise httpx.ReadError("Interrupted after the draft click")
+        else:
+            yield reply
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            '<button id="left">Left</button><button id="right">Right</button>'
+            "<script>window.clicks=[]; document.onclick=e=>clicks.push(e.target.id)</script>"
+        )
+        commands = {
+            "done": "done Finished",
+            "interrupt": "interrupt",
+            "progress": "progress Looking for Purple.",
+        }
+        for name in ("left", "right"):
+            x, y = await session.grid(f"#{name}")
+            commands[name] = f"click {x} {y} {name.title()}"
+        replies.extend(commands[name] for name in ["left", *plan])
+        request = "Click Left and find Purple"
+        await session.draft(request)
+        if mode == "discard":
+            await session.page.evaluate("history.pushState(null, '', '#other')")
+        else:
+            pass
+        with (
+            patch.object(executor, "MAX_STEPS", limit),
+            patch.object(routing, "SPECULATE", mode in ("speculate", "replan")),
+            patch.object(executor_browser, "DRAFT_STEPS", False),
+        ):
+            await session.say_final(request)
+
+        assert await session.clicks() == expected_clicks
+        assert session.of("action")[0].get("from_draft", False) == (mode != "discard")
+        assert not replies
+        bar = Bar()
+        views = [bar.apply(event) for event in session.events]
+        steps = [view.step.split(" · ")[0] for view in views if view.step]
+        expected_steps = ["Step 1"] if limit == 1 else ["Step 1", f"Step {limit}"]
+        assert [step for step, _ in groupby(steps)] == expected_steps
+        assert session.of("phase")[-1]["phase"] == "verifying"
+        if plan[-1] == "done":
+            assert session.of("done")[0]["answer"] == "Finished"
+        else:
+            assert session.of("done")[0]["reason"] == "action_limit"
+            assert session.of("done")[0]["partial_result"] == "Purple is missing."
+            count = "1 step" if limit == 1 else f"{limit} steps"
+            assert f"Stopped after {count}," in bar.view().notice
+
+    run(check, None, deltas=deltas)
+
+
+@pytest.mark.parametrize("speculate", [False, True], ids=["fresh", "replan"])
+def test_repeat_review_after_a_draft_click(speculate: bool) -> None:
+    """The first click of a plan after a draft was repeated without visual review."""
+    replies = [
+        "click 250 500 Red",
+        "click 750 500 Blue",
+        "click 750 500 Blue",
+        "done Blue",
+    ]
+    reviews = []
+
+    async def deltas(
+        self: Executor, client: httpx.AsyncClient, image: LineImages, text: str
+    ) -> AsyncIterator[str]:
+        if self.drafted is not None:
+            await self.page.wait_for_function("window.clicks.length > 0")
+            raise httpx.ReadError("Interrupted after the draft click")
+        elif isinstance(image, tuple):
+            reviews.append(image)
+        else:
+            pass
+        yield replies.pop(0)
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<style>body{margin:0}button{width:50vw;height:100vh}</style>"
+            "<button id=red>Red</button><button id=blue>Blue</button>"
+            "<script>window.clicks=[];document.onclick=e=>{clicks.push(e.target.id);"
+            "e.target.style.background=e.target.id}</script>"
+        )
+        request = "Click Red and Blue once each"
+        await session.draft(request)
+        with (
+            patch.object(executor, "MAX_STEPS", 4),
+            patch.object(executor, "REVIEW_REPEAT", True),
+            patch.object(routing, "SPECULATE", speculate),
+            patch.object(executor_browser, "DRAFT_STEPS", False),
+        ):
+            await session.say_final(request)
+
+        assert session.of("action")[0].get("from_draft")
+        assert await session.clicks() == ["red", "blue"]
+        assert len(reviews) == 1
+        assert session.of("done")[0]["answer"] == "Blue"
+
+    run(check, None, deltas=deltas)
 
 
 def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
