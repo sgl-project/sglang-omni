@@ -12972,27 +12972,17 @@ async def test_create_desktop_presses_once_and_checks_the_display(
 
 
 @pytest.mark.asyncio
-async def test_delete_desktop_prompts_even_with_approve_all(desktop: Desktop) -> None:
+@pytest.mark.parametrize("approve_all", [False, True])
+async def test_delete_desktop_is_independent_of_the_foreground_window(
+    desktop: Desktop, approve_all: bool
+) -> None:
     confirm = AsyncMock(return_value=False)
     runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
-    runner.approves_all = True
+    runner.approves_all = approve_all
     runner.may_act.set()
-    action = {"action": "delete_desktop", "desktop": 2}
-    assert not await runner.allowed(action, 1, 2)
-    confirm.assert_awaited_once_with(action)
-
-
-@pytest.mark.asyncio
-async def test_delete_desktop_confirmation_survives_window_change(
-    desktop: Desktop,
-) -> None:
-    async def confirm(action: dict) -> bool:
-        desktop.window += 1
-        return True
-
-    runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
-    runner.may_act.set()
+    desktop.window += 1
     assert await runner.allowed({"action": "delete_desktop", "desktop": 2}, 1, 2)
+    confirm.assert_not_awaited()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS window list")

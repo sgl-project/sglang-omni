@@ -39,7 +39,7 @@ class Spaces:
 
 def read_spaces(display_id: int) -> Spaces:
     functions = {}
-    # Mission Control exposes buttons but no stable identity for a desktop across confirmation.
+    # Mission Control exposes buttons but no stable identity for a desktop across changes to the desktop list.
     objc.loadBundleFunctions(
         None,
         functions,

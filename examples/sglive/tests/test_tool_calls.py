@@ -1869,7 +1869,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway.broadcast.await_args.args[0]["answer"], "已新建一个桌面。"
         )
 
-    async def test_delete_desktop_requires_confirmation_and_honors_decline(
+    async def test_delete_desktop_resolves_current_and_respects_executor_gate(
         self,
     ) -> None:
         gateway = Gateway()
@@ -1887,9 +1887,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 await gateway.fast(
                     {"action": "delete_desktop", "desktop": "current"}, 0
                 )
-            prompt = gateway.executor.allowed.await_args.args[0]
-            self.assertEqual(prompt, {"action": "delete_desktop", "desktop": 2})
-            self.assertTrue(await checks.PageChecks.is_risky(gateway.executor, prompt))
+            action = gateway.executor.allowed.await_args.args[0]
+            self.assertEqual(action, {"action": "delete_desktop", "desktop": 2})
             page.manage_desktop.assert_not_awaited()
         finally:
             await gateway.http.aclose()

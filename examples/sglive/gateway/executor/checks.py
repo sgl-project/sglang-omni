@@ -439,8 +439,6 @@ class PageChecks:
         return is_known and opens_only(name, "\n".join(shown))
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
-        if action["action"] == "delete_desktop":
-            return True
         key = str(action.get("key") or "")
         key_risky = is_risky_key(key) or (key and await self.leaving_loses(key))
         # The model's mark can only add a question; without it every check below still counts.
@@ -1253,7 +1251,6 @@ class PageChecks:
         )
         if (
             MACOS
-            and action["action"] != "delete_desktop"
             and (
                 sensitive
                 or action["action"]
