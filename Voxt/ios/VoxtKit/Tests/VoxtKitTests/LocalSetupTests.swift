@@ -577,6 +577,7 @@ extension LocalEnginesTests {
         let (short, shortDownload) = launch(staging("short"), settings: scratchDirectory(), freeBytes: { _ in 0 })
         short.perform(.prepare)
         await waitFor(shortDownload) { if case .failed = $0.phase { true } else { false } }
+        await waitUntil(seconds: 2 * ciSlack) { short.localSetup?.actions == [.retryDownload] }
         #expect(short.settings.speech.engine == .onDevice && short.localSetup?.actions == [.retryDownload])
         shortDownload.invalidate()
 

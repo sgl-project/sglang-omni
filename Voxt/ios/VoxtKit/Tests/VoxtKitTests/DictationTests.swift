@@ -97,9 +97,9 @@ import Testing
         /// A press, then the tap that finishes for feature, once the app recorded.
         func dictate(_ start: Int, _ feature: DictationFeature) async throws {
             try command(start, .start)
-            await waitUntil { session.state == .recording }
+            await waitUntil(seconds: 5 * ciSlack) { session.state == .recording && state.phase == .recording }
             try command(start + 1, .stop, feature)
-            await session.settled()
+            await waitUntil(seconds: 5 * ciSlack) { !session.isBusy && (state.phase == .done || state.phase == .failed) }
         }
 
         var state: DictationState { channel.state()! }
@@ -270,10 +270,10 @@ import Testing
         #expect(s.state.phase == .ready && s.state.isAlive(at: Date()))
 
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 5 * ciSlack) { s.session.state == .recording && s.state.phase == .recording }
         #expect(s.state.phase == .recording)
         try s.command(2, .stop, .translate)
-        await s.session.settled()
+        await waitUntil(seconds: 5 * ciSlack) { !s.session.isBusy && s.state.phase == .done }
         #expect(s.state.phase == .done && s.state.result == "done" && s.state.resultID == 1 && s.state.command == 2)
         #expect(s.state.feature == .translate && s.harness.core.requests.last?.task == "translate")
 
@@ -410,14 +410,14 @@ import Testing
         s.harness.core.delay = .milliseconds(200)
         await s.host.activate()
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 5 * ciSlack) { s.session.state == .recording }
         try s.command(2, .stop, .transcribe)
-        await waitUntil { s.session.state == .composing }
+        await waitUntil(seconds: 5 * ciSlack) { s.session.state == .composing }
         s.harness.recorder.loseMicrophone()
-        await waitUntil { s.state.phase == .done }
+        await waitUntil(seconds: 5 * ciSlack) { s.state.phase == .done }
         #expect(s.state.result == "done" && s.state.isAlive(at: Date()))
         try s.channel.acknowledge(s.state.resultID)
-        await waitUntil { !s.host.active }
+        await waitUntil(seconds: 5 * ciSlack) { !s.host.active }
         #expect(s.state.phase == .off, "typed: now it ends")
     }
 
