@@ -21,6 +21,7 @@ from gateway.executor.checks import CAREFUL_WAIT_S, SpeechCheck
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server, model_call, start_turn
+from gateway.executor.task_speech import put_after
 from gateway.model_profiles import model_profile
 from gateway.session.failures import unheard_sentence
 from gateway.session.options import (
@@ -51,6 +52,13 @@ NOISE_QUIETEST_CHUNKS = 6
 SPEECH_START_TO_NOISE_RATIO = 8
 SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
+# Note (Jiaxin Deng): a request with a pause in it began at 0.6 s with its first half. What it needs is computed from
+# VAD_EARLY_S on, so the first action waits only for what is left of this.
+REQUEST_SILENCE_S = 1.2
+# As long as the words sound unfinished, or nobody knows yet.
+UNFINISHED_SILENCE_S = 2.5
+# What the user says this soon after a request goes on from it, though the task has begun.
+REST_OF_REQUEST_S = 3.0
 VAD_TRACE = settings.vad_trace
 # The trace and its utterances folder would otherwise be lost silently: their writers swallow OSError.
 if VAD_TRACE:
@@ -64,6 +72,13 @@ VAD_EARLY_S = 0.25
 # steady noise cannot grow it without end and a long sentence is kept.
 # Note (Jiaxin Deng): people pause inside long requests, and 12 s dropped what they said after that.
 MAX_CARRIED_BYTES = 60 * 16000 * 2
+# Note (Jiaxin Deng): a long request came in pieces of one or two lines, and each alone read as not for SGLive. So words
+# are passed over only after this much silence, and until then what the user says next goes on from them.
+PASS_OVER_S = 2.0
+# Without a limit, people who talk on nearby would be transcribed from their first word again in every pause.
+MAX_PASSED_OVER_BYTES = 30 * 16000 * 2
+# The same during a task, where a long speech is heard in parts.
+MOST_PARTS = 8
 # Note (Jiaxin Deng): people who talk on beside a task rarely pause, and one utterance of it all never got a verdict.
 # A part cut out of its sentence read as an order, so it ends at the first short pause, and only without one at SEGMENT_S.
 SEGMENT_FROM_S = 3.0
@@ -160,20 +175,37 @@ class Heard:
     is_lost: bool = False
     # Someone who did not ask for the task said it, so nothing in it counts.
     is_other_voice: bool = False
+    # It began soon after the one before it, so its words can go on from those.
+    goes_on: bool = False
+    # It followed the request of the running task after a pause, so it is most likely the rest of it.
+    is_rest: bool = False
+    # Whether its words are a whole request, as far as a model can tell.
+    finishing: asyncio.Task[bool] | None = None
 
     @property
     def has_early_stop(self) -> bool:
         return self.early is not None and self.early[0] == "stop"
 
+    @property
+    def is_finished(self) -> bool:
+        """Without an answer yet they may go on. If the model failed, nobody will know better."""
+        task = self.finishing
+        return (
+            task is not None
+            and task.done()
+            and not task.cancelled()
+            and (task.exception() is not None or task.result())
+        )
+
     def drop_ahead(self) -> None:
         """Its words went on or are dropped, so what was read of them ahead stands for nothing."""
-        for task in (self.ahead, self.ahead_check):
+        for task in (self.ahead, self.ahead_check, self.finishing):
             # The check that stops the task drops the parts itself, and has to finish the stop.
             if task is not None and task is not asyncio.current_task():
                 task.cancel()
             else:
                 pass
-        self.ahead = self.ahead_check = None
+        self.ahead = self.ahead_check = self.finishing = None
 
 
 class Speech:
@@ -275,6 +307,10 @@ class Speech:
             return b""
         else:
             pass
+        if self.is_passing_over and len(self.pending_audio) > MAX_PASSED_OVER_BYTES:
+            return b""
+        else:
+            pass
         moved = (
             DESKTOP
             and not CLIENT
@@ -287,6 +323,68 @@ class Speech:
             return self.pending_audio
         else:
             return self.pending_audio[: self.hearing.lead]
+
+    def words_before(self, part: Heard | None) -> str:
+        """What the transcript of this part lacks of the words said in the same breath."""
+        return self.split_before(part)[0]
+
+    def said_before(self, part: Heard | None) -> str:
+        """What the user had said in the same breath when this part of it began."""
+        return self.split_before(part)[1]
+
+    def split_before(self, part: Heard | None) -> tuple[str, str]:
+        """The words before the audio of this part, and with those at the start of that audio which were heard before."""
+        unheard = words = (
+            self.request_words if self.said and self.said[0].is_rest else ""
+        )
+        for earlier in self.said if part in self.said else []:
+            # A part that leads with the audio before it begins where that one began.
+            unheard = unheard if earlier.lead else words
+            if earlier is part:
+                break
+            elif not earlier.is_other_voice:
+                words = put_after(unheard, earlier.text or earlier.partial)
+            else:
+                pass
+        return unheard, words
+
+    def begin_said(self) -> None:
+        """The words so far are a request by now, and the next ones begin a new line."""
+        self.request_words = ""
+        self.said = self.said[-1:] if self.speech else []
+
+    def is_rest_of_request(self, before: Heard | None) -> bool:
+        """Whether speech that begins now during a task goes on from the request of that task."""
+        ended, self.request_end = self.request_end, None
+        if ended is not None and time.perf_counter() - ended <= REST_OF_REQUEST_S:
+            return True
+        else:
+            # Only what is said in the same breath is the rest as well: later talk after a pause can be for anybody.
+            return before is not None and before.is_rest
+
+    def may_be_request(self) -> bool:
+        """Whether the speech can only be a new request, which may have longer pauses in it."""
+        return not (
+            self.hooks.hears_user
+            or (self.front_delegate_ready and self.front is not None)
+            or self.dictating
+            or self.pending_confirm is not None
+            or self.pending_question is not None
+            or self.offer is not None
+            or (self.task is not None and not self.task.done())
+        )
+
+    async def wait_for_more(self) -> None:
+        """Until the user has said nothing more for PASS_OVER_S. Speech before that cancels the job and leads with its audio."""
+        self.is_passing_over = True
+        try:
+            end = self.last_speech_end
+            if end is not None:
+                await asyncio.sleep(end + PASS_OVER_S - time.perf_counter())
+            else:
+                pass
+        finally:
+            self.is_passing_over = False
 
     def hold(
         self,
@@ -1012,7 +1110,7 @@ class Speech:
                 self.end_part(time.perf_counter(), True, is_cut=True)
             else:
                 pass
-            starting = not self.speech
+            starting, earlier, carried = not self.speech, "", ""
             if starting:
                 start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
@@ -1041,6 +1139,10 @@ class Speech:
                     self.speech_offer = self.offer
                 else:
                     pass
+                if lead and self.hearing is not None:
+                    earlier = carried = self.hearing.text or self.hearing.partial
+                else:
+                    pass
                 self.hearing = Heard(
                     progress=self.current_progress(),
                     confirmation_id=self.confirmation_id,
@@ -1050,7 +1152,25 @@ class Speech:
                     caption=caption,
                     before=before,
                     begun=begun or time.monotonic(),
+                    goes_on=is_judged
+                    and (
+                        before is not None
+                        or (
+                            self.last_speech_end is not None
+                            and time.perf_counter() - self.last_speech_end
+                            <= PASS_OVER_S
+                        )
+                    ),
                 )
+                if is_judged and self.is_rest_of_request(before):
+                    self.hearing.goes_on = self.hearing.is_rest = True
+                else:
+                    pass
+                if self.hearing.goes_on:
+                    self.said = [*self.said[-MOST_PARTS:], self.hearing]
+                    earlier = self.said_before(self.hearing)
+                else:
+                    self.said = [self.hearing]
                 self.early = None
                 self.close_screen()
                 self.open_screen()
@@ -1089,6 +1209,10 @@ class Speech:
                 pass
             if starting:
                 self.first_words.reset()
+                if self.hearing.lead:
+                    self.first_words.go_on_from(carried, self.hearing.lead)
+                else:
+                    pass
             else:
                 pass
             if is_judged:
@@ -1134,7 +1258,9 @@ class Speech:
             else:
                 pass
             if starting and before is None:
-                await self.broadcast({"type": "speech_started"})
+                await self.broadcast(
+                    {"type": "speech_started"} | ({"text": earlier} if earlier else {})
+                )
             else:
                 pass
         elif not self.speech:
@@ -1191,7 +1317,15 @@ class Speech:
                 )
             else:
                 pass
-            if self.silence_s >= VAD_SILENCE_S:
+            if self.silence_s >= (
+                VAD_SILENCE_S
+                if not self.may_be_request()
+                else (
+                    REQUEST_SILENCE_S
+                    if self.hearing.is_finished
+                    else UNFINISHED_SILENCE_S
+                )
+            ):
                 self.last_speech_end = time.perf_counter() - self.silence_s
                 part = self.hearing
                 self.end_part(

@@ -896,6 +896,10 @@ async def first_decided(
 
 
 # Note (Jiaxin Deng): calling the words before just talk made Qwen3.8 ignore "收件人是 Bob。" after it, 13 times of 48.
+REST_LINE = (
+    "The user said this right after the request, with only a pause in between, so it is most likely the rest of it. "
+    "What it asks for is a change.\n"
+)
 TALK_BEFORE_LINE = (
     'Heard just before, not meant for the agent: "{}". New words that fit what the task works with '
     "(its fields, its recipient, its content) better than that talk are for the agent.\n"
@@ -949,6 +953,7 @@ async def judge_for_task(
     resume_question: bool = False,
     asked: str | None = None,
     talk_before: str | None = None,
+    is_rest: bool = False,
     to_agent: bool = False,
     request_options: RequestOptions | None = None,
     requests: Sequence[str] = (),
@@ -956,6 +961,7 @@ async def judge_for_task(
     """Classify words against the task and what it has asked the user, if anything.
 
     talk_before: the part heard just before these words, which was judged as talk among people.
+    is_rest: the words went on from the request of the task after a pause.
     to_agent: a change also needs a second reading, of who the words are said to, to name the agent; "unsure" when it
     does not. That reading raises like the first when it fails, so words are never taken for a reply without it.
 
@@ -1009,6 +1015,10 @@ async def judge_for_task(
         opening = ""
     # Note (Jiaxin Deng): with the talk before it in every request, "No, that's wrong" at the end of a part of two
     # sentences was ignored. Its last sentence alone is read without that talk, so the readings can disagree.
+    if is_rest:
+        opening += REST_LINE
+    else:
+        pass
     alone_opening = opening
     if talk_before:
         opening += TALK_BEFORE_LINE.format(talk_before)
@@ -1202,6 +1212,46 @@ async def ask_about_task(
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
     return answer_after_thinking(str(message.get("content") or "")).lower(), choices
+
+
+FINISHED_PROMPT = (
+    "The user speaks a request to an assistant on their computer and has just paused. Decide from the words whether the "
+    "request is finished or whether the user was going to say more. It is unfinished if it breaks off, ends in a "
+    "connecting word, a comma or a filler, or announces something that has not come yet. "
+    "Answer with one word: finished or unfinished."
+)
+
+
+async def sounds_finished(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    reasoning: str | None = None,
+) -> bool:
+    """Whether the words of a request heard up to a pause are all of it. Without a clear answer they may go on."""
+    if instant(text) is not None:
+        return True
+    else:
+        pass
+    body = {
+        "model": model,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
+        "messages": [
+            {"role": "system", "content": FINISHED_PROMPT},
+            {"role": "user", "content": f'"{text}"'},
+        ],
+    }
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
+    content = str(reply["choices"][0]["message"]["content"] or "")
+    answer = answer_after_thinking(content)
+    return answer.strip().lower().startswith("finished")
 
 
 async def route_request(

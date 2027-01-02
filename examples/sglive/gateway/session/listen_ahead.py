@@ -25,6 +25,7 @@ from gateway.executor.page_scripts import ANCESTOR_JS, INNERMOST_JS, ONE_WORD
 from gateway.executor.prefill import FramePrefill, HostedDraft
 from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
+from gateway.executor.task_speech import join_parts
 from gateway.session import phrases
 from gateway.session.phrases import norm
 from gateway.session.speech import MIC_RATE
@@ -47,9 +48,6 @@ else:
 PARTIAL_EVERY_S = 1.0
 # Heard twice where long speech is cut, so that a word on the cut is whole once.
 OVERLAP_S = 0.5
-# The most words of that which two transcripts can share, and one of Chinese is a character.
-OVERLAP_WORDS = 5
-WORD = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]|[^\W_\u3040-\u30ff\u4e00-\u9fff]+")
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -105,23 +103,6 @@ class Draft:
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
-
-
-def join_parts(before: str, after: str) -> str:
-    """Two transcripts of parts that overlap, with the words of both only once, as the second one has them."""
-    old, new = list(WORD.finditer(before)), list(WORD.finditer(after))
-    for count in range(min(OVERLAP_WORDS, len(old), len(new)), 0, -1):
-        if [word[0].lower() for word in old[-count:]] == [
-            word[0].lower() for word in new[:count]
-        ]:
-            before = before[: old[-count].start()].rstrip()
-            break
-        else:
-            pass
-    if before and after and max(before[-1], after[0]) < "\u2e80":
-        return f"{before} {after}"
-    else:
-        return before + after
 
 
 async def no_events(event: dict) -> None:
@@ -587,6 +568,15 @@ class AsrPartials:
         self.pause()
         self.settled_text, self.settled_bytes = "", 0
         self.heard_text = self.shown_settled = self.shown_text = ""
+
+    def go_on_from(self, text: str, lead: int) -> None:
+        """The speech leads with this many bytes of what the user said before, whose words are known."""
+        if text:
+            self.settled_text = self.heard_text = text
+            self.shown_settled = self.shown_text = text
+            self.settled_bytes = lead
+        else:
+            pass
 
     def pause(self) -> None:
         """The user is silent for a moment and may go on with the same speech."""

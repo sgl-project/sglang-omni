@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -28,3 +29,19 @@ def downloads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     else:
         pass
     return folder
+
+
+@pytest.fixture(autouse=True)
+def short_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spoken request ends with VAD_SILENCE_S, and no model is asked whether it is finished. See test_gateway_go_on.py."""
+    speech = sys.modules.get("gateway.session.speech")
+    routing = sys.modules.get("gateway.session.routing")
+    if speech is not None:
+        monkeypatch.setattr(speech, "REQUEST_SILENCE_S", speech.VAD_SILENCE_S)
+        monkeypatch.setattr(speech, "UNFINISHED_SILENCE_S", speech.VAD_SILENCE_S)
+    else:
+        pass
+    if routing is not None:
+        monkeypatch.setattr(routing, "sounds_finished", AsyncMock(return_value=True))
+    else:
+        pass

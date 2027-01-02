@@ -30,7 +30,7 @@ from gateway.executor.requests import (
     request_options_kwargs,
     start_turn,
 )
-from gateway.executor.task_speech import TaskSpeech
+from gateway.executor.task_speech import TaskSpeech, put_after
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
@@ -49,6 +49,7 @@ from gateway.router import (
     judge_for_task,
     route_request,
     shortcut_key,
+    sounds_finished,
 )
 from gateway.session.failures import (
     error_code,
@@ -734,6 +735,16 @@ class Routing:
         else:
             pass
         self.task_words, self.task_actions, self.task_steps = [], [], []
+        part = self.routed
+        if part is not None and part.job is asyncio.current_task():
+            request = put_after(self.words_before(part), part.text)
+            ended = self.last_speech_end
+        else:
+            # A typed request is whole, and what was said before it is not its beginning.
+            request, ended = "", None
+        self.begin_said()
+        # The bar shows the rest of a request together with its beginning.
+        self.request_words, self.request_end = request, ended
         self.task, self.task_text = asyncio.current_task(), text
         self.task_request = REQUEST_ID.get()
         self.paused_change, self.user_paused = False, stays_paused
@@ -947,6 +958,8 @@ class Routing:
                 if self.pending_text is not None and not self.checking_stop:
                     text, since = self.pending_text, self.pending_text_received
                     from_text = True
+                    # Nothing that was said goes with what was typed in its place.
+                    self.routed = None
                     VOICE.set([])
                 else:
                     pass
@@ -1210,6 +1223,10 @@ class Routing:
             or question_replacement(words) == ""
         ]
         skipped = [words for words in event["dismissed"] if words not in accepted]
+        if accepted:
+            self.begin_said()
+        else:
+            pass
         if accepted and POLISH:
             self.show_request(join_sentences(accepted), as_heard=True)
             event = event | {"is_cleaning": True}
@@ -1404,6 +1421,7 @@ class Routing:
                     **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"resume_question": True} if resume_question else {}),
                     **self.requests_said(),
+                    **({"is_rest": True} if part and part.is_rest else {}),
                     **(
                         {"talk_before": talk_before}
                         if talk_before and words is readings[-1]
@@ -1517,6 +1535,16 @@ class Routing:
 
     def transcript(self, text: str, partial: bool) -> dict:
         event = {"type": "user_text", "text": text, "partial": partial}
+        part = self.routed
+        if part and part.before and text == f"{part.before.text} {part.text}":
+            part = part.before
+        else:
+            pass
+        before = self.words_before(part)
+        if before and self.pending_text is None:
+            event["said"] = put_after(before, text)
+        else:
+            pass
         # A stop heard on its own does not include the carried audio.
         if (
             not partial
@@ -1996,7 +2024,13 @@ class Routing:
                     and self.first_words.task_speech() is speech
                 ):
                     self.pending_audio = b""
-                    record_transcript(speech, text)
+                    part = self.routed
+                    record_transcript(
+                        speech,
+                        text,
+                        goes_on=part is not None and part.goes_on,
+                        is_rest=part is not None and part.is_rest,
+                    )
                 else:
                     pass
                 return
@@ -2077,6 +2111,27 @@ class Routing:
                 and (known is None or known["action"] in ("type_text", "look"))
                 else None
             )
+            if (
+                locked is None
+                and not (from_text or final.is_set())
+                and self.routed is not None
+                and self.may_be_request()
+            ):
+                if self.routed.finishing is not None:
+                    self.routed.finishing.cancel()
+                else:
+                    pass
+                self.routed.finishing = asyncio.create_task(
+                    sounds_finished(
+                        self.http,
+                        EXECUTOR_URL,
+                        EXECUTOR_MODEL,
+                        text,
+                        EXECUTOR_REASONING,
+                    )
+                )
+            else:
+                pass
             try:
                 if STYLE == "tick" and QUESTION_FILLER.fullmatch(in_simplified(text)):
                     routing = known_route("ignore")
@@ -2426,6 +2481,19 @@ class Routing:
                                 {"type": "task", "text": text, "route": "reply"}
                             )
                             await self.finish_with(answer)
+                            return
+                        else:
+                            pass
+                    else:
+                        pass
+                    if (
+                        locked is None
+                        and not from_text
+                        and not is_offered
+                        and "reason" not in route
+                    ):
+                        await self.wait_for_more()
+                        if self.pending is not asyncio.current_task():
                             return
                         else:
                             pass

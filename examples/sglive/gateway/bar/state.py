@@ -1114,7 +1114,8 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
-            self.live, self.is_live_read = "", False
+            # What the user said just before, when these words go on from it.
+            self.live, self.is_live_read = event.get("text", ""), False
             self.is_unread = False
             if was_running:
                 # The task still judges the words before these.
@@ -1141,10 +1142,10 @@ class Bar:
             elif self.is_dictating or self.phase is Phase.CONFIRMING:
                 pass
             elif self.is_hearing and event.get("partial"):
-                self.live, self.is_live_read = words, True
+                self.live, self.is_live_read = event.get("said", words), True
                 self.skipped_until = 0.0
             else:
-                self.say(words)
+                self.say(event.get("said", words))
                 self.live = self.live if self.is_hearing else ""
         elif kind == "speech_stopped":
             self.is_hearing = False
