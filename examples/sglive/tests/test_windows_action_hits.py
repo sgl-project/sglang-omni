@@ -749,3 +749,73 @@ def test_windows_checks_allows_risky_shortcut_when_focus_stays_same(
         assert len(runner.irreversible) == 1
 
     asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_checks_cancels_window_switch_during_focus_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    foreground = 123
+    monkeypatch.setattr(page, "foreground", lambda: foreground)
+    monkeypatch.setattr(page, "leave_system_prompts", lambda: None)
+    confirm = AsyncMock(return_value=True)
+
+    async def hit_focused() -> tuple | None:
+        nonlocal foreground
+        hit = windows_desktop.hit_entry({"runtime_id": (301,)})
+        if confirm.await_count:
+            await asyncio.sleep(0)
+            foreground = 456
+        return hit
+
+    monkeypatch.setattr(page, "hit_focused", hit_focused)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="Foreground window changed"):
+            await runner.allowed({"action": "key", "key": "Shift+Delete"}, 123)
+        assert not runner.irreversible
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize(
+    ("before", "after", "allowed"),
+    [
+        (None, None, True),
+        ({"runtime_id": ()}, {"runtime_id": ()}, True),
+        ({"runtime_id": (301,)}, None, False),
+        (None, {"runtime_id": (301,)}, False),
+    ],
+)
+def test_windows_risky_shortcut_with_missing_focus_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    before: dict | None,
+    after: dict | None,
+    allowed: bool,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+    focused = iter((before, after))
+    monkeypatch.setattr(uia, "hit_focused", lambda: next(focused))
+
+    async def run() -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "key", "key": "Shift+Delete"}
+        if allowed:
+            assert await runner.allowed(action, 123) is True
+            assert runner.irreversible == [action]
+        else:
+            with pytest.raises(PlaywrightError, match="Keyboard focus changed"):
+                await runner.allowed(action, 123)
+            assert not runner.irreversible
+        assert confirm.await_count == 1
+
+    asyncio.run(run())

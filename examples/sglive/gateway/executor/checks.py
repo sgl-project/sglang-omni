@@ -1265,6 +1265,13 @@ class PageChecks:
             )
         ):
             raise PlaywrightError("The confirmation target changed")
+        # Finish the asynchronous UIA read before the final foreground check.
+        if windows_focus_checked and not self.page.same_hits(
+            target, (windows_focus,), (await self.page.hit_focused(),)
+        ):
+            raise PlaywrightError("Keyboard focus changed; action cancelled")
+        else:
+            pass
         # Note (Jiaxin Deng): the app that the last request opened can come to the front at any moment.
         if (
             DESKTOP
@@ -1275,12 +1282,6 @@ class PageChecks:
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
-        if windows_focus_checked and not self.page.same_hits(
-            target, (windows_focus,), (await self.page.hit_focused(),)
-        ):
-            raise PlaywrightError("Keyboard focus changed; action cancelled")
-        else:
-            pass
         # A person takes seconds to confirm, and the field can belong to another conversation by then.
         accept_rebuilt_field = not sensitive and action["action"] in (
             "type",
