@@ -208,6 +208,9 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 	if fields["prompt"] == "" && o.NoPromptText != "" {
 		text = o.NoPromptText
 	}
+	if n <= len(o.Answers) {
+		text = o.Answers[n-1]
+	}
 	if o.Echo && fields["prompt"] != "" {
 		text += strings.Join(strings.Split(fields["prompt"], "\n"), "，") + "。"
 	}

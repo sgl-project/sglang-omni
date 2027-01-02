@@ -68,6 +68,9 @@ type Opts struct {
 	// NoPromptText, when non-empty, answers a Final that has no prompt,
 	// so a hotword test can make the no-context comparison differ.
 	NoPromptText string
+	// Answers are the texts of the first Finals, in turn, in place of the
+	// others.
+	Answers []string
 	// WindowTexts adds Whisper's per-window metadata to a Final.
 	WindowTexts []string
 	// FailFrom: the Finals from this one on (1 = the first) answer an
@@ -131,6 +134,7 @@ func Env(o Opts) []string {
 	v.Set("text", o.Text)
 	v.Set("noprompttext", o.NoPromptText)
 	v["windows"] = o.WindowTexts
+	v["answers"] = o.Answers
 	v["nogpubins"] = o.NoGPUBinaries
 	v.Set("delay", o.Delay.String())
 	v.Set("load", o.Load.String())
@@ -157,7 +161,7 @@ func Enabled() bool { return os.Getenv(EnvFake) != "" }
 
 func opts() Opts {
 	v, _ := url.ParseQuery(os.Getenv(EnvFake))
-	o := Opts{Mode: v.Get("mode"), Log: v.Get("log"), Text: v.Get("text"), NoPromptText: v.Get("noprompttext"), WindowTexts: v["windows"], NoGPUBinaries: v["nogpubins"]}
+	o := Opts{Mode: v.Get("mode"), Log: v.Get("log"), Text: v.Get("text"), NoPromptText: v.Get("noprompttext"), WindowTexts: v["windows"], Answers: v["answers"], NoGPUBinaries: v["nogpubins"]}
 	o.Delay, _ = time.ParseDuration(v.Get("delay"))
 	o.Load, _ = time.ParseDuration(v.Get("load"))
 	o.FailFrom, _ = strconv.Atoi(v.Get("failfrom"))
