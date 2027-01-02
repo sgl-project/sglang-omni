@@ -2,6 +2,7 @@
 """CPU-only consistency checks for NPU image and dependency configuration."""
 
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,15 @@ from scripts.npu.config import read_config
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG, MATRIX = read_config(ROOT)
+
+
+def test_npu_manifest_registers_fish_thinker() -> None:
+    def fish_plugin(name: str) -> str:
+        with (ROOT / name).open("rb") as manifest:
+            entries = tomllib.load(manifest)["project"]["entry-points"]
+        return entries["sglang.srt.plugins"]["fish_realtime_thinker_srt"]
+
+    assert fish_plugin("pyproject_npu.toml") == fish_plugin("pyproject.toml")
 
 
 def test_release_matrix_adds_a2_with_shared_cann_version() -> None:
