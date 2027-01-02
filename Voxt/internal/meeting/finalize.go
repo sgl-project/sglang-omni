@@ -35,6 +35,9 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if len(sources) == 0 {
 		return nil
 	}
+	if mode == ModeImport && (cfg.Diarizer == nil || cfg.DiarizerReady != nil && !cfg.DiarizerReady()) {
+		return ErrNoDiarizer
+	}
 	current, previous, err := cfg.Store.Meeting(ctx, mt.ID)
 	if err != nil {
 		return err
@@ -75,7 +78,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	// Every track's speech first: the progress is the share of all of it
 	// recognised, so a long track does not stand still at half and a
 	// short one jump.
-	mtdReady := mode.Diarize() && prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
+	mtdReady := mode.Diarize() && (mode == ModeImport || prefs.Speakers) && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
 	names := speakerNames(current.Speakers)
 	var voices voicePass
 	// Never infer a different identity for a named transcript or overwrite

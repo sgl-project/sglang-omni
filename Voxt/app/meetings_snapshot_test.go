@@ -76,6 +76,19 @@ func snapshotsMeetings(t *testing.T, out string) {
 			}
 			a.meetSnap = meeting.Snapshot{}
 			seedSnapshotMeetings(t, a)
+			imported, err := a.lib.store.Meetings().CreateMeeting(ctx, store.Meeting{
+				ID: "m-import", CreatedAt: time.Now(), Status: store.MeetingDone,
+				Mode: store.MeetingModeImport, Title: "Weekly sync", DurationMS: 4000,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.lib.store.Meetings().AppendSegments(ctx, imported.Seq, []store.MeetingSegment{
+				{Idx: -1, Source: store.SegmentSystem, Speaker: "s1", StartMS: 0, EndMS: 1000, Text: "First voice"},
+				{Idx: -1, Source: store.SegmentSystem, Speaker: "s2", StartMS: 1000, EndMS: 4000, Text: "Second voice"},
+			}); err != nil {
+				t.Fatal(err)
+			}
 			a.loadMeetings()
 			save("meetings-list")
 			a.openMeetingDetail("m-0")
@@ -85,12 +98,20 @@ func snapshotsMeetings(t *testing.T, out string) {
 			a.local = readyLocal()
 			a.openMeetingDetail("m-0")
 			save("meetings-detail-llm")
+			a.openMeetingDetail("m-import")
+			save("meetings-detail-import")
 			a.mvUI.delID = "m-0"
 			save("meetings-delete")
 			a.mvUI.delID = ""
 			a.closeMeetingDetail()
 			a.navigate("/settings/meetings")
 			save("meetings-settings")
+			a.navigate("/meetings")
+			a.mvUI.importing = &meetingImport{name: "Weekly sync.m4a", progress: 0.42, cancel: func() {}}
+			save("meetings-import-progress")
+			a.mvUI.importing = nil
+			a.mvUI.importNoMTD = true
+			save("meetings-import-no-mtd")
 		}
 	}
 }

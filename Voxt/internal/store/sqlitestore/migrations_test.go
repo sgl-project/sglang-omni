@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -13,22 +14,75 @@ import (
 // are the notes app name and the history reopen, shared with the notes and
 // history changes byte for byte; 11 is the dictionary profiles, 12 is
 // the Rewrite input box's typed text, 13 indexes that text for search and
-// 14 is a meeting's own context.
+// 14 is a meeting's own context and 15 allows imported recordings.
 func TestMigrationNumbering(t *testing.T) {
 	for i, m := range migrations {
 		if m.version != i+1 {
 			t.Fatalf("migration %d is missing", i+1)
 		}
 	}
-	if Version() != 14 {
-		t.Fatalf("schema version %d, want 14", Version())
+	if Version() != 15 {
+		t.Fatalf("schema version %d, want 15", Version())
+	}
+}
+
+func TestImportModeSurvivesVersion14Upgrade(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	dir := t.TempDir()
+	migrations = slices.Clone(saved[:14])
+	s := openTest(t, dir)
+	old, err := s.Meetings().CreateMeeting(ctx, store.Meeting{
+		ID: "old", CreatedAt: time.Unix(1, 0).UTC(), Status: store.MeetingDone,
+		Mode: store.MeetingModeMeeting, Context: "Preserve this context",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Meetings().AppendSegments(ctx, old.Seq, []store.MeetingSegment{{
+		Idx: -1, Source: store.SegmentSystem, Speaker: "s1", Text: "preserved speaker line", EndMS: 1000,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	migrations = saved
+	s = openTest(t, dir)
+	if v, _ := userVersion(ctx, s.db); v != 15 {
+		t.Fatalf("user_version after import migration = %d", v)
+	}
+	imported, err := s.Meetings().CreateMeeting(ctx, store.Meeting{
+		ID: "imported", CreatedAt: time.Unix(1, 0).UTC(), Status: store.MeetingDone,
+		Mode: store.MeetingModeImport, Title: "Imported recording",
+	})
+	if err != nil {
+		t.Fatalf("the upgraded table rejected an imported meeting: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s = openTest(t, dir)
+	old, oldSegments, err := s.Meetings().Meeting(ctx, old.ID)
+	if err != nil || old.Context != "Preserve this context" || len(oldSegments) != 1 || oldSegments[0].Speaker != "s1" {
+		t.Fatalf("old meeting after upgrade: %+v segments=%+v err=%v", old, oldSegments, err)
+	}
+	got, _, err := s.Meetings().Meeting(ctx, imported.ID)
+	if err != nil || got.Mode != store.MeetingModeImport {
+		t.Fatalf("imported meeting after reopen: %+v err=%v", got, err)
+	}
+	found, err := s.Meetings().ListMeetings(ctx, store.MeetingQuery{Search: "preserved speaker line"})
+	if err != nil || len(found) != 1 || found[0].ID != old.ID {
+		t.Fatalf("the migration did not preserve the search index: %+v err=%v", found, err)
 	}
 }
 
 // TestCombinedUpgrade opens a database at each schema the merged tree can
 // meet — 8 (before the notes, history and profile changes), 9 (notes app
 // name), 10 (plus history reopen), 11 (dictionary profiles) — and migrates
-// it to 14: every change's columns land and the old dictionary's terms move
+// it to 15: every change's columns land and the old dictionary's terms move
 // into the active Default profile. A typed Rewrite saved at 12 joins the
 // search index, and a meeting recorded before 14 has no context of its own.
 func TestCombinedUpgrade(t *testing.T) {

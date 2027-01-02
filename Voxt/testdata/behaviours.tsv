@@ -126,6 +126,8 @@ Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
+Meeting recording import	L	TestMeetingImportLabelsSpeakersAndOpensOrdinaryDetail	Real MOSS-Transcribe-Diarize, afconvert and two-hour recordings are checked by hand only
+Meeting recording import	L	TestMeetingImportCancelLeavesResumableMeeting	none
 Meeting speakers and clean-up	L	TestCorrectTranscript	none
 Meeting speakers and clean-up	L	TestMeetingSpeakerLabelsOffByDefault	none
 Meeting speakers and clean-up	E	TestEvalMTDSpeakers	none

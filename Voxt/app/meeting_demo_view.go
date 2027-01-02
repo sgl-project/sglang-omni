@@ -35,6 +35,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "page":
 				meetingsPage(c, fixture.state.Page, host, &host.pageUI)
 				meetingDeleteDialog(c, &host.pageUI, host)
+				meetingImportDialog(c, host, &host.pageUI)
 				meetingContextSheet(c, fixture.state.Page, host, &host.pageUI.context)
 			case "overlay":
 				state := host.overlayState(*fixture.state.Overlay)
