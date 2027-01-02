@@ -902,6 +902,19 @@ TALK_BEFORE_LINE = (
 )
 
 
+# Note (Jiaxin Deng): TASK_PROMPT calls most separate requests a change. Asked only this, Qwen3.8 27B found 35 of 42.
+SEPARATE_PROMPT = (
+    "An agent, called {names}, works on a {target} for its user. The microphone also hears the user talk with other "
+    "people. Are the words heard now one more job that the user gives to the agent itself, apart from the current task? "
+    "Write one word.\n"
+    "new: an order for something that is done on a computer and that has nothing to do with the task, said to the agent. "
+    "It may begin with its name, with 再, 另外, 顺便, 对了, also or then, or be a bare order such as 打开备忘录.\n"
+    "task: it changes the task, adds to it, says how to do it or what to do next with its result, or asks about it. The "
+    "same site, list, file or things as in the task mean task.\n"
+    'talk: said to a person, or about something. Any other name or a title before the order, "你" or "you" for who should '
+    "do it, a plan, a report of what somebody said or did, or a job that no computer can do. When in doubt between talk "
+    "and another word, talk. The words are a speech transcript, so a word can be misheard (for example {vocabulary})."
+)
 REPLY_PROMPT = (
     "You listen while an agent, which the user calls {names}, does one task on the user's {target}. The agent has just "
     "asked the user something and waits for the reply. The microphone hears everything in the room, and the user often "
@@ -1137,6 +1150,37 @@ def task_verdict(content: str, choices: list[dict]) -> str | None:
         return words[0]
     else:
         return found.pop() if len(found) == 1 else None
+
+
+async def is_separate_request(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    words: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None = None,
+    *,
+    request_options: RequestOptions | None = None,
+) -> bool:
+    """Whether words that changed nothing in the task ask SGLive for something else. Raises like judge_for_task."""
+    answer, _ = await ask_about_task(
+        http,
+        base_url,
+        model,
+        SEPARATE_PROMPT,
+        f'Heard now: "{words}"',
+        task_words,
+        actions,
+        screen,
+        vocabulary,
+        reasoning,
+        **request_options_kwargs(request_options),
+    )
+    # Some models explain their word.
+    return re.findall(r"[a-z]+", answer)[:1] == ["new"]
 
 
 async def ask_about_task(

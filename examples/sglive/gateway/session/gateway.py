@@ -209,6 +209,9 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
             maxlen=WAITING_REQUESTS
         )
         self.offer: tuple[WaitingRequest, float] | None = None
+        # Reads the words that the task dismissed for a request, and keeps what it finds.
+        self.finding_requests: set[asyncio.Task] = set()
+        self.keeping: asyncio.Task[None] | None = None
         # The question that was open when the user began to speak: a yes to anything else must not start a request.
         self.speech_offer: tuple[WaitingRequest, float] | None = None
         self.pending: asyncio.Task | None = None
@@ -421,6 +424,8 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
         return True
 
     def clear_waiting(self) -> None:
+        for reading in self.finding_requests:
+            reading.cancel()
         self.waiting.clear()
         self.offer = self.speech_offer = None
 

@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import anthropic
 import httpx
@@ -46,6 +46,7 @@ from gateway.router import (
     first_decided,
     instant,
     is_dictating,
+    is_separate_request,
     judge_for_task,
     route_request,
     shortcut_key,
@@ -140,6 +141,7 @@ USER_STOPS = ("voice", "button", "bar", "key")
 class WaitingRequest:
     text: str
     from_text: bool
+    said: float = field(default_factory=time.monotonic, compare=False)
 
 
 def editing_key(text: str) -> str | None:
@@ -194,6 +196,8 @@ class Routing:
     bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
+    finding_requests: set[asyncio.Task]
+    keeping: asyncio.Task[None] | None
     current_progress: CurrentProgress
     track_progress: bool
     conversation_generation: int
@@ -1163,15 +1167,19 @@ class Routing:
             self.offer = None
             return None
 
-    def show_request(self, text: str, *, as_heard: bool = False) -> None:
-        """The input box under the bar always has the last thing that the user said to SGLive. Of a task and of a reply to
-        a question or a confirmation the bar knows that by itself. Words as they were heard are cleaned up first.
-        """
+    def drop_cleaning(self) -> None:
+        """Newer words go into the input box than those that are still being cleaned up."""
         if self.cleaning is not None:
             self.cleaning.cancel()
             self.cleaning = None
         else:
             pass
+
+    def show_request(self, text: str, *, as_heard: bool = False) -> None:
+        """The input box under the bar always has the last thing that the user said to SGLive. Of a task and of a reply to
+        a question or a confirmation the bar knows that by itself. Words as they were heard are cleaned up first.
+        """
+        self.drop_cleaning()
         if self.bar is None:
             pass
         elif as_heard and POLISH:
@@ -1213,29 +1221,150 @@ class Routing:
         if accepted and POLISH:
             self.show_request(join_sentences(accepted), as_heard=True)
             event = event | {"is_cleaning": True}
+        elif accepted:
+            # The bar shows them with this event.
+            self.drop_cleaning()
         else:
             pass
-        if skipped and self.bar is not None:
-            # Nothing waits for it: the task goes on.
-            self.cleaning = asyncio.create_task(
-                self.show_skipped_stop(accepted, join_sentences(skipped), self.cleaning)
+        if event["dismissed"]:
+            # Nothing waits for these: the task goes on, and newer words do not cancel them.
+            reading = asyncio.create_task(self.separate_requests(event["dismissed"]))
+            self.keeping = asyncio.create_task(
+                self.keep_requests(
+                    reading,
+                    time.monotonic(),
+                    self.locked_task(),
+                    self.task_progress,
+                    self.keeping,
+                )
             )
+            for finding in (reading, self.keeping):
+                self.finding_requests.add(finding)
+                finding.add_done_callback(self.finding_requests.discard)
+            if skipped and self.bar is not None:
+                self.cleaning = asyncio.create_task(
+                    self.show_skipped(accepted, skipped, reading, self.cleaning)
+                )
+            else:
+                pass
         else:
             pass
         return event | {"accepted": accepted}
 
-    async def show_skipped_stop(
-        self, accepted: list[str], skipped: str, earlier: asyncio.Task[None] | None
+    async def separate_requests(self, dismissed: list[str]) -> list[str]:
+        """Note (Jiaxin Deng): the model of the steps drops a request that has nothing to do with the task like side talk.
+        Each part is read alone, or the talk beside a request would be kept with it."""
+        found = await asyncio.gather(*map(self.is_separate, dismissed))
+        return [words for words, is_new in zip(dismissed, found, strict=True) if is_new]
+
+    async def is_separate(self, words: str) -> bool:
+        try:
+            async with asyncio.timeout(HEARD_LIMIT_S):
+                return await is_separate_request(
+                    self.http,
+                    DECISION_URL,
+                    DECISION_MODEL,
+                    words,
+                    self.task_words,
+                    self.task_actions,
+                    await self.tabs.describe(),
+                    VOCABULARY,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                )
+        except Exception as exc:
+            logger.warning(
+                f"Skipped words are not read for a request ({type(exc).__name__})"
+            )
+            return False
+
+    async def keep_requests(
+        self,
+        reading: asyncio.Task[list[str]],
+        said: float,
+        task: asyncio.Task | None,
+        state: TaskProgress | None,
+        earlier: asyncio.Task[None] | None,
+    ) -> None:
+        """Keeps what was found in the order it was said in, and asks about it only after the task has given its result."""
+        if earlier is not None:
+            await asyncio.wait([earlier])
+        else:
+            pass
+        separate = await reading
+        is_ending = state is not None and self.task_progress is not state
+        if separate and is_ending and self.locked_task() is task and task is not None:
+            await asyncio.wait([task])
+        else:
+            pass
+        for words in separate:
+            if self.is_same_conversation():
+                await self.keep_for_later(
+                    WaitingRequest(words, from_text=False, said=said),
+                    is_over=self.locked_task() is None,
+                )
+            else:
+                pass
+
+    async def keep_for_later(self, request: WaitingRequest, *, is_over: bool) -> None:
+        """Keeps a request that has nothing to do with the running task, and tells the user. is_over: the task has ended."""
+        text = request.text
+        # One that took longer to read still goes before those that were said later.
+        waiting = sorted([*self.waiting, request], key=lambda kept: kept.said)
+        self.waiting.clear()
+        self.waiting.extend(waiting)
+        # A question or a completion can arrive while the model is deciding whether it can answer.
+        if self.pending_confirm is not None or self.pending_question is not None:
+            return
+        elif is_over:
+            if self.offer is None:
+                await self.ask_about_waiting()
+            else:
+                pass
+            return
+        else:
+            pass
+        chinese = bool(CJK_CHARACTER.search(text))
+        message = (
+            f"当前任务完成后，再询问是否执行“{text}”。"
+            if chinese
+            else f'This task comes first. Then I will ask about "{text}".'
+        )
+        if self.paused_change and self.locked_task() is not None:
+            message = f"{message} {paused_task_instruction(chinese)}"
+        else:
+            pass
+        await self.broadcast(
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "requested": True,
+                "text": message,
+            }
+        )
+
+    async def show_skipped(
+        self,
+        accepted: list[str],
+        skipped: list[str],
+        reading: asyncio.Task[list[str]],
+        earlier: asyncio.Task[None] | None,
     ) -> None:
         """Note (Jiaxin Deng): the model of the steps skipped "算了，不用了" and "取消吧" as side talk every time, and the
         router says stop to 50 of 55. So the router reads what was skipped, for the input box only.
         """
-        # Words that are still being cleaned up go first. Newer words cancel all of this together.
+        # Words that are still being cleaned up go first. Newer words cancel all of this together, but not the reading.
         verdict, *_ = await asyncio.gather(
-            self.verdict_while_waiting(skipped), *([earlier] if earlier else [])
+            self.verdict_while_waiting(join_sentences(skipped)),
+            *([earlier] if earlier else []),
         )
         if verdict == "stop":
-            text = join_sentences([*accepted, skipped])
+            shown = skipped
+        else:
+            separate = await asyncio.shield(reading)
+            shown = [words for words in skipped if words in separate]
+        if shown:
+            text = join_sentences([*accepted, *shown])
             if POLISH:
                 await self.show_cleaned_up(text)
             else:
@@ -2359,39 +2488,10 @@ class Routing:
                         return
                     else:
                         pass
-                    self.waiting.append(WaitingRequest(text, from_text=task_from_text))
                     self.show_request(text)
-                    # A question or a completion can arrive while the model is deciding whether it can answer.
-                    if (
-                        self.pending_confirm is not None
-                        or self.pending_question is not None
-                    ):
-                        return
-                    elif state is not None and self.task_progress is not state:
-                        if self.offer is None:
-                            await self.ask_about_waiting()
-                        else:
-                            pass
-                        return
-                    else:
-                        pass
-                    chinese = bool(CJK_CHARACTER.search(text))
-                    message = (
-                        f"当前任务完成后，再询问是否执行“{text}”。"
-                        if chinese
-                        else f'This task comes first. Then I will ask about "{text}".'
-                    )
-                    if self.paused_change and self.locked_task() is not None:
-                        message = f"{message} {paused_task_instruction(chinese)}"
-                    else:
-                        pass
-                    await self.broadcast(
-                        {
-                            "type": "assistant_message",
-                            "kind": "progress",
-                            "requested": True,
-                            "text": message,
-                        }
+                    await self.keep_for_later(
+                        WaitingRequest(text, from_text=task_from_text),
+                        is_over=state is not None and self.task_progress is not state,
                     )
                     return
                 elif route["action"] == "ignore":
