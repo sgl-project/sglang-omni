@@ -20,6 +20,9 @@ from tests.unit_test.scheduling.test_session_batch import (
 
 WINDOW_SECONDS = 0.03
 HOOK_SECONDS = 0.01
+GAP_SECONDS = 0.005
+# Wide enough that one refresh carries the gap past the window.
+WIDE_GAP_SECONDS = 0.025
 
 
 class WindowHooks(RecordingHooks):
@@ -31,6 +34,30 @@ class IdleSessionHooks(WindowHooks):
 
     def gathers_peers(self, payload: StagePayload, chunk: TimedChunk) -> bool:
         return not payload.request_id.startswith("a")
+
+
+class GapHooks(WindowHooks):
+    gather_gap_ms = GAP_SECONDS * 1000
+
+
+class ListeningPeerGapHooks(GapHooks):
+    """Appends of session c carry no work, so they cannot refresh the gap."""
+
+    def gathers_peers(self, payload: StagePayload, chunk: TimedChunk) -> bool:
+        return not payload.request_id.startswith("c")
+
+
+class WideGapHooks(WindowHooks):
+    gather_gap_ms = WIDE_GAP_SECONDS * 1000
+
+
+class GapAtWindowHooks(WindowHooks):
+    gather_gap_ms = WINDOW_SECONDS * 1000
+
+
+class ZeroWindowGapHooks(RecordingHooks):
+    gather_window_ms = 0.0
+    gather_gap_ms = GAP_SECONDS * 1000
 
 
 class ScriptedInbox:
@@ -105,6 +132,20 @@ def run_next_batch(scheduler: SessionScheduler, inbox: ScriptedInbox) -> list[st
     finally:
         loop.close()
     return [queued.request_id for queued in batch]
+
+
+def collect_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+    scheduler: SessionScheduler,
+    session_ids: str,
+    arrivals: list[tuple[str, float]],
+) -> tuple[float, list[str]]:
+    """Collect the first batch, returning the scripted clock at dispatch and the batch's request ids."""
+    inbox = ScriptedInbox()
+    script_arrivals(monkeypatch, scheduler, inbox, session_ids, arrivals)
+    inbox.now_seconds = max(inbox.now_seconds, inbox.arrivals[0][0])
+    batch = scheduler.collect_batch(inbox.get_nowait())
+    return inbox.now_seconds, [queued.request_id for queued in batch]
 
 
 def run_batches(
@@ -213,3 +254,128 @@ def test_work_arriving_during_a_hook_skips_the_next_wait_until_the_queue_drains(
 
     assert run_next_batch(scheduler, inbox) == ["c0"]
     assert len(inbox.timeouts) == 2
+
+
+@pytest.mark.parametrize(
+    "hooks_class, session_ids, arrivals, dispatch_seconds, batch",
+    [
+        (
+            WindowHooks,
+            "abc",
+            [("a0", 0), ("b0", 0.002)],
+            WINDOW_SECONDS,
+            ["a0", "b0"],
+        ),
+        (
+            GapHooks,
+            "abc",
+            [("a0", 0), ("b0", 0.002)],
+            0.002 + GAP_SECONDS,
+            ["a0", "b0"],
+        ),
+        (
+            GapHooks,
+            "abcd",
+            [("a0", 0), ("b0", 0.002), ("c0", 0.005)],
+            0.005 + GAP_SECONDS,
+            ["a0", "b0", "c0"],
+        ),
+        (
+            GapHooks,
+            "abc",
+            [("a0", 0), ("b0", 0.002), ("c0", 0.005)],
+            0.005,
+            ["a0", "b0", "c0"],
+        ),
+        (GapHooks, "abc", [("a0", 0)], GAP_SECONDS, ["a0"]),
+        (
+            WideGapHooks,
+            "abc",
+            [("a0", 0), ("b0", 0.01)],
+            WINDOW_SECONDS,
+            ["a0", "b0"],
+        ),
+        (
+            ListeningPeerGapHooks,
+            "abcd",
+            [("a0", 0), ("b0", 0.002), ("c0", 0.005)],
+            0.002 + GAP_SECONDS,
+            ["a0", "b0", "c0"],
+        ),
+        (
+            GapHooks,
+            "abcd",
+            [("a0", 0), ("b0", 0.002), ("a1", 0.005)],
+            0.002 + GAP_SECONDS,
+            ["a0", "b0", "a1"],
+        ),
+        (
+            GapHooks,
+            "abc",
+            [("a0", 0), ("b0", 0.002), ("c0", 0.009)],
+            0.002 + GAP_SECONDS,
+            ["a0", "b0"],
+        ),
+        (
+            GapAtWindowHooks,
+            "abc",
+            [("a0", 0), ("b0", 0.002)],
+            WINDOW_SECONDS,
+            ["a0", "b0"],
+        ),
+        (ZeroWindowGapHooks, "abc", [("a0", 0), ("b0", 0.002)], 0.0, ["a0"]),
+    ],
+    ids=[
+        "without-a-gap-the-whole-window-is-waited-out",
+        "two-sessions-and-a-quiet-gap-dispatch-early",
+        "a-session-joining-inside-the-gap-extends-the-wait",
+        "every-open-session-present-still-ends-the-wait-first",
+        "a-lone-gathering-session-exits-at-the-gap",
+        "the-gap-never-outlasts-the-window",
+        "a-listening-append-does-not-refresh-the-gap",
+        "a-second-append-of-one-session-does-not-refresh-the-gap",
+        "a-session-arriving-after-the-gap-waits-for-the-next-batch",
+        "a-gap-at-the-window-leaves-the-window-in-charge",
+        "a-zero-window-ignores-the-gap",
+    ],
+)
+def test_gather_gap_ends_the_wait_once_arrivals_stop(
+    monkeypatch, hooks_class, session_ids, arrivals, dispatch_seconds, batch
+):
+    scheduler = SessionScheduler(hooks_class(), max_concurrency=1)
+    dispatched_at, collected = collect_one_batch(
+        monkeypatch, scheduler, session_ids, arrivals
+    )
+    assert dispatched_at == pytest.approx(dispatch_seconds)
+    assert collected == batch
+
+
+def test_two_open_sessions_still_take_the_gap_exit(monkeypatch):
+    """One conversation talking while the other stays silent is the case the gap is for."""
+    scheduler = SessionScheduler(GapHooks(), max_concurrency=1, max_open_sessions=2)
+    assert scheduler.can_exit_on_arrival_gap
+    dispatched_at, collected = collect_one_batch(
+        monkeypatch, scheduler, "ab", [("a0", 0)]
+    )
+    assert dispatched_at == pytest.approx(GAP_SECONDS)
+    assert collected == ["a0"]
+
+
+def test_two_open_sessions_without_a_gap_wait_out_the_window(monkeypatch):
+    scheduler = SessionScheduler(WindowHooks(), max_concurrency=1, max_open_sessions=2)
+    dispatched_at, collected = collect_one_batch(
+        monkeypatch, scheduler, "ab", [("a0", 0)]
+    )
+    assert dispatched_at == pytest.approx(WINDOW_SECONDS)
+    assert collected == ["a0"]
+
+
+def test_a_backlogged_stage_does_not_wait_for_a_gap(monkeypatch):
+    inbox = ScriptedInbox()
+    scheduler = SessionScheduler(GapHooks(), max_concurrency=1)
+    script_arrivals(monkeypatch, scheduler, inbox, "abc", [("a0", 0), ("b0", 0.002)])
+    scheduler.is_backlogged = True
+
+    batch = scheduler.collect_batch(inbox.get_nowait())
+    assert [queued.request_id for queued in batch] == ["a0"]
+    assert inbox.timeouts == []
