@@ -121,3 +121,7 @@ def test_padded_mixed_language_batch_matches_serial_in_both_orders() -> None:
         layer.self_attn.stack_qkv()
     assert model([first, second]) == serial
     assert model([second, first]) == serial[::-1]
+
+    long_clip = Utterance(first.features.repeat(68, 1), "zh", True)
+    skewed = [first, long_clip, second, first]
+    assert model(skewed) == [model([row])[0] for row in skewed]

@@ -96,17 +96,37 @@ class SenseVoiceSmall(nn.Module):
 
     @torch.inference_mode()
     def forward(self, batch: list[Utterance]) -> list[list[int]]:
+        lengths = [len(row.features) for row in batch]
+        longest = max(lengths)
+        order = sorted(range(len(batch)), key=lengths.__getitem__)
+        saved_frames, cut = max(
+            ((longest - lengths[i]) * k, k) for k, i in enumerate(order, 1)
+        )
+        if saved_frames < 1024 or saved_frames * 3 < len(batch) * longest:
+            return self.encode_batch(batch)
+        else:
+            result = [[] for _ in batch]
+            for group in (order[:cut], order[cut:]):
+                rows = self.encode_batch([batch[i] for i in group])
+                for i, row in zip(group, rows, strict=True):
+                    result[i] = row
+            return result
+
+    def encode_batch(self, batch: list[Utterance]) -> list[list[int]]:
         device = self.embed.weight.device
         queries = torch.tensor([row.query_ids() for row in batch], device=device)
         features = pad_sequence([row.features for row in batch], batch_first=True)
         inputs = torch.cat([self.embed(queries), features.to(device)], dim=1)
         lengths = [len(row.features) + queries.shape[1] for row in batch]
-        mask = sanm_mask_from_lengths(
-            torch.tensor(lengths, device=device),
-            inputs.shape[1],
-            dtype=inputs.dtype,
-            device=device,
-        )
+        if min(lengths) == inputs.shape[1]:
+            mask = None
+        else:
+            mask = sanm_mask_from_lengths(
+                torch.tensor(lengths, device=device),
+                inputs.shape[1],
+                dtype=inputs.dtype,
+                device=device,
+            )
         hidden = self.encoder(inputs, mask)
         # note (Haoyang Ping): Avoid projecting padding through the 25k-class CTC head or sending logits to the host.
         valid = torch.cat(
