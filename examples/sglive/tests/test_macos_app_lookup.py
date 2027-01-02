@@ -282,6 +282,9 @@ class Workspace:
         self.candidates: list[str] = []
         self.opened: list[str] = []
 
+    def frontmostApplication(self) -> SimpleNamespace:
+        return self.app
+
     def URLForApplicationWithBundleIdentifier_(self, bundle: str) -> URL | None:
         return self.bundle_url
 
@@ -309,7 +312,7 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> Workspace:
         NSWorkspaceOpenConfiguration=SimpleNamespace(configuration=lambda: config),
     )
     monkeypatch.setattr(macos, "AppKit", appkit)
-    monkeypatch.setattr(macos, "front_app", lambda: ws.app)
+    monkeypatch.setattr(macos.Q, "CFRunLoopRunInMode", lambda *_: None)
     return ws
 
 
@@ -387,12 +390,24 @@ def test_an_app_that_opens_slowly_is_unsure_and_not_an_unknown_error(
     asyncio.run(run())
 
 
+def test_an_app_can_come_to_the_front_after_no_app_was_active(
+    monkeypatch: pytest.MonkeyPatch, apps: Applications, workspace: Workspace
+) -> None:
+    """An empty foreground during launch reported failure before the app came forward."""
+    path = apps.add("Sky Maps.app", "Sky Maps")
+    write_strings(path, "zh-Hans", 'CFBundleDisplayName = "星光图册";')
+    foreground = iter([None, workspace.app])
+    monkeypatch.setattr(workspace, "frontmostApplication", lambda: next(foreground))
+    asyncio.run(macos.open_app("星光图册", nobody_took_over))
+    assert workspace.opened == [os.path.realpath(path)]
+
+
+@pytest.mark.parametrize("front", [None, SimpleNamespace(processIdentifier=lambda: 7)])
 def test_an_app_that_loads_long_before_it_comes_to_the_front_is_unsure(
-    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace, front: SimpleNamespace | None
 ) -> None:
     """macOS answers at once for such an app, so the wait for the front is the one that ends."""
-    other = SimpleNamespace(processIdentifier=lambda: 7)
-    monkeypatch.setattr(macos, "front_app", lambda: other)
+    monkeypatch.setattr(workspace, "frontmostApplication", lambda: front)
     monkeypatch.setattr(macos, "APP_FRONT_TIMEOUT_S", 0.02)
     workspace.paths["Big Game"] = "/Applications/Big Game.app"
     with pytest.raises(Unanswered, match="Big Game is open but has not come"):
@@ -405,7 +420,7 @@ def test_an_app_that_quits_at_once_failed_to_open(
 ) -> None:
     """An app that crashed at its start was called open."""
     other = SimpleNamespace(processIdentifier=lambda: 7)
-    monkeypatch.setattr(macos, "front_app", lambda: other)
+    monkeypatch.setattr(workspace, "frontmostApplication", lambda: other)
     workspace.app.isTerminated = lambda: True
     workspace.paths["Big Game"] = "/Applications/Big Game.app"
     with pytest.raises(PlaywrightError, match="quit right after") as failure:

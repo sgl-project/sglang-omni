@@ -657,10 +657,14 @@ def has_chromium_pages(pid: int) -> bool:
     return is_chromium(pid) or is_electron(pid)
 
 
-def front_app() -> AppKit.NSRunningApplication:
+def front_app_if_any() -> AppKit.NSRunningApplication | None:
     # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
     Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
-    app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+    return AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+
+
+def front_app() -> AppKit.NSRunningApplication:
+    app = front_app_if_any()
     if app is None:
         raise PlaywrightError("No foreground application")
     return app
@@ -709,11 +713,13 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
         raise PlaywrightError(str(error))
     deadline = time.monotonic() + APP_FRONT_TIMEOUT_S
     while time.monotonic() < deadline:
-        if front_app().processIdentifier() == app.processIdentifier():
+        front = front_app_if_any()
+        if front is not None and front.processIdentifier() == app.processIdentifier():
             return
-        if app.isTerminated():
+        elif app.isTerminated():
             raise PlaywrightError(f"{name} quit right after it was opened")
-        await asyncio.sleep(0.05)
+        else:
+            await asyncio.sleep(0.05)
     # Note (Jiaxin Deng): an app can register with macOS at once and then load for long before it comes to the front.
     raise Unanswered(f"{name} is open but has not come to the front yet")
 
