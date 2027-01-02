@@ -795,3 +795,132 @@ async def test_reported_worker_failure_preserves_mps_launcher_cleanup(
         await runner.stop()
     assert events.index("process shutdown") < events.index("MPS close")
     assert events.index("MPS close") < events.index("coordinator stop")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported_failure", [False, True])
+async def test_mps_off_concurrent_stop_joins_monitor_teardown(
+    short_base: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reported_failure: bool,
+) -> None:
+    """Concurrent stop() must wait for monitor-initiated teardown to finish before returning."""
+    events: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    group = FakeGroup(events, shutdown_gate=(entered, release))
+    patch_runner(monkeypatch, events, group, fake_mps=None)
+
+    original_sleep = asyncio.sleep
+
+    async def checkpoint(delay: float) -> None:
+        await original_sleep(0)
+
+    monkeypatch.setattr(mp_runner.asyncio, "sleep", checkpoint)
+    runner = mp_runner.MultiProcessPipelineRunner(make_config(short_base, mps="off"))
+    await runner.start()
+
+    if reported_failure:
+        group.failure = "pipeline (pid=123)"
+    else:
+        group.dead = True
+
+    waiter = asyncio.create_task(runner.wait_failed())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    assert waiter.done()
+    expected_error = (
+        "Stage process failure reported" if reported_failure else "Dead stage process"
+    )
+    with pytest.raises(RuntimeError, match=expected_error):
+        await waiter
+
+    launcher_stop = asyncio.create_task(runner.stop())
+    await original_sleep(0)
+    assert not launcher_stop.done()
+    assert "coordinator stop" not in events
+    with pytest.raises(RuntimeError, match="stop is still in progress"):
+        await runner.start()
+
+    release.set()
+    await asyncio.wait_for(launcher_stop, timeout=5)
+
+    assert events.index("graceful shutdown") < events.index("process shutdown")
+    assert events.index("process shutdown") < events.index("coordinator stop")
+    assert events.count("coordinator stop") == 1
+    assert runner.groups == []
+    assert runner.ipc_runtime_dir is None
+    assert runner.stop_task is None
+
+    snapshot = list(events)
+    await runner.stop()
+    assert events == snapshot
+
+
+@pytest.mark.asyncio
+async def test_cancelled_concurrent_stop_waiter_does_not_cancel_shared_teardown(
+    short_base: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    group = FakeGroup(events, shutdown_gate=(entered, release))
+    fake_mps = FakeMps(events)
+    patch_runner(monkeypatch, events, group, fake_mps)
+    runner = mp_runner.MultiProcessPipelineRunner(make_config(short_base))
+    await runner.start()
+
+    first_stop = asyncio.create_task(runner.stop())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    second_stop = asyncio.create_task(runner.stop())
+    await asyncio.sleep(0)
+    assert not second_stop.done()
+
+    second_stop.cancel()
+    await asyncio.sleep(0)
+    assert not first_stop.done()
+    assert not second_stop.done()
+
+    release.set()
+    await asyncio.wait_for(first_stop, timeout=5)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(second_stop, timeout=5)
+
+    assert not fake_mps.has_leases
+    assert events.count("MPS close") == 1
+    assert events.count("coordinator stop") == 1
+    assert runner.stop_task is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_stop_propagates_teardown_error_and_clears_stop_task(
+    short_base: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    group = FakeGroup(events, shutdown_gate=(entered, release))
+    dirty = MpsDirtyStateError("dirty state persisted")
+    fake_mps = FakeMps(events, close_error=dirty)
+    patch_runner(monkeypatch, events, group, fake_mps)
+    runner = mp_runner.MultiProcessPipelineRunner(make_config(short_base))
+    await runner.start()
+
+    first_stop = asyncio.create_task(runner.stop())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    second_stop = asyncio.create_task(runner.stop())
+    await asyncio.sleep(0)
+    assert not second_stop.done()
+
+    release.set()
+    with pytest.raises(MpsDirtyStateError, match="dirty state persisted"):
+        await asyncio.wait_for(first_stop, timeout=5)
+    with pytest.raises(MpsDirtyStateError, match="dirty state persisted"):
+        await asyncio.wait_for(second_stop, timeout=5)
+
+    assert runner.stop_task is None
+    assert events.count("MPS close") == 1
+    assert events.count("coordinator stop") == 1
+    await runner.stop()
+    assert events.count("coordinator stop") == 1
