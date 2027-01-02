@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from enum import Enum
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
@@ -15,7 +16,6 @@ from sglang_omni.utils.gpu_memory import narrow_visible_devices
 from sglang_omni.utils.misc import normalize_quantization
 
 if TYPE_CHECKING:
-    from sglang_omni.comm.data_ref import TransportKind
     from sglang_omni.pipeline.stage_workers import (
         StageLaunchConfig,
         StageWorkerProcessSpec,
@@ -24,6 +24,16 @@ if TYPE_CHECKING:
     from sglang_omni.profiler.torch_profiler import TorchProfiler
 else:
     pass
+
+
+class TransportKind(str, Enum):
+    """How a payload moves between stage processes; here so platforms skip comm."""
+
+    LOCAL_OBJECT = "local_object"
+    CUDA_IPC = "cuda_ipc"
+    LEVEL_ZERO_IPC = "level_zero_ipc"
+    SHM = "shm"
+    MOONCAKE = "mooncake"
 
 
 class AttentionDefaults(TypedDict, total=False):
@@ -232,8 +242,6 @@ class OmniPlatform(DeviceMixin):
 
     def get_intra_node_transport(self) -> TransportKind:
         """Get TransportKind between devices on the same node"""
-        from sglang_omni.comm.data_ref import TransportKind
-
         return TransportKind.SHM
 
     def get_fused_qk_norm_rope(self):
