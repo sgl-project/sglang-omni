@@ -155,6 +155,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         dtype: str = "bfloat16",
         server_args_overrides: Mapping[str, object] | None = None,
         total_gpu_memory_fraction: float | None = None,
+        process_total_gpu_memory_fraction: float | None = None,
     ) -> "OmniScheduler[RequestDataT]":
         from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
         from sglang_omni.scheduling import sglang_backend
@@ -297,6 +298,12 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         infra_kwargs["before_memory_pool"] = before_memory_pool
         if total_gpu_memory_fraction is not None:
             infra_kwargs["total_gpu_memory_fraction"] = total_gpu_memory_fraction
+        else:
+            pass
+        if process_total_gpu_memory_fraction is not None:
+            infra_kwargs["process_total_gpu_memory_fraction"] = (
+                process_total_gpu_memory_fraction
+            )
         else:
             pass
         prefill_graph_backend = get_prefill_cuda_graph_backend(server_args)

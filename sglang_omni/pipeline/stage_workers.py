@@ -48,12 +48,21 @@ from sglang_omni.profiler.event_recorder import (
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
 from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
+from sglang_omni.scheduling.stage_kv_budget import (
+    stage_gpu_memory_fraction_budget,
+    stage_kv_cache_budget,
+)
 from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
 )
-from sglang_omni.utils.gpu_memory import StartupLockWaitCallback, gpu_startup_lock
+from sglang_omni.utils.gpu_memory import (
+    StartupLockWaitCallback,
+    can_account_process_gpu_memory,
+    gpu_startup_lock,
+    require_process_scoped_gpu_memory,
+)
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.ipc_weights import prepare_weight_share_process_compat
 from sglang_omni.utils.logging import configure_dependency_loggers
@@ -1393,6 +1402,59 @@ def apply_total_reserve_cap(
     )
 
 
+def stage_fraction_budget_for_spec(
+    spec: StageLaunchConfig,
+    factory_args: Mapping[str, object] | None = None,
+) -> tuple[float | None, float | None]:
+    """Return (stage_fraction, process_fraction) declared for one stage."""
+
+    defaults = spec.factory_arg_defaults
+    resolved = factory_args if factory_args is not None else {}
+    stage_raw = resolved.get(
+        "total_gpu_memory_fraction",
+        defaults.get("total_gpu_memory_fraction"),
+    )
+    process_raw = resolved.get(
+        "process_total_gpu_memory_fraction",
+        defaults.get("process_total_gpu_memory_fraction"),
+    )
+    stage_fraction = float(stage_raw) if stage_raw is not None else None
+    process_fraction = float(process_raw) if process_raw is not None else None
+    return stage_fraction, process_fraction
+
+
+def stage_uses_shared_gpu_startup_lock(
+    spec: StageLaunchConfig,
+    gpu_id: int,
+    factory_args: Mapping[str, object] | None = None,
+    factory: object | None = None,
+) -> bool:
+    """Return whether a stage can safely share the GPU startup lock."""
+
+    if spec.allow_child_processes or getattr(
+        factory, "requires_exclusive_gpu_startup_lock", False
+    ):
+        return False
+    else:
+        pass
+    if not spec.holds_kv_cache or spec.kv_cache_bytes is not None:
+        return True
+    else:
+        pass
+    stage_fraction, process_fraction = stage_fraction_budget_for_spec(
+        spec, factory_args
+    )
+    # note (0xtoward): require explicit process-scoped fraction support on the factory so builders that only set mem_fraction_static fail closed to LOCK_EX.
+    has_fraction_budget = getattr(
+        factory, "supports_process_scoped_gpu_memory_fraction", False
+    ) and (stage_fraction is not None or process_fraction is not None)
+    if not has_fraction_budget:
+        return False
+    else:
+        # note (0xtoward): fail closed to an exclusive lock when NVML cannot attribute this process.
+        return can_account_process_gpu_memory(gpu_id)
+
+
 def construct_scheduler(
     spec: StageLaunchConfig,
     gpu_id: int | None,
@@ -1402,8 +1464,6 @@ def construct_scheduler(
     stage_caches: StageCacheRegistry | None = None,
 ) -> StageScheduler:
     """Build a scheduler, serializing GPU factory work per visible device."""
-
-    from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 
     apply_total_reserve_cap(spec, gpu_id, log)
     # Module-level caches belong to the process, even if one stage imports them first.
@@ -1422,6 +1482,14 @@ def construct_scheduler(
         require_gpu_id=spec.require_factory_gpu_id,
         stage_name=spec.stage_name,
     )
+    stage_fraction, process_fraction = stage_fraction_budget_for_spec(
+        spec, factory_args
+    )
+    uses_scoped_fraction_budget = (
+        kv_cache_bytes is None
+        and getattr(factory, "supports_process_scoped_gpu_memory_fraction", False)
+        and (stage_fraction is not None or process_fraction is not None)
+    )
 
     def _invoke() -> StageScheduler:
         cache_scope = (
@@ -1430,20 +1498,47 @@ def construct_scheduler(
             else nullcontext()
         )
         with cache_scope:
-            if kv_cache_bytes is None:
-                return factory(**factory_args)
-            else:
+            if kv_cache_bytes is not None:
                 with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
                     return factory(**factory_args)
+            elif uses_scoped_fraction_budget:
+                with stage_gpu_memory_fraction_budget(
+                    spec.stage_name,
+                    stage_fraction=stage_fraction,
+                    process_fraction=process_fraction,
+                ):
+                    return factory(**factory_args)
+            else:
+                return factory(**factory_args)
 
     if gpu_id is None:
         return _invoke()
     else:
         pass
 
-    with gpu_startup_lock(int(gpu_id), startup_lock_wait_callback) as lock_path:
-        log.info(f"Acquired GPU startup lock for stage {spec.stage_name}: {lock_path}")
-        return _invoke()
+    shared_lock = stage_uses_shared_gpu_startup_lock(
+        spec, int(gpu_id), factory_args, factory=factory
+    )
+    enforce_process_memory = (
+        shared_lock and spec.holds_kv_cache and kv_cache_bytes is None
+    )
+    lock_mode = "shared" if shared_lock else "exclusive"
+    with gpu_startup_lock(
+        int(gpu_id),
+        startup_lock_wait_callback,
+        shared=shared_lock,
+    ) as lock_path:
+        log.info(
+            f"Acquired {lock_mode} GPU startup lock for stage {spec.stage_name}: {lock_path}"
+        )
+        # note (0xtoward): never retry in-place after partial SGLang runtime init; fail closed under shared lock instead.
+        accounting_guard = (
+            require_process_scoped_gpu_memory()
+            if enforce_process_memory
+            else nullcontext()
+        )
+        with accounting_guard:
+            return _invoke()
 
 
 def prepare_accelerator_environment(

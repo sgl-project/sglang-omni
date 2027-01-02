@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -31,6 +32,16 @@ STARTUP_LOCK_POLL_INTERVAL_SECONDS = 0.5
 class StartupLockWaitCallback(Protocol):
     def __call__(self) -> None:
         """Run once per poll while another process holds the startup lock."""
+
+
+class ProcessMemoryQuery(Protocol):
+    def __call__(self, logical_gpu_id: int) -> int | None:
+        """Return active GPU memory bytes for this process on logical_gpu_id."""
+
+
+class DeviceInfoQuery(Protocol):
+    def __call__(self, logical_gpu_id: int) -> GpuDeviceInfo:
+        """Return GPU metadata for logical_gpu_id."""
 
 
 class InvalidGpuDeviceError(RuntimeError):
@@ -369,21 +380,142 @@ def get_gpu_startup_lock_path(
     return lock_dir / f"sglang_omni_gpu_{safe_device}_startup.lock"
 
 
+class ProcessGpuMemoryUnavailableError(RuntimeError):
+    """Raised when process-scoped GPU memory accounting is required but unavailable."""
+
+
+@dataclass(frozen=True)
+class ProcessGpuMemoryBudget:
+    """Measured NVML process GPU memory and derived KV-cache headroom."""
+
+    gpu_id: int
+    total_memory_bytes: int
+    process_memory_bytes: int
+    memory_fraction: float
+    available_bytes: int
+
+
+def profile_process_gpu_memory_budget(
+    logical_gpu_id: int,
+    *,
+    memory_fraction: float,
+    require_process_memory: bool | None = None,
+    get_process_memory: ProcessMemoryQuery | None = None,
+    get_device_info: DeviceInfoQuery | None = None,
+) -> ProcessGpuMemoryBudget | None:
+    """Compute KV headroom from total GPU memory minus this PID's NVML footprint.
+
+    Returns None when NVML process attribution is unavailable and process-scoped
+    accounting is not required; raises ProcessGpuMemoryUnavailableError when
+    strict attribution is required.
+    """
+    strict = (
+        is_process_scoped_gpu_memory_required()
+        if require_process_memory is None
+        else require_process_memory
+    )
+    query_process_memory = (
+        get_process_gpu_memory_bytes
+        if get_process_memory is None
+        else get_process_memory
+    )
+    query_device_info = (
+        get_gpu_device_info if get_device_info is None else get_device_info
+    )
+    process_memory = query_process_memory(logical_gpu_id)
+    total_memory = query_device_info(logical_gpu_id).total_memory_bytes
+
+    if total_memory is None:
+        raise RuntimeError(
+            "Colocated SGLang AR stage requires total GPU memory for "
+            f"gpu_id={logical_gpu_id}. Check CUDA_VISIBLE_DEVICES and CUDA "
+            "device visibility."
+        )
+    else:
+        pass
+
+    if process_memory is None or process_memory <= 0:
+        if strict:
+            raise ProcessGpuMemoryUnavailableError(
+                f"NVML reported no active GPU memory for PID on gpu_id={logical_gpu_id}"
+            )
+        else:
+            return None
+    else:
+        pass
+
+    available_bytes = calculate_stage_budget_available_bytes(
+        total_memory_bytes=total_memory,
+        accounted_memory_bytes=process_memory,
+        memory_fraction=memory_fraction,
+        accounted_memory_label="process_used",
+    )
+    return ProcessGpuMemoryBudget(
+        gpu_id=logical_gpu_id,
+        total_memory_bytes=total_memory,
+        process_memory_bytes=process_memory,
+        memory_fraction=memory_fraction,
+        available_bytes=available_bytes,
+    )
+
+
+class ProcessScopedMemoryRequirement(threading.local):
+    depth: int = 0
+
+
+PROCESS_SCOPED_MEMORY_REQUIREMENT = ProcessScopedMemoryRequirement()
+
+
+@contextmanager
+def require_process_scoped_gpu_memory() -> Generator[None, None, None]:
+    """Forbid silent fallback to device-wide memory deltas on this thread."""
+
+    PROCESS_SCOPED_MEMORY_REQUIREMENT.depth += 1
+    try:
+        yield
+    finally:
+        PROCESS_SCOPED_MEMORY_REQUIREMENT.depth -= 1
+
+
+def is_process_scoped_gpu_memory_required() -> bool:
+    """Return whether this thread forbids device-wide free-memory fallback."""
+
+    return PROCESS_SCOPED_MEMORY_REQUIREMENT.depth > 0
+
+
+def can_account_process_gpu_memory(logical_gpu_id: int) -> bool:
+    """Return whether NVML attributes active GPU memory on logical_gpu_id to this PID."""
+
+    if not is_process_scoped_memory_available():
+        return False
+    else:
+        pass
+    if get_gpu_device_info(logical_gpu_id).total_memory_bytes is None:
+        return False
+    else:
+        pass
+    process_memory = get_process_gpu_memory_bytes(logical_gpu_id)
+    return process_memory is not None and process_memory > 0
+
+
 @contextmanager
 def gpu_startup_lock(
     logical_gpu_id: int,
     startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    shared: bool = False,
 ) -> Generator[Path, None, None]:
-    """Serialize heavyweight scheduler construction on one visible GPU."""
+    """Coordinate heavyweight scheduler construction on one visible GPU."""
 
     import fcntl
 
+    lock_mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     lock_path = get_gpu_startup_lock_path(logical_gpu_id)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as lock_file:
         while True:
             try:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lock_file.fileno(), lock_mode | fcntl.LOCK_NB)
             except BlockingIOError:
                 if startup_lock_wait_callback is not None:
                     startup_lock_wait_callback()

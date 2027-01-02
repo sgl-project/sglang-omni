@@ -178,6 +178,9 @@ def create_generation_executor(
     )
 
 
+create_generation_executor.supports_process_scoped_gpu_memory_fraction = True
+
+
 def build_voxtral_sglang_config(checkpoint_dir: str) -> LlamaConfig:
     cfg = VoxtralModelConfig.from_model_path(checkpoint_dir).text_config
     return LlamaConfig.from_dict(

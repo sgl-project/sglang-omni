@@ -93,4 +93,8 @@ def create_whisper_asr_executor(*args, **kwargs):
     return create_sglang_whisper_asr_executor(*args, **kwargs)
 
 
+create_sglang_whisper_asr_executor.supports_process_scoped_gpu_memory_fraction = True
+create_whisper_asr_executor.supports_process_scoped_gpu_memory_fraction = True
+
+
 __all__ = ["create_sglang_whisper_asr_executor", "create_whisper_asr_executor"]

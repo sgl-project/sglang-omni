@@ -230,6 +230,13 @@ def create_tts_engine_executor(
         )
     else:
         pass
+    process_kwargs: dict[str, float] = {}
+    if process_total_gpu_memory_fraction is not None:
+        process_kwargs["process_total_gpu_memory_fraction"] = (
+            process_total_gpu_memory_fraction
+        )
+    else:
+        pass
     return Drama3EngineBuilder(
         context_length=context_length,
         max_running_requests=max_running_requests,
@@ -255,12 +262,12 @@ def create_tts_engine_executor(
         device=device,
         gpu_id=gpu_id,
         server_args_overrides=overrides or None,
-        total_gpu_memory_fraction=(
-            process_total_gpu_memory_fraction
-            if process_total_gpu_memory_fraction is not None
-            else total_gpu_memory_fraction
-        ),
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        **process_kwargs,
     )
+
+
+create_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = True
 
 
 def measure_max_padded_frames_per_decode(

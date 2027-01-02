@@ -721,6 +721,9 @@ def install_fake_moss_ar_factory(
                 "context_length": server_args.context_length,
                 "gpu_id": gpu_id,
                 "total_gpu_memory_fraction": kwargs.get("total_gpu_memory_fraction"),
+                "process_total_gpu_memory_fraction": kwargs.get(
+                    "process_total_gpu_memory_fraction"
+                ),
             }
         )
         return (
@@ -952,7 +955,8 @@ def test_colocated_moss_ar_factory_threads_effective_budget(monkeypatch):
             "mem_fraction_static": pytest.approx(0.85),
             "context_length": 32768,
             "gpu_id": 0,
-            "total_gpu_memory_fraction": pytest.approx(0.95),
+            "total_gpu_memory_fraction": pytest.approx(0.85),
+            "process_total_gpu_memory_fraction": pytest.approx(0.95),
         }
     ]
     assert process_memory_queries == [0]
@@ -980,9 +984,41 @@ def test_colocated_moss_ar_factory_uses_upstream_profile_without_process_account
             "context_length": 32768,
             "gpu_id": 0,
             "total_gpu_memory_fraction": None,
+            "process_total_gpu_memory_fraction": None,
         }
     ]
     assert process_memory_queries == [0]
+
+
+def test_colocated_moss_ar_factory_keeps_budgets_when_shared_lock_requires_process_accounting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.utils import gpu_memory
+
+    stages, infrastructure_calls, process_memory_queries = install_fake_moss_ar_factory(
+        monkeypatch,
+        process_memory_bytes=None,
+    )
+
+    with gpu_memory.require_process_scoped_gpu_memory():
+        stages.create_sglang_tts_engine_executor(
+            "dummy",
+            server_args_overrides={"disable_cuda_graph": True},
+            total_gpu_memory_fraction=0.90,
+            process_total_gpu_memory_fraction=0.95,
+            codec_mem_reserve=0.05,
+        )
+
+    assert infrastructure_calls == [
+        {
+            "mem_fraction_static": pytest.approx(0.85),
+            "context_length": 32768,
+            "gpu_id": 0,
+            "total_gpu_memory_fraction": pytest.approx(0.85),
+            "process_total_gpu_memory_fraction": pytest.approx(0.95),
+        }
+    ], "shared startup locks keep both fractions so KV profiling stays process-scoped or fails closed"
+    assert process_memory_queries == [0], "process accounting is probed for gpu 0"
 
 
 def test_moss_vocoder_process_budget_rejects_loaded_overage(monkeypatch) -> None:

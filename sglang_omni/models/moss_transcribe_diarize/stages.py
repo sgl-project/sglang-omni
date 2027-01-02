@@ -170,6 +170,14 @@ def create_moss_transcribe_diarize_executor(*args, **kwargs):
     return create_sglang_moss_transcribe_diarize_executor(*args, **kwargs)
 
 
+create_sglang_moss_transcribe_diarize_executor.supports_process_scoped_gpu_memory_fraction = (
+    True
+)
+create_moss_transcribe_diarize_executor.supports_process_scoped_gpu_memory_fraction = (
+    True
+)
+
+
 __all__ = [
     "create_sglang_moss_transcribe_diarize_executor",
     "create_moss_transcribe_diarize_executor",

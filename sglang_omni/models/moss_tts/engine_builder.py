@@ -49,23 +49,32 @@ class MossTtsEngineBuilder(TtsEngineBuilder[MossTTSSGLangRequestData]):
         async_decode_min_batch_size: int = 2,
         async_decode_mode: Literal["all", "nonstream"] | None = None,
         total_gpu_memory_fraction: float | None = None,
+        process_total_gpu_memory_fraction: float | None = None,
     ) -> None:
         super().__init__()
         self.enable_async_decode = enable_async_decode
         self.async_decode_min_batch_size = async_decode_min_batch_size
         self.async_decode_mode = async_decode_mode
         self.total_gpu_memory_fraction = total_gpu_memory_fraction
+        self.process_total_gpu_memory_fraction = process_total_gpu_memory_fraction
 
     def infra_kwargs(self) -> InfrastructureOptions:
         # Note (Jiaxin Deng): without this the declared stage budget stops at the
         # placement validator and KV sizing profiles against whatever the card happens
         # to have free, so capacity would depend on which process loaded first. Emitted
         # only when a budget is declared, so the single-process path is untouched.
-        if self.total_gpu_memory_fraction is None:
-            return {}
+        kwargs: InfrastructureOptions = {}
+        if self.total_gpu_memory_fraction is not None:
+            kwargs["total_gpu_memory_fraction"] = self.total_gpu_memory_fraction
         else:
             pass
-        return {"total_gpu_memory_fraction": self.total_gpu_memory_fraction}
+        if self.process_total_gpu_memory_fraction is not None:
+            kwargs["process_total_gpu_memory_fraction"] = (
+                self.process_total_gpu_memory_fraction
+            )
+        else:
+            pass
+        return kwargs
 
     def resolve_context_length(
         self,

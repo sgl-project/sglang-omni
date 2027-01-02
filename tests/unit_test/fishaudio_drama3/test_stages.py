@@ -461,8 +461,14 @@ def test_the_engine_sizes_its_kv_cache_from_its_declared_share(
         gpu_id: int | None,
         server_args_overrides: Mapping[str, object] | None,
         total_gpu_memory_fraction: float | None,
+        process_total_gpu_memory_fraction: float | None = None,
     ) -> tuple[float | None, Mapping[str, object] | None]:
-        return total_gpu_memory_fraction, server_args_overrides
+        effective_budget = (
+            process_total_gpu_memory_fraction
+            if process_total_gpu_memory_fraction is not None
+            else total_gpu_memory_fraction
+        )
+        return effective_budget, server_args_overrides
 
     monkeypatch.setattr(Drama3EngineBuilder, "build", build)
 

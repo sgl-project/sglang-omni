@@ -180,6 +180,9 @@ def create_talker_executor(
     )
 
 
+create_talker_executor.supports_process_scoped_gpu_memory_fraction = True
+
+
 def create_vocoder_executor(
     model_path: str,
     *,

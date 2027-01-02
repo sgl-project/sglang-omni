@@ -298,3 +298,8 @@ def create_sglang_omni_tts_engine_executor(
         dtype=dtype,
         server_args_overrides=server_args_overrides,
     )
+
+
+create_sglang_omni_tts_engine_executor.supports_process_scoped_gpu_memory_fraction = (
+    True
+)
