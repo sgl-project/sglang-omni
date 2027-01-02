@@ -16,6 +16,7 @@ from sglang_omni.scheduling.streaming_vocoder import (
     INITIAL_CODEC_CHUNK_FRAMES_PARAM,
     StreamingVocoderBase,
     resolve_initial_codec_chunk_frames,
+    vocoder_decode_stream_priority,
 )
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.codec_delay import reverse_delay_pattern
@@ -81,6 +82,18 @@ class HiggsStreamingVocoderScheduler(StreamingVocoderBase[HiggsStreamState, None
             max_batch_size=max_batch_size,
             max_batch_wait_ms=max_batch_wait_ms,
         )
+
+    def on_serving_start(self) -> None:
+        """Decode on a stream of its own; on the default one a decode waits for every engine step already queued."""
+        if self.codec.device.type == "cuda":
+            torch.cuda.set_stream(
+                torch.cuda.Stream(
+                    device=self.codec.device,
+                    priority=vocoder_decode_stream_priority(torch.cuda),
+                )
+            )
+        else:
+            pass
 
     def create_stream_state(self, request_id: str) -> HiggsStreamState:
         del request_id
