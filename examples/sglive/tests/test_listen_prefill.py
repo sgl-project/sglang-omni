@@ -46,6 +46,8 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.tasks_before = asyncio.all_tasks()
         for name, value in {
             "LISTEN_PREFILL": True,
+            # Prefill alone: with Listen Ahead every request is given the earlier ones.
+            "LISTEN_AHEAD": False,
             "SPECULATE": False,
             "LISTEN_PREFILL_PERIOD_S": 0.005,
             "route_request": self.route_request,
@@ -455,6 +457,27 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.running, 0)
         self.assertEqual(self.log, ["start 0", "start 1", "end 1", "start 2", "end 2"])
 
+    async def test_nothing_is_sent_for_words_said_during_a_task(self) -> None:
+        self.step_gate.clear()
+        await self.gateway.on_mic(LOUD)
+        await self.until(lambda: "end 1" in self.log)
+        await self.silence(5)
+        await self.until(lambda: self.steps)
+        sent = len(self.warm)
+        await self.gateway.on_mic(LOUD)
+        await asyncio.sleep(0.05)
+        self.assertFalse(self.gateway.task.done())
+        self.assertEqual(len(self.warm), sent)
+
+    async def test_a_refused_request_ends_the_prefill_of_the_utterance(self) -> None:
+        self.status = 400
+        frames = itertools.count()
+        self.page.screenshot.side_effect = lambda **_: jpeg(next(frames) % 250)
+        await self.gateway.on_mic(LOUD)
+        await self.until(lambda: self.warm)
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(self.warm), 1)
+
     async def test_moving_page_and_failing_server_stop_at_the_cap(self) -> None:
         for moving in (True, False):
             with self.subTest(moving=moving):
@@ -509,7 +532,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.prefilled(), [None])
         await self.assert_no_leak()
 
-    async def test_correction_of_a_held_task_claims_the_screen(self) -> None:
+    async def test_a_correction_of_a_held_task_sends_nothing_early(self) -> None:
         self.patch("session", "settings", Settings(speech_in_steps=False))
         self.step_gate.clear()
         await self.gateway.on_mic(LOUD)
@@ -520,8 +543,8 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         held.may_act.clear()
         sent = len(self.warm)
         self.step_gate.set()
-        await self.until(lambda: len(self.warm) == sent + 2 and not self.running)
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.warm), sent)
         self.page.keyboard.type.assert_not_awaited()
         self.replies = iter(["type hello", "done ok"])
         await self.silence(5)
@@ -532,8 +555,6 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.gateway.memory.lines().count("  (interrupted: superseded)"), 1
         )
-        shared = text_of(self.warm[-2]).removesuffix('The user now says: "')
-        self.assertTrue(text.startswith(shared))
         self.assertEqual(self.prefilled(), [None])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 

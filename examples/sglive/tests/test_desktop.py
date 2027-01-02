@@ -183,6 +183,9 @@ class Desktop:
     ) -> None:
         self.actions.append(action["action"])
 
+    def has_open_edit(self, target: int) -> bool:
+        return False
+
     def apps_on_other_screens(self) -> list[str]:
         return []
 
@@ -677,6 +680,32 @@ def test_capture_shares_timeout_between_callbacks(
     )
     content.result.assert_called_once_with(timeout=1)
     image.result.assert_called_once_with(timeout=0.25)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_a_caption_that_opens_during_a_task_is_not_in_the_next_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chenyang: the captions stay, and SGLive must see what is under them. The stream leaves out only the windows it was started without."""
+    bar_process_id = 42
+    shown = [
+        {"kCGWindowNumber": 7, "kCGWindowOwnerPID": bar_process_id},
+        {"kCGWindowNumber": 1, "kCGWindowOwnerPID": 9},
+    ]
+    monkeypatch.setattr(macos, "on_screen_windows", lambda: shown)
+    stream = Mock(generation=0)
+    stream.frame.return_value = Mock(), 0.0
+
+    def left_out() -> tuple[int, ...]:
+        macos.screenshot(
+            Mock(), 70, hidden_process_id=bar_process_id, stream=stream, sample=True
+        )
+        # With another key the stream starts again.
+        return stream.frame.call_args.args[0][-1]
+
+    assert left_out() == (7,)
+    shown.append({"kCGWindowNumber": 8, "kCGWindowOwnerPID": bar_process_id})
+    assert left_out() == (7, 8)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")

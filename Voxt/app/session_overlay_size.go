@@ -51,7 +51,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
-		Resizing:       (a.ov.resize.wide || a.ov.resize.high) && a.ov.resize.key == recordingSizeKey,
+		Resizing:       a.ov.resize.high && a.ov.resize.key == recordingSizeKey,
 		StablePreview:  usesRecordingPreview(a.sess),
 		PreviewCard:    previewCard,
 	})

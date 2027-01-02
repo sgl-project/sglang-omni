@@ -127,12 +127,12 @@ def model_server_command(settings: Settings) -> list[str]:
     ]
 
 
-def aligner_command(settings: Settings) -> list[str]:
+def aligner_command(settings: Settings, model: str = ALIGNER_MODEL_ID) -> list[str]:
     return [
         str(settings.aligner_python),
         str(ALIGNER_SCRIPT),
         "--model",
-        ALIGNER_MODEL_ID,
+        model,
         "--device",
         "cuda:0",
         "--language",
@@ -304,7 +304,9 @@ def running_server(
 
 
 @contextmanager
-def model_server(settings: Settings, log_file: Path) -> Iterator[RunningServer]:
+def model_server(
+    settings: Settings, log_file: Path, aligner_model: str = ALIGNER_MODEL_ID
+) -> Iterator[RunningServer]:
     """The system under test, after its forced-alignment worker when it has
     one; the worker runs on the last of the server's GPUs, beside the speech
     models."""
@@ -314,7 +316,7 @@ def model_server(settings: Settings, log_file: Path) -> Iterator[RunningServer]:
             stack.enter_context(
                 running_server(
                     "aligner",
-                    aligner_command(settings),
+                    aligner_command(settings, aligner_model),
                     gpus.split(",")[-1],
                     ALIGNER_PORT,
                     log_file.with_name(f"aligner-{log_file.name}"),

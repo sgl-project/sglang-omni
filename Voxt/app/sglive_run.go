@@ -39,6 +39,9 @@ type sgliveBar struct {
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
 		startNotice int // the starting notice's sequence; 0: none
+		// saysReady: the sound of a finished start has not played yet.
+		saysReady bool
+		spare     sgliveSpare
 	}
 	sgliveEdits  []func(*settings.SGLive)
 	sgliveSave   <-chan struct{} // closed when the last edit has been written
@@ -54,6 +57,12 @@ type sgliveSetup struct {
 	steps      int
 	approveAll bool
 	polish     bool
+}
+
+// sgliveOpening is all that a process of the bar is started with.
+type sgliveOpening struct {
+	setup sgliveSetup
+	style sglive.BarStyle
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -121,19 +130,26 @@ func (a *app) openSGLive(mic bool) {
 		a.sgliveStopped(trouble)
 		return
 	}
+	a.sgliveSound(a.cueTarget(startCue)) // at the press, before anything that takes time
+	b.saysReady = true
 	b.start++
-	start, before, gone, style := b.start, b.gone, make(chan struct{}), a.sgliveStyle()
+	start, before, gone, with := b.start, b.gone, make(chan struct{}), sgliveOpening{setup, a.sgliveStyle()}
+	spare := a.takeSGLiveSpare(with)
 	ctx, stop := context.WithCancel(context.Background())
 	b.with, b.wantMic, b.stop, b.gone = setup, mic, stop, gone
 	a.showSGLive(sgliveView{Phase: sgliveStarting})
 	a.showSGLiveStarting()
 	a.checkSGLiveSpeech(ctx)
 	go func() {
+		defer a.post(a.warmSGLive)
 		defer close(gone)
+		if spare != nil {
+			defer spare.Discard() // a start can end before it uses it
+		}
 		if before != nil {
 			<-before // two bars would both work the Mac
 		}
-		err := a.runSGLive(ctx, start, setup, style)
+		err := a.runSGLive(ctx, start, with, spare)
 		if ctx.Err() == nil {
 			a.post(func() {
 				if start == b.start {
@@ -162,6 +178,9 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 		b.wantMic = false
 		a.setSGLiveMic(true)
 	}
+	if !b.wantMic {
+		a.sgliveReady()
+	}
 }
 
 // setSGLiveMic turns the microphone on or off. While Voxt records for itself it
@@ -188,6 +207,9 @@ func (a *app) sgliveMicIs(start int, on bool) {
 	}
 	a.logSGLive("debug", "SGLive says its microphone is "+onOff(on))
 	b.wantMic = on
+	if !on {
+		b.saysReady = false // the microphone did not open
+	}
 	view := b.view
 	view.Mic = on
 	a.showSGLive(view)
@@ -234,7 +256,9 @@ func (a *app) closeSGLive() {
 
 // quitSGLive waits for the process and the last save before the library closes.
 func (a *app) quitSGLive() {
+	a.quitting = true // no spare process any more
 	a.closeSGLive()
+	a.dropSGLiveSpare()
 	if a.bar.gone != nil {
 		<-a.bar.gone
 	}
@@ -251,15 +275,18 @@ func (a *app) sgliveChanged() {
 		return
 	}
 	a.closeSGLive() // also the word of a problem that may be solved now
+	a.warmSGLive()
 }
 
-// speechMayBeReady takes back the word of a missing speech model once there is one.
+// speechMayBeReady takes back the word of a missing speech model once there is
+// one, and has a spare process only while there is one.
 func (a *app) speechMayBeReady() {
 	if b := &a.bar; b.needsSpeech && b.view.Phase == sgliveClosed {
 		if _, trouble := a.sgliveSetupNow(); trouble == nil || trouble.action != actionModels {
 			a.closeSGLive()
 		}
 	}
+	a.warmSGLive()
 }
 
 // sgliveStopped shows why the bar is not there; nil: the user closed it.
@@ -279,7 +306,7 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 }
 
 func (a *app) showSGLiveStarting() {
-	a.showSGLiveStartNotice(sessionNotice{localize: sgliveStartingUp.text, info: true, hold: sgliveStartNoticeHold})
+	a.showSGLiveStartNotice(sessionNotice{localize: sgliveStartingUp.text, info: true, wide: true, hold: sgliveStartNoticeHold})
 }
 
 // showSGLiveStartNotice shows progress on the overlay and remembers it, so a
@@ -311,13 +338,34 @@ func (a *app) showSGLive(view sgliveView) {
 }
 
 // sgliveMicSound plays the start or the stop sound of a recording for SGLive's
-// microphone, but not into a recording of Voxt, which has its own sounds.
+// microphone. The first time after a start it is the sound of a finished start.
 func (a *app) sgliveMicSound(on bool) {
-	cue := stopCue
-	if on {
-		cue = startCue
+	switch {
+	case on && a.bar.saysReady:
+		a.sgliveReady()
+	case on:
+		a.sgliveSound(a.cueTarget(startCue))
+	default:
+		a.sgliveSound(a.cueTarget(stopCue))
 	}
-	sound, play := a.cueTarget(cue), a.playSound
+}
+
+// sgliveReady says that SGLive has started, and can hear the user if it was
+// asked to: in the bar, and with another sound than the one at the press.
+func (a *app) sgliveReady() {
+	b := &a.bar
+	if b.saysReady {
+		b.saysReady = false
+		if b.process != nil {
+			b.process.SayStarted()
+		}
+		a.sgliveSound(a.readyTarget())
+	}
+}
+
+// sgliveSound plays sound, but not into a recording of Voxt, which has its own sounds.
+func (a *app) sgliveSound(sound sounds.Target) {
+	play := a.playSound
 	if sound.Kind != sounds.KindNone && !a.sgliveHolds.held() {
 		a.async(func() { play(sound) })
 	}

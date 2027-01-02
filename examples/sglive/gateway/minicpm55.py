@@ -119,7 +119,8 @@ def clear_yes(words: str) -> bool:
         return False
     text = re.sub(r"[\s，,。.!！、]+", " ", words.lower()).strip()
     if re.search("[\u4e00-\u9fff]", text):
-        text = text.replace(" ", "")
+        # A leading filler in "嗯，确认" still needs an explicit yes after it.
+        text = text.replace(" ", "").removeprefix("嗯")
         return bool(
             re.fullmatch(f"(?:{YES_ZH}|{MORE_ZH})+", text)
             and re.match(f"(?:请)?(?:{YES_ZH})", text)
@@ -718,11 +719,26 @@ class MiniCPMFront(SophonFront):
         return self.talk_for()
 
     async def refuse_yes(self) -> str | None:
-        """A yes to somebody else must not pay or delete, so it counts only when it is known to be for SGLive."""
+        """A yes must be addressed to SGLive and still be clear in the full reply."""
+        gateway = self.gateway
         if not model_profile(VISION_MODEL).takes_sound:
             return None
+        generation = gateway.speech_generation
         whom = await self.words_for(YES_WAIT_S)
-        if whom == SGLIVE and not self.gateway.speech:
+        if gateway.speech_generation != generation:
+            return sophon.SPOKE_ON[self.task_lang]
+        elif whom == SGLIVE and not gateway.speech:
+            # The relevance check already transcribed the reply. A correction is task-related too.
+            written = self.written
+            if written is not None and (
+                not written.done()
+                or written.cancelled()
+                or written.exception() is not None
+                or not clear_yes(written.result())
+            ):
+                # Keep the transcript for repeated calls, but judge the next reply by itself.
+                self.talk.clear()
+                return sophon.SPOKE_ON[self.task_lang]
             return None
         elif whom == OTHERS:
             return YES_FOR_OTHERS
@@ -882,8 +898,20 @@ class MiniCPMFront(SophonFront):
         if must_ask:
             said = ""
             if name == "computer" and not asked:
-                said = await self.exact_words()
-            whom = await self.words_for()
+                while True:
+                    said = await self.exact_words()
+                    written = self.written
+                    whom = await self.words_for()
+                    if (
+                        self.written is written
+                        or self.written is None
+                        or whom == OTHERS
+                    ):
+                        break
+                    else:
+                        pass
+            else:
+                whom = await self.words_for()
             if said:
                 event = {**event, "arguments": json.dumps({"request": said})}
             if said or self.heard_since(self.taken_at):

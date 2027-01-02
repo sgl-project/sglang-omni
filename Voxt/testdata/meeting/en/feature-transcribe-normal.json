@@ -140,7 +140,8 @@
             }
           ],
           "disabled": false
-        }
+        },
+        "recheck": false
       }
     },
     "prompt": {

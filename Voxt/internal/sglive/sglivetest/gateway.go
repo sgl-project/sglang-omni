@@ -214,6 +214,9 @@ func gateway(dir string) int {
 	mode := read("mode")
 	input := bufio.NewReader(os.Stdin)
 	line, _ := input.ReadString('\n')
+	if line == "" {
+		return 2 // a spare one that Voxt did not use
+	}
 	record, err := json.Marshal(Run{PID: os.Getpid(), Args: os.Args, Env: os.Environ(), Input: strings.TrimSpace(line)})
 	if err != nil {
 		panic(err)

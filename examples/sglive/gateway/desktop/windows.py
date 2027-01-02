@@ -16,6 +16,7 @@ from pathlib import PureWindowsPath
 import comtypes
 from gateway.bar.state import BarProcess
 from gateway.config import settings
+from gateway.desktop.beside_user import wait_beside_user
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
@@ -847,9 +848,6 @@ DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How far the pointer may be from where an action put it.
 AIM_PIXELS = 2
-# After an action met the user's own input: how long they must pause, and the longest wait for that.
-USER_PAUSE_S = 0.5
-USER_WAIT_S = 10
 SCROLL_PIXELS_PER_STEP = 100
 
 
@@ -1287,14 +1285,8 @@ class DesktopPage:
     def is_same_window(self, target: Window) -> bool:
         return self.foreground() == target
 
-    async def wait_for_user(self) -> None:
-        """Wait until the user pauses, so that the next look is not out of date at once."""
-        deadline = time.monotonic() + USER_WAIT_S
-        while time.monotonic() < deadline and (
-            user_holds_button()
-            or time.monotonic() - self.monitor.acted_at < USER_PAUSE_S
-        ):
-            await asyncio.sleep(0.05)
+    async def wait_for_user(self, *, shares_keys: bool) -> None:
+        await wait_beside_user(self.monitor, user_holds_button, shares_keys=shares_keys)
 
     @contextmanager
     def acting_on(self, target: Window, *, beside_drag: bool = False) -> Iterator[None]:
@@ -1661,6 +1653,8 @@ WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
 VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
+# Enter and Space.
+PRESSING_KEY_CODES = (0x0D, 0x20)
 # Shift, Control, Alt and both Windows keys.
 MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
@@ -1669,13 +1663,13 @@ LLMHF_INJECTED = 0x01
 # injected, like this program's own clicks through pynput, whose extra information is 0.
 MI_WP_SIGNATURE = 0xFF515700
 SIGNATURE_MASK = 0xFFFFFF00
+MOUSE_WHEELS = (mouse.Listener.WM_MOUSEWHEEL, mouse.Listener.WM_MOUSEHWHEEL)
 MOUSE_INTERRUPTS = (
     mouse.Listener.WM_LBUTTONDOWN,
     mouse.Listener.WM_RBUTTONDOWN,
     mouse.Listener.WM_MBUTTONDOWN,
     mouse.Listener.WM_XBUTTONDOWN,
-    mouse.Listener.WM_MOUSEWHEEL,
-    mouse.Listener.WM_MOUSEHWHEEL,
+    *MOUSE_WHEELS,
 )
 
 
@@ -1726,13 +1720,16 @@ class InputListeners(tuple):
     # How often the user clicked, typed or scrolled, and when they last did that or moved the mouse.
     generation: int
     acted_at: float
+    # When they last clicked, or pressed Enter or Space.
+    pressed_at: float
     # False while the user has another shortcut for stopping, as in Voxt.
     escape_stops = not settings.supervised
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
         instance.client_process_id = instance.bar = None
-        instance.generation, instance.acted_at = 0, 0.0
+        instance.generation = 0
+        instance.acted_at = instance.pressed_at = 0.0
         return instance
 
     def exempt_process_ids(self) -> set[int]:
@@ -1744,25 +1741,30 @@ class InputListeners(tuple):
 def on_physical_input(callback) -> InputListeners:
     """Count physical key presses, mouse clicks, taps and scrolling, and call callback(is_escape[, is_client_input])."""
 
-    def count(is_client: bool) -> None:
+    def count(is_client: bool, is_press: bool) -> None:
         if not is_client:
             listeners.generation += 1
             listeners.acted_at = time.monotonic()
+            if is_press:
+                listeners.pressed_at = listeners.acted_at
+            else:
+                pass
         else:
             pass
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             is_escape = data.vkCode == 0x1B and listeners.escape_stops
+            is_press = data.vkCode in PRESSING_KEY_CODES
             if exempt := listeners.exempt_process_ids():
                 is_client = (
                     not is_escape
                     and window_process_id(user32.GetForegroundWindow()) in exempt
                 )
-                count(is_client)
+                count(is_client, is_press)
                 callback(is_escape, is_client)
             else:
-                count(False)
+                count(False, is_press)
                 callback(is_escape)
         else:
             pass
@@ -1770,6 +1772,7 @@ def on_physical_input(callback) -> InputListeners:
 
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
+            is_press = message not in MOUSE_WHEELS
             if exempt := listeners.exempt_process_ids():
                 process_id = process_at(data.pt.x, data.pt.y)
                 # A click on a candidate belongs to the text that the user is typing.
@@ -1778,10 +1781,10 @@ def on_physical_input(callback) -> InputListeners:
                     and os.path.basename(process_executable(process_id) or "").lower()
                     in INPUT_METHOD_PROGRAMS
                 )
-                count(is_client)
+                count(is_client, is_press)
                 callback(False, is_client)
             else:
-                count(False)
+                count(False, is_press)
                 callback(False)
         elif message == mouse.Listener.WM_MOUSEMOVE and is_user_pointer(data):
             # Moving the mouse alone is no input, but an action must not pull the pointer away meanwhile.

@@ -161,6 +161,9 @@ func (b *barApp) run(n int) sglivetest.Run {
 func TestSGLiveBarShortcut(t *testing.T) {
 	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
+	b.warmSGLive()
+	// Two probes: the keys of the test are not those with which the app opened.
+	b.pump("the spare process", func() bool { return b.bar.spare.run != nil && b.gateway.Probes(t) == 2 })
 	b.press()
 	if b.sgliveNow().Phase != sgliveStarting {
 		t.Fatalf("after a press: %+v", b.sgliveNow())
@@ -171,7 +174,7 @@ func TestSGLiveBarShortcut(t *testing.T) {
 		b.pump("the microphone", func() bool { return b.sgliveNow() == sgliveView{Phase: sgliveOpen, Mic: on} })
 	}
 	mic(true)
-	if probes := b.gateway.Probes(t); probes != 1 {
+	if probes := b.gateway.Probes(t) - 2; probes != 1 {
 		t.Fatalf("authorized startup used %d gateway permission probes, want 1", probes)
 	}
 	b.press()
@@ -226,7 +229,7 @@ func TestSGLiveMicStaysOff(t *testing.T) {
 	b.phase(sgliveOpen)
 	b.closeSGLive()
 	b.quit()
-	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"stop_or_mic":true}`}) {
+	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"started":true}`, `{"stop_or_mic":true}`, `{"started":true}`}) {
 		t.Errorf("said %q", said)
 	}
 }
@@ -249,8 +252,8 @@ func TestSGLiveInTheMenuBar(t *testing.T) {
 	click("Close SGLive")
 	b.phase(sgliveClosed)
 	b.quit()
-	if said := b.gateway.Said(t); len(said) > 0 {
-		t.Errorf("said %q", said)
+	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"started":true}`}) {
+		t.Errorf("said %q", said) // no word of the microphone
 	}
 	b.updateSettings(func(s *settings.Settings) { s.Features.SGLive.On = false })
 	for _, item := range b.trayItems() {

@@ -19,6 +19,8 @@ from gateway.session.progress import CurrentProgress, TaskProgress
 
 # Voxt copies these lines on standard error to its log (Voxt/internal/sglive/process.go).
 MIC_LOG_PREFIX = "SGLive microphone: "
+# How long the bar says that SGLive has started.
+STARTED_S = 3.0
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
@@ -66,8 +68,17 @@ class BarControl:
         )
         if settings.supervised:
             self.bar.send({"type": "stop_keys", "keys": ""})
+            self.bar.send({"type": "can_pause"})
         else:
             pass
+
+    def show_started(self) -> None:
+        """The bar says for a moment that SGLive has started."""
+        bar = self.bar
+        bar.send({"type": "started", "shown": True})
+        asyncio.get_running_loop().call_later(
+            STARTED_S, bar.send, {"type": "started", "shown": False}
+        )
 
     def connect_browser_bar(self) -> None:
         """Shows the bar with the first page. Only the bar is told: a page keeps its own buttons, as it can be on another computer."""
@@ -247,7 +258,9 @@ class BarControl:
                     pass
             elif client in self.clients and not self.desktop_ending:
                 await self.broadcast(control)
-        elif command == "stop":
+        elif command == "resume":
+            await self.resume_task()
+        elif command == "stop" or (command == "pause" and not await self.pause_task()):
             await self.stop("bar")
         elif command == "end":
             self.closed_by_user = True
@@ -340,6 +353,11 @@ class BarControl:
         self.set_composing(False)
         if self.bar:
             bar, self.bar = self.bar, None
+            if self.cleaning is not None:
+                self.cleaning.cancel()
+                self.cleaning = None
+            else:
+                pass
             await asyncio.to_thread(bar.close)
             if DESKTOP and self.tabs:
                 self.tabs.page.pointer_bar = None

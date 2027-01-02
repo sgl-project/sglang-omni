@@ -70,10 +70,12 @@ class AgentPointerView(AppKit.NSView):
                 (tip_x + horizontal * x * scale, tip_y + vertical * y * scale)
             )
         path.closePath()
-        AppKit.NSColor.whiteColor().setFill()
+        AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+            *components(COLORS.accent), 1.0
+        ).setFill()
         path.fill()
         AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
-            32 / 255, 33 / 255, 36 / 255, 1.0
+            *components(COLORS.face), 1.0
         ).setStroke()
         path.setLineWidth_(1.4)
         path.stroke()
