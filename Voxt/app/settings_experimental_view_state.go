@@ -6,7 +6,8 @@ import (
 )
 
 type settingsExperimentalViewState struct {
-	SessionsOn bool `json:"sessions_on,omitempty"`
+	GazeAvailable bool `json:"gaze_available,omitempty"`
+	SessionsOn    bool `json:"sessions_on,omitempty"`
 	// SGLive: tasks go to an SGLive gateway; nil without one.
 	SGLive *sgliveSettingsViewState `json:"sglive,omitempty"`
 	// SessionsUnsaved: sessions are on with Privacy's history off, so

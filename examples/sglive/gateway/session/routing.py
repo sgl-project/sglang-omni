@@ -61,6 +61,7 @@ from gateway.session.failures import (
 from gateway.session.first_step import FirstStep
 from gateway.session.first_words import FirstWords, record_transcript
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
+from gateway.session.gaze import gaze_hint
 from gateway.session.listen_ahead import ListenAhead, norm
 from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
@@ -875,6 +876,22 @@ class Routing:
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
             else:
                 pass
+            gaze = None
+            if (
+                not from_text
+                and MACOS
+                and settings.gaze
+                and self.input_target is not None
+                and self.input_target.display[:2] == (0, 0)
+                and not self.dictating
+                and self.pending_confirm is None
+            ):
+                target = self.input_target
+                hint = await gaze_hint()
+                if hint:
+                    gaze = target, hint
+            else:
+                pass
             if isinstance(utterance, bytes):
                 try:
                     if carried_bytes:
@@ -947,6 +964,7 @@ class Routing:
                 if self.pending_text is not None and not self.checking_stop:
                     text, since = self.pending_text, self.pending_text_received
                     from_text = True
+                    gaze = None
                     VOICE.set([])
                 else:
                     pass
@@ -960,6 +978,7 @@ class Routing:
                     final,
                     question_id=question_id,
                     from_text=from_text,
+                    gaze=gaze,
                     answer_only=answer_only,
                 )
             elif self.pending is asyncio.current_task():
@@ -1551,6 +1570,7 @@ class Routing:
         question_id: int | None = None,
         from_text: bool = False,
         answer_only: bool = False,
+        gaze: tuple[object, str] | None = None,
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
@@ -2034,6 +2054,7 @@ class Routing:
             # failed 3/7 that way.
             if (
                 SPECULATE
+                and not gaze
                 and not CLIENT
                 and not (MACOS and self.listen_ahead)
                 and progress is None
@@ -2108,7 +2129,7 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and locked is None:
+                    if self.listen_ahead and locked is None and not gaze:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -2544,6 +2565,8 @@ class Routing:
                             earlier,
                             alone=alone,
                             heard=heard,
+                            gaze=gaze,
+                            gaze_executor=self.executor if look else None,
                             from_text=task_from_text,
                         )
                     else:
@@ -2611,6 +2634,8 @@ class Routing:
                         superseding=True,
                         heard=heard,
                         from_text=task_from_text,
+                        gaze=gaze,
+                        gaze_executor=executor,
                     )
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
@@ -2812,6 +2837,8 @@ class Routing:
         superseding: bool = False,
         memory: SessionMemory | None = None,
         heard: str | None = None,
+        gaze: tuple[object, str] | None = None,
+        gaze_executor: Executor | None = None,
     ) -> str:
         """alone: the words need no earlier request, so the prompt is that of a first request.
         heard: the words before they were polished.
@@ -2869,7 +2896,15 @@ class Routing:
             text = heard
         else:
             pass
-        return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
+        request = f'{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
+        task = self.look_head(context) + request
+        if gaze and gaze_executor is not None:
+            target, hint = gaze
+            if self.tabs.page.foreground() == target:
+                # ScreenPrefill has already sent the session and the opening quote.
+                gaze_executor.gaze_fallback = target, task
+                return task + "\n" + hint.rstrip()
+        return task
 
     async def polish(self, text: str) -> str:
         """The words as a dictation would have written them, or as they were heard."""

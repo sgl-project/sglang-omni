@@ -57,6 +57,7 @@ type sgliveSetup struct {
 	steps      int
 	approveAll bool
 	polish     bool
+	gaze       bool
 }
 
 // sgliveOpening is all that a process of the bar is started with.
@@ -89,7 +90,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, gaze: s.Gaze && gazeAvailable(), key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}

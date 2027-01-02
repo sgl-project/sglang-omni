@@ -9,6 +9,7 @@ import (
 
 type settingsExperimentalLocalUI struct {
 	sessionsOn bool
+	gazeOn     bool
 }
 
 // labSessions are the rows of Ask's Sessions, in Experiments.

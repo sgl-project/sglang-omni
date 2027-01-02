@@ -39,13 +39,15 @@ type BarStyle struct {
 
 // Gateway is SGLive in the app, a program that Voxt starts and stops.
 type Gateway struct {
-	Program   string
-	LogDir    string // for SGLive's session logs; "": where it likes
-	MaxSteps  int    // of one task; 0: the limit of the gateway
-	Style     BarStyle
-	Polish    bool          // it asks Ears for a request to be polished
-	ReadyWait time.Duration // 0: gatewayReadyWait
-	Spare     *Run          // from Warm with the same settings and model; nil: Start starts a new process
+	Program     string
+	LogDir      string // for SGLive's session logs; "": where it likes
+	MaxSteps    int    // of one task; 0: the limit of the gateway
+	Style       BarStyle
+	Polish      bool          // it asks Ears for a request to be polished
+	ReadyWait   time.Duration // 0: gatewayReadyWait
+	Spare       *Run          // from Warm with the same settings and model; nil: Start starts a new process
+	GazeProgram string
+	Gaze        bool
 	// ApproveAll: ordinary actions ask for no confirmation.
 	ApproveAll bool
 	// Started and Ended run before the gateway can act and after its process
@@ -79,7 +81,14 @@ func FindGateway(resources string) (Gateway, bool) {
 	for _, dir := range []string{"sglive", filepath.Join(runtime.GOOS+"-"+runtime.GOARCH, "sglive")} {
 		program := filepath.Join(resources, dir, python)
 		if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() {
-			return Gateway{Program: program}, true
+			g := Gateway{Program: program}
+			if runtime.GOOS == "darwin" {
+				camera := filepath.Join(resources, dir, "bin", "sglive-gaze")
+				if file, err := os.Stat(camera); err == nil && file.Mode().IsRegular() && file.Mode().Perm()&0111 != 0 {
+					g.GazeProgram = camera
+				}
+			}
+			return g, true
 		}
 	}
 	return Gateway{}, false
@@ -144,6 +153,9 @@ func (g Gateway) arguments(model Model) []string {
 	}
 	if g.ApproveAll {
 		args = append(args, "--approve-all")
+	}
+	if g.Gaze {
+		args = append(args, "--gaze")
 	}
 	if g.Polish {
 		args = append(args, "--polish-requests")

@@ -650,6 +650,53 @@ def test_last_client_disconnect_clears_reported_process_id(
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS gaze companion")
+def test_gaze_controls_cannot_receive_a_desktop_click(monkeypatch):
+    monkeypatch.setattr(macos, "AppKit", Mock())
+    monkeypatch.setattr(macos, "process_at", lambda x, y: 42)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "local.sglive.gaze")
+    target = Mock()
+    target.point.return_value = (12, 15)
+    with pytest.raises(PlaywrightError, match="Gaze controls"):
+        macos.DesktopPage.check_gaze_controls(
+            Mock(), target, {"action": "click", "x": 12, "y": 15}
+        )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS gaze companion")
+def test_gaze_panel_is_never_the_foreground_target(monkeypatch):
+    app = Mock()
+    app.bundleIdentifier.return_value = "local.sglive.gaze"
+    kit = Mock()
+    kit.NSWorkspace.sharedWorkspace.return_value.frontmostApplication.return_value = app
+    monkeypatch.setattr(macos, "AppKit", kit)
+    with pytest.raises(PlaywrightError, match="No foreground"):
+        macos.front_app()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS gaze companion")
+@pytest.mark.parametrize("on_panel", [True, False])
+def test_gaze_input_uses_owner_instead_of_overlay_bounds(monkeypatch, on_panel):
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.ignored_process_id = monitor.client_process_id = None
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monkeypatch.setattr(macos_input, "settings", types.SimpleNamespace(gaze=True))
+    kit = Mock()
+    lookup = kit.NSRunningApplication.runningApplicationWithProcessIdentifier_
+    lookup.return_value.bundleIdentifier.return_value = (
+        "local.sglive.gaze" if on_panel else "test.editor"
+    )
+    monkeypatch.setattr(macos_input, "AppKit", kit)
+    q = macos_input.Q
+    monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: 0)
+    monkeypatch.setattr(q, "CGEventGetLocation", lambda _: Mock(x=10, y=20))
+    monkeypatch.setattr(macos_input, "process_at", lambda x, y: 77)
+    monitor.receive(None, q.kCGEventLeftMouseDown, None, None)
+    monitor.callback.assert_called_once_with(False, on_panel)
+    assert monitor.generation == int(not on_panel)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
 def test_capture_shares_timeout_between_callbacks(
     monkeypatch: pytest.MonkeyPatch,
@@ -659,8 +706,12 @@ def test_capture_shares_timeout_between_callbacks(
     display = Mock()
     display.displayID.return_value = target.display_id
     status_bar = Mock()
-    status_bar.owningApplication.return_value.processID.return_value = 42
-    shareable = Mock(displays=lambda: [display], windows=lambda: [status_bar])
+    status_bar.processID.return_value = 42
+    gaze = Mock()
+    gaze.bundleIdentifier.return_value = "local.sglive.gaze"
+    shareable = Mock(
+        displays=lambda: [display], applications=lambda: [status_bar, gaze, Mock()]
+    )
     clock = [0]
 
     def discovered(timeout):
@@ -675,8 +726,8 @@ def test_capture_shares_timeout_between_callbacks(
 
     with pytest.raises(PlaywrightError, match="timed out"):
         macos.screenshot(target, 70, hidden_process_id=42, timeout=1000)
-    macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingWindows_.assert_called_once_with(
-        display, [status_bar]
+    macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingApplications_exceptingWindows_.assert_called_once_with(
+        display, [status_bar, gaze], []
     )
     content.result.assert_called_once_with(timeout=1)
     image.result.assert_called_once_with(timeout=0.25)
@@ -5562,6 +5613,73 @@ class ButtonDesktop(Desktop):
         self, target: LargeDisplay, action: dict, control: dict | None = None, **kwargs
     ) -> None:
         self.actions.append(self.label)
+
+
+@pytest.mark.parametrize("change", ["none", "broadcast", "capture"])
+def test_gaze_belongs_to_the_captured_window(monkeypatch, desktop, change):
+    @dataclass(frozen=True)
+    class Window(LargeDisplay):
+        window: int = 1
+        display: tuple[int, int, int, int] = (0, 0, 2560, 1440)
+
+    async def run():
+        page = ButtonDesktop()
+        original = Window()
+        page.foreground = Mock(return_value=original)
+        screenshot = page.screenshot
+
+        async def capture(*, target):
+            if change == "capture":
+                page.foreground.return_value = Window(display_id=2)
+            return await screenshot(target=target)
+
+        async def broadcast(event):
+            if change == "broadcast" and event["type"] == "task":
+                page.foreground.return_value = Window(window=2)
+
+        requests = []
+        resume_tasks = []
+
+        async def deltas(self, client, image, text):
+            requests.append(text)
+            resume_tasks.append(self.task)
+            yield "done ok"
+
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        gateway.input_target = original
+        gateway.broadcast = broadcast
+        gateway.transcribe = AsyncMock(return_value="what is here")
+        monkeypatch.setattr(page, "screenshot", capture)
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        monkeypatch.setattr(routing, "POLISH", False)
+        monkeypatch.setattr(
+            routing, "settings", routing.settings.model_copy(update={"gaze": True})
+        )
+        monkeypatch.setattr(
+            routing, "gaze_hint", AsyncMock(return_value="gaze sample\n")
+        )
+        monkeypatch.setattr(
+            routing, "route_request", AsyncMock(return_value={"action": "look"})
+        )
+        patch_all(monkeypatch, "executor", "STYLE", "line")
+        final = asyncio.Event()
+        final.set()
+        try:
+            gateway.pending = asyncio.create_task(
+                gateway.handle_utterance(b"voice", None, final)
+            )
+            await gateway.pending
+        finally:
+            await gateway.http.aclose()
+        assert len(requests) == 1
+        assert "what is here" in requests[0]
+        assert ("gaze sample" in requests[0]) == (change == "none")
+        assert page.captured[-1] == page.foreground()
+        assert "what is here" in resume_tasks[0]
+        assert "gaze sample" not in resume_tasks[0]
+
+    asyncio.run(run())
 
 
 def skipped_pointer_reasons(emit: AsyncMock) -> list[list[str]]:

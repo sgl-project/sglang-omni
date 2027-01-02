@@ -41,12 +41,13 @@ ssh "$HOST" "mkdir -p '$DIR'"
 rsync -a --delete \
   --exclude .git --exclude /build --exclude /.mygo \
   --exclude /helper/.build --exclude /helper/.swiftpm --exclude /llm/.build --exclude /llm/.swiftpm --exclude /resources/darwin-arm64 \
-  --exclude /Voxt --exclude /VoxtNew --exclude /.omni-native --exclude /.sglive-gateway \
+  --exclude /Voxt --exclude /VoxtNew --exclude /.omni-native --exclude /.sglive-gateway --exclude /.sglive-gaze \
   "$ROOT/" "$HOST:$DIR/"
 if [[ -d "$ROOT/../sglang_omni_mlx/native" ]]; then
   rsync -a --delete "$ROOT/../sglang_omni_mlx/native/" "$HOST:$DIR/.omni-native/"
 fi
 if [[ -d "$ROOT/../examples/sglive/gateway" ]]; then
+  rsync -a --delete --exclude Gaze.app --exclude "*.png" "$ROOT/../examples/sglive/gaze/" "$HOST:$DIR/.sglive-gaze/"
   rsync -a --delete --exclude __pycache__ "$ROOT/../examples/sglive/gateway/" "$HOST:$DIR/.sglive-gateway/"
 fi
 

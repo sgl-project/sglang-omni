@@ -203,6 +203,11 @@ class Settings(BaseModel):
         True, "executor", "keep notes across pages or windows, in line style"
     )
 
+    gaze: bool = option(
+        False,
+        "screen",
+        "include calibrated gaze locations in macOS desktop vision requests",
+    )
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
     annotate: bool = option(
         False,

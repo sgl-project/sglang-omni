@@ -471,6 +471,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     screen: ScreenPrefill | None = None
     prefill: FramePrefill | None = None
     first_prefill: FramePrefill | None = None
+    # The voice target and the same request without its optional gaze hint.
+    gaze_fallback: tuple[object, str] | None = field(default=None, init=False)
     native_draft_target: str | None = None
     native_draft_permission: int | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
@@ -820,8 +822,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
         self.seen_lines = {}
+        # A resumed run takes a new screenshot without a new gaze sample.
+        gaze_fallback, self.gaze_fallback = self.gaze_fallback, None
         if not resumed:
-            self.task, self.history = task, []
+            self.task = gaze_fallback[1] if gaze_fallback is not None else task
+            self.history = []
             self.step = self.action_id = self.successful_actions = 0
             self.user_waits = 0
         else:
@@ -1219,7 +1224,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pass
                     break
                 if MACOS:
-                    pass
+                    # Broadcasting or retrying capture can outlive the original window.
+                    # Drop the hint before any prefill or model sees the new screenshot.
+                    if gaze_fallback is not None and fence != gaze_fallback[0]:
+                        task = self.task
+                        gaze_fallback = None
                 elif CLIENT:
                     look = await self.look_at_client()
                     if look is None:

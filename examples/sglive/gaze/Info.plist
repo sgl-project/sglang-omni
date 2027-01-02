@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Gaze</string>
+<key>CFBundleName</key><string>Gaze</string>
+<key>CFBundleIdentifier</key><string>local.sglive.gaze</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSCameraUsageDescription</key><string>摄像头用于估计注视区域。画面仅在本机处理，不保存。校准后，当前和上一处注视位置可能随语音发给所选模型。</string>
+</dict></plist>
