@@ -9,6 +9,7 @@ import gc
 import itertools
 import logging
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Coroutine, Protocol
 
@@ -23,6 +24,16 @@ logger = logging.getLogger(__name__)
 
 SendFn = Callable[[aiohttp.ClientSession, Any], Coroutine[Any, Any, RequestResult]]
 REQUEST_ID_TAGS: dict[RequestClass, str] = {"non_streaming": "n", "streaming": "s"}
+
+
+class DispatchObserver(Protocol):
+    async def __call__(self) -> None: ...
+
+
+# Task adapters construct their own runners. Scope observations to the current repeat.
+dispatch_observer: ContextVar[DispatchObserver | None] = ContextVar(
+    "dispatch_observer", default=None
+)
 
 
 class AfterSendFn(Protocol):
@@ -105,6 +116,11 @@ class BenchmarkRunner:
                 len(samples),
                 self.config.max_concurrency,
             )
+            observe = dispatch_observer.get()
+            if observe is not None:
+                await observe()
+            else:
+                pass
             # note (evanderfff123-boop): collect prior-pass garbage and pause cyclic GC across the timed pass so a client Gen-2 sweep cannot freeze the opening burst.
             gc.collect()
             gc_was_enabled = gc.isenabled()
@@ -120,6 +136,10 @@ class BenchmarkRunner:
                     gc.enable()
                 else:
                     pass
+            if observe is not None:
+                await observe()
+            else:
+                pass
             # note (Yucheng Hu): only the final collection drain is outside the timed window.
             await asyncio.gather(*follow_up_tasks)
         return results

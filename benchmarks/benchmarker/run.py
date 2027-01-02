@@ -11,7 +11,7 @@ import os
 import socket
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,6 +24,11 @@ from benchmarks.benchmarker.asr_profiling import (
     UtilizationSampler,
     event_buffer_capacity_for_samples,
     run_profiled_pass,
+)
+from benchmarks.benchmarker.cache import (
+    cache_delta,
+    observe_repeat_cache,
+    try_flush_cache,
 )
 from benchmarks.benchmarker.fingerprint import (
     collect_environment_fingerprint,
@@ -222,16 +227,19 @@ async def measure_repeat(
         else:
             pass
         before = fetch_worker_snapshot(options.base_url)
-        outputs, wall_clock_s = await benchmark.task.send(
-            loaded.samples,
-            loaded,
-            options,
-            benchmark=benchmark,
-            model=model,
-            concurrency=concurrency,
-            warmup=warmup,
-            session=session,
-        )
+        async with observe_repeat_cache(
+            options.base_url, enabled=repeat > 0
+        ) as snapshots:
+            outputs, wall_clock_s = await benchmark.task.send(
+                loaded.samples,
+                loaded,
+                options,
+                benchmark=benchmark,
+                model=model,
+                concurrency=concurrency,
+                warmup=warmup,
+                session=session,
+            )
         after = fetch_worker_snapshot(options.base_url)
     finally:
         resources = (
@@ -267,6 +275,10 @@ async def measure_repeat(
         concurrency=concurrency,
         repeat=repeat,
     )
+    if len(snapshots) == 2:
+        result.cache_stats, result.prefix_cache_stats = cache_delta(*snapshots)
+    else:
+        pass
     result.workers = worker_delta(before, after)
     result.resources = resources
     result.utilization = utilization
@@ -288,43 +300,79 @@ async def measure_loads(
     concurrencies = options.concurrency or list(benchmark.concurrency)
     repeat_count = options.repeats or benchmark.repeats
     is_cold = options.cache == "cold"
-    for concurrency in concurrencies:
-        warmup = warmup_count(benchmark, options, concurrency)
-        # note (evanderfff123-boop): one HTTP session across the warm pass, the repeats and the profiled pass, so each reuses keep-alive connections instead of handshaking every slot at t0. A cold run restarts the server before each repeat, so it opens connections per pass.
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(
-                total=options.timeout_s or QWEN3_ASR_REQUEST_TIMEOUT_S
-            ),
-            connector=aiohttp.TCPConnector(limit=0),
-            trust_env=False,
-        ) as shared_session:
-            session = None if is_cold else shared_session
-            if options.cache == "warm":
-                print(f"[conc={concurrency}] warm pass ...")
-                await benchmark.task.send(
-                    loaded.samples,
-                    loaded,
+    with ExitStack() as server:
+        server_is_fresh = False
+
+        def start_server() -> None:
+            server.enter_context(
+                managed_server(
                     options,
-                    benchmark=benchmark,
-                    model=model,
-                    concurrency=concurrency,
-                    warmup=0,
-                    session=session,
+                    model,
+                    output_dir,
+                    slots=server_slots(benchmark, concurrencies),
                 )
+            )
+
+        async def flush_or_restart(*, profiling: bool = False) -> None:
+            nonlocal server_is_fresh
+            if server_is_fresh:
+                server_is_fresh = False
+                return
             else:
                 pass
-            repeats: list[RepeatResult] = []
-            for repeat in range(1, repeat_count + 1):
-                with (
-                    managed_server(
+            failure = await asyncio.to_thread(try_flush_cache, options.base_url)
+            if failure is None:
+                return
+            elif options.serve_config is None:
+                raise RuntimeError(
+                    f"Cannot run remote {options.cache} benchmark: {failure}"
+                )
+            else:
+                logger.warning(f"{failure}, restarting managed server")
+                server.close()
+                start_server()
+                if options.fingerprint and not profiling:
+                    server_identity.clear()
+                else:
+                    pass
+
+        if is_cold and options.serve_config is not None:
+            start_server()
+            server_is_fresh = True
+        else:
+            pass
+
+        for concurrency in concurrencies:
+            warmup = warmup_count(benchmark, options, concurrency)
+            # note (evanderfff123-boop): one HTTP session across the warm pass, the repeats and the profiled pass, so each reuses keep-alive connections instead of handshaking every slot at t0. Cold passes open fresh connections in case of restart.
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(
+                    total=options.timeout_s or QWEN3_ASR_REQUEST_TIMEOUT_S
+                ),
+                connector=aiohttp.TCPConnector(limit=0),
+                trust_env=False,
+            ) as shared_session:
+                session = None if is_cold else shared_session
+                if options.cache == "warm":
+                    print(f"[conc={concurrency}] warm pass ...")
+                    await benchmark.task.send(
+                        loaded.samples,
+                        loaded,
                         options,
-                        model,
-                        output_dir,
-                        slots=server_slots(benchmark, [concurrency]),
+                        benchmark=benchmark,
+                        model=model,
+                        concurrency=concurrency,
+                        warmup=0,
+                        session=session,
                     )
-                    if is_cold
-                    else nullcontext()
-                ):
+                else:
+                    pass
+                repeats: list[RepeatResult] = []
+                for repeat in range(1, repeat_count + 1):
+                    if is_cold:
+                        await flush_or_restart()
+                    else:
+                        pass
                     if is_cold and warmup > 0:
                         # note (wilsonzheng0327): a cold run warms up on an input outside the measured set, so graphs compile while the caches stay empty for what is timed.
                         await benchmark.task.send(
@@ -357,43 +405,36 @@ async def measure_loads(
                         )
                     else:
                         pass
-                repeats.append(result)
-                keep_records(repeat_records)
-                print(repeat_line(concurrency, result))
-                # note (wilsonzheng0327): loads is current after every repeat, so a run that stops early keeps what it finished.
-                load = aggregate_repeats(concurrency, repeats)
-                if repeat == 1:
-                    loads.append(load)
-                else:
-                    loads[-1] = load
-            if options.profile_events:
-                print(f"[conc={concurrency}] profiled pass ...")
-                run_id = f"asrbench-c{concurrency}-{int(time.time())}"
+                    repeats.append(result)
+                    keep_records(repeat_records)
+                    print(repeat_line(concurrency, result))
+                    # note (wilsonzheng0327): loads is current after every repeat, so a run that stops early keeps what it finished.
+                    load = aggregate_repeats(concurrency, repeats)
+                    if repeat == 1:
+                        loads.append(load)
+                    else:
+                        loads[-1] = load
+                if options.profile_events:
+                    print(f"[conc={concurrency}] profiled pass ...")
+                    run_id = f"asrbench-c{concurrency}-{int(time.time())}"
 
-                async def profiled_pass() -> dict[str, JsonValue]:
-                    result, _ = await measure_repeat(
-                        benchmark,
-                        loaded,
-                        options,
-                        model=model,
-                        concurrency=concurrency,
-                        warmup=0,
-                        repeat=0,
-                        session=session,
-                    )
-                    return result.model_dump(mode="json")
+                    async def profiled_pass() -> dict[str, JsonValue]:
+                        result, _ = await measure_repeat(
+                            benchmark,
+                            loaded,
+                            options,
+                            model=model,
+                            concurrency=concurrency,
+                            warmup=0,
+                            repeat=0,
+                            session=session,
+                        )
+                        return result.model_dump(mode="json")
 
-                # note (wilsonzheng0327): under cold the server is down between passes, and profiling is switched on over HTTP, so it must be up before the lifecycle starts.
-                with (
-                    managed_server(
-                        options,
-                        model,
-                        output_dir,
-                        slots=server_slots(benchmark, [concurrency]),
-                    )
-                    if is_cold
-                    else nullcontext()
-                ):
+                    if is_cold:
+                        await flush_or_restart(profiling=True)
+                    else:
+                        pass
                     load.profile = await run_profiled_pass(
                         run_id=run_id,
                         event_dir=os.path.join(options.profile_dir, run_id),
@@ -406,8 +447,8 @@ async def measure_loads(
                         run_pass=profiled_pass,
                         log_prefix=f"[conc={concurrency}]",
                     )
-            else:
-                pass
+                else:
+                    pass
 
 
 def metric(value: float | None, digits: int, suffix: str = "") -> str:
@@ -569,8 +610,6 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         raise ValueError(
             f"--base-url must be http://host:port, got {options.base_url!r}"
         )
-    elif options.cache == "cold" and options.serve_config is None:
-        raise ValueError("--cache cold restarts the server, so it needs --serve-config")
     else:
         refuse_unaccepted_options(benchmark, options)
         benchmark.task.check(benchmark, options)

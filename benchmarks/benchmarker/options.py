@@ -218,7 +218,7 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--cache",
         choices=["shared", "warm", "cold"],
         default="shared",
-        help="warm runs one untimed pass over the measured inputs before each load; cold restarts the managed server before each load and repeat, and warms it up on a clip the timed pass never sends.",
+        help="Shared (default) keeps existing caches. Warm also runs one untimed pass over all measured inputs before each load. Cold flushes server caches before each repeat and profiling pass and uses a separate warmup sample.",
     )
     inputs.add_argument(
         "--warmup",
