@@ -96,6 +96,19 @@ class Session:
         await asyncio.sleep(0.01)
 
 
+def brief_of_a_running_step() -> str:
+    """What the bar says when no word of the user is open."""
+    bar = Bar(chinese=True)
+    for event in (
+        {"type": "session_state", "connected": True},
+        {"type": "mic_state", "active": True},
+        {"type": "task", "text": REQUEST, "route": "look"},
+        {"type": "action_started", "step": 1, "action": SEND},
+    ):
+        bar.apply(event)
+    return brief_at(bar.view(), time.monotonic())
+
+
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Runs a scenario as in Voxt, where no word stops a task. The router gives this verdict on words during one."""
@@ -522,6 +535,36 @@ def test_a_reply_to_a_paused_task_is_in_the_box(
         assert session.box == words
 
     run(scenario, "change")
+
+
+@pytest.mark.parametrize("is_confirming", [False, True])
+@pytest.mark.parametrize("from_text", [False, True])
+@pytest.mark.parametrize("words", ["继续", "好，继续吧。", "Continue."])
+def test_go_on_after_the_pause_button_is_in_the_box(
+    run: Callable[..., None], words: str, from_text: bool, is_confirming: bool
+) -> None:
+    """The bar then shows the task again and waits for nothing."""
+
+    async def scenario(session: Session) -> None:
+        session.work()
+        gateway = session.gateway
+        gateway.desktop_connected = True
+        if is_confirming:
+            gateway.pending_confirm = asyncio.Future()
+        else:
+            pass
+        await gateway.handle_bar_command("pause")
+        assert session.status == "任务已暂停，等待恢复"
+        assert session.box == REQUEST
+        await session.say(words, from_text=from_text)
+        assert session.box == words
+        assert not session.bar.pending_command
+        session.show({"type": "action_started", "step": 1, "action": SEND})
+        assert session.box == words
+        assert session.status == brief_of_a_running_step()
+        assert not gateway.task.done()
+
+    run(scenario, "ignore")
 
 
 @pytest.mark.parametrize("way", ["spoken", "answer box"])

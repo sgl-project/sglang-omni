@@ -73,11 +73,13 @@ class UserPause:
         elif verdict == "progress":
             return None
         elif verdict in ("change", "other"):
+            speech = self.executor.may_act.speech
             if from_text:
                 self.task_words.append(text)
+                speech.pending_typed_requests.add(len(speech.pending))
             else:
                 pass
-            record_transcript(self.executor.may_act.speech, text)
+            record_transcript(speech, text)
             await self.resume_task()
             return True
         else:
