@@ -18,6 +18,7 @@ import httpx
 import pytest
 from gateway.executor import browser, model, prompts
 from gateway.executor.executor import Executor
+from gateway.executor.requests import data_url
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
@@ -193,6 +194,31 @@ def test_each_request_is_the_last_one_and_more(monkeypatch) -> None:
     assert "Compare both records" not in json.dumps(last[2:])
     assert "Window 0" not in json.dumps(last) and "Window 2" in json.dumps(last[-1])
     assert not play.runner.turns
+
+
+@pytest.mark.parametrize("screens", [0, 12])
+def test_pause_during_capture_discards_the_old_document(
+    monkeypatch: pytest.MonkeyPatch, screens: int
+) -> None:
+    """The same window can show another document before its screenshot arrives."""
+    monkeypatch.setattr(Executor, "kept_screens", screens)
+
+    def draw(inputs: int, looks: int) -> bytes:
+        if not inputs:
+            return picture(0)
+        elif play.runner.may_act.resumed:
+            return picture(180)
+        play.runner.may_act.stand_still()
+        play.runner.may_act.go_on(look_again=True)
+        play.runner.may_act.set()
+        return picture(90)
+
+    play = Play(monkeypatch, ["click 640 400 Open", "done ok"], draw)
+    play.start()
+    first = data_url(picture(0))
+    latest = data_url(picture(180))
+    assert play.pictures() == [[first], [first, latest] if screens else [latest]]
+    assert len(play.page.inputs) == 1
 
 
 def test_current_speech_is_visible_but_not_saved_with_a_screen(monkeypatch) -> None:
