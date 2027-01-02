@@ -46,6 +46,7 @@ from gateway.executor.prompts import (
     DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
+    EVENT_RULE,
     GRID_COORDS,
     HOLD_WORDS,
     KEPT_SCREENS_LINES,
@@ -469,6 +470,9 @@ class ModelCalls:
 
     def clarified_task(self, task: str) -> str:
         return "\n".join([task, *self.clarified()])
+
+    def request_text(self, task: str) -> str:
+        return f"{REQUEST}{self.clarified_task(task)}{EVENT_RULE if DESKTOP else ''}"
 
     def clarified(self, start: int = 0) -> list[str]:
         """What the user added to the task, from the given clarification on."""
@@ -1485,7 +1489,7 @@ class ModelCalls:
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
         return (
-            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{self.request_text(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if self.takes_notes else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
             + self.speech_context
@@ -1501,7 +1505,7 @@ class ModelCalls:
                 *self.clarified(self.told.clarifications),
             ]
         else:
-            lines = [f"{REQUEST}{self.clarified_task(task)}"]
+            lines = [self.request_text(task)]
             if history:
                 # The first step broke off before its screen was kept.
                 lines += ["Input sent so far, with what was seen of it:", *history]

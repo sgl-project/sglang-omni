@@ -22,6 +22,7 @@ from gateway import config  # noqa: E402
 config.settings = config.Settings(desktop=True, executor_notes=False)
 from gateway.executor.actions import is_command  # noqa: E402
 from gateway.executor.actions import parse_action  # noqa: E402
+from gateway.executor.prompts import EVENT_RULE  # noqa: E402
 from gateway.executor.prompts import GRID_COORDS  # noqa: E402
 from gateway.executor.prompts import SYSTEM_PROMPT  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -84,7 +85,7 @@ def screenshot(name):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nActions already done for what the user now says:\nnone"
+TEXT = f"Request: {REQUEST}{EVENT_RULE}\nActive window: Slay the Spire 2\nActions already done for what the user now says:\nnone"
 
 
 async def ask_claude(client, model, image):

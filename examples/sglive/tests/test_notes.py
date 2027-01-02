@@ -259,7 +259,8 @@ def test_desktop_names_the_applications_on_another_screen():
         _, prompts = run_desktop(["done ok\n"])
     assert line in prompts[0]
     _, prompts = run_desktop(["done ok\n"])
-    assert "Active window: Rules\n" in prompts[0] and "screen" not in prompts[0]
+    assert "Active window: Rules\n" in prompts[0]
+    assert "On another screen" not in prompts[0]
 
 
 def test_desktop_tab_click_waits_once_for_a_note() -> None:
