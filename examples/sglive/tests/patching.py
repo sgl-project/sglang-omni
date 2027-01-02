@@ -70,6 +70,7 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
         asked: str | None = None,
         talk_before: str | None = None,
         to_agent: bool = False,
+        requests: object = (),
     ) -> str:
         action = (await route(http, base_url, model, text, *context))["action"]
         return "change" if action == "look" else action

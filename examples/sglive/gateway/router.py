@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import string
 import sys
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 
 import httpx
 from gateway.executor.actions import (
@@ -759,6 +760,7 @@ async def answer_when_spoken_to(
     text: str,
     log: list[str],
     reasoning: str | None,
+    requests: Sequence[str] = (),
 ) -> str | None:
     """A short answer to words that are for SGLive itself, or None when they are not."""
     target = (
@@ -780,7 +782,7 @@ async def answer_when_spoken_to(
             {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
             {
                 "role": "user",
-                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
+                "content": f'{requests_block(requests)}Session so far:\n{session}\nHeard now, {language}: "{text}"',
             },
         ],
     }
@@ -914,6 +916,25 @@ REPLY_PROMPT = (
 )
 
 
+def requests_block(requests: Sequence[str]) -> str:
+    """The user's requests so far.
+
+    The router has them after the session: its prompt starts with "Session so far", which is warmed at startup.
+    """
+    if not requests:
+        return ""
+    else:
+        pass
+    lines = "".join(
+        f"- {json.dumps(request, ensure_ascii=False)}\n" for request in requests
+    )
+    return (
+        "Every request the user has made to you so far, oldest first. Use them only to understand words that are "
+        "for you, such as 'the second one too'. People also talk to each other about the same things, and talk "
+        f"that names one of them is no sign that it is for you.\n{lines}\n"
+    )
+
+
 async def judge_for_task(
     http: httpx.AsyncClient,
     base_url: str,
@@ -930,6 +951,7 @@ async def judge_for_task(
     talk_before: str | None = None,
     to_agent: bool = False,
     request_options: RequestOptions | None = None,
+    requests: Sequence[str] = (),
 ) -> str:
     """Classify words against the task and what it has asked the user, if anything.
 
@@ -941,6 +963,7 @@ async def judge_for_task(
     "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
     """
     context = (task_words, actions, screen, vocabulary, reasoning)
+    said = {"requests": requests} if requests else {}
     if to_agent:
         # Note (Jiaxin Deng): one reading took words said to people for the reply when their content fitted the question,
         # 72 times of 120. Read by itself, as the reading of the task without the question loses short true replies.
@@ -953,6 +976,7 @@ async def judge_for_task(
                 REPLY_PROMPT,
                 heard,
                 *context,
+                **said,
                 **request_options_kwargs(request_options),
             )
         )
@@ -965,6 +989,7 @@ async def judge_for_task(
                 *context,
                 asked=asked,
                 talk_before=talk_before,
+                **said,
                 **request_options_kwargs(request_options),
             )
             if verdict != "change":
@@ -999,6 +1024,7 @@ async def judge_for_task(
             f'{opening}Heard now: "{text}"',
             *context,
             resume_question=resume_question,
+            **said,
             **request_options_kwargs(request_options),
         )
 
@@ -1031,6 +1057,7 @@ async def judge_for_task(
                 TASK_PROMPT,
                 words,
                 *context,
+                **said,
                 **request_options_kwargs(request_options),
             )
             if words
@@ -1126,6 +1153,7 @@ async def ask_about_task(
     *,
     resume_question: bool = False,
     request_options: RequestOptions | None = None,
+    requests: Sequence[str] = (),
 ) -> tuple[str, list[dict]]:
     """The model's answer without its reasoning, and the choices it came from."""
     target = (
@@ -1142,6 +1170,7 @@ async def ask_about_task(
     else:
         pass
     said = "\n".join(f'- "{words}"' for words in task_words)
+    earlier = requests_block(requests)
     # The steps are read on one line, so a typed text of several lines must not start a new one.
     steps = "; ".join(" ".join(step.splitlines()) for step in actions[-4:])
     body = {
@@ -1155,7 +1184,7 @@ async def ask_about_task(
             {"role": "system", "content": prompt},
             {
                 "role": "user",
-                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
+                "content": f"{earlier}The current task, in the user's words, oldest first:\n{said}\n"
                 f"Steps so far: {len(actions)}; the last ones: {steps or '(none)'}\n"
                 f"{screen}\n{heard}",
             },
@@ -1188,6 +1217,7 @@ async def route_request(
     is_dictation_mode: bool = False,
     *,
     allow_stop: bool = False,
+    requests: Sequence[str] = (),
 ) -> dict:
     """A look has alone=True when the router found that the words need no earlier request."""
     if not is_dictation_mode and (route := instant(text)) is not None:
@@ -1250,7 +1280,7 @@ async def route_request(
             },
             {
                 "role": "user",
-                "content": f'Session so far:\n{session}\n{screen}\nThe user now says: "{text}"',
+                "content": f'Session so far:\n{session}\n{requests_block(requests)}{screen}\nThe user now says: "{text}"',
             },
         ],
     }

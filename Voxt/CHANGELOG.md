@@ -89,6 +89,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Another shortcut no longer closes the Rewrite window**: while Rewrite records, pressing Translate’s shortcut turns the recording into a translation, and the window now stays open with what you typed and said in it.
 - **Text export of the dictionary**: a term that starts with `#` or `//`, such as a channel name, is no longer lost when the exported file is imported again.
 - **Bare Alt shortcuts on Windows no longer open the app menu bar** (#6048): releasing Right Alt or Left Alt after a bound Voxt shortcut now injects an unassigned menu-mask key (`0xE8`) before forwarding Alt key-up, preventing the foreground app menu bar from stealing focus and dropping the pasted transcript.
 - **Moving the recordings folder**: a recording that you delete during the move no longer leaves a copy in the new folder.
@@ -268,6 +269,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **按别的快捷键不再关掉改写窗口**：改写录音时按翻译快捷键，这段录音改为翻译，改写窗口现在保持打开，里面打过和说过的内容都在。
 - **以纯文本导出词典**：以 `#` 或 `//` 开头的词条（例如频道名），重新导入导出的文件时不再丢失。
 - **Windows 上单按 Alt 快捷键不再唤起应用菜单栏**（#6048）：松开已绑定的右 Alt 或左 Alt 快捷键时，辅助进程会在放行 Alt 抬起前注入未分配的菜单屏蔽键（`0xE8`），避免前台应用菜单栏抢走焦点导致随后的粘贴落空。
 - **移动录音文件夹**：移动过程中删除的录音，不再在新文件夹里留下副本。
