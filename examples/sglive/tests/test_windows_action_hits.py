@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import sys
 from dataclasses import dataclass
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.executor import checks, executor
@@ -553,3 +554,425 @@ def test_real_windows_page_allowed_end_to_end(
         assert asked[0]["target"] == "Delete forever"
 
     asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_action_hits_locks_bar_for_click_under_bar_without_moving_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    events: list[str] = []
+    locked = False
+    controller = Mock(position=(10, 10))
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1000, 1000))
+    )
+
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = windows_desktop.DesktopMouse()
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    async def lock_pointer() -> int:
+        nonlocal locked
+        events.append("lock")
+        locked = True
+        return 7
+
+    def unlock_pointer(pointer_id: int) -> None:
+        nonlocal locked
+        events.append(f"unlock:{pointer_id}")
+        locked = False
+
+    page.pointer_bar = Mock(
+        window_process_id=42,
+        lock_pointer=AsyncMock(side_effect=lock_pointer),
+        unlock_pointer=Mock(side_effect=unlock_pointer),
+    )
+
+    def fake_process_at(x: int, y: int) -> int:
+        # Bar covers x >= 400 when unlocked; once click-through, the underlying app owns the point.
+        if x >= 400 and not locked:
+            return 42
+        return 99
+
+    current_button = {
+        "runtime_id": (20,),
+        "chain": ((20,),),
+        "labels": ("Pay now",),
+        "disabled": False,
+        "is_page": False,
+    }
+
+    def fake_hit_point(x: int, y: int) -> dict | None:
+        events.append(f"hit:{x},{y}:{locked}")
+        if x >= 400 and not locked:
+            return {
+                "runtime_id": (1,),
+                "chain": ((1,),),
+                "labels": (),
+                "disabled": False,
+                "is_page": True,
+            }
+        return current_button
+
+    monkeypatch.setattr(windows_desktop, "process_at", fake_process_at)
+    monkeypatch.setattr(uia, "hit_point", fake_hit_point)
+
+    async def run() -> None:
+        # Point outside the bar skips pointer lock completely.
+        safe_hits = await page.action_hits(123, {"action": "click", "x": 100, "y": 500})
+        assert safe_hits[0][1] == "Pay now"
+        assert events == ["hit:100,500:False"]
+        events.clear()
+
+        # Unlabelled click under the bar locks pointer before hit-testing, triggers confirmation,
+        # and catches target replacement behind the bar after confirmation.
+        asked: list[dict] = []
+
+        async def confirm(prompt: dict) -> bool:
+            nonlocal current_button
+            asked.append(prompt)
+            current_button = {
+                "runtime_id": (21,),
+                "chain": ((21,),),
+                "labels": ("Delete forever",),
+                "disabled": False,
+                "is_page": False,
+            }
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed(
+                {"action": "click", "x": 500, "y": 500, "element": "button"}, 123
+            )
+        assert asked[0]["target"] == "Pay now"
+        assert events == [
+            "lock",
+            "hit:500,500:True",
+            "unlock:7",
+            "lock",
+            "hit:500,500:True",
+            "unlock:7",
+        ]
+        # UIA hit-testing must never move the user's cursor.
+        assert controller.position == (10, 10)
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_windows_action_hits_locks_bar_once_for_drag_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    locked = False
+    still_blocking = False
+
+    controller = Mock(position=(0, 0))
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1000, 1000))
+    )
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = windows_desktop.DesktopMouse()
+
+    async def lock_pointer() -> int:
+        nonlocal locked
+        events.append("lock")
+        locked = True
+        return 11
+
+    def unlock_pointer(pointer_id: int) -> None:
+        nonlocal locked
+        events.append(f"unlock:{pointer_id}")
+        locked = False
+
+    bar = Mock(
+        window_process_id=42,
+        lock_pointer=AsyncMock(side_effect=lock_pointer),
+        unlock_pointer=Mock(side_effect=unlock_pointer),
+    )
+    page.pointer_bar = bar
+
+    monkeypatch.setattr(
+        windows_desktop,
+        "process_at",
+        lambda x, y: 42 if (not locked or still_blocking) else 99,
+    )
+    monkeypatch.setattr(
+        uia,
+        "hit_point",
+        lambda x, y: (
+            events.append(f"hit:{x},{y}")
+            or {
+                "runtime_id": (x,),
+                "chain": ((x,),),
+                "labels": ("Card" if x < 500 else "Delete forever",),
+                "disabled": False,
+                "is_page": False,
+            }
+        ),
+    )
+
+    async def run() -> None:
+        nonlocal still_blocking
+        drag_hits = await page.action_hits(
+            1, {"action": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500}
+        )
+        assert [item[1] for item in drag_hits] == ["Card", "Delete forever"]
+        assert events == ["lock", "hit:100,100", "hit:800,500", "unlock:11"]
+
+        # If the panel stays over the point after bar_ack, fail closed and still unlock.
+        events.clear()
+        still_blocking = True
+        with pytest.raises(PlaywrightError, match="Desktop panel is still visible"):
+            await page.action_hits(1, {"action": "click", "x": 500, "y": 500})
+        assert events == ["lock", "unlock:11"]
+
+        # If locking times out, fail closed without calling uia.hit_point.
+        events.clear()
+        still_blocking = False
+        bar.lock_pointer.side_effect = TimeoutError
+        with pytest.raises(PlaywrightError, match="did not release pointer control"):
+            await page.action_hits(1, {"action": "click", "x": 500, "y": 500})
+        assert events == []
+
+        # Also works when a test replaces mouse with a lightweight namespace carrying bar.
+        bar.lock_pointer.side_effect = lock_pointer
+        page.mouse = SimpleNamespace(size=(1000, 1000), bar=bar)
+        events.clear()
+        hit = await page.hit_point(500, 500)
+        assert hit is not None and hit[1] == "Delete forever"
+        assert events == ["lock", "hit:500,500", "unlock:11"]
+
+    asyncio.run(run())
+
+
+@ON_WINDOWS
+def test_real_windows_uia_hit_point_sees_control_behind_bar_after_pointer_lock() -> (
+    None
+):
+    pytest.importorskip("tkinter")
+    import ctypes
+
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    app_code = """
+import ctypes, queue, sys, threading
+from ctypes import wintypes
+
+ctypes.windll.shcore.SetProcessDpiAwareness(2)
+user32 = ctypes.windll.user32
+WNDPROC = ctypes.WINFUNCTYPE(
+    ctypes.c_longlong, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+)
+user32.DefWindowProcW.argtypes = [
+    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+]
+user32.DefWindowProcW.restype = ctypes.c_longlong
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT),
+        ("lpfnWndProc", WNDPROC),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HINSTANCE),
+        ("hIcon", wintypes.HICON),
+        ("hCursor", wintypes.HANDLE),
+        ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR),
+        ("lpszClassName", wintypes.LPCWSTR),
+    ]
+
+proc = WNDPROC(lambda h, m, w, l: user32.DefWindowProcW(h, m, w, l))
+hinst = ctypes.windll.kernel32.GetModuleHandleW(None)
+wc = WNDCLASSW(0, proc, 0, 0, hinst, None, None, None, None, "SGLiveTargetAppProbe")
+user32.RegisterClassW(ctypes.byref(wc))
+hwnd = user32.CreateWindowExW(
+    0x00000008,
+    "SGLiveTargetAppProbe",
+    "Checkout",
+    0x10CF0000,
+    140,
+    140,
+    340,
+    180,
+    0,
+    0,
+    hinst,
+    0,
+)
+btn = user32.CreateWindowExW(
+    0, "BUTTON", "Pay now", 0x50000000, 20, 20, 220, 80, hwnd, 101, hinst, 0
+)
+rect = wintypes.RECT()
+user32.GetWindowRect(btn, ctypes.byref(rect))
+cx, cy = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+print(f"READY {hwnd} {rect.left} {rect.top} {rect.right - rect.left} {rect.bottom - rect.top} {cx} {cy}", flush=True)
+
+quit_flag = threading.Event()
+def reader():
+    for line in sys.stdin:
+        if line.strip() == "quit":
+            quit_flag.set()
+            user32.PostMessageW(hwnd, 0x0010, 0, 0)
+            return
+threading.Thread(target=reader, daemon=True).start()
+
+msg = wintypes.MSG()
+while not quit_flag.is_set() and user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:
+    user32.TranslateMessage(ctypes.byref(msg))
+    user32.DispatchMessageW(ctypes.byref(msg))
+"""
+    bar_code = """
+import ctypes, os, queue, sys, threading, tkinter
+from PIL import Image
+from gateway.bar.windows import PictureWindow, TextField, user32
+
+ctypes.windll.shcore.SetProcessDpiAwareness(2)
+target_hwnd, left, top, width, height = map(int, sys.argv[1:6])
+root = tkinter.Tk()
+panel = PictureWindow(root, f"{width}x{height}+{left}+{top}", is_shown=True)
+panel.show(Image.new("RGBA", (width, height), (30, 30, 30, 230)), left, top)
+panel.set_click_through(False)
+field = TextField(root, 1.0)
+field.changed = lambda: field.place(left, top, width, height)
+root.update()
+print(f"READY {os.getpid()}", flush=True)
+
+commands = queue.Queue()
+threading.Thread(target=lambda: [commands.put(line.strip()) for line in sys.stdin], daemon=True).start()
+
+def poll():
+    try:
+        cmd = commands.get_nowait()
+    except queue.Empty:
+        root.after(10, poll)
+        return
+    if cmd == "lock":
+        panel.set_click_through(True)
+        field.close(submit=False)
+        root.update()
+        print("OK lock", flush=True)
+    elif cmd == "unlock":
+        panel.set_click_through(False)
+        root.update()
+        print("OK unlock", flush=True)
+    elif cmd == "open_field":
+        user32.SetForegroundWindow(target_hwnd)
+        root.update()
+        field.open(None)
+        root.update()
+        print("OK open_field", flush=True)
+    elif cmd == "quit":
+        panel.close()
+        root.destroy()
+        return
+    root.after(10, poll)
+
+root.after(10, poll)
+root.mainloop()
+"""
+    app_proc = subprocess.Popen(
+        [sys.executable, "-c", app_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    bar_proc = None
+    assert app_proc.stdin is not None and app_proc.stdout is not None
+    try:
+        ready = app_proc.stdout.readline().strip()
+        assert ready.startswith("READY "), f"unexpected target output: {ready!r}"
+        _, hwnd_s, left_s, top_s, width_s, height_s, cx_s, cy_s = ready.split()
+        cx, cy = int(cx_s), int(cy_s)
+
+        bar_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                bar_code,
+                hwnd_s,
+                left_s,
+                top_s,
+                width_s,
+                height_s,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        assert bar_proc.stdin is not None and bar_proc.stdout is not None
+        bar_ready = bar_proc.stdout.readline().strip()
+        assert bar_ready.startswith("READY "), f"unexpected bar output: {bar_ready!r}"
+        bar_pid = int(bar_ready.split()[1])
+
+        def send_cmd(cmd: str) -> None:
+            bar_proc.stdin.write(cmd + "\n")
+            bar_proc.stdin.flush()
+            while True:
+                line = bar_proc.stdout.readline().strip()
+                if line == f"OK {cmd}":
+                    return
+                assert line, f"bar child exited before OK {cmd}"
+
+        # Without pointer lock, the interactive PictureWindow obscures the button below.
+        assert windows_desktop.process_at(cx, cy) == bar_pid
+        blocked = uia.THREAD.submit(uia.hit_point, cx, cy).result(timeout=5)
+        assert blocked is not None
+        assert blocked["labels"] == ()
+        assert blocked["is_page"] is True
+
+        # With DesktopPage.action_hits locking the real bar process, UIA sees Pay now.
+        page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+        page.mouse = windows_desktop.DesktopMouse()
+
+        async def lock_pointer() -> int:
+            send_cmd("lock")
+            return 1
+
+        def unlock_pointer(pointer_id: int) -> None:
+            send_cmd("unlock")
+
+        page.pointer_bar = Mock(
+            window_process_id=bar_pid,
+            lock_pointer=AsyncMock(side_effect=lock_pointer),
+            unlock_pointer=Mock(side_effect=unlock_pointer),
+        )
+        width, height = page.mouse.size
+        gx = (cx + 0.5) / width * 1000
+        gy = (cy + 0.5) / height * 1000
+
+        async def run() -> None:
+            # First test interactive PictureWindow covering Pay now.
+            (hit,) = await page.action_hits(0, {"action": "click", "x": gx, "y": gy})
+            assert hit is not None and hit[1] == "Pay now"
+
+            # Next test an open TextField covering Pay now as well.
+            send_cmd("open_field")
+            assert windows_desktop.process_at(cx, cy) == bar_pid
+            (hit_after_field,) = await page.action_hits(
+                0, {"action": "click", "x": gx, "y": gy}
+            )
+            assert hit_after_field is not None and hit_after_field[1] == "Pay now"
+
+        asyncio.run(run())
+    finally:
+        for proc in (bar_proc, app_proc):
+            if proc is None:
+                continue
+            if proc.poll() is None and proc.stdin is not None:
+                try:
+                    proc.stdin.write("quit\n")
+                    proc.stdin.flush()
+                    proc.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)

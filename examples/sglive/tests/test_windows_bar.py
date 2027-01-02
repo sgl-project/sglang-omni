@@ -339,6 +339,187 @@ def test_the_windows_bar_lets_a_click_of_the_agent_through_before_it_says_so(
     bar.run(script)
 
 
+def test_windows_bar_closes_text_field_and_sets_all_panels_click_through_before_bar_ack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch)
+    write = bar.output.write
+    snapshots: list[tuple[bool, bool, bool, bool]] = []
+    order: list[str] = []
+
+    def close_field(*, submit: bool = False) -> None:
+        bar.field.is_open = False
+        order.append(f"close:{submit}")
+
+    bar.field.close.side_effect = close_field
+
+    def record_write(text: str) -> int:
+        if "bar_ack" in text:
+            order.append("bar_ack")
+            snapshots.append(
+                (
+                    bool(bar.style & bar.module.CLICK_THROUGH),
+                    bool(bar.reply.style & bar.module.CLICK_THROUGH),
+                    bool(bar.request.style & bar.module.CLICK_THROUGH),
+                    bar.field.is_open,
+                )
+            )
+        else:
+            pass
+        return write(text)
+
+    bar.output.write = record_write
+
+    def script() -> None:
+        bar.show(READY)
+        bar.sent()
+        bar.field.is_open = True
+        bar.show(replace(READY, interactive=False, pointer_lock_id=9, pointer_ack_id=9))
+        assert bar.sent() == [{"type": "bar_ack", "id": 9}]
+        assert order == ["close:False", "bar_ack"]
+        assert snapshots == [(True, True, True, False)]
+
+    bar.run(script)
+
+
+def test_windows_bar_drops_stale_pointer_acks_when_unlocked_or_disconnected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch)
+
+    def script() -> None:
+        bar.sent()
+        # Startup wait_for_bar locks pointer before connected becomes True.
+        bar.show(
+            replace(
+                READY,
+                connected=False,
+                interactive=False,
+                pointer_lock_id=1,
+                pointer_ack_id=1,
+            )
+        )
+        assert bar.sent() == [{"type": "bar_ack", "id": 1}]
+
+        # Lock then unlock before connected must not emit a stale ack.
+        bar.views.put(
+            replace(
+                READY,
+                connected=False,
+                interactive=False,
+                pointer_lock_id=2,
+                pointer_ack_id=2,
+            )
+        )
+        bar.show(replace(READY, connected=False, interactive=False))
+        assert bar.sent() == []
+
+        # Lock then unlock in the same poll while connected leaves the bar opaque with no ack.
+        bar.show(READY)
+        bar.sent()
+        bar.views.put(
+            replace(READY, interactive=False, pointer_lock_id=5, pointer_ack_id=5)
+        )
+        bar.show(READY)
+        assert bar.sent() == []
+        assert not bar.style & bar.module.CLICK_THROUGH
+
+        # Lock, unlock, then a newer lock in one batch only acknowledges the active lock.
+        bar.views.put(
+            replace(READY, interactive=False, pointer_lock_id=6, pointer_ack_id=6)
+        )
+        bar.views.put(READY)
+        bar.show(replace(READY, interactive=False, pointer_lock_id=7, pointer_ack_id=7))
+        assert bar.sent() == [{"type": "bar_ack", "id": 7}]
+        assert bar.style & bar.module.CLICK_THROUGH
+
+        # Lock followed by disconnect in the same batch drops the stale ack.
+        bar.views.put(
+            replace(READY, interactive=False, pointer_lock_id=8, pointer_ack_id=8)
+        )
+        bar.show(replace(READY, connected=False, interactive=False))
+        assert bar.sent() == []
+
+    bar.run(script)
+
+
+def test_windows_bar_disconnect_with_open_text_field_does_not_flash_request_panel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch, has_field=True)
+    entry = MagicMock(
+        get=Mock(return_value="draft"),
+        count=Mock(return_value=(1,)),
+    )
+    field_window = MagicMock(winfo_id=lambda: 600)
+    toplevels = [field_window, bar.reply.tk, bar.step.tk, bar.request.tk]
+    fake_font = MagicMock(
+        measure=Mock(return_value=40),
+        metrics=Mock(return_value=16),
+    )
+    monkeypatch.setattr(bar.module.tkinter, "Toplevel", lambda root: toplevels.pop(0))
+    monkeypatch.setattr(
+        bar.module, "tkinter_font", SimpleNamespace(Font=Mock(return_value=fake_font))
+    )
+    monkeypatch.setattr(bar.module, "ttk", MagicMock())
+    monkeypatch.setattr(bar.module.tkinter, "Text", Mock(return_value=entry))
+    bar.user.GetForegroundWindow.return_value = 500
+    request_show_calls: list[bool] = []
+    original_show_window = bar.show_window
+
+    def track_show(window: int, command: int) -> None:
+        original_show_window(window, command)
+        if window == 4:
+            request_show_calls.append(command != 0)
+        else:
+            pass
+
+    bar.user.ShowWindow.side_effect = track_show
+
+    def script() -> None:
+        bar.show(replace(READY, request="open notepad"))
+        assert bar.request.is_shown is True
+        bar.sent()
+        # Open the real TextField via clicking the status area.
+        bar.click(STATUS_LEFT + 5)
+        bar.user.GetForegroundWindow.return_value = 600
+        assert bar.sent() == [{"type": "bar_command", "command": "compose"}]
+        request_show_calls.clear()
+
+        # Pointer lock closes the open TextField and sends cancel_compose before bar_ack.
+        bar.show(
+            replace(
+                READY,
+                request="open notepad",
+                interactive=False,
+                pointer_lock_id=10,
+                pointer_ack_id=10,
+            )
+        )
+        assert bar.sent() == [
+            {"type": "bar_command", "command": "cancel_compose"},
+            {"type": "bar_ack", "id": 10},
+        ]
+        assert field_window.withdraw.called
+        bar.user.SetForegroundWindow.assert_called_with(500)
+
+        # Reopen TextField, then disconnect: request_panel must hide without flashing visible.
+        bar.show(replace(READY, request="open notepad"))
+        bar.click(STATUS_LEFT + 5)
+        bar.user.GetForegroundWindow.return_value = 600
+        bar.sent()
+        request_show_calls.clear()
+        bar.show(replace(READY, connected=False, interactive=False, request=""))
+        assert bar.sent() == [{"type": "bar_command", "command": "cancel_compose"}]
+        assert bar.request.is_shown is False
+        assert True not in request_show_calls
+
+    bar.run(script)
+
+
 def test_dragging_the_windows_bar_clicks_nothing_and_stays_on_the_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

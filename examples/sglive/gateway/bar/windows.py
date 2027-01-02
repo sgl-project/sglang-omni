@@ -1498,8 +1498,16 @@ def main() -> None:
         else:
             pass
 
+    is_refreshing = False
+
+    def field_changed() -> None:
+        if not is_refreshing:
+            redraw()
+        else:
+            pass
+
     if has_controls:
-        field.changed = redraw
+        field.changed = field_changed
         send_message({"type": "bar_process", "id": os.getpid()})
         root.bind("<ButtonPress-1>", press)
         root.bind("<B1-Motion>", drag)
@@ -1633,7 +1641,7 @@ def main() -> None:
     is_behind = False
 
     def refresh() -> None:
-        nonlocal phase, received, current, pressed_at, is_behind
+        nonlocal phase, received, current, pressed_at, is_behind, is_refreshing
         hand_back()
         latest = None
         ack_ids = []
@@ -1647,7 +1655,14 @@ def main() -> None:
                 return
             latest = view
             if view.pointer_ack_id is not None:
-                ack_ids.append(view.pointer_ack_id)
+                if view.pointer_ack_id not in ack_ids:
+                    ack_ids.append(view.pointer_ack_id)
+                else:
+                    pass
+            elif view.interactive or (
+                not view.connected and view.pointer_lock_id is None
+            ):
+                ack_ids.clear()
             else:
                 pass
         if latest is not None:
@@ -1657,13 +1672,15 @@ def main() -> None:
         if latest is not None and has_controls:
             for shown in (panel, reply_panel, request_panel):
                 shown.set_click_through(not latest.interactive)
-            for ack_id in ack_ids:
-                send_message({"type": "bar_ack", "id": ack_id})
             panel.set_visible(latest.connected)
             field.escape_stops = latest.stop_keys == "Esc"
             if not latest.interactive:
-                # A click of the agent must not land in the text field either.
-                field.close(submit=False)
+                # A click or hit test of the agent must not land in the text field either.
+                is_refreshing = True
+                try:
+                    field.close(submit=False)
+                finally:
+                    is_refreshing = False
                 if box.is_in_hand:
                     pressed_at = box.drag = None
                 else:
@@ -1673,6 +1690,8 @@ def main() -> None:
                     target.finish_selecting()
             else:
                 pass
+            for ack_id in ack_ids:
+                send_message({"type": "bar_ack", "id": ack_id})
         else:
             pass
         is_new = latest is not None or is_behind
