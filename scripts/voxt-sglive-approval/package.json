@@ -1,0 +1,24 @@
+{
+  "name": "voxt-sglive-approval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.5"
+  },
+  "scripts": {
+    "start": "node --env-file=.env service.ts",
+    "test": "node --test approval.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  },
+  "dependencies": {
+    "@octokit/auth-app": "8.3.1",
+    "@octokit/rest": "22.0.1",
+    "@slack/socket-mode": "3.2.1",
+    "@slack/web-api": "8.10.0"
+  }
+}

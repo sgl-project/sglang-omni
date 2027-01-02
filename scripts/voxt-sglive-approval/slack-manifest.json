@@ -1,0 +1,11 @@
+{
+  "display_information": { "name": "Omni Approver" },
+  "features": { "bot_user": { "display_name": "Omni Approver" } },
+  "oauth_config": { "scopes": { "bot": ["app_mentions:read"] } },
+  "settings": {
+    "event_subscriptions": { "bot_events": ["app_mention"] },
+    "socket_mode_enabled": true,
+    "org_deploy_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
