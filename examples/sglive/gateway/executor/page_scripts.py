@@ -221,7 +221,7 @@ LAYOUT_JS = (
 # What is drawn over a control, such as an icon over the end of a field, or where there is no control, is in place if the
 # click lands on the element that was there, with the same text but for digits.
 IN_PLACE_JS = (
-    f"([layout,points,eased,again,checkContext])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
+    f"([layout,points,eased,again,checkContext,repeatWords])=>{{{CONTROL_JS}{WORDS_JS}{ACTIONABLE_JS}"
     "const on=(r,x,y)=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;"
     "const bare=t=>t.replace(/\\d+/g,'0');"
     # Whether the text of a row, more than the control's own, only grew in one place after its start.
@@ -232,7 +232,7 @@ IN_PLACE_JS = (
     "const still=e=>{const before=layout.seen.get(e);if(!before||!on(before[0],...land))return false;"
     "const [name,old,visible,label]=before[1],[next,now,seen]=mark(e);"
     "return bare(next)===bare(name)&&seen===visible&&(bare(now)===bare(old)||grown(old,now,label))};"
-    "const [c,,old,opened,name]=layout.filter(([e,r])=>on(r,...aim)&&"
+    "const [c,r,old,opened,name,,key]=layout.filter(([e,r])=>on(r,...aim)&&"
     "(!e.matches('video,canvas')||e===cover))"
     ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];"
     # Where there is no control, a frame or a shadow root is known by its place, as a video is. On the look after a skip,
@@ -240,6 +240,11 @@ IN_PLACE_JS = (
     "if(!c){const stayed=still(path[0]);"
     "return !(again&&stayed)&&renamed(layout.words,words(),...aim,eased)?false:stayed||null}"
     "const live=e=>e.isConnected&&!!e.ownerDocument.defaultView;const was=new Map(layout.map(([e,,t])=>[e,t]));"
+    # Note (XXXXRT666): a second click in the reply compares pixels captured after the first one replaced the button.
+    "if(repeatWords?.length&&key?.[3]&&!live(c)&&on(r,...land)){"
+    f"const buttons='{KINDS['button']}',hit=up(cover,buttons);"
+    "if(c.matches(buttons)&&hit){const next=actionKey(hit)[3],label=(next+' '+renderedText(hit)).toLowerCase();"
+    "if(/\\p{L}/u.test(label)&&bare(next)!==bare(key[3])&&repeatWords.some(w=>!label.includes(w)))return false}}"
     "const drawn=new Map(controls().filter(e=>!was.has(e)).map(e=>[text(e),e]));"
     "const same=live(c)&&text(c)===old?[c]:controls().filter(e=>was.get(e)!==old&&text(e)===old);"
     "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"

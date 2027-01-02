@@ -72,6 +72,7 @@ from gateway.executor.targets import (
     KINDS,
     changed_under,
     control_key,
+    has_word,
     hits_named,
     name_kind,
     name_words,
@@ -1417,18 +1418,16 @@ class PageChecks:
         acted: bool,
         *,
         check_context: bool = False,
+        repeat_words: list[str] | None = None,
     ) -> tuple[bool | None, bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
             return None, False
+        arguments = [layout, points, again or acted, again, check_context, repeat_words]
         try:
-            result = await self.answered(
-                self.page.evaluate(
-                    IN_PLACE_JS, [layout, points, again or acted, again, check_context]
-                )
-            )
+            result = await self.answered(self.page.evaluate(IN_PLACE_JS, arguments))
             return result if check_context else (result, False)
         except PlaywrightError:
             # Navigation invalidates the saved layout. A different page can have
@@ -1499,6 +1498,27 @@ class PageChecks:
                 if MACOS:
                     place = self.listed_place(action, target)
                 else:
+                    previous = (
+                        self.metrics[-1].action if acted and self.metrics else None
+                    )
+                    if (
+                        previous is not None
+                        and action["action"] == "click"
+                        and self.click_count is None
+                        and all(
+                            previous.get(field) == action.get(field)
+                            for field in ("action", "x", "y", "element", "modifiers")
+                        )
+                    ):
+                        words = name_words(action.get("element") or "")
+                        label = (previous.get("target") or "").lower()
+                        repeat_words = (
+                            words
+                            if all(has_word(label, word) for word in words)
+                            else None
+                        )
+                    else:
+                        repeat_words = None
                     place, context_changed = await self.place(
                         layout,
                         list(zip([aim, *points[1:]], points)),
@@ -1507,6 +1527,7 @@ class PageChecks:
                         check_context=(check_controls or strong)
                         and not spatial
                         and (not changed or again),
+                        repeat_words=repeat_words,
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
