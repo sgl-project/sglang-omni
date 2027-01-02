@@ -25,6 +25,8 @@ STREAM_DONE_SENTINEL = "[DONE]"
 class ClosableStreamingResponse(StreamingResponse):
     """Close the response body iterator at the ASGI ownership boundary."""
 
+    prefetched_stream: AsyncIterator[GenerateChunk] | None = None
+
     async def __call__(
         self,
         scope: Scope,
@@ -36,6 +38,11 @@ class ClosableStreamingResponse(StreamingResponse):
         finally:
             try:
                 await close_async_iterator_if_supported(self.body_iterator)
+                # Closing an unstarted body skips its finally block when sending headers fails.
+                if self.prefetched_stream is not None:
+                    await close_async_iterator_if_supported(self.prefetched_stream)
+                else:
+                    pass
             except asyncio.CancelledError:
                 logger.warning("Cancelled while closing streaming response body")
             except Exception:
