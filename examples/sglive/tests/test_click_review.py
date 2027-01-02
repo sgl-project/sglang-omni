@@ -66,7 +66,7 @@ def test_hold_only_a_repeated_prefix(
         return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
 
     async def run() -> None:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.url = "https://example.org"
         # The executor may take another screenshot between clicks in one reply.
         page.screenshot = AsyncMock(
@@ -147,7 +147,7 @@ def test_review_replaces_the_old_stream_once(
     """A replacement may repeat intentionally, but a cancelled or failed review must not replay the old click."""
 
     async def run() -> None:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.url = "https://example.org"
         page.screenshot = AsyncMock(return_value=frame(100))
         page.wait_for_load_state = AsyncMock()
@@ -431,7 +431,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
         return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
 
     async def run() -> None:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.url = "https://example.org"
         page.screenshot = AsyncMock(
             side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])

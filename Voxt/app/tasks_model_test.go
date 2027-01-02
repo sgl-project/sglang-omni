@@ -250,7 +250,7 @@ func TestTaskModelAddFromDraft(t *testing.T) {
 	const endpoint = "https://api.openai.com/v1"
 	d.key = "new-key"
 	click(t, tt, "Save")
-	clickControl(t, tt, "Back")
+	click(t, tt, "Vocode")
 	if a.shownPath() != tasksPath || a.prefs.Features.TaskModel.Provider != "" || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("saving a service changed the task or lost its draft")
 	}

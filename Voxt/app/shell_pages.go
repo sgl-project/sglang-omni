@@ -76,7 +76,7 @@ func sidebarOptional(path string) bool {
 	return false
 }
 
-// Settings and its section links open a dialog, not a router page.
+// Settings and its section links open over the page, not as a router page.
 var pages = func() []navPage {
 	var out []navPage
 	for _, g := range navGroups {
@@ -92,6 +92,20 @@ var pages = func() []navPage {
 // topLevel reports whether path is a page the sidebar goes to, which has no way back in its top bar.
 func topLevel(path string) bool {
 	return path != "/logs" && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == path })
+}
+
+// featurePageSection is the Settings section whose content belongs to a
+// feature's ordinary top-level page. Old /settings/... links are aliases.
+func featurePageSection(path string) (string, bool) {
+	switch path {
+	case "/transcribe":
+		return "transcribe", true
+	case "/translate":
+		return "translate", true
+	case "/rewrite":
+		return "rewrite", true
+	}
+	return "", false
 }
 
 // meetingPath is the page of a meeting, and meetingOf the meeting of a page, "" for the others.
@@ -190,15 +204,15 @@ var movedPaths = map[string]string{
 	"/settings/models/network": "/settings/storage",
 	"/settings/notes":          "/settings/shortcuts",
 	"/language-models":         remotePath,
-	// Pages of the sidebar until 12-2026, now sections of Settings.
-	"/transcribe": "/settings/transcribe",
-	"/translate":  "/settings/translate",
-	"/rewrite":    "/settings/rewrite",
+	// Feature Settings links resolve to the one top-level page per feature.
+	"/settings/transcribe": "/transcribe",
+	"/settings/translate":  "/translate",
+	"/settings/rewrite":    "/rewrite",
 	// Lab and its pages, sections of Settings since 12-2026.
 	"/lab":             "/settings/how-it-works",
-	"/lab-transcribe":  "/settings/transcribe",
-	"/lab-translate":   "/settings/translate",
-	"/lab-rewrite":     "/settings/rewrite",
+	"/lab-transcribe":  "/transcribe",
+	"/lab-translate":   "/translate",
+	"/lab-rewrite":     "/rewrite",
 	"/lab-meetings":    "/settings/meetings",
 	"/lab-tasks":       tasksSettingsPath,
 	"/lab-experiments": "/settings/experiments",
@@ -215,7 +229,7 @@ var (
 	translateIcon      = icons.Global
 	rewriteIcon        = icons.PenNewRound
 	appEnhancementIcon = icons.Target
-	modelsIcon         = icons.Soundwave
+	modelsIcon         = icons.Widget2
 	remoteIcon         = icons.Cloud
 	dictionaryIcon     = icons.NotebookBookmark
 	snippetsIcon       = icons.TextSquare

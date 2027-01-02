@@ -8,7 +8,6 @@ on:
       - PR description
       - Voxt CI
       - Mac CI
-      - Mac Metal CI
       - Playground Test
       - Docs Check
     types: [completed]

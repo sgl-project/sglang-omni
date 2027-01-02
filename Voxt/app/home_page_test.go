@@ -115,7 +115,7 @@ func TestHomeReadiness(t *testing.T) {
 		t.Errorf("not ready, no ready line: %q", tt.Texts())
 	}
 	click(t, tt, "Shortcut: Open Transcribe")
-	if a.shownPath() != "/settings/transcribe" {
+	if a.shownPath() != "/transcribe" {
 		t.Errorf("went to %s", a.shownPath())
 	}
 }

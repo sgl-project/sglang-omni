@@ -195,7 +195,7 @@ func (s *server) spawnReady(draft string) (*process, error) {
 	if s.cpuFallback {
 		spec.Binary = filepath.Base(CPUBinary)
 	}
-	p, ready, err := spawn(s.rt.cfg, spec, s.dir, draft, s.rt.cacheLimit(spec))
+	p, ready, err := spawn(s.rt.cfg, spec, s.dir, draft, s.rt.cacheLimit(spec), s.rt.keepsResident(spec))
 	if err != nil {
 		return nil, err
 	}

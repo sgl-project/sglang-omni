@@ -367,9 +367,9 @@ def test_revalidate_exception_clears_inflight_and_does_not_poison() -> None:
     assert hook.calls["k"] == 2
 
 
-def test_reference_encoder_refuses_cache_clear_while_inflight() -> None:
-    from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
-
+@pytest.mark.parametrize("reference", ["speaker-1", "uncacheable-1"])
+def test_reference_encoder_refuses_cache_clear_while_inflight(reference: str) -> None:
+    """A cache flush used to succeed during an encode without a cache key."""
     entered = threading.Event()
     release = threading.Event()
 
@@ -386,7 +386,7 @@ def test_reference_encoder_refuses_cache_clear_while_inflight() -> None:
 
     result: list[torch.Tensor] = []
     worker = threading.Thread(
-        target=lambda: result.append(service.get_or_encode("speaker-1"))
+        target=lambda: result.append(service.get_or_encode(reference))
     )
     worker.start()
     try:

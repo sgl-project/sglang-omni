@@ -175,3 +175,51 @@ def test_marks_after_page_zoom() -> None:
             await expect_circle_on_word(page)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("case", "html", "query"),
+    [
+        (
+            "display_none_inline",
+            '<p style="margin:40px"><b>Total <span style="display:none">hidden</span> Price</b></p>',
+            "Total Price",
+        ),
+        (
+            "hidden_suffix",
+            '<p style="margin:40px">Total <span style="display:none">Price</span></p>'
+            '<p style="margin:40px"><b>Total Price</b></p>',
+            "Total Price",
+        ),
+        (
+            "visibility_hidden",
+            '<p style="margin:40px">Total <span style="visibility:hidden">Price</span></p>'
+            '<p style="margin:40px"><b>Total Price</b></p>',
+            "Total Price",
+        ),
+        (
+            "collapsed_details",
+            "<details><summary>Summary</summary>Hidden body</details>"
+            '<p style="margin:40px"><b>Summary Hidden body</b></p>',
+            "Summary Hidden body",
+        ),
+        (
+            "display_contents",
+            '<p style="margin:40px"><span style="display:contents;visibility:hidden">Total Price</span></p>'
+            '<p style="margin:40px"><b><span style="display:contents">Total Price</span></b></p>',
+            "Total Price",
+        ),
+    ],
+)
+def test_marks_skip_hidden_inline_text_and_collapsed_details(
+    case: str, html: str, query: str
+) -> None:
+    """Hidden text nodes must not break matching or cause marks to land on the wrong line."""
+
+    async def run() -> None:
+        async with annotation_page() as (page, executor):
+            await page.set_content(html)
+            await executor.execute(actions.parse_action(f"annotate circle {query}"))
+            await expect_circle_on_word(page)
+
+    asyncio.run(run())

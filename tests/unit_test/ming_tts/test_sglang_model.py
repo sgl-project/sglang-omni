@@ -102,7 +102,7 @@ def test_ming_tts_owns_tail_execution_geometry(
     monkeypatch.setattr(
         sglang_model,
         "current_platform",
-        SimpleNamespace(get_joint_rope_inplace_kernel=provider),
+        SimpleNamespace(is_cpu=lambda: False, get_joint_rope_inplace_kernel=provider),
     )
     monkeypatch.setattr(sglang_model, "MingBailingMoeTextModel", Backbone)
     monkeypatch.setattr(sglang_model, "Aggregator", CapturingAggregator)
@@ -154,7 +154,7 @@ def test_ming_tts_owns_tail_execution_geometry(
     kernel.assert_not_called()
 
 
-@pytest.mark.parametrize("platform_name", ["CPUOmniPlatform"])
+@pytest.mark.parametrize("platform_name", ["ROCMOmniPlatform"])
 def test_ming_tts_rejects_missing_joint_rope_before_building_backbone(
     monkeypatch: pytest.MonkeyPatch,
     platform_name: str,

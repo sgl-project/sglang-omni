@@ -8,6 +8,8 @@ import base64
 import contextlib
 import io
 from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,8 +17,12 @@ import pytest
 import soundfile
 import torch
 
-from sglang_omni.models.gpt_sovits.config import GPTSoVITSPipelineConfig
+from sglang_omni.models.gpt_sovits.config import (
+    ENCODED_REQUESTS,
+    GPTSoVITSPipelineConfig,
+)
 from sglang_omni.models.gpt_sovits.encoders.reference import (
+    ReferenceAudio,
     ReferenceEncoder,
     ReferenceFeatures,
 )
@@ -25,19 +31,26 @@ from sglang_omni.models.gpt_sovits.frontend.text_frontend import (
     FrontendResult,
     TextSegment,
 )
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState
+from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, HandoffEvents
 from sglang_omni.models.gpt_sovits.request_builders import (
+    EncodedTexts,
     GPTSoVITSPreprocessor,
     build_server_warmup_request,
     parse_request,
 )
-from sglang_omni.models.gpt_sovits.sovits.config import SoVITSVersion
+from sglang_omni.models.gpt_sovits.sovits.config import (
+    SEMANTIC_FRAME_STRIDE,
+    V5_FEATURE_FRAME_STRIDE,
+    SoVITSVersion,
+)
+from sglang_omni.models.gpt_sovits.sovits.decoder import GENERATOR_FRAME_BUCKET
 from sglang_omni.models.gpt_sovits.stages import PreprocessingScheduler
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import CreateSpeechRequest
 from sglang_omni.serve.speech_errors import SpeechAPIError
+from sglang_omni.utils import audio
 from sglang_omni.utils.imports import import_string
 
 REFERENCE_SAMPLE_RATE = 24000
@@ -401,7 +414,18 @@ class StubBertEncoder:
 class RecordingReferenceEncoder:
     def __init__(self) -> None:
         self.sample_rates: list[int] = []
+        self.batch_sizes: list[int] = []
+        self.hubert_graphs = {(ENCODED_REQUESTS, 512): Mock()}
         self.reference_mel = torch.ones(1, 100, 8)
+
+    def encode_batch(
+        self, clips: list[tuple[torch.Tensor, int]]
+    ) -> list[ReferenceFeatures]:
+        self.batch_sizes.append(len(clips))
+        return [
+            replace(self.encode(*clip), prompt_semantic_ids=(clip[0][:1] * 100).round())
+            for clip in clips
+        ]
 
     def encode(self, waveform: torch.Tensor, sample_rate: int) -> ReferenceFeatures:
         self.sample_rates.append(sample_rate)
@@ -415,7 +439,8 @@ class RecordingReferenceEncoder:
 
 def test_only_hubert_gets_ten_milliseconds_of_reference_padding() -> None:
     hubert = Mock(dtype=torch.float32)
-    hubert.return_value.last_hidden_state = torch.zeros(1, 150, 768)
+    hubert.feature_projection.return_value = torch.zeros(1, 150, 768)
+    hubert.encoder.return_value.last_hidden_state = torch.zeros(1, 150, 768)
     codec = Mock()
     codec.extract_latent.return_value = torch.zeros(1, 1, 75, dtype=torch.int64)
     encoder = ReferenceEncoder(
@@ -430,7 +455,7 @@ def test_only_hubert_gets_ten_milliseconds_of_reference_padding() -> None:
     reference = torch.linspace(-0.5, 0.5, 3 * 16000)
     features = encoder.encode(reference, 16000)
     expected = torch.cat([reference, torch.zeros(160)]).unsqueeze(0)
-    torch.testing.assert_close(hubert.call_args.args[0], expected)
+    torch.testing.assert_close(hubert.feature_extractor.call_args.args[0], expected)
     assert features.reference_spectrogram.shape[-1] == 300
 
 
@@ -752,6 +777,65 @@ def test_frontend_drops_a_cancelled_request_before_and_during_its_work(
         scheduler.run_single(IncomingMessage("live", "new_request", payload), loop)
 
 
+def test_one_failing_request_leaves_the_others_encoded_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    preprocessor = Mock(spec=GPTSoVITSPreprocessor, stream=object())
+    scheduler = PreprocessingScheduler(preprocessor)
+    scheduler.handoff_events = Mock(spec=HandoffEvents)
+    encoded = [Mock(spec=EncodedTexts), None, Mock(spec=EncodedTexts)]
+    preprocessor.encode_waiting.return_value = encoded
+    state = Mock(spec=GPTSoVITSState, stream=None)
+    preprocessor.prepare_batches.side_effect = [
+        iter([StagePayload(request_id="0", request=None, data=state)]),
+        ValueError("bad clip"),
+        iter([StagePayload(request_id="3", request=None, data=state)]),
+    ]
+    for index in range(4):
+        request = voice_request("你好", 0.5)
+        payload = StagePayload(request_id=str(index), request=request, data=None)
+        scheduler.enqueue(IncomingMessage(str(index), "new_request", payload))
+    scheduler.abort("2")
+    batch = scheduler.collect_batch(scheduler.next_message())
+    scheduler.run_batch(batch, Mock(spec=asyncio.AbstractEventLoop))
+    waiting = preprocessor.encode_waiting.call_args.args[0]
+    assert [payload.request_id for payload in waiting] == ["0", "1", "3"]
+    used = [call.kwargs["encoded"] for call in preprocessor.prepare_batches.mock_calls]
+    assert used == encoded
+    outputs = [scheduler.outbox.get_nowait() for _ in range(3)]
+    assert [(output.request_id, output.type) for output in outputs] == [
+        ("0", "result"),
+        ("1", "error"),
+        ("3", "result"),
+    ]
+    assert scheduler.outbox.empty() and not scheduler.encoded_texts
+
+
+def test_streams_and_resumed_documents_do_not_wait_for_the_texts_of_later_requests() -> (
+    None
+):
+    scheduler = PreprocessingScheduler(Mock(spec=GPTSoVITSPreprocessor))
+    names = "wav 0", "wav 1", "stream 0", "document", "stream 1", "stream 2", "wav 2"
+    for name in names:
+        request = voice_request("你好", 0.5)
+        request.params["stream"] = name.startswith("stream")
+        payload = StagePayload(request_id=name, request=request, data=None)
+        work = iter([payload]) if name == "document" else payload
+        scheduler.enqueue(IncomingMessage(name, "new_request", work))
+    batches = []
+    while scheduler.pending_messages or not scheduler.inbox.empty():
+        batch = scheduler.collect_batch(scheduler.next_message())
+        batches.append([message.request_id for message in batch])
+    assert batches == [
+        ["wav 0", "wav 1"],
+        ["stream 0"],
+        ["document"],
+        ["stream 1", "stream 2"],
+        ["wav 2"],
+    ]
+
+
 def test_frontend_rejections_become_client_errors() -> None:
     preprocessor = GPTSoVITSPreprocessor(
         frontend=StubFrontend(),
@@ -824,7 +908,13 @@ def test_warmup_reference_is_a_supported_synthetic_clip() -> None:
     audio, rate = soundfile.read(io.BytesIO(data))
     assert rate == 16000 and len(audio) == 3 * rate
     assert np.max(np.abs(audio)) > 0
-    assert request.max_new_tokens == 32 and request.seed == 0
+    assert request.seed == 0
+
+
+def test_warmup_leaves_only_v2_below_the_waveform_graph_cutoff() -> None:
+    config = GPTSoVITSPipelineConfig(model_path="/checkpoints/gpt-sovits")
+    frames = build_server_warmup_request(config).max_new_tokens * SEMANTIC_FRAME_STRIDE
+    assert frames < 2 * GENERATOR_FRAME_BUCKET <= frames * V5_FEATURE_FRAME_STRIDE
 
 
 def test_only_native_audio_streams_default_to_pcm() -> None:
@@ -884,6 +974,221 @@ def test_sentences_share_one_reference_and_get_independent_ar_inputs() -> None:
             == StubFrontend().process("参考" + text, "zh").phone_ids
         )
         assert torch.equal(row.bert_features[0], row.phone_ids.float())
+
+
+def test_waiting_requests_share_one_encoder_pass_and_keep_their_own_features() -> None:
+    bert = PhoneIdBertEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=bert,
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=True,
+    )
+    payloads = [
+        StagePayload(request_id=text, request=voice_request(text, 0.0), data=None)
+        for text in (
+            "这是第一句话。第二句话要更长！",
+            "",
+            "流式的一句。",
+            "最后一句也要读完。",
+        )
+    ]
+    payloads[2].request.params["stream"] = True
+    alone = [preprocessor(payloads[index]).data for index in (0, 2, 3)]
+    bert.batch_sizes.clear()
+    encoded = preprocessor.encode_waiting(payloads)
+    assert bert.batch_sizes == [4]
+    assert [texts is None for texts in encoded] == [False, True, False, False]
+    for index, expected in zip((0, 2, 3), alone, strict=True):
+        work = preprocessor.prepare_batches(
+            payloads[index], stream_first=False, encoded=encoded[index]
+        )
+        for row, other in zip(
+            next(work).data.sentences, expected.sentences, strict=True
+        ):
+            assert torch.equal(row.phone_ids, other.phone_ids)
+            assert torch.equal(row.bert_features, other.bert_features)
+    assert bert.batch_sizes == [4]
+
+
+def test_a_long_stream_and_the_requests_behind_it_keep_its_first_sentence_first() -> (
+    None
+):
+    bert = PhoneIdBertEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=bert,
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=False,
+    )
+    payloads = []
+    for text in ("第一句话。", "第二句话。", "这一句话要读完。" * 5, "最后一句话。"):
+        request = voice_request(text, 0.0)
+        request.params["stream"] = True
+        payloads.append(StagePayload(request_id=text, request=request, data=None))
+    encoded = preprocessor.encode_waiting(payloads)
+    assert bert.batch_sizes == [2]
+    assert [texts is None for texts in encoded] == [False, False, True, True]
+
+
+@pytest.mark.parametrize("reference_cache", [True, False])
+def test_waiting_transcripts_share_a_pass_and_keep_their_own_features(
+    reference_cache: bool,
+) -> None:
+    bert = PhoneIdBertEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=bert,
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=reference_cache,
+    )
+    transcripts = ["甲", "乙丙", "甲", "旧的"]
+    payloads = [
+        StagePayload(
+            request_id=str(index),
+            request=voice_request("你好世界", 0.0, transcript),
+            data=None,
+        )
+        for index, transcript in enumerate(transcripts)
+    ]
+    alone = [preprocessor(payload).data for payload in payloads]
+    if preprocessor.prompt_cache is not None:
+        preprocessor.prompt_cache.cache.clear()
+        preprocessor(payloads[3])
+    else:
+        pass
+    bert.batch_sizes.clear()
+    encoded = preprocessor.encode_waiting(payloads)
+    assert bert.batch_sizes == [2 if reference_cache else 3, 4]
+    for payload, texts, expected in zip(payloads, encoded, alone, strict=True):
+        work = preprocessor.prepare_batches(payload, stream_first=False, encoded=texts)
+        row, other = next(work).data.sentences[0], expected.sentences[0]
+        assert torch.equal(row.phone_ids, other.phone_ids)
+        assert torch.equal(row.bert_features, other.bert_features)
+    assert len(bert.batch_sizes) == 2
+
+
+@pytest.mark.parametrize("reference_cache", [True, False])
+def test_only_a_full_batch_of_new_clips_is_encoded_together(
+    reference_cache: bool,
+) -> None:
+    reference_encoder = RecordingReferenceEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=PhoneIdBertEncoder(),
+        reference_encoder=reference_encoder,
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=reference_cache,
+    )
+    sources = [reference_data_uri(index / 10) for index in range(ENCODED_REQUESTS)]
+    assert not preprocessor.encode_waiting_references(sources[:-1])
+    assert not preprocessor.encode_waiting_references([*sources[:-1], sources[0]])
+    assert not reference_encoder.sample_rates
+    payloads = [
+        StagePayload(
+            request_id=str(index), request=voice_request("你好", index / 10), data=None
+        )
+        for index in range(ENCODED_REQUESTS)
+    ]
+    encoded = preprocessor.encode_waiting(payloads)
+    states = [
+        next(
+            preprocessor.prepare_batches(payload, stream_first=False, encoded=texts)
+        ).data
+        for payload, texts in zip(payloads, encoded, strict=True)
+    ]
+    assert reference_encoder.batch_sizes == [ENCODED_REQUESTS]
+    assert len(reference_encoder.sample_rates) == ENCODED_REQUESTS
+    assert [state.sentences[0].prompt_semantic_ids.item() for state in states] == [
+        10 * index for index in range(ENCODED_REQUESTS)
+    ]
+    keys = {state.vocoder_reference_key for state in states}
+    if reference_cache:
+        assert None not in keys and len(keys) == ENCODED_REQUESTS
+        assert not preprocessor.encode_waiting_references(sources)
+        assert reference_encoder.batch_sizes == [ENCODED_REQUESTS]
+    else:
+        assert keys == {None}
+
+
+def test_an_unreadable_clip_in_a_full_batch_leaves_the_others_to_be_encoded_alone() -> (
+    None
+):
+    reference_encoder = RecordingReferenceEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=PhoneIdBertEncoder(),
+        reference_encoder=reference_encoder,
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=True,
+    )
+    payloads = [
+        StagePayload(
+            request_id=str(index), request=voice_request("你好", index / 10), data=None
+        )
+        for index in range(ENCODED_REQUESTS)
+    ]
+    broken = payloads[3].request.inputs["references"][0]
+    broken["data"] = base64.b64encode(b"not audio").decode("ascii")
+    encoded = preprocessor.encode_waiting(payloads)
+    assert not reference_encoder.batch_sizes
+    for index, (payload, texts) in enumerate(zip(payloads, encoded, strict=True)):
+        assert texts is not None and texts.reference is None
+        work = preprocessor.prepare_batches(payload, stream_first=False, encoded=texts)
+        with pytest.raises(ValueError) if index == 3 else contextlib.nullcontext():
+            next(work)
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_wav_references_do_not_start_the_general_decoder(
+    channels: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    samples = np.array([[-32768, 32767], [-1, 0], [1, -16384]], dtype=np.int16)
+    samples = samples[:, :channels]
+    path = tmp_path / "reference.wav"
+    soundfile.write(path, samples, REFERENCE_SAMPLE_RATE, subtype="PCM_16")
+    monkeypatch.setattr(audio, "load_with_torchaudio", Mock(side_effect=AssertionError))
+    for clip in (
+        ReferenceAudio(source=str(path), audio_bytes=None),
+        ReferenceAudio(source="data:", audio_bytes=path.read_bytes()),
+    ):
+        waveform, sample_rate = clip.load()
+        assert sample_rate == REFERENCE_SAMPLE_RATE
+        expected = samples.mean(axis=1, dtype=np.float32) / 32768
+        np.testing.assert_allclose(waveform.numpy(), expected, atol=1e-7)
+
+
+def test_a_reference_that_is_no_local_file_is_not_downloaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    download = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(audio.httpx, "get", download)
+    clip = ReferenceAudio(source="http://127.0.0.1:9/voice.wav", audio_bytes=None)
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        clip.load()
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize("container", ["FLAC", "WAV"])
+def test_other_references_reach_the_general_decoder_whole(
+    container: str, tmp_path: Path
+) -> None:
+    samples = np.linspace(-0.5, 0.5, 2400)
+    path = tmp_path / "reference"
+    soundfile.write(
+        path, samples, REFERENCE_SAMPLE_RATE, format=container, subtype="PCM_24"
+    )
+    waveform, sample_rate = ReferenceAudio(source=str(path), audio_bytes=None).load()
+    assert sample_rate == REFERENCE_SAMPLE_RATE
+    np.testing.assert_allclose(waveform.numpy().reshape(-1), samples, atol=1e-6)
 
 
 def test_streamed_first_sentence_keeps_its_seed_and_only_encodes_the_voice_once() -> (

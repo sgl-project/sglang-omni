@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from gateway.executor import browser as executor_browser
+from gateway.executor import executor as executor_module
 from gateway.executor import options
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
@@ -35,7 +36,7 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
         writer.write((head + body).encode())
         writer.close()
 
-    async def deltas(self, client, image: str, text: str):
+    async def deltas(self, client, image: str, text: str, *_):
         yield next(self.lines, "done ok") + "\n"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
@@ -211,7 +212,7 @@ def test_a_goto_that_timed_out_is_a_failed_step(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "goto", quick)
-            task = start(f"goto {base}/hung", f"goto {base}/other")
+            task = start(f"goto {base}/hung", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=5)
             assert page.url == f"{base}/other"
 
@@ -241,7 +242,7 @@ def test_a_hung_link_leaves_the_old_page_usable(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "screenshot", quick)
-            task = start("click 100 100 Next", f"goto {base}/other")
+            task = start("click 100 100 Next", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=10)
             assert page.url == f"{base}/other"
             # A form may have reached the site all the same, so the model must not take it for a click that missed.
@@ -259,7 +260,7 @@ def test_a_link_that_hangs_every_time_ends_the_request(
     async def quick(self, **kwargs) -> bytes:
         return await screenshot(self, **{**kwargs, "timeout": 100})
 
-    async def deltas(self, client, image: str, text: str):
+    async def deltas(self, client, image: str, text: str, *_):
         nonlocal looks
         looks += 1
         yield "click 100 100 Next\n"
@@ -389,3 +390,23 @@ def test_a_stop_that_comes_too_late_is_not_sent_to_the_next_page() -> None:
 
     asyncio.run(scenario())
     assert sent == ["detached"]
+
+
+def test_the_partial_result_lets_a_slow_page_go_on_opening(monkeypatch) -> None:
+    """The look at the end of the steps pressed the browser's stop button, so the page of the last click never opened."""
+    monkeypatch.setattr(
+        executor_module, "PARTIAL_RESULT_SHOT_TIMEOUT_S", 2, raising=False
+    )
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (base, page, gateway, start):
+            await start()
+            stopped = AsyncMock(wraps=gateway.executor.stop_loading)
+            monkeypatch.setattr(gateway.executor, "stop_loading", stopped)
+            await page.evaluate("setTimeout(() => location.href = '/hung')")
+            await asyncio.sleep(0.3)
+            result = await gateway.executor.partial_result(gateway.http, "request", [])
+            assert result == ""
+            stopped.assert_not_awaited()
+
+    asyncio.run(scenario())

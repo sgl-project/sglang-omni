@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // TestVocodeHiddenWhereTasksCannotRun: on a computer where neither
@@ -40,6 +41,11 @@ func TestVocodeHiddenWhereTasksCannotRun(t *testing.T) {
 	a.setTasksFeatureOn(true)
 	if a.prefs.Features.TasksOn {
 		t.Error("turning Vocode on turned it on where tasks cannot run")
+	}
+	for _, section := range settingsSections(settings.Features{TasksOn: true}) {
+		if section.id == labTasks {
+			t.Error("Settings and the palette still offer Vocode where tasks cannot run")
+		}
 	}
 
 	// Where tasks run (a Mac with Apple silicon, or an SGLive gateway), the

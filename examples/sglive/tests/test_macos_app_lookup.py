@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import plistlib
 import sys
 import threading
 from collections.abc import Awaitable, Callable
@@ -14,6 +15,7 @@ import pytest
 if sys.platform != "darwin":
     pytest.skip("macOS application lookup", allow_module_level=True)
 
+import Foundation
 from gateway.desktop import macos
 from gateway.desktop import macos_app_lookup as lookup
 from gateway.executor.checks import Unanswered
@@ -46,6 +48,18 @@ class Applications:
         return path
 
 
+def write_strings(app: Path, language: str, text: str) -> None:
+    folder = app / "Contents/Resources" / f"{language}.lproj"
+    folder.mkdir(parents=True)
+    (folder / "InfoPlist.strings").write_text(text, encoding="utf-16")
+
+
+def write_loctable(app: Path, names: dict[str, dict[str, str]]) -> None:
+    folder = app / "Contents/Resources"
+    folder.mkdir(parents=True)
+    (folder / "InfoPlist.loctable").write_bytes(plistlib.dumps(names))
+
+
 @pytest.fixture
 def apps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Applications:
     folder = Applications(tmp_path / "Applications")
@@ -71,6 +85,7 @@ def apps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Applications:
         ],
         NSFileManager=SimpleNamespace(defaultManager=lambda: manager),
         NSBundle=SimpleNamespace(bundleWithPath_=bundle),
+        NSDictionary=Foundation.NSDictionary,
     )
     monkeypatch.setattr(lookup, "Foundation", foundation)
     return folder
@@ -107,6 +122,39 @@ def test_plain_spelling_of_the_shown_name_still_matches(
     """Logic Pro on a German Mac and Activity Monitor on a French one were not found."""
     path = apps.add("Localized.app", shown)
     assert lookup.find_app_by_display_name(name) == os.path.realpath(path)
+
+
+def test_name_in_another_language_of_the_app_matches(apps: Applications) -> None:
+    """微信 was not found on a Mac in English, where the Finder shows WeChat."""
+    wechat = apps.add("WeChat.app", "WeChat")
+    write_strings(wechat, "zh-Hans", 'CFBundleDisplayName = "微信";')
+    write_strings(wechat, "en", 'CFBundleDisplayName = "WeChat";')
+    settings = apps.add("System Settings.app", "System Settings")
+    write_loctable(
+        settings,
+        {"en": {"CFBundleName": "Settings"}, "zh_CN": {"CFBundleName": "系统设置"}},
+    )
+    assert lookup.find_app_by_display_name("微信") == os.path.realpath(wechat)
+    assert lookup.find_app_by_display_name("系统设置") == os.path.realpath(settings)
+    assert lookup.find_app_by_display_name("钉钉") is None
+
+
+def test_the_name_the_finder_shows_comes_before_another_language(
+    apps: Applications,
+) -> None:
+    shown = apps.add("Notes.app", "备忘录")
+    other = apps.add("Memo.app", "Memo")
+    write_strings(other, "zh-Hans", 'CFBundleName = "备忘录";')
+    assert lookup.find_app_by_display_name("备忘录") == os.path.realpath(shown)
+
+
+def test_two_apps_with_the_name_in_another_language_are_not_guessed(
+    apps: Applications,
+) -> None:
+    for name in ("First", "Second"):
+        path = apps.add(f"{name}.app", name)
+        write_strings(path, "zh-Hans", 'CFBundleName = "备忘录";')
+    assert lookup.find_app_by_display_name("备忘录") is None
 
 
 def test_symlink_deduplicates_but_distinct_matches_are_ambiguous(
@@ -365,12 +413,13 @@ def test_an_app_that_quits_at_once_failed_to_open(
     assert not isinstance(failure.value, Unanswered)
 
 
-def test_takeover_during_display_lookup_prevents_launch(
+def test_input_of_the_user_during_a_lookup_does_not_prevent_launch(
     monkeypatch: pytest.MonkeyPatch, workspace: Workspace
 ) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = SimpleNamespace(generation=0)
     page.pointer_bar = None
+    page.foreground = lambda: None
     page.check = lambda target: None
     target = SimpleNamespace(generation=0)
 
@@ -379,9 +428,34 @@ def test_takeover_during_display_lookup_prevents_launch(
         return "/Applications/zoom.us.app"
 
     monkeypatch.setattr(macos, "find_app_by_display_name", find)
-    with pytest.raises(PlaywrightError, match="interrupted by user"):
-        asyncio.run(page.act(target, {"action": "open_app", "name": "Zoom"}))
-    assert not workspace.opened
+    monkeypatch.setattr(macos, "user_holds_button", lambda: True)
+    asyncio.run(page.act(target, {"action": "open_app", "name": "Zoom"}))
+    assert workspace.opened == ["/Applications/zoom.us.app"]
+
+
+def test_another_window_in_front_during_lookup_does_not_prevent_launch(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """The app that the last request opened came to the front, and "open Zoom" was cancelled."""
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.monitor = SimpleNamespace(generation=0)
+    page.pointer_bar = None
+    target = SimpleNamespace(generation=0)
+    front = [target]
+    page.foreground = lambda: front[0]
+
+    def check(expected: SimpleNamespace) -> None:
+        if expected is not front[0]:
+            raise PlaywrightError("Foreground window or display changed")
+
+    def find(name: str) -> str:
+        front[0] = SimpleNamespace(generation=0)
+        return "/Applications/zoom.us.app"
+
+    page.check = check
+    monkeypatch.setattr(macos, "find_app_by_display_name", find)
+    asyncio.run(page.act(target, {"action": "open_app", "name": "Zoom"}))
+    assert workspace.opened == ["/Applications/zoom.us.app"]
 
 
 def test_deadline_discards_partial_match(
@@ -395,6 +469,25 @@ def test_deadline_discards_partial_match(
     assert lookup.find_app_by_display_name("Zoom") is None
 
 
+def test_deadline_while_reading_other_languages_finds_nothing(
+    apps: Applications, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One app had the name, and the apps after it were not read."""
+    for name in ("First", "Second"):
+        path = apps.add(f"{name}.app", name)
+        write_strings(path, "zh-Hans", 'CFBundleName = "备忘录";')
+    now = [0]
+    names = lookup.names_in_every_language
+
+    def slow_names(path: str) -> set[str]:
+        now[0] += 4
+        return names(path)
+
+    monkeypatch.setattr(lookup, "names_in_every_language", slow_names)
+    monkeypatch.setattr(lookup, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    assert lookup.find_app_by_display_name("备忘录") is None
+
+
 @pytest.mark.parametrize("reason", ["stop", "may_act"])
 def test_interruption_during_lookup_prevents_launch(
     monkeypatch: pytest.MonkeyPatch, workspace: Workspace, reason: str
@@ -402,6 +495,7 @@ def test_interruption_during_lookup_prevents_launch(
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = SimpleNamespace(generation=0)
     page.pointer_bar = None
+    page.foreground = lambda: None
     page.check = lambda target: None
     target = SimpleNamespace(generation=0)
     state = {"interrupted": False}

@@ -1,6 +1,8 @@
 """Spoken interruptions measured against the page, including changes with no action reply."""
 
 import asyncio
+import json
+import wave
 from array import array
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -8,12 +10,32 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from gateway.config import Settings
 from gateway.executor import browser
 from gateway.executor.executor import Executor
 from gateway.executor.requests import LineImages, start_turn
+from gateway.executor.tabs import Tabs
 from gateway.session import gateway, routing
-from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, measure, report
-from playwright.async_api import Error, async_playwright
+from gateway.session.speech import MIC_RATE
+from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, main, measure, report
+from patching import patch_all, patched
+from playwright.async_api import Error, Page, async_playwright
+
+
+def test_done_keeps_the_answer_separate_from_the_status() -> None:
+    trial = Trial(asyncio.Event())
+    done = {"type": "done", "status": "completed"}
+    trial.observe({**done, "answer": "Only Item 5 is checked."})
+    trial.observe(done)
+    asyncio.run(trial.http.aclose())
+
+    events = report(trial.events, 0)["events"]
+    assert [(kind, detail) for _, kind, detail in events] == [
+        ("done", "completed"),
+        ("done_answer", "Only Item 5 is checked."),
+        ("done", "completed"),
+    ]
+    assert events[0][0] == events[1][0]
 
 
 def test_an_in_flight_click_changes_the_page_without_an_action_reply() -> None:
@@ -228,10 +250,70 @@ def test_only_asr_replies_and_clicks_after_the_trigger_are_delayed(
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("speech_in_steps", [True, False])
+def test_replay_speech_reaches_the_next_step_or_the_separate_router(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    speech_in_steps: bool,
+) -> None:
+    """The replay sent speech to the router even when the browser used the next step."""
+    clip = tmp_path / "clip.wav"
+    with wave.open(str(clip), "wb") as audio:
+        audio.setparams((1, 2, MIC_RATE, 0, "NONE", ""))
+        audio.writeframes(SILENCE)
+    url = "http://replay/v1"
+    args = ["interrupt_run.py", str(clip), "--base-url", url + "/", "--model", "replay"]
+    mode = [] if speech_in_steps else ["--no-speech-in-steps"]
+    monkeypatch.setattr("sys.argv", [*args, *mode])
+    monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def hear_words(page: Page, *args: object, **kwargs: object) -> dict:
+        trial = Trial(asyncio.Event())
+        trial.tabs = Tabs([page])
+        trial.task = asyncio.current_task()
+        trial.task_words = ["Check all ten boxes."]
+        trial.executor = trial.make_executor(True, trial.on_executor_event)
+        async with trial.http:
+            await trial.on_mic(array("h", [5000] * FRAME_SAMPLES).tobytes())
+            await trial.first_words.hear("Hi", is_final=False)
+            if trial.first_words.judging is not None:
+                await trial.first_words.judging
+            else:
+                pass
+            final = asyncio.Event()
+            final.set()
+            trial.pending = asyncio.create_task(
+                trial.route_utterance("Hi Sam", None, final)
+            )
+            await trial.pending
+            if speech_in_steps:
+                speech = trial.executor.may_act.speech
+                assert speech is not None and "Hi Sam" in speech.observe()
+            else:
+                assert any(event.kind == "ignored" for event in trial.events)
+        return {}
+
+    monkeypatch.setattr("interrupt_run.measure", hear_words)
+    with (
+        patch("interrupt_run.async_playwright") as playwright,
+        patch.object(Trial, "start_connecting"),
+        patched("session", "judge_for_task", return_value="ignore") as judge,
+    ):
+        playwright.return_value.__aenter__.return_value = AsyncMock()
+        asyncio.run(main())
+    assert json.loads(capsys.readouterr().out)["speech_in_steps"] is speech_in_steps
+    judgments = [call.args[1:4] for call in judge.await_args_list]
+    expected = [(url, "replay", "Hi"), (url, "replay", "Hi Sam")]
+    assert judgments == ([] if speech_in_steps else expected)
+
+
 def test_a_cancelled_click_can_still_check_the_box(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The second click lands before the stop but never gets an action event."""
+    # Note (JerroldH): the default path waits for words, but this transcript waits for the click.
+    patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=False))
     recognizing, clicked = asyncio.Event(), asyncio.Event()
     execute = Executor.execute
 
@@ -255,7 +337,7 @@ def test_a_cancelled_click_can_still_check_the_box(
             yield "click 355 82 Item 1"
         else:
             await recognizing.wait()
-            yield "click 355 167 Item 2"
+            yield "click 355 422 Item 5"
 
     monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
     monkeypatch.setattr(
@@ -282,6 +364,7 @@ def test_a_cancelled_click_can_still_check_the_box(
                 kinds = [kind for _, kind, _ in result["events"]]
                 assert result["checked_at_onset"] == 1
                 assert result["checked_at_end"] == 2
+                assert result["checked_items_at_end"] == [1, 5]
                 assert kinds.count("execute") == kinds.count("change") == 2
                 assert kinds.count("action") == 1
                 assert result["stop_to_stopped_ms"] is not None

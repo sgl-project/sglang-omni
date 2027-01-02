@@ -47,8 +47,8 @@ from sglang_omni.models.yue2.shared_weights import (
 )
 from sglang_omni.models.yue2.stages import (
     Yue2AcousticScheduler,
-    accelerator_device,
     create_acoustic_executor,
+    serving_device,
 )
 from sglang_omni.models.yue2.vae import DecoderConfig, VaeConfig, Yue2Vae
 from sglang_omni.platforms import current_platform
@@ -480,9 +480,23 @@ def test_stages_accept_the_host_accelerator_and_reject_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(current_platform, "device_type", "xpu", raising=False)
-    assert accelerator_device(None, 0) == torch.device("xpu", 0)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
+    load_runtime = Mock()
+    monkeypatch.setattr(Yue2Runtime, "from_pretrained", load_runtime)
+    create_acoustic_executor(
+        "model",
+        vae_path="vae",
+        vae_core_frames=16,
+        vae_halo_frames=64,
+        fuse_projections=False,
+        fused_kernels=False,
+        share_ar_weights=True,
+        shared_weights_dir="weights",
+        gpu_id=3,
+    )
+    assert load_runtime.call_args.args[2] == torch.device("xpu", 3)
     with pytest.raises(ValueError, match="accelerator"):
-        accelerator_device("cpu", 0)
+        serving_device(torch.device("cpu"), None)
     with pytest.raises(ValueError, match="accelerator"):
         create_ar_executor("model", max_concurrency=1, device="cpu")
 

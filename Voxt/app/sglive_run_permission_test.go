@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // waitForPermissions sets how long a start waits for each permission.
@@ -70,11 +71,12 @@ func TestSGLiveAsksForOnePermission(t *testing.T) {
 		if view.Phase != sgliveStarting || !strings.Contains(view.Problem, "“"+name+"”") {
 			t.Errorf("%+v", view)
 		}
-		if n := b.notice; n == nil || n.text != "SGLive needs the permission “"+name+"”." || n.action != actionSGLive {
+		if n := b.cachedNotice(); n == nil || n.Text != "SGLive needs the permission “"+name+"”." || n.Action != actionSGLive {
 			t.Errorf("notice %+v", n)
 		}
 		b.closeNotice()
-		if b.press(); b.notice == nil || !strings.Contains(b.notice.text, name) {
+		b.press()
+		if n := b.cachedNotice(); n == nil || !strings.Contains(n.Text, name) {
 			t.Error("the shortcut does not say what it waits for")
 		}
 	}
@@ -87,8 +89,8 @@ func TestSGLiveAsksForOnePermission(t *testing.T) {
 	waits(proto.PermissionScreenRecording, "Screen Recording")
 	b.gateway.Allow(t, allowed(true, true, true))
 	b.pump("permission granted", func() bool { return b.sgliveNow().Missing == "" })
-	if b.sgliveNow().Phase != sgliveStarting || b.notice == nil || b.notice.text != "SGLive is starting…" {
-		t.Errorf("after granting permission: %+v, notice %+v", b.sgliveNow(), b.notice)
+	if n := b.cachedNotice(); b.sgliveNow().Phase != sgliveStarting || n == nil || n.Text != "SGLive is starting…" {
+		t.Errorf("after granting permission: %+v, notice %+v", b.sgliveNow(), n)
 	}
 	b.phase(sgliveOpen)
 	if b.notice != nil {
@@ -103,6 +105,21 @@ func TestSGLiveAsksForOnePermission(t *testing.T) {
 	}
 }
 
+func (b *barApp) checkMissingLanguage(want string) {
+	b.t.Helper()
+	previous := i18n.Locale()
+	b.t.Cleanup(func() { i18n.SetLocale(previous) })
+	seq := b.noticeSeq
+	b.setAppLanguage("zh-Hans")
+	b.pump("Chinese", func() bool { return i18n.Locale() == "zh-Hans" })
+	if n := b.cachedNotice(); n == nil || n.Text != "SGLive 需要“输入监控”权限" || n.Action != actionSGLive || b.noticeSeq != seq {
+		b.t.Errorf("missing permission notice: %+v", n)
+	}
+	if page, settings := b.sglivePageModel(), b.sgliveSettingsModel(); !strings.Contains(page.Problem, want) || page.Problem != settings.Problem {
+		b.t.Errorf("missing permission on the page %q, in settings %q", page.Problem, settings.Problem)
+	}
+}
+
 func TestSGLivePermissionNotice(t *testing.T) {
 	needsAllOfMacOS(t)
 	for _, end := range []string{"close", "another notice"} {
@@ -114,6 +131,7 @@ func TestSGLivePermissionNotice(t *testing.T) {
 			b.pump("Input Monitoring", func() bool { return b.sgliveNow().Missing == proto.PermissionInputMonitoring })
 			b.press()
 			if end == "close" {
+				b.checkMissingLanguage("SGLive 需要“输入监控”权限")
 				b.closeSGLive()
 				if b.notice != nil {
 					t.Errorf("closed: notice %+v", b.notice)
@@ -142,9 +160,12 @@ func TestSGLiveNeedsPermissions(t *testing.T) {
 	if view := b.sgliveNow(); view.Missing != proto.PermissionInputMonitoring || !strings.Contains(view.Problem, "does not have the permission “Input Monitoring”") {
 		t.Errorf("%+v", view)
 	}
-	if n := b.notice; n == nil || n.text != "SGLive needs the permission “Input Monitoring”." {
+	if n := b.cachedNotice(); n == nil || n.Text != "SGLive needs the permission “Input Monitoring”." {
 		t.Errorf("notice %+v", n)
 	}
+	b.checkMissingLanguage("Voxt 缺少“输入监控”权限")
+	b.setAppLanguage("en")
+	b.pump("English", func() bool { return i18n.Locale() == "en" })
 	b.gateway.Allow(t, `{"accessibility": true}`)
 	b.openSGLive(true)
 	b.phase(sgliveFailed)

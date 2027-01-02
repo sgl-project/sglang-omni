@@ -5,7 +5,7 @@ import queue
 from types import SimpleNamespace
 
 import pytest
-from sglang.srt.managers.schedule_policy import AddReqResult
+from sglang.srt.managers.scheduler_components.prefill_admission import AddReqResult
 
 from sglang_omni.models.sophon_realtime import thinker_scheduler
 from sglang_omni.models.sophon_realtime.thinker_scheduler import (
@@ -70,6 +70,7 @@ def thinker_scheduler_rank(rank: int, tp_size: int) -> SophonThinkerScheduler:
     scheduler.thought_yield_s = 0.6
     scheduler.adder_classes = {}
     scheduler.tp_size = tp_size
+    scheduler.device = "cpu"
     scheduler.tp_group = SimpleNamespace(rank=rank, ranks=list(range(tp_size)))
     scheduler.tp_cpu_group = None
     scheduler.is_entry_rank = rank == 0

@@ -31,7 +31,7 @@ func recordButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
 	rec := *t
-	rec.Accent, rec.AccentText = k.Danger, ui.Hex("#ffffff")
+	rec.Accent, rec.AccentText = k.Danger, textOnFill(k.Danger)
 	rec.AccentHover, rec.AccentPressed = k.Danger.Mix(ui.Hex("#000000"), 0.1), k.Danger.Mix(ui.Hex("#000000"), 0.2)
 	c.SetTheme(&rec)
 	b := primaryButton(c, label)

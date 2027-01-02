@@ -57,6 +57,7 @@ func (a *app) retryEntry(entry store.Entry) {
 			switch {
 			case err == nil:
 				a.toast(i18n.T("Recognised again in %s", uitext.StageTime(result.TotalMS)))
+			case errors.Is(err, session.ErrEntryDeleted): // nothing left to tell about
 			case errors.Is(err, session.ErrNoRecording):
 				a.toast(i18n.T("The recording is gone."))
 			default:

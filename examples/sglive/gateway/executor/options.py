@@ -14,6 +14,15 @@ CLIENT = settings.client_screen
 DESKTOP = settings.desktop or CLIENT
 MACOS = DESKTOP and not CLIENT and sys.platform == "darwin"
 WINDOWS = DESKTOP and not CLIENT and sys.platform == "win32"
+# Note (Jiaxin Deng): inside Voxt a misheard word or a stray Esc ended tasks, so there only its shortcut, the button of the
+# bar and quitting stop one.
+VOICE_STOPS = not settings.supervised
+ANNOTATE = (
+    settings.annotate
+    and WINDOWS
+    and settings.status_bar
+    and settings.executor_style == "line"
+)
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 # note (luojiaxuan): "tick" drives the streaming tick policy of gateway.tick on a phone-sized page.
 STYLE = settings.executor_style

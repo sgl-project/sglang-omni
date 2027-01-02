@@ -105,8 +105,10 @@ func (a *app) pointerOnCard() bool {
 	if !a.overlayNative() || !a.ov.shown || a.ov.mode != ovAnswer {
 		return false
 	}
-	p, f := overlayCursor(), a.ov.frame
-	return p.X >= f.X+layout.Pad && p.X < f.X+f.Width-layout.Pad && p.Y >= f.Y+layout.Pad && p.Y < f.Y+f.Height-layout.Pad && cardOnTop(a, p)
+	scale := a.prefs.Appearance.Scale
+	p, f := overlayCursor(), scaledCardFrame(a.ov.frame, scale)
+	pad := scaledCardFrame(mygo.Rectangle{Width: layout.Pad, Height: layout.Pad}, scale)
+	return p.X >= f.X+pad.Width && p.X < f.X+f.Width-pad.Width && p.Y >= f.Y+pad.Height && p.Y < f.Y+f.Height-pad.Height && cardOnTop(a, p)
 }
 
 // cardOnTop says the card's window is the frontmost one at p.

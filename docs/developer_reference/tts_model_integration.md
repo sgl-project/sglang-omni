@@ -18,7 +18,7 @@ below.
    AR factory.
 4. Write the SGLang model class in `sglang_model.py` (or split it like Higgs
    does), then add one line to
-   `sglang_omni/model_runner/sglang_model_runner.py::_register_omni_model` so
+   `sglang_omni/model_runner/sglang_model_runner.py::register_omni_model` so
    SGLang can resolve the architecture.
 5. Implement the three stage factories in `stages.py`. The AR factory builds
    server args via `build_sglang_server_args`, hands them to
@@ -109,7 +109,7 @@ contract" in [config.md](config.md).
 Two pieces of glue still have to be added by hand:
 
 - Insert your SGLang model class into `ModelRegistry.models[...]` inside
-  `sglang_omni/model_runner/sglang_model_runner.py::_register_omni_model`.
+  `sglang_omni/model_runner/sglang_model_runner.py::register_omni_model`.
   Pass the same key as `model_arch_override` when the HF architecture string
   does not match the class name you registered.
 - If upstream weights don't load cleanly into your SGLang module, add a

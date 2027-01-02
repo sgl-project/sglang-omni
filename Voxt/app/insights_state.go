@@ -77,13 +77,13 @@ func buildInsightsViewState(translator *i18n.Translator, log activity.Log, now t
 			{Parts: []insightsPart{{groupDigits(longest), translator.N(longest, "day", "days")}}, Label: translator.T("Longest streak")},
 		},
 	}
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	today := activity.DayKey(now)
 	lastMonth := time.Month(0)
 	for _, week := range activity.Weeks(now, insightsWeeks) {
 		var levels [7]int
 		for i, day := range week {
 			levels[i] = activity.Level(log.Get(day).Count)
-			if day.After(today) {
+			if activity.DayKey(day) > today {
 				levels[i] = -1
 			}
 		}
@@ -141,7 +141,7 @@ func insightsLongest(log activity.Log) int {
 	longest, run := 0, 0
 	var prev time.Time
 	for _, key := range keys {
-		day, err := time.ParseInLocation("2006-01-02", key, time.Local)
+		day, err := time.Parse("2006-01-02", key) // in UTC, where every day has 24 hours
 		if err != nil {
 			continue
 		}

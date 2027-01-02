@@ -16,8 +16,8 @@ func (h *transferPanelHost) manageTransfer(in settingsTransferIntent) {
 	h.calls = append(h.calls, in)
 }
 
-// Exercise the same Storage entry point that a desktop with the transfer
-// controller uses, without a real library, file chooser or keychain.
+// Exercise the transfer panel directly, without a real library,
+// file chooser or keychain.
 func TestSettingsTransferPanel(t *testing.T) {
 	defer i18n.SetLocale(i18n.Locale())
 	i18n.SetLocale("en")
@@ -33,7 +33,7 @@ func TestSettingsTransferPanel(t *testing.T) {
 	state := settingsStorageViewState{Transfer: s, Network: settingsStorageNetworkViewState{SourceLabels: []string{"Automatic"}}}
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.DisableAnimations()
-		ui.Column(c).Width(850).Children(func() { storageSettings(c, state, host, &local, func() {}) })
+		ui.Column(c).Width(850).Children(func() { transferSettings(c, state.Transfer, host, &local) })
 	}, 900, 1200)
 	expect := func(label, op, key string) {
 		t.Helper()
