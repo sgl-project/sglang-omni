@@ -700,6 +700,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         speech = self.may_act.speech
         deferred_progress: list[str] = []
 
+        def guard_pure_wait_capture(capture: WaitCapture) -> None:
+            capture.guard = lambda: (
+                self.page is capture.page
+                and self.tabs.generation == capture.tab_generation
+                and self.may_act.generation == capture.permission
+                and self.may_act.is_set()
+                and not self.stopped.is_set()
+                and not self.page.is_closed()
+            )
+
         async def accept() -> None:
             if self.accept_request is not None:
                 await self.accept_request()
@@ -1312,11 +1322,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and self.may_act.is_set()
                             and not self.stopped.is_set()
                             and classify_wait_change(
-                                wait_pace.baseline, ScreenSample(shot), strong_only=True
+                                wait_pace.baseline,
+                                (initial := ScreenSample(shot)),
+                                strong_only=True,
                             )
                             is VisualChange.STRONG
                         ):
-                            initial = ScreenSample(shot)
+                            guard_pure_wait_capture(decision_capture)
                             decision_capture.started_at = observed_at
                             decision_capture.capture_revision = (
                                 decision_capture.revision
@@ -1327,6 +1339,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 decision_capture.capture,
                                 reference=wait_pace.baseline,
                             )
+                            if self.stopped.is_set():
+                                return None
+                            elif (
+                                not self.may_act.is_set()
+                                or self.may_act.generation
+                                != decision_capture.permission
+                            ):
+                                pending_pure_wait = True
+                                pending_wait_owner = None
+                                await frame_scope.aclose()
+                                steps_left.append(step)
+                                await self.may_act.wait()
+                                if self.stopped.is_set():
+                                    return None
+                                continue
+                            else:
+                                pass
                             if (
                                 confirmed is not None
                                 and decision_capture.revision == 0
@@ -3286,16 +3315,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                 capture.capture
                                             )
                                         else:
-                                            capture.guard = lambda: (
-                                                self.page is capture.page
-                                                and self.tabs.generation
-                                                == capture.tab_generation
-                                                and self.may_act.generation
-                                                == capture.permission
-                                                and self.may_act.is_set()
-                                                and not self.stopped.is_set()
-                                                and not self.page.is_closed()
-                                            )
+                                            guard_pure_wait_capture(capture)
                                             released = await wait_pace.wait(
                                                 capture.capture
                                             )
