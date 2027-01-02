@@ -1399,47 +1399,12 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
     asyncio.run(run_case())
 
 
-@pytest.mark.parametrize(
-    ("asked", "desktop", "macos", "style", "click_count", "on"),
-    [
-        (None, False, False, "line", False, True),
-        (None, True, True, "line", False, True),
-        (None, True, False, "line", False, False),
-        (None, False, False, "tick", False, False),
-        (None, False, False, "line", True, False),
-        ("0", False, False, "line", False, False),
-        ("1", False, False, "line", True, True),
-    ],
-)
-def test_listen_ahead_is_on_where_the_launch_can_have_it(
-    asked, desktop, macos, style, click_count, on
-):
-    assert (
-        listen_ahead.listen_ahead_enabled(
-            asked,
-            desktop=desktop,
-            macos=macos,
-            style=style,
-            click_count=click_count,
-        )
-        is on
-    )
-
-
-@pytest.mark.parametrize(("desktop", "style"), [(True, "line"), (False, "tick")])
-def test_listen_ahead_asked_for_where_it_cannot_run_stops_the_start(desktop, style):
-    with pytest.raises(RuntimeError):
-        listen_ahead.listen_ahead_enabled(
-            "1", desktop=desktop, macos=False, style=style, click_count=False
-        )
-
-
-def test_listen_flags_are_on_by_default():
+def test_only_listen_prefill_is_on_by_default():
     code = "from gateway.session import listen_ahead, speech; print(listen_ahead.LISTEN_AHEAD, speech.LISTEN_PREFILL)"
     environment = {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith("LISTEN_") and name != "EXPLICIT_CLICK_COUNT"
+        if not name.startswith("LISTEN_")
     }
     shown = subprocess.run(
         [sys.executable, "-c", code],
@@ -1449,4 +1414,4 @@ def test_listen_flags_are_on_by_default():
         text=True,
         check=True,
     )
-    assert shown.stdout.split() == ["True", "True"]
+    assert shown.stdout.split() == ["False", "True"]
