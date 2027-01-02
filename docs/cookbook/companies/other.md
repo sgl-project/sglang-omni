@@ -13,4 +13,5 @@ titlesonly: true
 ../irodori_tts.md
 ../miburi.md
 ../sglive.md
+../step_audio2.md
 ```
