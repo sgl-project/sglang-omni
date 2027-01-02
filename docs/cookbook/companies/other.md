@@ -13,4 +13,5 @@ titlesonly: true
 ../irodori_tts.md
 ../miburi.md
 ../sglive.md
+../vibevoice_asr.md
 ```
