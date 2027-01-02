@@ -340,6 +340,7 @@ func (a *app) connectWindowLife() {
 // fake in tests.
 type lifeWindow interface {
 	Show()
+	Focus()
 	Hide()
 	Close()
 	IsVisible() bool
