@@ -124,6 +124,20 @@ def test_fit_calibration_insufficient_samples() -> None:
     assert "insufficient" in cal.reason
 
 
+def test_fit_calibration_median_guard_ignores_single_outlier() -> None:
+    # Two exact probes + one noisy Y probe must NOT warp the whole Y axis.
+    samples = [
+        _make_sample(200, 220, 200, 150),
+        _make_sample(500, 500, 500, 500),
+        _make_sample(800, 780, 800, 780),
+    ]
+    cal = fit_calibration(samples, img_size=(960, 623), display_size=(1512.0, 982.0))
+    assert cal.ok is True
+    assert cal.reason == "aligned_median"
+    assert cal.scale_x == 1.0 and cal.offset_x == 0.0
+    assert cal.scale_y == 1.0 and cal.offset_y == 0.0
+
+
 def test_render_calibration_image_returns_jpeg_data_url() -> None:
     base = Image.new("RGB", (1440, 900), (20, 30, 40))
     data_url, size = render_calibration_image(base, (500, 500))

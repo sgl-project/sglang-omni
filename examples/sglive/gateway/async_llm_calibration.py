@@ -44,10 +44,12 @@ DEFAULT_DISPLAY_SIZE: tuple[float, float] = (1440.0, 900.0)
 CALIBRATION_INSTRUCTIONS = (
     "You are performing a quick mouse coordinate calibration handshake. "
     "The attached screenshot has a cyan [0..1000] coordinate grid (lines every "
-    "100 units; (0, 0) = top-left, (1000, 1000) = bottom-right) and ONE bright "
-    "magenta bullseye marked TARGET. Read the grid lines carefully and call "
-    "move(coordinate=[x, y]) pointing to the exact center of the TARGET bullseye. "
-    "Output ONLY the tool call; do not reply with plain text."
+    "100 units with labels along all four edges; (0, 0) = top-left, "
+    "(1000, 1000) = bottom-right) and ONE bright magenta bullseye marked TARGET. "
+    "IMPORTANT: Even though the image is rectangular, BOTH X and Y span [0..1000] "
+    "(500 is the exact vertical middle, NOT pixel height). Read the cyan horizontal "
+    "label for Y and vertical label for X, then call move(coordinate=[x, y]) pointing "
+    "to the exact center of the TARGET bullseye. Output ONLY the tool call; do not reply with plain text."
 )
 
 CALIBRATION_TOOLS: list[dict[str, Any]] = [
@@ -99,19 +101,25 @@ CALIBRATION_TOOLS: list[dict[str, Any]] = [
 
 
 def draw_coordinate_grid(img: Image.Image) -> None:
-    """Draw a [0..1000] cyan coordinate grid and axis labels in-place."""
+    """Draw a high-contrast [0..1000] cyan grid with labels on all four edges."""
     dw, dh = img.size
     draw = ImageDraw.Draw(img)
     for g in range(100, 1000, 100):
         gx = max(0, min(dw - 1, round(g * dw / 1000.0)))
         gy = max(0, min(dh - 1, round(g * dh / 1000.0)))
-        draw.line((gx, 0, gx, dh - 1), fill=(0, 220, 255), width=1)
-        draw.line((0, gy, dw - 1, gy), fill=(0, 220, 255), width=1)
+        draw.line((gx, 0, gx, dh - 1), fill=(0, 255, 255), width=2)
+        draw.line((0, gy, dw - 1, gy), fill=(0, 255, 255), width=2)
         tag = str(g)
-        draw.rectangle((gx + 1, 1, gx + 28, 14), fill=(0, 0, 0))
-        draw.text((gx + 3, 2), tag, fill=(0, 220, 255))
-        draw.rectangle((1, gy + 1, 28, gy + 14), fill=(0, 0, 0))
-        draw.text((3, gy + 2), tag, fill=(0, 220, 255))
+        # Top and bottom X-axis labels
+        draw.rectangle((gx + 1, 1, gx + 30, 16), fill=(0, 0, 0))
+        draw.text((gx + 3, 2), tag, fill=(0, 255, 255))
+        draw.rectangle((gx + 1, dh - 17, gx + 30, dh - 2), fill=(0, 0, 0))
+        draw.text((gx + 3, dh - 15), tag, fill=(0, 255, 255))
+        # Left and right Y-axis labels
+        draw.rectangle((1, gy + 1, 30, gy + 16), fill=(0, 0, 0))
+        draw.text((3, gy + 2), tag, fill=(0, 255, 255))
+        draw.rectangle((dw - 31, gy + 1, dw - 2, gy + 16), fill=(0, 0, 0))
+        draw.text((dw - 29, gy + 2), tag, fill=(0, 255, 255))
 
 
 def _resize_to_max_edge(img: Image.Image, max_edge: int = MAX_IMAGE_EDGE) -> Image.Image:
@@ -336,6 +344,31 @@ def fit_calibration(
             elapsed_s=elapsed_s,
         )
 
+    per_pt_errs = sorted(
+        math.hypot(
+            _clamp_norm(bx, by)[0] - s.target_x,
+            _clamp_norm(bx, by)[1] - s.target_y,
+        )
+        for s, (bx, by) in zip(samples, best_base)
+    )
+    median_err_before = per_pt_errs[len(per_pt_errs) // 2]
+    if median_err_before <= 25.0:
+        return MouseCalibration(
+            coord_mode=best_mode,
+            img_size=img_size,
+            display_size=display_size,
+            scale_x=1.0,
+            offset_x=0.0,
+            scale_y=1.0,
+            offset_y=0.0,
+            mean_err_before=best_err,
+            mean_err_after=best_err,
+            samples=list(samples),
+            ok=True,
+            reason="aligned_median",
+            elapsed_s=elapsed_s,
+        )
+
     base_xs = [p[0] for p in best_base]
     base_ys = [p[1] for p in best_base]
     tgt_xs = [s.target_x for s in samples]
@@ -359,7 +392,7 @@ def fit_calibration(
         and 0.5 <= scale_y <= 2.0
         and abs(offset_x) <= 250.0
         and abs(offset_y) <= 250.0
-        and err_after <= best_err
+        and err_after < 0.6 * best_err
         and err_after <= 120.0
     )
     if sane:
