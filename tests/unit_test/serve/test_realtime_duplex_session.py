@@ -17,6 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client.client import Client
 from sglang_omni.serve.openai_api import ServerStatus, create_app
+from sglang_omni.serve.realtime.g711 import G711StreamDecoder
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
@@ -248,6 +249,70 @@ def test_input_over_budget_is_rejected_and_the_same_seq_can_retry() -> None:
     assert overflow["error"]["code"] == "buffer_overflow"
     assert overflow["sglang"]["fatal"] is False
     assert (retried["type"], retried["seq"]) == ("sglang.input_audio.accepted", 1)
+
+
+@pytest.mark.parametrize(
+    ("wire_type", "decoder_format"),
+    [("audio/pcma", "g711_alaw"), ("audio/pcmu", "g711_ulaw")],
+)
+def test_g711_input_decodes_across_appends_and_retries(
+    wire_type: str, decoder_format: str
+) -> None:
+    adapter = ScriptedAdapter()
+    wire_format = {"type": wire_type, "rate": 8000}
+    first_packet = bytes(range(80))
+    second_packet = bytes(range(128, 208))
+    with build_test_client(adapter).websocket_connect("/v1/realtime") as websocket:
+        assert websocket.receive_json()["type"] == "session.created"
+        send_event(
+            websocket,
+            "session.update",
+            session={"audio": {"input": {"format": wire_format}}},
+        )
+        updated = receive_until(websocket, "session.updated")[-1]
+        assert updated["session"]["audio"]["input"]["format"] == wire_format
+        assert (
+            updated["session"]["sglang"]["granted"]["input_audio_format"] == wire_format
+        )
+
+        append_audio(websocket, first_packet, 0, t_start_ms=0.0)
+        assert websocket.receive_json()["accepted_end_ms"] == 10.0
+        append_audio(websocket, bytes(80), 0)
+        assert websocket.receive_json()["error"]["code"] == "invalid_state"
+        append_audio(websocket, second_packet, 1, t_start_ms=10.0)
+        assert websocket.receive_json()["accepted_end_ms"] == 20.0
+        send_event(websocket, "sglang.input_audio.end")
+        receive_until(websocket, "sglang.input_audio.drained")
+
+    expected_pcm = G711StreamDecoder(decoder_format).decode(
+        first_packet + second_packet
+    )
+    assert adapter.units[0].pcm == expected_pcm
+    assert adapter.units[0].real_samples == 320
+
+
+def test_clearing_g711_input_resets_the_decoder() -> None:
+    adapter = ScriptedAdapter()
+    wire_format = {"type": "audio/pcmu", "rate": 8000}
+    packet = b"\x7f" * 160
+    with build_test_client(adapter).websocket_connect("/v1/realtime") as websocket:
+        websocket.receive_json()
+        send_event(
+            websocket,
+            "session.update",
+            session={"audio": {"input": {"format": wire_format}}},
+        )
+        receive_until(websocket, "session.updated")
+        append_audio(websocket, bytes(80), 0)
+        assert websocket.receive_json()["accepted_end_ms"] == 10.0
+        send_event(websocket, "input_audio_buffer.clear")
+        assert websocket.receive_json()["sglang"]["discarded_ms"] == 10.0
+        append_audio(websocket, packet, 1, t_start_ms=10.0)
+        assert websocket.receive_json()["accepted_end_ms"] == 30.0
+        send_event(websocket, "sglang.input_audio.end")
+        receive_until(websocket, "sglang.input_audio.drained")
+
+    assert adapter.units[0].pcm == G711StreamDecoder("g711_ulaw").decode(packet)
 
 
 def test_end_of_input_flushes_tail_and_reports_drained_media() -> None:
