@@ -190,6 +190,9 @@ def omni_ci_server(
 
     audio_output = "talker" in module_name or module_name == "test_qwen3_omni_tts_ci"
     max_seq_len = 32768 if "video" in module_name else 8192
+    if omni_ci_model.name == "minicpmo5" and "video" in module_name:
+        # At 4x downsampling the longest CI video needs 34,854 tokens including output.
+        max_seq_len = 40960
     if module_name == "test_qwen3_omni_thinker_length":
         max_seq_len = 128
     worker_args = f"--thinker.factory.max_seq_len {max_seq_len}"

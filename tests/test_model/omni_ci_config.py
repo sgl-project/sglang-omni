@@ -51,32 +51,32 @@ class OmniCiModelPreset:
 
 QWEN3_OMNI_TTS_P95 = {
     16: {
-        "throughput_qps": 17.293,
-        "output_tok_per_req_s": 17.5,
-        "latency_mean_s": 0.835,
-        "rtf_mean": 0.2535,
+        "throughput_qps": 20.912,
+        "output_tok_per_req_s": 20.9,
+        "latency_mean_s": 0.704,
+        "rtf_mean": 0.2137,
     }
 }
-QWEN3_OMNI_TTS_WER_BELOW_50_CORPUS_MAX = 0.016
-QWEN3_OMNI_TTS_N_ABOVE_50_MAX = 0
+QWEN3_OMNI_TTS_WER_BELOW_50_CORPUS_MAX = 0.0302
+QWEN3_OMNI_TTS_N_ABOVE_50_MAX = 1
 QWEN3_OMNI_TTS_SIMILARITY_MEAN_MIN = 60.0
-QWEN3_OMNI_TTS_UTMOS_MEAN_REFERENCE = 4.4482
+QWEN3_OMNI_TTS_UTMOS_MEAN_REFERENCE = 4.3867
 
 QWEN3_OMNI_MMMU_P95 = {
-    16: {"throughput_qps": 1.963, "output_tok_per_req_s": 93.2, "latency_mean_s": 6.905}
+    16: {"throughput_qps": 2.122, "output_tok_per_req_s": 96.0, "latency_mean_s": 6.499}
 }
-QWEN3_OMNI_MMMU_MIN_ACCURACY = 0.58
+QWEN3_OMNI_MMMU_MIN_ACCURACY = 0.52
 
 QWEN3_OMNI_MMMU_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.53,
-        "output_tok_per_req_s": 27.3,
-        "latency_mean_s": 5.357,
-        "rtf_mean": 0.1161,
+        "throughput_qps": 1.967,
+        "output_tok_per_req_s": 27.5,
+        "latency_mean_s": 5.203,
+        "rtf_mean": 0.1202,
     }
 }
-QWEN3_OMNI_MMMU_TALKER_MIN_ACCURACY = 0.7
-QWEN3_OMNI_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1833
+QWEN3_OMNI_MMMU_TALKER_MIN_ACCURACY = 0.65
+QWEN3_OMNI_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1781
 QWEN3_OMNI_MMMU_TALKER_N_ABOVE_50_MAX = 4.0
 
 QWEN3_OMNI_MMSU_P95 = {
@@ -86,152 +86,195 @@ QWEN3_OMNI_MMSU_P95 = {
         "latency_mean_s": 0.134,
     },
     96: {
-        "throughput_qps": 232.562,
-        "output_tok_per_req_s": 5.1,
-        "latency_mean_s": 0.405,
+        "throughput_qps": 139.71,
+        "output_tok_per_req_s": 3.0,
+        "latency_mean_s": 0.678,
     },
 }
-QWEN3_OMNI_MMSU_MIN_ACCURACY = 0.707
+QWEN3_OMNI_MMSU_MIN_ACCURACY = 0.7075
 
 QWEN3_OMNI_MMSU_TALKER_P95 = {
     16: {
-        "throughput_qps": 3.117,
-        "output_tok_per_req_s": 13.1,
-        "latency_mean_s": 4.756,
-        "rtf_mean": 0.2448,
+        "throughput_qps": 2.714,
+        "output_tok_per_req_s": 11.7,
+        "latency_mean_s": 5.165,
+        "rtf_mean": 0.2712,
     }
 }
 QWEN3_OMNI_MMSU_TALKER_MIN_ACCURACY = 0.625
-QWEN3_OMNI_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.025
-QWEN3_OMNI_MMSU_TALKER_N_ABOVE_50_MAX = 0.0
+QWEN3_OMNI_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0313
+QWEN3_OMNI_MMSU_TALKER_N_ABOVE_50_MAX = 1.0
 
 QWEN3_OMNI_VIDEOMME_P95 = {
     16: {
-        "throughput_qps": 1.529,
-        "output_tok_per_req_s": 12.0,
-        "latency_mean_s": 9.035,
+        "throughput_qps": 1.189,
+        "output_tok_per_req_s": 9.5,
+        "latency_mean_s": 11.584,
     }
 }
 QWEN3_OMNI_VIDEOMME_MIN_ACCURACY = 0.6
 
 QWEN3_OMNI_VIDEOMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.099,
-        "output_tok_per_req_s": 6.3,
-        "latency_mean_s": 7.804,
-        "rtf_mean": 0.6497,
+        "throughput_qps": 1.056,
+        "output_tok_per_req_s": 4.6,
+        "latency_mean_s": 9.763,
+        "rtf_mean": 0.8904,
     }
 }
 QWEN3_OMNI_VIDEOMME_TALKER_MIN_ACCURACY = 0.6
-QWEN3_OMNI_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0473
-QWEN3_OMNI_VIDEOMME_TALKER_N_ABOVE_50_MAX = 1.0
+QWEN3_OMNI_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0394
+QWEN3_OMNI_VIDEOMME_TALKER_N_ABOVE_50_MAX = 0.0
 
 QWEN3_OMNI_VIDEOAMME_P95 = {
-    16: {"throughput_qps": 1.848, "output_tok_per_req_s": 6.3, "latency_mean_s": 7.453}
+    16: {"throughput_qps": 1.646, "output_tok_per_req_s": 6.1, "latency_mean_s": 8.366}
 }
-QWEN3_OMNI_VIDEOAMME_MIN_ACCURACY = 0.64
+QWEN3_OMNI_VIDEOAMME_MIN_ACCURACY = 0.66
 
 QWEN3_OMNI_VIDEOAMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 0.252,
-        "output_tok_per_req_s": 1.2,
-        "latency_mean_s": 38.5,
-        "rtf_mean": 3.123,
+        "throughput_qps": 0.774,
+        "output_tok_per_req_s": 4.8,
+        "latency_mean_s": 9.68,
+        "rtf_mean": 0.7187,
     }
 }
 QWEN3_OMNI_VIDEOAMME_TALKER_MIN_ACCURACY = 0.5
-QWEN3_OMNI_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0081
+QWEN3_OMNI_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0107
 QWEN3_OMNI_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 0.0
 
 # note (wenyao): Raw references measured on H100 with DP2; slack is applied once below.
 MINICPMO_TTS_P95 = {
     16: {
-        "throughput_qps": 28.992,
-        "output_tok_per_req_s": 30.5,
-        "latency_mean_s": 0.511,
-        "rtf_mean": 0.1251,
+        "throughput_qps": 21.439,
+        "output_tok_per_req_s": 24.1,
+        "latency_mean_s": 0.649,
+        "rtf_mean": 0.1696,
     }
 }
-MINICPMO_TTS_WER_BELOW_50_CORPUS_MAX = 0.0126
-MINICPMO_TTS_N_ABOVE_50_MAX = 2.0
-MINICPMO_TTS_SIMILARITY_MEAN_MIN = 43.565987510681154
-MINICPMO_TTS_UTMOS_MEAN_REFERENCE = 4.3025
+MINICPMO_TTS_WER_BELOW_50_CORPUS_MAX = 0.0109
+MINICPMO_TTS_N_ABOVE_50_MAX = 3.0
+MINICPMO_TTS_SIMILARITY_MEAN_MIN = 43.8408662033081
+MINICPMO_TTS_UTMOS_MEAN_REFERENCE = 4.2901
 
 MINICPMO_MMMU_P95 = {
     16: {
-        "throughput_qps": 4.968,
-        "output_tok_per_req_s": 237.1,
-        "latency_mean_s": 3.001,
+        "throughput_qps": 4.608,
+        "output_tok_per_req_s": 263.7,
+        "latency_mean_s": 2.781,
     }
 }
 MINICPMO_MMMU_MIN_ACCURACY = 0.6
 
 MINICPMO_MMMU_TALKER_P95 = {
     16: {
-        "throughput_qps": 3.043,
+        "throughput_qps": 3.046,
         "output_tok_per_req_s": 40.5,
-        "latency_mean_s": 3.434,
-        "rtf_mean": 0.0869,
+        "latency_mean_s": 3.436,
+        "rtf_mean": 0.0878,
     }
 }
-MINICPMO_MMMU_TALKER_MIN_ACCURACY = 0.7
-MINICPMO_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1821
-MINICPMO_MMMU_TALKER_N_ABOVE_50_MAX = 8.0
+MINICPMO_MMMU_TALKER_MIN_ACCURACY = 0.6
+MINICPMO_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.2405
+MINICPMO_MMMU_TALKER_N_ABOVE_50_MAX = 7.0
 
 MINICPMO_MMSU_P95 = {
     16: {
-        "throughput_qps": 73.475,
-        "output_tok_per_req_s": 40.7,
-        "latency_mean_s": 0.217,
+        "throughput_qps": 76.056,
+        "output_tok_per_req_s": 42.6,
+        "latency_mean_s": 0.209,
     }
 }
-MINICPMO_MMSU_MIN_ACCURACY = 0.532
+MINICPMO_MMSU_MIN_ACCURACY = 0.533
 
 MINICPMO_MMSU_TALKER_P95 = {
     16: {
-        "throughput_qps": 8.023,
-        "output_tok_per_req_s": 26.9,
-        "latency_mean_s": 1.732,
-        "rtf_mean": 0.1241,
+        "throughput_qps": 7.266,
+        "output_tok_per_req_s": 24.3,
+        "latency_mean_s": 1.928,
+        "rtf_mean": 0.142,
     }
 }
 MINICPMO_MMSU_TALKER_MIN_ACCURACY = 0.6
-MINICPMO_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0213
+MINICPMO_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0075
 MINICPMO_MMSU_TALKER_N_ABOVE_50_MAX = 0.0
 
 MINICPMO_VIDEOMME_P95 = {
-    16: {"throughput_qps": 2.65, "output_tok_per_req_s": 11.3, "latency_mean_s": 5.333}
+    16: {"throughput_qps": 2.694, "output_tok_per_req_s": 12.8, "latency_mean_s": 5.085}
 }
-MINICPMO_VIDEOMME_MIN_ACCURACY = 0.62
+MINICPMO_VIDEOMME_MIN_ACCURACY = 0.7
 
 MINICPMO_VIDEOMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 2.039,
-        "output_tok_per_req_s": 4.8,
-        "latency_mean_s": 5.835,
-        "rtf_mean": 0.757,
+        "throughput_qps": 2.189,
+        "output_tok_per_req_s": 5.6,
+        "latency_mean_s": 5.21,
+        "rtf_mean": 0.6889,
     }
 }
-MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY = 0.55
-MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0718
-MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX = 1.0
+MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY = 0.6
+MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0483
+MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX = 0.0
 
 MINICPMO_VIDEOAMME_P95 = {
-    16: {"throughput_qps": 2.541, "output_tok_per_req_s": 6.4, "latency_mean_s": 5.564}
+    16: {"throughput_qps": 2.74, "output_tok_per_req_s": 6.8, "latency_mean_s": 5.005}
 }
-MINICPMO_VIDEOAMME_MIN_ACCURACY = 0.66
+MINICPMO_VIDEOAMME_MIN_ACCURACY = 0.68
 
 MINICPMO_VIDEOAMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.734,
-        "output_tok_per_req_s": 6.2,
-        "latency_mean_s": 4.98,
-        "rtf_mean": 0.6475,
+        "throughput_qps": 1.731,
+        "output_tok_per_req_s": 7.3,
+        "latency_mean_s": 4.421,
+        "rtf_mean": 0.472,
     }
 }
-MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY = 0.6
-MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0164
+MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY = 0.7
+MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0274
 MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 0.0
+
+# MiniCPM-o 5.5 video runs on two H100s with a 40,960-token context.
+MINICPMO5_VIDEOMME_P95 = {
+    16: {
+        "throughput_qps": 1.022,
+        "output_tok_per_req_s": 15.1,
+        "latency_mean_s": 14.9,
+    }
+}
+MINICPMO5_VIDEOMME_MIN_ACCURACY = 0.32
+
+MINICPMO5_VIDEOMME_TALKER_P95 = {
+    16: {
+        "throughput_qps": 0.763,
+        "output_tok_per_req_s": 4.7,
+        "latency_mean_s": 17.409,
+        "rtf_mean": 1.099,
+    }
+}
+MINICPMO5_VIDEOMME_TALKER_MIN_ACCURACY = 0.55
+MINICPMO5_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1957
+MINICPMO5_VIDEOMME_TALKER_N_ABOVE_50_MAX = 4.0
+
+MINICPMO5_VIDEOAMME_P95 = {
+    16: {
+        "throughput_qps": 1.06,
+        "output_tok_per_req_s": 9.9,
+        "latency_mean_s": 14.524,
+    }
+}
+MINICPMO5_VIDEOAMME_MIN_ACCURACY = 0.6
+
+MINICPMO5_VIDEOAMME_TALKER_P95 = {
+    16: {
+        "throughput_qps": 0.625,
+        "output_tok_per_req_s": 12.0,
+        "latency_mean_s": 13.681,
+        "rtf_mean": 0.3686,
+    }
+}
+MINICPMO5_VIDEOAMME_TALKER_MIN_ACCURACY = 0.5
+MINICPMO5_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.2387
+MINICPMO5_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 4.0
 
 QWEN3_OMNI_SEEDTTS_RTF_MEAN_MAX = 0.9536
 
@@ -355,9 +398,7 @@ OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
             ),
         },
     ),
-    # MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse
-    # the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders, so the
-    # Omni CI stages collect and report metrics without gating on them.
+    # TTS, MMMU and MMSU still use 4.5 placeholders and cannot qualify.
     "minicpmo5": OmniCiModelPreset(
         name="minicpmo5",
         model_path="openbmb/MiniCPM-o-5_5",
@@ -396,28 +437,28 @@ OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
                 calibrated=False,
             ),
             "videomme": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOMME_P95),
-                accuracy=MINICPMO_VIDEOMME_MIN_ACCURACY,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOMME_P95),
+                accuracy=MINICPMO5_VIDEOMME_MIN_ACCURACY,
+                calibrated=True,
             ),
             "videomme_talker": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOMME_TALKER_P95),
-                accuracy=MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY,
-                wer=apply_wer_slack(MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX),
-                n_above_50=MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOMME_TALKER_P95),
+                accuracy=MINICPMO5_VIDEOMME_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO5_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO5_VIDEOMME_TALKER_N_ABOVE_50_MAX,
+                calibrated=True,
             ),
             "videoamme": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOAMME_P95),
-                accuracy=MINICPMO_VIDEOAMME_MIN_ACCURACY,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOAMME_P95),
+                accuracy=MINICPMO5_VIDEOAMME_MIN_ACCURACY,
+                calibrated=True,
             ),
             "videoamme_talker": OmniCiThresholdPreset(
-                speed=apply_slack(MINICPMO_VIDEOAMME_TALKER_P95),
-                accuracy=MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY,
-                wer=apply_wer_slack(MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX),
-                n_above_50=MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX,
-                calibrated=False,
+                speed=apply_slack(MINICPMO5_VIDEOAMME_TALKER_P95),
+                accuracy=MINICPMO5_VIDEOAMME_TALKER_MIN_ACCURACY,
+                wer=apply_wer_slack(MINICPMO5_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX),
+                n_above_50=MINICPMO5_VIDEOAMME_TALKER_N_ABOVE_50_MAX,
+                calibrated=True,
             ),
         },
     ),

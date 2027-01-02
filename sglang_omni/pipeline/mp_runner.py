@@ -1086,6 +1086,38 @@ class MultiProcessPipelineRunner:
                 waves.append(colocated_others)
             else:
                 pass
+
+        # MPS clients lock by UUID while TP ranks can lock by ordinal, so their memory probes can overlap.
+        if self.mps is not None:
+            ordered_waves: list[list[StageGroup]] = []
+            for wave in waves:
+                tp_gpus = {
+                    gpu_id
+                    for group in wave
+                    for process in group.process_specs
+                    for stage in process.stage_specs
+                    if stage.tp_size > 1
+                    for gpu_id in stage.owned_gpu_ids
+                }
+                clients = [
+                    group
+                    for group in wave
+                    if not tp_gpus.isdisjoint(group_gpu_ids(group))
+                    and any(
+                        process.process_name in self.mps.client_uuid
+                        for process in group.process_specs
+                    )
+                ]
+                if clients:
+                    ordered_waves.append(
+                        [group for group in wave if group not in clients]
+                    )
+                    ordered_waves.append(clients)
+                else:
+                    ordered_waves.append(wave)
+            waves = ordered_waves
+        else:
+            pass
         if followers:
             waves.append(followers)
         else:

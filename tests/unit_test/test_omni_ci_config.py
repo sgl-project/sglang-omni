@@ -49,13 +49,15 @@ def test_minicpmo5_selects_the_5_5_checkpoint() -> None:
 
 
 @pytest.mark.parametrize("stage", tuple(OMNI_CI_PRESETS["minicpmo5"].thresholds))
-def test_minicpmo5_thresholds_are_uncalibrated(stage: str) -> None:
+def test_minicpmo5_only_video_thresholds_are_calibrated(stage: str) -> None:
     thresholds = OMNI_CI_PRESETS["minicpmo5"].thresholds[stage]
-
-    assert not thresholds.calibrated
-    with pytest.raises(AssertionError, match="thresholds are uncalibrated"):
-        thresholds.require_calibrated("minicpmo5", stage)
     OMNI_CI_PRESETS["minicpmo"].thresholds[stage].require_calibrated("minicpmo", stage)
+
+    if stage in {"videomme", "videomme_talker", "videoamme", "videoamme_talker"}:
+        thresholds.require_calibrated("minicpmo5", stage)
+    else:
+        with pytest.raises(AssertionError, match="thresholds are uncalibrated"):
+            thresholds.require_calibrated("minicpmo5", stage)
 
 
 def test_run_minicpm_o_5_5_label_selects_the_minicpmo5_preset(
@@ -153,6 +155,23 @@ def capture_launch(
     assert next(generator) is sentinel
     generator.close()
     return launch
+
+
+@pytest.mark.parametrize(
+    ("preset", "module", "context"),
+    [
+        ("minicpmo5", "videoamme_ci", 40960),
+        ("minicpmo5", "videomme_talker_ci", 40960),
+        ("minicpmo", "videoamme_ci", 32768),
+        ("minicpmo5", "mmmu_ci", 8192),
+    ],
+)
+def test_minicpmo_context_length(
+    monkeypatch: pytest.MonkeyPatch, preset: str, module: str, context: int
+) -> None:
+    launch = capture_launch(monkeypatch, preset, module)
+    args = shlex.split(str(launch["worker_extra_args"]))
+    assert dict(dotted_pairs(args))["thinker.factory.max_seq_len"] == str(context)
 
 
 def test_minicpmo5_fixture_launches_one_tp2_worker_for_text(
