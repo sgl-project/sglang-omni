@@ -110,16 +110,16 @@ def draw_coordinate_grid(img: Image.Image) -> None:
         draw.line((gx, 0, gx, dh - 1), fill=(0, 255, 255), width=2)
         draw.line((0, gy, dw - 1, gy), fill=(0, 255, 255), width=2)
         tag = str(g)
-        # Top and bottom X-axis labels
-        draw.rectangle((gx + 1, 1, gx + 30, 16), fill=(0, 0, 0))
-        draw.text((gx + 3, 2), tag, fill=(0, 255, 255))
-        draw.rectangle((gx + 1, dh - 17, gx + 30, dh - 2), fill=(0, 0, 0))
-        draw.text((gx + 3, dh - 15), tag, fill=(0, 255, 255))
-        # Left and right Y-axis labels
-        draw.rectangle((1, gy + 1, 30, gy + 16), fill=(0, 0, 0))
-        draw.text((3, gy + 2), tag, fill=(0, 255, 255))
-        draw.rectangle((dw - 31, gy + 1, dw - 2, gy + 16), fill=(0, 0, 0))
-        draw.text((dw - 29, gy + 2), tag, fill=(0, 255, 255))
+        # Top and bottom X-axis labels centered on gx
+        draw.rectangle((gx - 14, 1, gx + 15, 16), fill=(0, 0, 0))
+        draw.text((gx - 11, 2), tag, fill=(0, 255, 255))
+        draw.rectangle((gx - 14, dh - 17, gx + 15, dh - 2), fill=(0, 0, 0))
+        draw.text((gx - 11, dh - 15), tag, fill=(0, 255, 255))
+        # Left and right Y-axis labels centered on gy
+        draw.rectangle((1, gy - 8, 30, gy + 7), fill=(0, 0, 0))
+        draw.text((3, gy - 6), tag, fill=(0, 255, 255))
+        draw.rectangle((dw - 31, gy - 8, dw - 2, gy + 7), fill=(0, 0, 0))
+        draw.text((dw - 29, gy - 6), tag, fill=(0, 255, 255))
 
 
 def _resize_to_max_edge(img: Image.Image, max_edge: int = MAX_IMAGE_EDGE) -> Image.Image:
