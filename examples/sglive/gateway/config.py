@@ -193,6 +193,11 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    executor_select_text: bool = option(
+        False,
+        "executor",
+        'offer select "TEXT" to select that text in a rich-text editor, in line style',
+    )
     executor_screens: int | None = option(
         None,
         "executor",

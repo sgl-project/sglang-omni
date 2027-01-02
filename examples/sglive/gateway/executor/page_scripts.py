@@ -364,6 +364,42 @@ PRIVATE_FIELD_JS = (
     "const shownText=part=>{const walk=document.createTreeWalker(part,4);let text='';for(let n=walk.nextNode();n;n=walk.nextNode())"
     "if(!n.parentElement.closest('textarea,script,style')&&!inPrivate(n.parentElement))text+=n.data;return text};"
 )
+# Selects text in the rich-text editor that holds element, or, when it is not there, in any visible one, and returns how
+# often it is there; -1 without an editor. Anything but one match changes nothing. A match never crosses a line. A page
+# that makes each line an editor of its own is why the focused one is not enough.
+# A private field never matches, so that its text cannot be guessed one select at a time.
+# shortcut: an editor in a frame is found only while it has the focus; search frames if a task needs that.
+SELECT_TEXT_JS = (
+    f"(element,text)=>{{{PRIVATE_FIELD_JS}"
+    + r"""
+const isHost=e=>e.isContentEditable&&!e.parentElement?.isContentEditable;
+const plain=t=>t.replaceAll('\u00a0',' '),wanted=plain(text);
+const search=editor=>{
+const runs=[],walker=editor.ownerDocument.createTreeWalker(editor,5);
+let all='',line;
+for(let node=walker.nextNode();node;node=walker.nextNode()){
+if(node.nodeType===1){if(node.localName==='br')all+='\n';continue}
+let block=node.parentElement;
+if(!block.isContentEditable||inPrivate(block)||!block.checkVisibility({visibilityProperty:true})){all+='\n';continue}
+while(block!==editor&&/^(inline|contents)/.test(getComputedStyle(block).display))block=block.parentElement;
+if(block!==line){all+='\n';line=block}
+runs.push([node,all.length]);all+=plain(node.data)}
+const found=[];
+for(let at=all.indexOf(wanted);at>=0;at=all.indexOf(wanted,at+1)){const end=at+wanted.length;
+const [first,from]=runs.findLast(run=>run[1]<=at),[last,to]=runs.findLast(run=>run[1]<end);
+found.push([editor,first,at-from,last,end-to])}
+return found};
+let focused=null;
+if(element.isContentEditable){focused=element;while(!isHost(focused))focused=focused.parentElement}
+let found=focused?search(focused):[];
+if(!found.length){const shown=[...element.ownerDocument.querySelectorAll('[contenteditable]')].filter(e=>isHost(e)&&
+e.getClientRects().length&&e.checkVisibility({visibilityProperty:true,opacityProperty:true}));
+if(!focused&&!shown.length)return -1;found=shown.flatMap(search)}
+if(found.length===1){const [editor,...span]=found[0];
+editor.focus();
+editor.ownerDocument.getSelection().setBaseAndExtent(...span)}
+return found.length}"""
+)
 # The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
 PAGE_LINES_JS = (
     f"()=>{{{PRIVATE_FIELD_JS}return [...document.body.innerText.split('\\n'),"
