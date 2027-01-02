@@ -565,6 +565,7 @@ class Routing:
                 reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
                 screen=self.screen if vision else None,
                 ws_url=settings.async_llm_ws,
+                calibration=getattr(self, "async_llm_calibration", None),
             )
         else:
             kind = TickExecutor if vision and STYLE == "tick" else Executor

@@ -180,6 +180,11 @@ class Settings(BaseModel):
         "models",
         "pure vision + pure mouse/keyboard mode (drops AX element tree; implies --async-llm-vision)",
     )
+    async_llm_calibrate: bool = option(
+        True,
+        "models",
+        "run startup mouse/coordinate calibration handshake with --async-llm-ws in vision/pure-vision mode",
+    )
     executor_style: Literal["line", "tools", "tick"] = option(
         "line",
         "executor",

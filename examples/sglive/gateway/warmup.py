@@ -60,6 +60,20 @@ async def warm_models(gateway, vocabulary: str) -> str:
     from gateway.config import settings
 
     if settings.agent_backend == "async_llm":
+        if (
+            settings.async_llm_calibrate
+            and (settings.async_llm_vision or settings.async_llm_pure_vision)
+            and settings.async_llm_ws
+        ):
+            from gateway.async_llm_calibration import run_startup_calibration
+
+            waited = 0.0
+            while getattr(gateway, "tabs", None) is None and waited < 3.0:
+                await asyncio.sleep(0.05)
+                waited += 0.05
+            cal = await run_startup_calibration(gateway)
+            gateway.async_llm_calibration = cal
+            return cal.summary_line()
         return "async_llm: skipped HTTP router/executor warm-up"
     router = gateway.make_executor(False, no_events, never)
     vision = gateway.make_executor(True, no_events, never)

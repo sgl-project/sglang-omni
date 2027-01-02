@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import websockets
+from gateway.async_llm_calibration import MouseCalibration, draw_coordinate_grid
 from gateway.config import settings
 from gateway.executor.executor import ActionPermission, Emit, StepMetric
 from gateway.executor.tabs import Tabs
@@ -345,6 +346,7 @@ class AsyncLLMExecutor:
     screen: Any = field(default=None, kw_only=True)
     http: Any = field(default=None, kw_only=True)
     ws_url: str = field(default="", kw_only=True)
+    calibration: MouseCalibration | None = field(default=None, kw_only=True)
     claude: bool = field(default=False, init=False)
 
     clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
@@ -468,19 +470,8 @@ class AsyncLLMExecutor:
                 )
             if settings.async_llm_pure_vision:
                 dw, dh = img.size
+                draw_coordinate_grid(img)
                 draw = ImageDraw.Draw(img)
-                # Subtle [0..1000] coordinate grid so Qwen4-VL can read exact coordinates
-                # visually even when the server uses 1D sequential RoPE on image patches.
-                for g in range(100, 1000, 100):
-                    gx = max(0, min(dw - 1, round(g * dw / 1000.0)))
-                    gy = max(0, min(dh - 1, round(g * dh / 1000.0)))
-                    draw.line((gx, 0, gx, dh - 1), fill=(0, 220, 255), width=1)
-                    draw.line((0, gy, dw - 1, gy), fill=(0, 220, 255), width=1)
-                    tag = str(g)
-                    draw.rectangle((gx + 1, 1, gx + 28, 14), fill=(0, 0, 0))
-                    draw.text((gx + 3, 2), tag, fill=(0, 220, 255))
-                    draw.rectangle((1, gy + 1, 28, gy + 14), fill=(0, 0, 0))
-                    draw.text((3, gy + 2), tag, fill=(0, 220, 255))
                 if self._last_norm_xy is not None:
                     cx = max(0, min(dw - 1, round(self._last_norm_xy[0] * dw / 1000.0)))
                     cy = max(0, min(dh - 1, round(self._last_norm_xy[1] * dh / 1000.0)))
@@ -523,12 +514,17 @@ class AsyncLLMExecutor:
         ny = round(max(0.0, min(1000.0, (y - top) * 1000.0 / height)))
         return int(nx), int(ny)
 
+    def _apply_calibration(self, x: float, y: float) -> tuple[float, float]:
+        if self.calibration is not None and self.calibration.ok:
+            return self.calibration.to_norm(x, y)
+        return float(x), float(y)
+
     def _parse_norm_xy(self, args: dict[str, Any]) -> tuple[float, float]:
         coord = args.get("coordinate")
         if isinstance(coord, (list, tuple)) and len(coord) >= 2:
-            return float(coord[0]), float(coord[1])
+            return self._apply_calibration(float(coord[0]), float(coord[1]))
         if "x" in args and "y" in args:
-            return float(args["x"]), float(args["y"])
+            return self._apply_calibration(float(args["x"]), float(args["y"]))
         raise ValueError(f"missing coordinate=[x, y] or x/y in args={args!r}")
 
     def _display_point_from_norm(self, target: Any, x: float, y: float) -> tuple[float, float]:
@@ -745,8 +741,10 @@ class AsyncLLMExecutor:
                     "hint": "Check the red crosshair in the screenshot; call click() if aligned.",
                 }, None
             if name == "drag":
-                sx, sy = self._display_point_from_norm(target, args["x"], args["y"])
-                ex, ey = self._display_point_from_norm(target, args["to_x"], args["to_y"])
+                cx0, cy0 = self._apply_calibration(args["x"], args["y"])
+                cx1, cy1 = self._apply_calibration(args["to_x"], args["to_y"])
+                sx, sy = self._display_point_from_norm(target, cx0, cy0)
+                ex, ey = self._display_point_from_norm(target, cx1, cy1)
                 self._update_white_pointer(ex, ey)
                 await macos_input.drag(sx, sy, ex, ey, before_press)
                 await asyncio.sleep(0.2)
@@ -1147,17 +1145,24 @@ class AsyncLLMExecutor:
                 max_size=16 * 1024 * 1024,
             ) as ws:
                 pure_vision = bool(settings.async_llm_pure_vision)
+                instructions = (
+                    PURE_VISION_INSTRUCTIONS if pure_vision else DEFAULT_INSTRUCTIONS
+                )
+                if (
+                    pure_vision
+                    and self.calibration is not None
+                    and self.calibration.ok
+                ):
+                    note = self.calibration.prompt_note()
+                    if note:
+                        instructions = f"{instructions}\n{note}"
                 await ws.send(
                     json.dumps(
                         {
                             "type": "session.update",
                             "session": {
                                 "type": "realtime",
-                                "instructions": (
-                                    PURE_VISION_INSTRUCTIONS
-                                    if pure_vision
-                                    else DEFAULT_INSTRUCTIONS
-                                ),
+                                "instructions": instructions,
                                 "tools": (
                                     PURE_VISION_TOOLS
                                     if pure_vision
