@@ -51,6 +51,7 @@ MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION = (
 )
 SENTENCE_BOUNDARIES = frozenset(".!?。！？")
 CLAUSE_BOUNDARIES = frozenset(".!?。！？,，;；")
+SEGMENT_CLOSERS = frozenset("\"'”’」』)）]】》")
 SUPPORTED_SPLIT_GRANULARITIES = frozenset({"sentence", "clause"})
 SESSION_CONFIG_ENVELOPE_KEYS = frozenset({"type", "session"})
 
@@ -212,7 +213,7 @@ class SpeechWebSocketSession:
     async def flush_buffer(self) -> None:
         remaining = self.buffer.strip()
         self.buffer = ""
-        if remaining:
+        if any(char.isalnum() for char in remaining):
             await self.generate_sentence(remaining)
         else:
             pass
@@ -513,16 +514,25 @@ class SpeechWebSocketSession:
         )
         segments: list[str] = []
         start = 0
-        for index, char in enumerate(self.buffer):
-            if char in boundaries:
-                segment = self.buffer[start : index + 1].strip()
-                if segment:
+        index = 0
+        while index < len(self.buffer):
+            if self.buffer[index] in boundaries:
+                # note (weichaohuang1220): "Really?!" and a closing quote end one sentence, so the whole run stays with it.
+                index += 1
+                while index < len(self.buffer) and (
+                    self.buffer[index] in boundaries
+                    or self.buffer[index] in SEGMENT_CLOSERS
+                ):
+                    index += 1
+                segment = self.buffer[start:index].strip()
+                # note (weichaohuang1220): A segment of punctuation alone has no words to speak.
+                if any(char.isalnum() for char in segment):
                     segments.append(segment)
                 else:
                     pass
-                start = index + 1
+                start = index
             else:
-                pass
+                index += 1
         self.buffer = self.buffer[start:]
         return segments
 

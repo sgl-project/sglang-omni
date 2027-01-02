@@ -398,6 +398,47 @@ def test_speech_websocket_commit_flushes_segments_without_closing() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("texts", "expected"),
+    [
+        (
+            ["Well... it is good to see you!"],
+            ["Well...", "it is good to see you!"],
+        ),
+        (['"Let it go!" She left.'], ['"Let it go!"', "She left."]),
+        (["Really?!"], ["Really?!"]),
+        (["Really", "?", "!"], ["Really?"]),
+        (['"Let it go', "!", '"'], ['"Let it go!']),
+        (["你好。」再见！"], ["你好。」", "再见！"]),
+        (["Wait", ".", ".", ".", " What?"], ["Wait.", "What?"]),
+        (["...", " ?!"], []),
+        (["Hello. Second"], ["Hello.", "Second"]),
+    ],
+)
+async def test_speech_websocket_keeps_punctuation_with_its_sentence(
+    texts: list[str], expected: list[str]
+) -> None:
+    """ "Really?!" became "Really?" and "!", and "!" was generated as its own sentence."""
+    client = StreamingSpeechClient()
+    websocket = RecordingWebSocket()
+    session = SpeechWebSocketSession(
+        websocket,
+        client=client,
+        speech_service=SpeechRequestValidator(default_model="tts"),
+    )
+    session.config = await session.parse_config(
+        session_config(response_format="pcm", stream_audio=True)
+    )
+    for text in texts:
+        await session.handle_input_text({"text": text})
+    await session.handle_input_done()
+
+    assert client.generated_prompts == expected
+    assert websocket.sent_text[-1]["type"] == "session.done"
+    assert websocket.sent_text[-1]["total_sentences"] == len(expected)
+
+
+@pytest.mark.asyncio
 async def test_custom_voice_websocket_uses_shared_config() -> None:
     config = CustomVoiceConfig(speakers=("speaker",), task_type="CustomVoice")
     service = SpeechRequestValidator(default_model="tts", custom_voice_config=config)
