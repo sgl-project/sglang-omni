@@ -931,6 +931,23 @@ def test_review_compares_snapped_clicks(monkeypatch, second, count):
     )
 
 
+def test_click_names_an_option_in_a_multiple_select(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Control-click named History selected Music because both names were in the list."""
+    content = """<style>option {min-height:30px}</style>
+    <select multiple size=4 style="position:fixed;left:48px;top:40px;width:320px;font:16px Arial">
+        <option selected>Geology<option>History<option>Music<option>Art</select>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.locator("option:checked").all_text_contents() == [
+            "Geology",
+            "History",
+        ]
+
+    run_script(monkeypatch, ["click Control 162 144 History", "done"], check, content)
+
+
 def test_click_beside_a_named_link_snaps_onto_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1203,6 +1220,22 @@ def snapped(html: str, action: dict) -> str:
             return found
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<select multiple><option disabled>History<option id=mom>Music</select>",
+        "<select multiple><option>History<option>History<option id=mom>Music</select>",
+        "<select multiple aria-label=History><option>History<option id=mom>Music</select>",
+        "<select multiple aria-labelledby=title><option>History<option id=mom>Music</select><span id=title>History</span>",
+        "<label>History<select multiple><option>History<option id=mom>Music</select></label>",
+        "<select multiple><option>History<optgroup label=History><option id=mom>Music</select>",
+    ],
+)
+def test_snap_leaves_an_ambiguous_or_disabled_option_alone(content: str) -> None:
+    action = {"action": "click", "element": "History", "dx": 0, "dy": 0}
+    assert snapped(content, action) == "option mom"
 
 
 @pytest.mark.parametrize(
