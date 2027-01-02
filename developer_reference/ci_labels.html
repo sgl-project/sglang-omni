@@ -758,7 +758,7 @@
 </tr>
 <tr class="row-odd"><td><p>Full duplex or realtime sessions</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code>, <code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code> or <code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code></p></td>
-<td><p>PR Test and that Full-Duplex-Bench job, plus fdx for <code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code></p></td>
+<td><p>PR Test and that Full-Duplex-Bench job, plus fdx for <code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code>; Cascade fdx runs when its playback mode is selected</p></td>
 </tr>
 <tr class="row-even"><td><p>Code that only the unit tests cover</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-unit-test-ci-only</span></code></p></td>
@@ -857,7 +857,7 @@
 </tr>
 <tr class="row-even"><td><p>Omni CI: Duplex</p></td>
 <td><p>H100</p></td>
-<td><p>Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline. Native full duplex also runs fdx, closed-loop interjections on MiniCPM-o 4.5</p></td>
+<td><p>Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline. Native full duplex also runs fdx, closed-loop interjections on MiniCPM-o 4.5. Cascade fdx calibration runs only when a playback mode is selected.</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code>, <code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code> or <code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code></p></td>
 </tr>
 <tr class="row-odd"><td><p>CPU CI</p></td>
@@ -1209,11 +1209,20 @@
 <td><p>Full-Duplex-Bench - cascaded</p></td>
 <td><p>Qwen3-ASR-1.7B, Inkling-2-Mini with DSpark speaking through a <code class="docutils literal notranslate"><span class="pre">tts_start</span></code> tool with its reasoning kept out of the speech, and Qwen3-TTS Base cloning one Vivian recording, with server VAD, on two GPUs (<code class="docutils literal notranslate"><span class="pre">examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool</span></code>)</p></td>
 </tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code> with a Cascade FDX mode selected</p></td>
+<td><p>fdx - cascaded calibration</p></td>
+<td><p>The same two-GPU Cascade deployment, with an explicit <code class="docutils literal notranslate"><span class="pre">legacy</span></code>, <code class="docutils literal notranslate"><span class="pre">priority</span></code> or <code class="docutils literal notranslate"><span class="pre">tentative</span></code> client playback mode. Reports outcomes without quality thresholds</p></td>
+</tr>
 </tbody>
 </table>
 </div>
-<p>The three Full-Duplex-Bench jobs share the pull request’s assets, so they run one after another, and a failed job does not skip the next. The fdx job runs beside them. Each stage has one system and no model label.</p>
+<p>The three Full-Duplex-Bench jobs share the pull request’s assets, so they run one after another, and a failed job does not skip the next. Native fdx runs beside them. Cascade fdx shares the FDB model environment and runs in the same serial group when a playback mode is selected. Each stage has one system and no model label.</p>
 <p>The fdx job runs <span class="xref myst">fdx</span> on 150 sessions: six <a class="reference external" href="https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev">sets of recorded speech</a> in five versions, each played five times. Once MiniCPM-o has been answering for a set time, the user interrupts, talks to somebody else, says “mm-hm”, another person speaks, or nobody does. The job gates four counts: every session finishes, the model starts to answer, it stops after an interruption, and it keeps talking when nobody else does. The stops in the other three versions and the sets with every version right are reported but not gated. The bounds and the runs they come from are in <code class="docutils literal notranslate"><span class="pre">tests/utils/fdx_ci.py</span></code>.</p>
+<p>Cascade fdx reports coverage, interruptions, false stops and reply latency on the same pinned items. It saves traces for review. The MiniCPM-o thresholds apply only to native fdx. The Full-Duplex-Bench checks stay active.</p>
+<ul class="simple">
+<li><p><strong>One run</strong> — Select <code class="docutils literal notranslate"><span class="pre">run-cascaded-duplex</span></code> and choose a <code class="docutils literal notranslate"><span class="pre">cascade_fdx_playback</span></code> mode when dispatching Omni CI.</p></li>
+<li><p><strong>Pull requests and default dispatches</strong> — Set the repository variable <code class="docutils literal notranslate"><span class="pre">FDX_CASCADE_PLAYBACK</span></code> to enable calibration. An empty variable leaves it off.</p></li>
+</ul>
 </section>
 </section>
 <section id="hardware-workflows">
