@@ -12,12 +12,19 @@ from functools import partial
 from threading import Lock
 from typing import Callable
 
+import numpy as np
 import torch
+from numpy.typing import NDArray
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
 from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
-from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
+from transformers import (
+    GenerationConfig,
+    WhisperFeatureExtractor,
+    WhisperProcessor,
+    WhisperTokenizer,
+)
 
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.models.whisper_asr.config import WHISPER_MAX_INPUT_SECONDS
@@ -186,6 +193,45 @@ class WordAlignmentUnavailable(ImportError):
 
 
 WordAligner = Callable[[WhisperASRRequestData, StagePayload], PreparedResult]
+
+
+def extract_whisper_features(
+    extractor: WhisperFeatureExtractor, audio: NDArray[np.float32]
+) -> torch.Tensor:
+    """Keep Whisper's fixed encoder shape without analyzing every silent window."""
+    if (
+        type(extractor) is WhisperFeatureExtractor
+        and extractor.padding_side == "right"
+        and extractor.dither == 0
+        and extractor.padding_value == 0
+        and extractor.n_fft % 2 == 0
+    ):
+        # note (HaoyangPing0324): Centered STFT windows still see speech up to half a window past the clip.
+        hop_samples = extractor.hop_length
+        first_silent_frame = math.ceil(
+            (len(audio) + extractor.n_fft // 2) / hop_samples
+        )
+        # note (HaoyangPing0324): Keep one all-padding frame because Whisper's log floor depends on the loudest frame.
+        padded_samples = (first_silent_frame + 1) * hop_samples
+        if padded_samples < extractor.n_samples:
+            features = extractor(
+                audio,
+                sampling_rate=_WHISPER_SAMPLE_RATE,
+                max_length=padded_samples,
+                return_tensors="pt",
+            ).input_features
+            return torch.nn.functional.pad(
+                features,
+                (0, extractor.nb_max_frames - features.shape[-1]),
+                mode="replicate",
+            )
+        else:
+            pass
+    else:
+        pass
+    return extractor(
+        audio, sampling_rate=_WHISPER_SAMPLE_RATE, return_tensors="pt"
+    ).input_features
 
 
 def make_whisper_scheduler_adapters(
@@ -409,11 +455,7 @@ def make_whisper_scheduler_adapters(
         else:
             pass
         if cached_embedding is None:
-            features = processor.feature_extractor(
-                audio,
-                sampling_rate=_WHISPER_SAMPLE_RATE,
-                return_tensors="pt",
-            ).input_features
+            features = extract_whisper_features(processor.feature_extractor, audio)
         else:
             pass
 
