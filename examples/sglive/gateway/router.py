@@ -18,7 +18,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.browser import shortcut_key_names
-from gateway.executor.executor import MAX_STEPS
+from gateway.executor.executor import MOST_REPEATS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
@@ -1348,9 +1348,9 @@ async def route_request(
             and set(route) == {"action", *fields}
             and all(
                 isinstance(route[name], str)
-                and len(route[name]) <= len(str(MAX_STEPS))
+                and len(route[name]) <= len(str(MOST_REPEATS))
                 and re.fullmatch(r"[1-9][0-9]*", route[name])
-                and 2 <= int(route[name]) <= MAX_STEPS
+                and 2 <= int(route[name]) <= MOST_REPEATS
                 for name in fields
             )
         ):

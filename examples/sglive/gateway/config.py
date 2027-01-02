@@ -174,7 +174,9 @@ class Settings(BaseModel):
         "executor",
         "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
-    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=300)
+    max_steps: int = option(
+        50, "executor", "most steps in one request; 0: no limit", ge=0, le=300
+    )
     approve_all: bool = option(
         False,
         "executor",

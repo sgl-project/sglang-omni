@@ -3,7 +3,10 @@ package settings
 import "cmp"
 
 // SGLiveSteps are the limits offered for the steps of one task; the gateway takes 1 to 300.
-var SGLiveSteps = []int{10, 25, DefaultSGLiveSteps, 100, 300}
+var SGLiveSteps = []int{10, 25, DefaultSGLiveSteps, 100, 300, SGLiveNoStepLimit}
+
+// SGLiveNoStepLimit: a task takes as many steps as it needs.
+const SGLiveNoStepLimit = -1
 
 // DefaultSGLiveSteps is the limit until the user chooses one.
 const DefaultSGLiveSteps = 50

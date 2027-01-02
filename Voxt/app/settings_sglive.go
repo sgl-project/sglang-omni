@@ -76,9 +76,12 @@ func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsS
 	settingRow(c, "sglive-steps-row", title, i18n.T("At the limit, the task stops. A change closes SGLive."), func() {
 		labels := make([]string, len(sgliveStepChoices))
 		for i, steps := range sgliveStepChoices {
-			labels[i] = i18n.T("%d steps", steps)
+			labels[i] = i18n.T("No limit") // below 0
+			if steps > 0 {
+				labels[i] = i18n.T("%d steps", steps)
+			}
 		}
-		chosen := i18n.T("%d steps", state.Steps)
+		chosen := labels[max(slices.Index(sgliveStepChoices, state.Steps), 0)]
 		if ui.Select(c.Key("sglive-steps"), &chosen, labels).Label(title).Width(px(c.Theme(), 140)).Changed() {
 			actions.setSGLiveSteps(sgliveStepChoices[slices.Index(labels, chosen)])
 		}

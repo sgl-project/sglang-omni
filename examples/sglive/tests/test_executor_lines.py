@@ -478,6 +478,21 @@ def test_an_action_resets_the_count_and_asking_again_costs_no_step(
     run_script(monkeypatch, replies, check)
 
 
+def test_with_no_step_limit_a_task_goes_past_the_highest_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "MAX_STEPS", sys.maxsize)
+    # Every step has an effect: the page gets another line, so no rule ends the task.
+    keys = ["key a\n", "key b\n"] * 155
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "finished"
+        assert len(texts) == len(keys) + 1
+
+    page = "<body><script>onkeydown = e => document.body.append(e.key + ' ')</script>"
+    run_script(monkeypatch, [*keys, "done finished"], check, page)
+
+
 def test_ignore_when_asked_again_is_still_ignored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

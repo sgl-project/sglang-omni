@@ -41,7 +41,7 @@ type BarStyle struct {
 type Gateway struct {
 	Program   string
 	LogDir    string // for SGLive's session logs; "": where it likes
-	MaxSteps  int    // of one task; 0: the limit of the gateway
+	MaxSteps  int    // of one task; 0: the limit of the gateway; below 0: none
 	Style     BarStyle
 	Polish    bool          // it asks Ears for a request to be polished
 	ReadyWait time.Duration // 0: gatewayReadyWait
@@ -140,7 +140,8 @@ func (g Gateway) arguments(model Model) []string {
 		args = append(args, "--session-log-dir", g.LogDir)
 	}
 	if g.MaxSteps != 0 {
-		args = append(args, "--max-steps", strconv.Itoa(g.MaxSteps))
+		// The gateway's 0 is no limit.
+		args = append(args, "--max-steps", strconv.Itoa(max(g.MaxSteps, 0)))
 	}
 	if g.ApproveAll {
 		args = append(args, "--approve-all")

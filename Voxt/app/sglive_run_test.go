@@ -687,3 +687,17 @@ func TestSGLiveHears(t *testing.T) {
 		t.Errorf("%d recognitions", calls)
 	}
 }
+
+// TestSGLiveNoStepLimit: "No limit" goes to the gateway as its 0.
+func TestSGLiveNoStepLimit(t *testing.T) {
+	b := newBarApp(t, "")
+	b.setSGLiveSteps(settings.SGLiveNoStepLimit)
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	args := b.gateway.Runs(t)[0].Args
+	if at := slices.Index(args, "--max-steps"); at < 0 || args[at+1] != "0" {
+		t.Fatalf("arguments %q, want no limit", args)
+	}
+	b.quit()
+	b.noneLeft()
+}

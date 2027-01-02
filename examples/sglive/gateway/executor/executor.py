@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from contextlib import AbstractContextManager, AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
@@ -124,7 +125,9 @@ from playwright.async_api import JSHandle, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
-MAX_STEPS = settings.max_steps
+MAX_STEPS = settings.max_steps or sys.maxsize  # 0: no limit
+# The most clicks that can be asked for at once, also with no step limit.
+MOST_REPEATS = min(MAX_STEPS, 300)
 WAIT_ACTION_RADIUS_PX = 48
 KEY_SETTLE_S = 0.12
 SLOW_DESKTOP_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
@@ -538,9 +541,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             return self.page.acting_on(target)
 
     async def waited_for_user(self, action: dict) -> bool:
-        """Lets the user finish what both cannot do at once. False once they were in the way as often as a task has steps."""
+        """Lets the user finish what both cannot do at once. False once they were in the way once for each step allowed, at most 300 times."""
         self.user_waits += 1
-        if self.user_waits > MAX_STEPS:
+        if self.user_waits > min(MAX_STEPS, 300):
             return False
         else:
             # Note (Jiaxin Deng): a user who clicks beside a task helps with it, and the task goes on without a pause.
@@ -889,12 +892,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             terminal_eligible = first_step > 0 and not resumed
             retried_speech_step = -1
             start_step = self.step if resumed else first_step
-            steps_left = list(range(MAX_STEPS, start_step - 1, -1))
+            # The next step is added as each one is taken; a step to do again goes on top of it.
+            steps_left = [start_step] if start_step <= MAX_STEPS else []
             while steps_left:
                 await self.drop_drawing()
                 await self.may_act.unpaused.wait()
                 pauses_over = self.may_act.resumed
                 step = self.step = steps_left.pop()
+                if not steps_left and step < MAX_STEPS:
+                    steps_left.append(step + 1)
                 step_in_run = step - first_step
                 if self.drafted and self.draft_resume_step and step:
                     self.draft_resume_step = step
