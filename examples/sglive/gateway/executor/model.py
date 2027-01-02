@@ -1100,7 +1100,10 @@ class ModelCalls:
                             )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
-                            if not typed and not await self.takes_parts(command):
+                            # A Tab moves to another cell, but later parts assume the same field.
+                            if (not typed and not await self.takes_parts(command)) or (
+                                "\t" in part[0] and await self.grid_cell()
+                            ):
                                 in_parts = False
                                 continue
                             else:

@@ -40,7 +40,7 @@ def typed(html: str, text: str, read: str) -> object:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page()
             await page.set_content(html)
-            await page.locator("input").focus()
+            await page.locator("input").first.focus()
             runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
             try:
                 await runner.enter_text(text)
@@ -63,6 +63,33 @@ def test_two_rows_of_three_fill_their_cells_and_no_other() -> None:
 
 def test_one_row_of_tabs_fills_one_row() -> None:
     assert typed(GRID, "a\tb", CELLS)[0][0] == ["a", "b", "", "kept"]
+
+
+def test_tab_cannot_skip_a_day_spanning_two_rows() -> None:
+    """Tab jumped from course to room and the room name overwrote the note."""
+    table = """<table>
+    <tr><td>Math</td><td rowspan="2">Monday</td><td>A</td><td></td></tr>
+    <tr><td><input></td><td><input></td><td><input value="keep"></td></tr>
+    <tr><td>Art</td><td>Friday</td><td>C</td><td></td></tr></table>"""
+    cells, failed = typed(table, "Physics\tTuesday\tB", CELLS)
+    assert cells[1] == ["Physics", "", "keep"]
+    assert "did not move" in failed
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_enter_checks_the_column_after_a_merged_label(locked: bool) -> None:
+    """A merged label made the next column look like the starting column."""
+    table = f"""<table>
+    <tr><th>Class</th><th>Term</th><th>Course</th><th>Room</th><th>Note</th></tr>
+    <tr><td>1</td><td>Fall</td><td><input></td><td><input></td><td></td></tr>
+    <tr><td colspan="2">2 Fall</td><td><input {"disabled" if locked else ""}></td>
+    <td><input></td><td><input value="keep"></td></tr></table>
+    <script>document.onkeydown=e=>{{
+      if(e.key==="Enter")document.querySelector("tr:last-child input:enabled").focus()
+    }}</script>"""
+    cells, failed = typed(table, "Math\tA\nArt\tB", CELLS)
+    assert cells[2][1:] == (["", "", "keep"] if locked else ["Art", "B", "keep"])
+    assert bool(failed) == locked
 
 
 def test_lines_without_tabs_stay_one_text_in_the_focused_box() -> None:

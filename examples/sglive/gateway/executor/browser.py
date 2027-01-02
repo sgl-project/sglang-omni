@@ -1235,8 +1235,10 @@ class BrowserActions:
         *,
         number: ElementHandle | None = None,
         mode: Literal["type", "append", "dictate"] = "dictate",
-    ) -> None:
-        """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
+    ) -> bool:
+        """Return whether the text was entered across grid cells.
+        inserted: the text may be one line of several, which key presses would let an editor turn into a list.
+        """
         if number is not None:
             page, pending = self.page, self.untyped_dictation
             reread = True
@@ -1325,6 +1327,7 @@ class BrowserActions:
                 pass
         else:
             pass
+        return cell is not None
 
     async def grid_cell(
         self, grid: ElementHandle | None = None
@@ -1344,6 +1347,22 @@ class BrowserActions:
                         if (!grid || !row || (knownGrid && grid !== target)) return null;
                         const rows = [...grid.querySelectorAll("tr,[role=row]")];
                         if (!grid.matches("[role=grid]") && (rows.length < 3 || row.children.length < 3)) return null;
+                        const section = row.parentElement;
+                        if (cell instanceof HTMLTableCellElement && section?.rows && section.querySelector("[rowspan],[colspan]")) {
+                            const coveredUntil = [];
+                            for (const [index, line] of [...section.rows].entries()) {
+                                let column = 0;
+                                for (const entry of line.cells) {
+                                    while (coveredUntil[column] > index) column++;
+                                    if (entry === cell) return [rows.indexOf(row), column];
+                                    if (entry.rowSpan !== 1) {
+                                        const end = index + (entry.rowSpan || Infinity);
+                                        for (let i = 0; i < entry.colSpan; i++) coveredUntil[column + i] = end;
+                                    }
+                                    column += entry.colSpan;
+                                }
+                            }
+                        }
                         return [rows.indexOf(row), [...row.children].indexOf(cell)];
                     }""",
                     grid is not None,
@@ -1562,10 +1581,10 @@ class BrowserActions:
         kept = kept and await self.holds(action["typed"])
         if kept and action["text"]:
             number = await self.check_text_length(action["text"], mode="append")
-            await self.enter_text(
+            filled_grid = await self.enter_text(
                 action["text"], action["inserted"], number=number, mode="append"
             )
-            kept = not action["final"] or await self.holds(text)
+            kept = filled_grid or not action["final"] or await self.holds(text)
         else:
             pass
         if action["final"] and not kept:
