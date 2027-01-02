@@ -16,7 +16,9 @@ from huggingface_hub.errors import LocalEntryNotFoundError, RepositoryNotFoundEr
 
 import sglang_omni.platforms as platforms
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.runtime import resolve_stage_typed_kwargs
 from sglang_omni.config.schema import PipelineConfig
+from sglang_omni.models.ace_music_flash.config import AceMusicFlashPipelineConfig
 from sglang_omni.models.fish_realtime.config import FishRealtimePipelineConfig
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.registry import resolve_variant
@@ -288,6 +290,11 @@ def test_gpu_stage_factories_forward_gpu_id_into_device_spec_resolution(
 # note (lennox): forwarding into resolve_device_spec isn't the same as binding
 # its result -- this drives the real build() chain and checks what it fixed.
 ENGINE_FACTORIES = {
+    "ace_music_flash": (
+        "sglang_omni.models.ace_music_flash.engine_builder.create_ar_executor",
+        "sglang_omni.models.ace_music_flash.engine_builder",
+        "AceMusicFlashEngineBuilder",
+    ),
     "firered_tts3": (
         "sglang_omni.models.firered_tts3.stages.create_talker_executor",
         "sglang_omni.models.firered_tts3.engine_builder",
@@ -440,11 +447,15 @@ def test_engine_factories_bind_the_placed_gpu(monkeypatch, model):
     monkeypatch.setattr(
         platforms.current_platform, "device_type", "cuda", raising=False
     )
-    stage_factory_arguments = (
-        pipeline_wiring("firered_tts3", "default", "talker")
-        if model == "firered_tts3"
-        else {}
-    )
+    if model == "ace_music_flash":
+        config = pipeline_config(AceMusicFlashPipelineConfig)
+        stage_factory_arguments = resolve_stage_typed_kwargs(
+            config.stage_named("ace_music_ar")
+        )
+    elif model == "firered_tts3":
+        stage_factory_arguments = pipeline_wiring(model, "default", "talker")
+    else:
+        stage_factory_arguments = {}
 
     with pytest.raises(Stop):
         factory(model_path="unused", device=None, gpu_id=2, **stage_factory_arguments)

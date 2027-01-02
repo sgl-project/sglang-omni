@@ -17,6 +17,7 @@ model you are serving.
 
 | Model | Incremental audio | Request requirements and model-specific behavior |
 |---|---|---|
+| [ACE-Music-V1-Flash](../cookbook/ace_music_flash.md) | No | Lyrics in `input`; non-empty style caption in `instructions`; optional duration and ABC notation |
 | [Fish Audio Drama 3](../cookbook/fishaudio_drama3.md) | Yes | Text-only or voice cloning with `references` and their transcripts; `previous_takes` for editing; a request `seed` is refused |
 | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) | Via S2-Pro | Spoken turns on `/v1/realtime` |
 | [Fish Speech S2-Pro](../cookbook/fishaudio_s2_pro.md) | Yes | Text-only or voice cloning with `references` |
