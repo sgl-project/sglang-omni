@@ -63,6 +63,7 @@ from gateway.executor.click_review import (
 from gateway.executor.model import (
     CLICK_FORMAT,
     COMMAND_FORMAT,
+    FRESH_VERIFIER_FINDING_CHARS,
     REQUEST,
     ModelCalls,
     RejectedLine,
@@ -2530,12 +2531,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 and step + 1 < MAX_STEPS
                             ):
                                 has_asked_verifier = True
-                                finding = await self.fresh_verdict(shot)
+                                wrong = await self.fresh_verdict(shot)
                                 if self.stopped.is_set():
                                     return None
-                                elif finding:
+                                elif wrong:
+                                    # As after a check of the page: nothing irreversible can be done again.
+                                    rows = wrong
+                                    finding = "; ".join(wrong)
                                     history.append(
-                                        f"done   NOT YET, a separate check of the screen found: {finding}"
+                                        "done   NOT YET, a separate check of the screen found: "
+                                        f"{finding[:FRESH_VERIFIER_FINDING_CHARS]}"
                                     )
                                     communication_history_count += 1
                                     guessed = ""

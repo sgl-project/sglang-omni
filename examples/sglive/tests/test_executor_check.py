@@ -537,9 +537,18 @@ def test_a_progress_line_keeps_the_check(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def run_verified(
-    monkeypatch: pytest.MonkeyPatch, response: httpx.Response, check, events: list[dict]
+    monkeypatch: pytest.MonkeyPatch,
+    response: httpx.Response,
+    check,
+    events: list[dict],
+    replies: tuple[str, ...] = (
+        "done It is saved.",
+        SAVE + "done It is saved.",
+        "done",
+    ),
+    content: str = PLAIN,
 ) -> list[dict]:
-    """A run of PLAIN without the page check, with the verifier's requests answered by response."""
+    """A run of a page without the page check, with the verifier's requests answered by response."""
     monkeypatch.setattr(executor, "CHECKS", False)
     monkeypatch.setattr(model, "CHECKS", False)
     sent: list[dict] = []
@@ -558,9 +567,9 @@ def run_verified(
 
     run_script(
         monkeypatch,
-        ["done It is saved.", SAVE + "done It is saved.", "done"],
+        list(replies),
         check,
-        PLAIN,
+        content,
         events=events,
         on_request=connect,
     )
@@ -610,3 +619,23 @@ def test_the_done_counts_when_the_verifier_is_off_or_fails(
         assert len(texts) == 1
 
     assert len(run_verified(monkeypatch, httpx.Response(500), check, [])) == is_on
+
+
+def test_a_verifier_no_cannot_send_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor, "FRESH_VERIFIER", True)
+    events: list[dict] = []
+    verdict = "- send it | still in editor | no\nVERDICT no"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert events[-1]["status"] == "stuck"
+        assert "Missing: send it." in events[-1]["answer"]
+
+    run_verified(
+        monkeypatch,
+        httpx.Response(200, json={"choices": [{"message": {"content": verdict}}]}),
+        check,
+        events,
+        replies=(*CONFIRMED_SEND, "done Sent.", CLICK),
+        content=PAGE,
+    )

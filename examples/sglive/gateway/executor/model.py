@@ -642,8 +642,8 @@ class ModelCalls:
                 body = with_more_room(body)
         return ""
 
-    async def fresh_verdict(self, shot: bytes) -> str:
-        """What a model without the task's history found wrong; empty accepts the done, also when it cannot be asked."""
+    async def fresh_verdict(self, shot: bytes) -> list[str]:
+        """The lines a model without the task's history found wrong; none accepts the done, also when it cannot be asked."""
         try:
             asked = self.step_sent.split("\nControls:")[0]
             done = self.step_sent[self.step_sent.index("Actions already done") :]
@@ -679,18 +679,18 @@ class ModelCalls:
         # The verifier is extra: no failure of it may end the task.
         except Exception as error:
             logger.warning(f"The done was not verified: {error!r}")
-            return ""
+            return []
         if not verdicts or verdicts[-1].lower() != "no":
-            return ""
+            return []
         else:
-            wrong = "; ".join(
+            wrong = [
                 line.strip(" -")
                 for line in content.splitlines()
                 if re.search(r"(?i)\bno\W*$", line)
                 and "VERDICT" not in line.upper()
                 and not ORDERS_TO_ASSISTANTS.search(line)
-            )
-            return wrong[:FRESH_VERIFIER_FINDING_CHARS] or "something is not as asked"
+            ]
+            return wrong or ["something is not as asked | | no"]
 
     def request(self, body: dict) -> dict:
         if self.reasoning == "none":
