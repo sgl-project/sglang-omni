@@ -1,0 +1,2 @@
+config_cls: KokoroPipelineConfig
+model_path: hexgrad/Kokoro-82M

@@ -11,6 +11,7 @@ titlesonly: true
 ../ellsa2.md
 ../glm_tts.md
 ../irodori_tts.md
+../kokoro.md
 ../miburi.md
 ../sglive.md
 ```
