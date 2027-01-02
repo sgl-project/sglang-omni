@@ -191,6 +191,34 @@ func TestCapitalizedEditsStayInSuggestions(t *testing.T) {
 	}
 }
 
+// An ordinary word corrected once must not be replaced wherever it is said
+// next ("reach out" was typed "ReAct out").
+func TestOrdinaryWordsStayInSuggestions(t *testing.T) {
+	for _, tc := range []struct{ heard, term, next string }{
+		{"reach", "ReAct", "reach out to them"},
+		{"Reach", "ReAct", "Reach out to them"},
+		{"reached", "ReActed", "we reached it"},
+		{"makes", "MakeR", "it makes sense"},
+		{"stopped", "StopPad", "it stopped"},
+	} {
+		t.Run(tc.heard, func(t *testing.T) {
+			ins := insertion()
+			ins.ProfileID = "default"
+			ins.Text = tc.heard + " example"
+			lt := newLearnTest(t, saw(inField(ins.Text)), saw(inField(tc.term+" example")))
+			lt.Learn(t.Context(), ins)
+			terms, err := lt.st.Dictionary().List(t.Context(), "")
+			if err != nil || dict.Replace(tc.next, terms) != tc.next {
+				t.Fatalf("the next dictation changed: %+v, err %v", terms, err)
+			}
+			got := pending(t, lt.book)
+			if len(got) != 1 || got[0].Term != tc.term || len(got[0].Heard) != 1 || got[0].Heard[0] != tc.heard {
+				t.Fatalf("suggestions: %+v", got)
+			}
+		})
+	}
+}
+
 // These extraction rules apply to Suggestions even when auto-add is off.
 func TestSuggestionsWithoutAutoAdd(t *testing.T) {
 	for _, tc := range []struct{ before, after, heard, term string }{
