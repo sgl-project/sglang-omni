@@ -89,7 +89,21 @@ def test_enter_checks_the_column_after_a_merged_label(locked: bool) -> None:
     }}</script>"""
     cells, failed = typed(table, "Math\tA\nArt\tB", CELLS)
     assert cells[2][1:] == (["", "", "keep"] if locked else ["Art", "B", "keep"])
-    assert bool(failed) == locked
+    if locked:
+        assert "input row 2, column 1" in failed
+    else:
+        assert not failed
+
+
+@pytest.mark.parametrize("course", ["", "Math"])
+def test_a_missed_tab_reports_the_input_position(course: str) -> None:
+    """A skipped or rejected value was counted as typed when Tab missed the next cell."""
+    table = """<table role="grid"><tr><td>Monday</td>
+    <td><input value="Art" onbeforeinput="return false"></td>
+    <td><input disabled></td><td><input value="keep"></td></tr></table>"""
+    cells, failed = typed(table, f"{course}\tRoom B", CELLS)
+    assert cells == [["Monday", "Art", "", "keep"]]
+    assert "input row 1, column 2" in failed and "Typed" not in failed
 
 
 def test_lines_without_tabs_stay_one_text_in_the_focused_box() -> None:

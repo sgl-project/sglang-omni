@@ -1806,6 +1806,15 @@ class ModelCalls:
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])
+        _, _, payload = lines[0].lstrip().partition(" ")
+        if payload.lstrip(" ").startswith("\t"):
+            return {
+                "action": "unreadable",
+                "message": (
+                    "Plain text would lose the leading tab. No text was entered. "
+                    f"Use {action['action']}_json with a complete JSON string and encode the tab as \\t."
+                ),
+            }, " ".join(lines)
         text = "\n".join([action["text"], *lines[1:]])
         action["text"] = text.lstrip("\n") if action["action"] == "type" else text
         try:

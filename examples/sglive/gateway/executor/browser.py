@@ -1433,8 +1433,8 @@ class BrowserActions:
                     await page.keyboard.press("Tab" if right else "Enter")
                     if await self.grid_cell(expected, value=value) is None:
                         raise PlaywrightError(
-                            f"Typed {down} rows and {right} cells, then the focus did not move to the next cell. "
-                            "Check the cells and type the rest one at a time"
+                            f"The focus did not move as expected for input row {down + 1}, column {right + 1}. "
+                            "Check the cells and type any missing values one at a time."
                         )
                 self.check_typing(page, generation)
                 await page.keyboard.type(value)
