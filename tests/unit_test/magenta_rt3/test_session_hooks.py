@@ -301,3 +301,51 @@ def test_an_update_applies_from_its_input_position_not_on_arrival(hooks):
     for _ in range(3):
         assert session.ingest_unit(silence).payload.data["controls"] is None
     assert session.ingest_unit(silence).payload.data["controls"]["seed"] == 3
+
+
+@pytest.mark.parametrize("output_channels", [1, 2])
+def test_single_format_batch_emits_the_same_samples_as_a_mixed_batch(
+    hooks: tuple[IngestHooks, MagentaRT3Hooks], output_channels: int
+) -> None:
+    ingest, generate_mixed = hooks
+    mixed_mono = Session(ingest, generate_mixed, "mono", {}, output_channels=1)
+    mixed_stereo = Session(ingest, generate_mixed, "stereo", {}, output_channels=2)
+    generate_single = MagentaRT3Hooks(create_engine(max_rows=2))
+    single = Session(
+        ingest, generate_single, "single", {}, output_channels=output_channels
+    )
+
+    frames = [pcm16(frame) for frame in music_like_input(3, seed=1).split(1)] + [b""]
+    for pcm in frames:
+        generate_single.append_batch([single.ingest_unit(pcm, eos=not pcm)])
+        generate_mixed.append_batch(
+            [
+                session.ingest_unit(pcm, eos=not pcm)
+                for session in (mixed_mono, mixed_stereo)
+            ]
+        )
+
+    reference = mixed_mono if output_channels == 1 else mixed_stereo
+    assert single.emitted == reference.emitted
+
+
+def test_next_batch_does_not_overwrite_priming_batch_input_buffer(
+    hooks: tuple[IngestHooks, MagentaRT3Hooks], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A priming-only batch skips D2H sync, so the next batch must not overwrite the input buffer handed to engine.step."""
+    ingest, generate = hooks
+    session = Session(ingest, generate, "a", {})
+    waveform = music_like_input(2, seed=2)
+    step = generate.engine.step
+    captured_inputs: list[torch.Tensor] = []
+
+    def record_step(rows: list[int], frame_input: torch.Tensor) -> torch.Tensor:
+        captured_inputs.append(frame_input)
+        return step(rows, frame_input)
+
+    monkeypatch.setattr(generate.engine, "step", record_step)
+    generate.append_batch([session.ingest_unit(pcm16(waveform[0:1]))])
+    priming_snapshot = captured_inputs[0].clone()
+    generate.append_batch([session.ingest_unit(pcm16(waveform[1:2]))])
+    assert not torch.equal(priming_snapshot, captured_inputs[1])
+    assert torch.equal(captured_inputs[0], priming_snapshot)

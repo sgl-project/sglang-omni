@@ -6,6 +6,7 @@ import wave
 
 import pytest
 
+from sglang_omni.client.client import Client
 from sglang_omni.models.magenta_rt3.config import (
     INGEST_STAGE,
     MagentaRT3SessionPipelineConfig,
@@ -15,17 +16,25 @@ from sglang_omni.models.magenta_rt3.realtime import (
     MagentaRT3RealtimeAdapter,
     create_realtime_deployment,
 )
-from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import CONFIGURE
+from sglang_omni.proto.session import (
+    OutputChunk,
+    SessionIdentity,
+    SessionLimits,
+    TimedChunk,
+)
+from sglang_omni.proto.streams import AUDIO, CONFIGURE, PCM16
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    OutputEvent,
     ResponseFinished,
     ResponseStarted,
 )
+from sglang_omni.serve.realtime.output_buffer import ENVELOPE_BYTES
 from sglang_omni.serve.realtime.schema import AudioReference
-from sglang_omni.serve.realtime.types import ProtocolError
+from sglang_omni.serve.realtime.types import OutputBudgetError, ProtocolError, Unit
+from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 MONO_AUDIO = {
     "input": {"format": {"type": "audio/pcm", "rate": 48_000}},
@@ -244,3 +253,58 @@ def test_negotiation_grants_stereo_in_and_out():
             "CREATED",
             {"audio": {"input": {"format": {**stereo_format, "channels": 3}}}},
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fits", [True, False], ids=["fits", "over-budget"])
+async def test_pcm_wire_budget_and_early_audio(
+    monkeypatch: pytest.MonkeyPatch, fits: bool
+) -> None:
+    client = FakeSessionClient(auto_done=False)
+    pcm = bytes(3840)
+
+    async def append_frame(
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        *,
+        ready_timestamp_ns: int | None = None,
+        ready_run_id: str | None = None,
+    ) -> int:
+        client.emit(AUDIO, PCM16, pcm, input_seq=chunk.seq)
+        return chunk.seq
+
+    monkeypatch.setattr(client, "append_session", append_frame)
+    adapter = MagentaRT3RealtimeAdapter(
+        Client(client),
+        session_limits=SessionLimits(
+            max_output_bytes=2 * ENVELOPE_BYTES
+            + len(base64.b64encode(pcm))
+            - int(not fits)
+        ),
+    )
+    audio_ready = asyncio.Event()
+    events: list[OutputEvent] = []
+
+    async def record(event: OutputEvent, unit: Unit | None = None) -> None:
+        events.append(event)
+        if isinstance(event, AudioDelta):
+            audio_ready.set()
+        else:
+            pass
+
+    await adapter.open("music", {"audio": MONO_AUDIO}, record)
+    unit = Unit(index=0, start_sample=0, pcm=pcm, real_samples=1920)
+    processing = asyncio.create_task(adapter.process(unit))
+    try:
+        if fits:
+            await asyncio.wait_for(audio_ready.wait(), timeout=5)
+            assert isinstance(events[1], AudioDelta) and events[1].pcm == pcm
+            assert not processing.done()
+            client.done(unit.pipeline_sequence)
+            assert await processing == unit.real_samples
+        else:
+            with pytest.raises(OutputBudgetError, match="output budget"):
+                await asyncio.wait_for(processing, timeout=5)
+            assert events == []
+    finally:
+        await adapter.close()

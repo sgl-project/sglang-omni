@@ -9,6 +9,7 @@ import time
 
 import torch
 
+from sglang_omni.models.magenta_rt3.architecture import MASKED_TOKEN
 from sglang_omni.models.magenta_rt3.components.depthformer import (
     MagentaRT3LanguageModel,
     MagentaRT3StreamState,
@@ -23,11 +24,9 @@ GRAPH_WARMUP_STEPS = 2
 
 
 class MagentaRT3FrameRunner:
-    """Steps batch_size rows of one state, chosen per call; every other row is untouched.
+    """Steps batch_size rows of one state in place, chosen per call; every other row is untouched.
 
-    The step gathers the chosen rows, runs one frame on them and scatters them
-    back. Every call steps exactly batch_size distinct rows, so the kernels, and
-    with them each row's result, do not depend on how many rows the caller needs.
+    Every call steps exactly batch_size distinct rows directly against their live KV cache slots, so the kernels, and with them each row's result, do not depend on how many rows the caller needs.
     """
 
     def __init__(
@@ -44,7 +43,13 @@ class MagentaRT3FrameRunner:
         self.batch_size = batch_size
         device = state.frame_index.device
         self.row_indices = torch.arange(batch_size, device=device)
-        self.audio_codes = torch.full_like(state.audio_codes[:batch_size], -1)
+        self.audio_codes = torch.full(
+            (batch_size, model.config.input_audio_codebooks),
+            MASKED_TOKEN,
+            dtype=torch.long,
+            device=device,
+        )
+        self.depth_cache = model.allocate_depth_cache(batch_size)
         self.graph: ReplayableGraph | None = None
         self.output_codes = self.run_rows()
         graph_backend = current_platform.get_device_graph_backend(device)
@@ -77,11 +82,9 @@ class MagentaRT3FrameRunner:
 
     @torch.inference_mode()
     def run_rows(self) -> torch.Tensor:
-        selected = self.state.select_rows(self.row_indices)
-        selected.audio_codes.copy_(self.audio_codes)
-        self.model.step(selected)
-        self.state.store_rows(self.row_indices, selected)
-        return selected.output_codes
+        return self.model.step(
+            self.state, self.row_indices, self.audio_codes, self.depth_cache
+        )
 
     @torch.inference_mode()
     def step(

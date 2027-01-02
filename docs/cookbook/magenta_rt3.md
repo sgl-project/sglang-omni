@@ -20,6 +20,8 @@ python -m sglang_omni.cli serve \
 
 Add `--max_sessions N` (default `4`) to change how many concurrent realtime sessions the server admits.
 
+The generate stage waits up to `gather_window_ms` (default `10`) for the other streaming sessions whose next frame is due within that time, so that it runs in the same model step; a session that has sent no audio yet, has ended or stopped streaming, or runs out of phase by more than the window is not waited for. `--mrt3.factory.gather_window_ms 0` steps whatever is ready.
+
 Start the offline file-to-file server:
 
 ```bash

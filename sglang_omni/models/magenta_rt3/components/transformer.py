@@ -18,12 +18,13 @@ from torch.nn import functional
 
 @dataclass(kw_only=True)
 class AttentionCache:
-    """One layer's cache, [batch, heads, slots, head_dimension]; the step writes write_slots."""
+    """One layer's cache, [rows, heads, slots, head_dimension]; when row_indices is set, the step reads and writes only those rows."""
 
     keys: torch.Tensor
     values: torch.Tensor
     write_slots: torch.Tensor
     key_valid: torch.Tensor
+    row_indices: torch.Tensor | None = None
 
 
 @dataclass(kw_only=True)
@@ -205,15 +206,28 @@ class TransformerLayer(nn.Module):
         ).unbind(1)
         queries = queries * self.query_scale
         values = query_key_value[:, 2]
-        slot_index = self_attention_cache.write_slots.view(batch_size, 1, 1, 1).expand(
-            heads_shape
-        )
-        self_attention_cache.keys.scatter_(2, slot_index, keys)
-        self_attention_cache.values.scatter_(2, slot_index, values)
+        if self_attention_cache.row_indices is None:
+            slot_index = self_attention_cache.write_slots.view(
+                batch_size, 1, 1, 1
+            ).expand(heads_shape)
+            self_attention_cache.keys.scatter_(2, slot_index, keys)
+            self_attention_cache.values.scatter_(2, slot_index, values)
+            cache_keys = self_attention_cache.keys
+            cache_values = self_attention_cache.values
+        else:
+            row_indices = self_attention_cache.row_indices
+            self_attention_cache.keys[
+                row_indices, :, self_attention_cache.write_slots
+            ] = keys.squeeze(2)
+            self_attention_cache.values[
+                row_indices, :, self_attention_cache.write_slots
+            ] = values.squeeze(2)
+            cache_keys = self_attention_cache.keys.index_select(0, row_indices)
+            cache_values = self_attention_cache.values.index_select(0, row_indices)
         context = attend(
             queries,
-            self_attention_cache.keys,
-            self_attention_cache.values,
+            cache_keys,
+            cache_values,
             self_attention_cache.key_valid,
             self.self_attention_sink_scalars,
             distance_weights,
@@ -231,10 +245,20 @@ class TransformerLayer(nn.Module):
             )
             queries = functional.linear(normed, self.cross_attention_query_weight)
             queries = apply_rotary(queries.view(heads_shape), angles) * self.query_scale
+            if cross_attention_cache.row_indices is None:
+                cross_keys = cross_attention_cache.keys
+                cross_values = cross_attention_cache.values
+            else:
+                cross_keys = cross_attention_cache.keys.index_select(
+                    0, cross_attention_cache.row_indices
+                )
+                cross_values = cross_attention_cache.values.index_select(
+                    0, cross_attention_cache.row_indices
+                )
             context = attend(
                 queries,
-                cross_attention_cache.keys,
-                cross_attention_cache.values,
+                cross_keys,
+                cross_values,
                 cross_attention_cache.key_valid,
                 self.cross_attention_sink_scalars,
                 None,
