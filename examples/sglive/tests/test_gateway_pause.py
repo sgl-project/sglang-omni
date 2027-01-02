@@ -488,3 +488,30 @@ def test_the_next_step_after_a_spoken_pause_is_shown(
             assert not bar.pending_command
 
     asyncio.run(run())
+
+
+def test_a_short_stop_over_a_reply_shows_the_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            gateway.transcribe = AsyncMock(return_value="停下")
+            await gateway.hear_held_audio([b"sound"], 0.0)
+            assert events(gateway) == ["user_text", "paused"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["别停下", "不要，停下来", "别，暂停", "不能停", "Wait, don't cancel the task."],
+)
+def test_words_against_stopping_do_not_pause(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            await hear(gateway, text)
+            assert not gateway.user_paused
+
+    asyncio.run(run())

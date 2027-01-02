@@ -834,6 +834,8 @@ class Speech:
             await self.stop("voice", since)
         else:
             if self.is_spoken_pause(text):
+                await self.broadcast(self.transcript(text, False))
+                self.show_request(text)
                 await self.pause_task(text)
             else:
                 pass
