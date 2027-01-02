@@ -49,5 +49,8 @@ async def close_websocket(websocket: WebSocket) -> None:
         except WebSocketDisconnect:
             # note (Qing Guo): A client that vanishes during the close leaves nothing to close.
             pass
+        except RuntimeError:
+            # note (wwyi1828): The server has already closed the socket, for example after unanswered pings.
+            pass
     else:
         pass

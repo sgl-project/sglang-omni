@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketState
 from sglang_omni.client import Client, ClientError
 from sglang_omni.client.audio import DEFAULT_SAMPLE_RATE
 from sglang_omni.serve.protocol import CreateSpeechRequest, SpeechStreamSessionConfig
+from sglang_omni.serve.realtime.task_cleanup import close_websocket
 from sglang_omni.serve.speech_errors import (
     SpeechAPIError,
     bad_request,
@@ -101,6 +102,8 @@ class SpeechWebSocketSession:
             else:
                 pass
             await self.message_loop()
+        except WebSocketDisconnect:
+            logger.info(f"Speech WebSocket ended early: {self.session_id}")
         finally:
             await self.teardown()
 
@@ -580,6 +583,9 @@ class SpeechWebSocketSession:
                 > MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION
             ):
                 self.closed = True
+                logger.warning(
+                    f"Closing speech WebSocket {self.session_id}: too much input arrived during generation"
+                )
                 raise WebSocketDisconnect
             else:
                 pass
@@ -659,7 +665,11 @@ class SpeechWebSocketSession:
             return
         else:
             pass
-        await self.websocket.send_text(json.dumps(payload))
+        try:
+            await self.websocket.send_text(json.dumps(payload))
+        except RuntimeError as exc:
+            # note (wwyi1828): The server has already closed the socket, for example after unanswered pings.
+            raise WebSocketDisconnect from exc
 
     async def send_error(self, error: SpeechAPIError) -> None:
         await self.send_json(speech_websocket_error_payload(error))
@@ -695,7 +705,7 @@ class SpeechWebSocketSession:
             else:
                 pass
             raise
-        except Exception as exc:
+        except RuntimeError as exc:
             if active_request_id is not None:
                 await self.abort_request(active_request_id)
             else:
@@ -726,13 +736,7 @@ class SpeechWebSocketSession:
     async def teardown(self) -> None:
         self.closed = True
         await self.abort_active_request()
-        if (
-            self.websocket.application_state == WebSocketState.CONNECTED
-            and self.websocket.client_state == WebSocketState.CONNECTED
-        ):
-            await self.websocket.close()
-        else:
-            pass
+        await close_websocket(self.websocket)
 
 
 def speech_error_from_exception(exc: Exception) -> SpeechAPIError:
