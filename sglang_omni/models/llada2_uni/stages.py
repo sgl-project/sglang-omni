@@ -15,6 +15,7 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from typing_extensions import NotRequired, TypedDict
 
 from sglang_omni.models.llada2_uni.bootstrap import (
+    MUSA_CFG_ATTENTION_BACKEND,
     create_dllm_thinker_scheduler,
     register_llada2_uni_cfg,
 )
@@ -170,14 +171,16 @@ def create_sglang_dllm_thinker_executor_from_config(
     resolved_gpu_id = concrete_device.index or 0
 
     overrides: dict[str, object] = {
-        "attention_backend": "flashinfer",
-        "disable_cuda_graph": True,
+        "attention_backend": "fa3" if concrete_device.type == "musa" else "flashinfer",
+        "disable_cuda_graph": concrete_device.type != "musa",
         "sampling_backend": "pytorch",
     }
     if dllm_algorithm == "LowConfidenceCFG":
         register_llada2_uni_cfg()
         if concrete_device.type == "xpu":
             overrides["attention_backend"] = TRITON_CFG_ATTENTION_BACKEND
+        elif concrete_device.type == "musa":
+            overrides["attention_backend"] = MUSA_CFG_ATTENTION_BACKEND
         else:
             overrides["attention_backend"] = CFG_ATTENTION_BACKEND
         overrides["dllm_fdfo"] = False

@@ -14,6 +14,7 @@ from sglang.srt.environ import envs
 from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import is_musa
 
 from sglang_omni.models.llada2_uni.cfg_attention_backend import (
     CFG_ATTENTION_BACKEND,
@@ -32,6 +33,15 @@ from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.dllm_scheduler import DllmScheduler
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
+if is_musa():
+    from sglang_omni.models.llada2_uni.cfg_attention_backend_musa import (
+        register_llada2_cfg_musa_backend,
+    )
+else:
+    pass
+
+MUSA_CFG_ATTENTION_BACKEND = "llada2_uni_cfg_musa"
+
 
 def register_llada2_uni_cfg() -> None:
     """Call before build_server_args for the omni LowConfidenceCFG variant.
@@ -39,8 +49,12 @@ def register_llada2_uni_cfg() -> None:
     The text-only LowConfidence variant does not need this registration.
     """
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
-    register_llada2_cfg_flashinfer_backend()
-    register_llada2_cfg_triton_backend()
+    if is_musa():
+        register_llada2_cfg_musa_backend(MUSA_CFG_ATTENTION_BACKEND)
+        LowConfidenceCFG.supported_attention_backends = (MUSA_CFG_ATTENTION_BACKEND,)
+    else:
+        register_llada2_cfg_flashinfer_backend()
+        register_llada2_cfg_triton_backend()
 
 
 def validate_cfg(server_args: ServerArgs) -> None:
@@ -50,14 +64,14 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     register_llada2_uni_cfg()
-    if any(
-        backend not in (CFG_ATTENTION_BACKEND, TRITON_CFG_ATTENTION_BACKEND)
-        for backend in attention_backends_of(cfg)
-    ):
-        raise ValueError(
-            f"LowConfidenceCFG requires {CFG_ATTENTION_BACKEND} or "
-            f"{TRITON_CFG_ATTENTION_BACKEND}"
-        )
+    attention_backends = attention_backends_of(cfg)
+    allowed_backends = (
+        LowConfidenceCFG.supported_attention_backends
+        if is_musa()
+        else (CFG_ATTENTION_BACKEND, TRITON_CFG_ATTENTION_BACKEND)
+    )
+    if any(backend not in allowed_backends for backend in attention_backends):
+        raise ValueError(f"LowConfidenceCFG requires {' or '.join(allowed_backends)}")
     else:
         pass
     if cfg.dllm_fdfo:
@@ -65,7 +79,7 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     if (
-        TRITON_CFG_ATTENTION_BACKEND in attention_backends_of(cfg)
+        TRITON_CFG_ATTENTION_BACKEND in attention_backends
         and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
     ):
         raise ValueError(
@@ -75,7 +89,8 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     if (
-        envs.SGLANG_FLASHINFER_USE_PAGED.get()
+        CFG_ATTENTION_BACKEND in attention_backends
+        and envs.SGLANG_FLASHINFER_USE_PAGED.get()
         and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
     ):
         raise ValueError(

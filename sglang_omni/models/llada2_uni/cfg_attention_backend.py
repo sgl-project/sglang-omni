@@ -16,8 +16,9 @@ from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc, window_write_locs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
+from sglang.srt.utils import is_musa
 
-if find_spec("flashinfer") is not None:
+if not is_musa() and find_spec("flashinfer") is not None:
     from flashinfer.cascade import merge_state
     from flashinfer.prefill import BatchPrefillWithRaggedKVCacheWrapper
 else:
