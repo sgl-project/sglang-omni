@@ -48,6 +48,13 @@ from sglang_omni.relay.base import Relay, RelayOperation
 
 logger = logging.getLogger(__name__)
 
+PAGED_KV_TRANSPORTS = frozenset(
+    {
+        TransportKind.CUDA_IPC,
+        TransportKind.MOONCAKE,
+    }
+)
+
 
 class KVTransferCancelled(RuntimeError):
     """Request-scoped cancellation of an outbound paged-KV transfer."""
@@ -458,10 +465,10 @@ class CommEngine:
                 pass
 
             transport = self.router.outbound(to_stage)
-            if transport is not TransportKind.CUDA_IPC:
+            if transport not in PAGED_KV_TRANSPORTS:
                 raise NotImplementedError(
-                    "paged KV transfer currently supports only cuda_ipc; topology "
-                    f"selected {transport.value}"
+                    "paged KV transfer currently supports only cuda_ipc and mooncake; "
+                    f"topology selected {transport.value}"
                 )
             else:
                 pass
@@ -693,11 +700,11 @@ class CommEngine:
         else:
             pass
         transport = self.router.inbound(message.from_stage)
-        if transport is not TransportKind.CUDA_IPC:
+        if transport not in PAGED_KV_TRANSPORTS:
             return self.kv_ready_failure(
                 message,
-                "paged KV transfer currently supports only cuda_ipc; topology "
-                f"selected {transport.value}",
+                "paged KV transfer currently supports only cuda_ipc and mooncake; "
+                f"topology selected {transport.value}",
             )
         else:
             pass
@@ -770,10 +777,10 @@ class CommEngine:
         request_id: str,
         data_ref: DataRef,
     ) -> None:
-        if data_ref.transport is not TransportKind.CUDA_IPC:
+        if data_ref.transport not in PAGED_KV_TRANSPORTS:
             raise NotImplementedError(
-                "paged KV transfer currently supports only cuda_ipc; data_ref "
-                f"uses {data_ref.transport.value}"
+                "paged KV transfer currently supports only cuda_ipc and mooncake; "
+                f"data_ref uses {data_ref.transport.value}"
             )
         else:
             pass
