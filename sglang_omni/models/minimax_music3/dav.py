@@ -10,12 +10,21 @@ from types import MethodType
 import torch
 from torch import Tensor, nn
 
+from .snake_kernel import can_use_triton_snake, fused_snake
 
-def snake(x: Tensor, alpha: Tensor) -> Tensor:
+
+def snake_eager(x: Tensor, alpha: Tensor) -> Tensor:
     shape = x.shape
     flat = x.reshape(shape[0], shape[1], -1)
     flat = flat + (alpha + 1e-9).reciprocal() * torch.sin(alpha * flat).pow(2)
     return flat.reshape(shape)
+
+
+def snake(x: Tensor, alpha: Tensor) -> Tensor:
+    if can_use_triton_snake(x, alpha):
+        return fused_snake(x, alpha)
+    else:
+        return snake_eager(x, alpha)
 
 
 class Snake1d(nn.Module):
