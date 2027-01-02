@@ -2764,6 +2764,7 @@ class Routing:
                         pass
                 else:
                     if route["action"] == "type_text" and typing_target is not None:
+                        self.executor.typing_requested_at = started
                         await self.fast(route, route_ms, key_target=typing_target)
                     else:
                         await self.fast(route, route_ms)
