@@ -6,6 +6,8 @@ Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text
 
 MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5_5_*.yaml`. The hybrid backbone needs about 72 GB for BF16 weights and cannot restore its linear-attention state from the radix cache, so the single-GPU configurations target a large-memory GPU, the TP=2 configurations spread the thinker across 2x H100 80GB servers, and every configuration disables the radix cache. Replace each `model_path` placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.
 
+For 4-bit weights, set `model_path` to the [AWQ](https://huggingface.co/openbmb/MiniCPM-o-5_5-AWQ) or [GPTQ](https://huggingface.co/openbmb/MiniCPM-o-5_5-GPTQ) checkpoint directory. For full duplex, set `reference_audio` to an existing WAV file, such as `assets/ref_audio_en.wav` from the BF16 checkpoint.
+
 | Mode | Example configuration |
 |---|---|
 | Chat (text output) | `examples/configs/minicpm_o5_5_chat.yaml` or `examples/configs/minicpm_o5_5_chat_tp2.yaml` |

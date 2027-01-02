@@ -18,6 +18,7 @@ import pytest
 import torch
 from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsMetadata
+from sglang.srt.layers.quantization.compressed_tensors.utils import should_ignore_layer
 from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -40,6 +41,7 @@ from sglang_omni.models.minicpm_o.duplex_sampler import (
     verify_drafts,
     verify_drafts_sequential,
 )
+from sglang_omni.models.minicpm_o.hf_config import MiniCPMOConfig
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
     MiniCPMODuplexSampling,
@@ -891,6 +893,25 @@ def test_linear_drafts_apply_repetition_penalty_in_verify_on_cuda(
     with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
         model_runner = bootstrap_module.create_thinker_scheduler(server_args)
     assert model_runner.speculative_repetition_penalty_owner == penalty_owner
+
+
+def test_thinker_quantization_excludes_dense_projections() -> None:
+    """5.5 checkpoints lost dense exclusions when the loader stripped the LLM prefix."""
+    thinker = thinker_module.MiniCPMOThinkerForCausalLM
+    config = MiniCPMOConfig(attention_bias=False, text_model_type="qwen3_5_moe_text")
+    mapper = thinker.get_hf_to_sglang_mapper(config)
+    assert mapper is not None
+    ignore = mapper.apply_list(
+        [
+            "llm.model.layers.0.linear_attn.in_proj_qkv",
+            "llm.model.layers.0.linear_attn.in_proj_z",
+            "llm.model.layers.0.mlp.shared_expert.down_proj",
+        ]
+    )
+    packed = thinker.packed_modules_mapping
+    assert should_ignore_layer("layers.0.linear_attn.in_proj_qkvz", ignore, packed)
+    assert should_ignore_layer("layers.0.mlp.shared_expert.down_proj", ignore, packed)
+    assert not should_ignore_layer("layers.0.mlp.experts.0.down_proj", ignore, packed)
 
 
 @pytest.mark.parametrize(
