@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import ClassVar
 
 import torch
 from safetensors import safe_open
@@ -245,8 +244,6 @@ class RowParallelProjection(RowParallelLinear):
 
 
 class TensorParallelSenseNovaModel(NEOChatModel):
-    param_names_mapping: ClassVar[dict[str, str]] = {}
-
     def __init__(self, config: NEOChatConfig) -> None:
         language = config.llm_config
         super().__init__(config)

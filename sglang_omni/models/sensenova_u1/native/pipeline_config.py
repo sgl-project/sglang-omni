@@ -78,6 +78,13 @@ def check_tensor_parallel_size(
         pass
 
 
+def check_lora_support(server_args: ServerArgs) -> None:
+    if (server_args.component_residency or {}).get("model") == LAYERWISE_OFFLOAD:
+        raise ValueError("SenseNova LoRA does not support model=layerwise-offload.")
+    else:
+        pass
+
+
 def is_runtime_option_requested(
     option_value: (
         str
@@ -203,14 +210,11 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
             )
         else:
             pass
-        if server_args.lora_path:
-            raise ValueError(
-                "SenseNovaU1Pipeline does not support LoRA adapters yet. "
-                "Please omit --lora-path."
-            )
+        set_compatible_runtime_defaults(server_args)
+        if server_args.lora_path is not None:
+            check_lora_support(server_args)
         else:
             pass
-        set_compatible_runtime_defaults(server_args)
         for component_name, residency_mode in (
             server_args.component_residency or {}
         ).items():

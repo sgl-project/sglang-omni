@@ -4,6 +4,8 @@ This package registers SenseNova-U1.5 with SGLang's native multimodal generation
 
 ## Run
 
+For the official V1 and V2 adapters, see the [SenseNova 8-step LoRA guide](../../../docs/cookbook/sensenova_lora.md).
+
 Use a source installation of Omni and a SGLang version with `register_pipeline` and `SGLANG_EXTERNAL_MODEL_PACKAGE` support.
 
 ```bash

@@ -7,6 +7,7 @@ from typing import Callable, Optional, Union
 import torch
 import torch._dynamo
 import torch.nn.functional as F
+from sglang.multimodal_gen.runtime.layers.lora.linear import BaseLayerWithLoRA
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.srt.utils import is_cpu, is_xpu
 from torch import nn
@@ -317,6 +318,7 @@ class Qwen3MLP(nn.Module):
             and packed.dtype == reference.dtype
             and packed.untyped_storage().data_ptr()
             == reference.untyped_storage().data_ptr()
+            == self.up_proj.weight.untyped_storage().data_ptr()
         ):
             return packed
 
@@ -340,7 +342,11 @@ class Qwen3MLP(nn.Module):
             or self.config.hidden_act != "silu"
         ):
             return False
-        return hasattr(torch.ops.npu, "npu_swiglu")
+        # note (Wes): Packing reads the weights directly and skips any LoRA updates applied in forward.
+        return hasattr(torch.ops.npu, "npu_swiglu") and not any(
+            isinstance(projection, BaseLayerWithLoRA) and projection.lora_active
+            for projection in (self.gate_proj, self.up_proj)
+        )
 
     def forward(self, x):
         if self.can_use_npu_fused_mlp(x):
