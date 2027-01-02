@@ -24,8 +24,6 @@ from gateway.session.phrases import (
     OWN_NAME,
     ends_task,
     in_simplified,
-    is_action_ban_stop,
-    is_send_ban_stop,
     is_stop,
     names_sglive,
     without_stop,
@@ -49,9 +47,14 @@ OBJECTION = re.compile(
     rf"{PAUSE}(?:不对|说错了|错了|(?:that(?:['’]s| is) )?(?:wrong|not right)))",
     re.IGNORECASE,
 )
+LEAD_IN = (
+    r"(?:(?:(?<![a-z])(?:ok(?:ay)?|please|hey|so|now|no)(?![a-z])|"
+    r"好[了的]?|行了?|可以了?|够了|不?对|不是|不(?=[,，、 ])|嗯|啊|哎|喂|诶|那)[,，、 ]*){0,3}"
+)
 REFUSAL = re.compile(
-    rf"{ADDRESSEE}(?:{PAUSE})?(?:请?先?(?:不要|别)再?|(?:please )?(?:do not|don['’]?t) )"
-    r"(.+?)(?: it)?(?: yet|了)?",
+    rf"{LEAD_IN}(?:{OWN_NAME}[,， ]*{LEAD_IN})?(?:{PAUSE})?"
+    r"(?:请?先?(?:不要|别)再?|(?:please )?(?:do not|don['’]?t) )"
+    r"(.+?)(?: it)?(?: yet|了)?(?:[,，、 ]*(?:先?(?:等等|等一下|停一下)|wait\b))?",
     re.IGNORECASE,
 )
 
@@ -80,31 +83,27 @@ def record_transcript(speech: TaskSpeech, text: str) -> None:
         else:
             pass
         # Note (Zihao Wang): a correction may end in a refusal, but a name before a comma can address somebody else.
-        refusal = REFUSAL.fullmatch(change.strip())
+        candidates = [change.strip()]
         parts = re.split(r"[,，;；]", change, maxsplit=1)
-        if (
-            not refusal
-            and len(parts) == 2
-            and CORRECTION.search(parts[0])
-            and not QUOTE.search(change)
-        ):
-            refusal = REFUSAL.fullmatch(parts[1].strip())
+        if len(parts) == 2 and CORRECTION.search(parts[0]) and not QUOTE.search(change):
+            candidates.append(parts[1].strip())
         else:
             pass
-        if not refusal:
-            continue
-        else:
-            action = refusal[1]
-        risk = RISKY.match(action)
-        if action == "发" or (risk and not re.match(r"[a-zA-Z]", action[risk.end() :])):
+        if any(
+            (refusal := REFUSAL.fullmatch(part))
+            and (
+                refusal[1] == "发"
+                or (
+                    (risk := RISKY.match(refusal[1]))
+                    and not re.match(r"[a-zA-Z]", refusal[1][risk.end() :])
+                )
+            )
+            for part in candidates
+        ):
             speech.refused = True
             break
         else:
             pass
-    if not speech.refused and is_send_ban_stop(text):
-        speech.refused = True
-    else:
-        pass
 
 
 class FirstWords(AsrPartials):
@@ -201,7 +200,7 @@ class FirstWords(AsrPartials):
             return
         elif ends_task(text):
             self.hold(gateway.hearing, text)
-        elif is_stop(text) and not is_action_ban_stop(text):
+        elif is_stop(text):
             return
         elif (speech := self.task_speech()) is not None:
             permission = gateway.executor.may_act
@@ -250,7 +249,7 @@ class FirstWords(AsrPartials):
             await self.hear(text, is_final=False)
         elif ends_task(text):
             self.hold(speech, text)
-        elif is_stop(text) and not is_action_ban_stop(text):
+        elif is_stop(text):
             return
         else:
             await self.judge(text)
@@ -274,13 +273,9 @@ class FirstWords(AsrPartials):
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None
-        raw_verdict = verdict
         verdict = without_stop(verdict)
         if speech is not gateway.hearing or gateway.locked_task() is None:
             return
-        elif raw_verdict == "stop" and is_action_ban_stop(text):
-            # Keep an irreversible step held back without pausing the whole task when voice stops are off.
-            gateway.read_early(speech, "stop", text)
         else:
             gateway.read_early(speech, verdict, text)
         if verdict == "stop":
