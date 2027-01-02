@@ -2017,6 +2017,7 @@ def test_a_scroll_on_a_page_that_hangs_still_succeeds():
         "deadline-resumed",
         "deadline-stop",
         "changed_twice",
+        "changed_twice_expired",
         "expired-changed",
     ],
 )
@@ -2090,6 +2091,8 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 shot = await screenshot()
                 if len(frames) == 2:
                     normal_shots.append(shot)
+                elif len(frames) == 3 and scenario == "changed_twice_expired":
+                    normal_shots.append(shot)
                 elif len(frames) == 1:
                     fallback_shots.append(shot)
                 return shot
@@ -2151,7 +2154,10 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 if (
                     proposing
                     or (scenario == "changed" and len(frames) == 2)
-                    or (scenario == "changed_twice" and len(frames) in (2, 3))
+                    or (
+                        scenario in ("changed_twice", "changed_twice_expired")
+                        and len(frames) in (2, 3)
+                    )
                 ):
                     proposing = False
                     if scenario == "unavailable":
@@ -2165,6 +2171,8 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                             page, runner.tabs.generation, runner.may_act.generation
                         )
                         assert time.monotonic() < deadline
+                    elif scenario == "changed_twice_expired" and len(frames) == 3:
+                        self.started_at -= 0.2
                     elif scenario == "popup-during":
                         runner.tabs.opening.add(popup)
                     refreshes.append(sample)
@@ -2213,6 +2221,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     if scenario in (
                         "changed",
                         "changed_twice",
+                        "changed_twice_expired",
                         "slow-changed",
                         "deadline-changed",
                         "deadline-after-failed",
@@ -2237,6 +2246,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         in (
                             "changed",
                             "changed_twice",
+                            "changed_twice_expired",
                             "slow-changed",
                             "deadline-changed",
                             "deadline-after-failed",
@@ -2250,16 +2260,32 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 ):
                     assert not any(e.get("status") == "completed" for e in events)
                     yield "click 500 500 Finish\n"
-                elif scenario == "changed_twice" and len(frames) == 3:
+                elif (
+                    scenario in ("changed_twice", "changed_twice_expired")
+                    and len(frames) == 3
+                ):
                     assert frames[-1] == refreshes[0].data
                     assert not any(e.get("status") == "completed" for e in events)
                     await page.evaluate("document.body.style.background = 'purple'")
-                    yield "done second old answer\n"
+                    proposing = True
+                    yield "progress Checking again\nnote Page changed again\ndone second old answer\n"
+                elif (
+                    scenario in ("changed_twice", "changed_twice_expired")
+                    and len(frames) == 4
+                ):
+                    assert len(refreshes) == 2
+                    if scenario == "changed_twice_expired":
+                        assert frames[-1] == normal_shots[-1]
+                    else:
+                        assert frames[-1] == refreshes[-1].data
+                    assert not any(e.get("status") == "completed" for e in events)
+                    yield "click 500 500 Finish\n"
                 elif (
                     scenario
                     in (
                         "changed",
                         "changed_twice",
+                        "changed_twice_expired",
                         "slow-changed",
                         "deadline-changed",
                         "deadline-after-failed",
@@ -2286,12 +2312,15 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                     if scenario in (
                         "changed",
                         "changed_twice",
+                        "changed_twice_expired",
                         "slow-changed",
                         "deadline-changed",
                         "deadline-after-failed",
                         "expired-changed",
                     ):
                         assert await page.evaluate("window.finished === 1")
+                    if scenario in ("changed_twice", "changed_twice_expired"):
+                        assert await page.evaluate("window.finished") == 1
                     yield "done new answer\n"
 
             async def resume_after_pause():
@@ -2340,10 +2369,6 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
             elif scenario == "stop":
                 assert result is None and len(frames) == 2 and not refreshes
                 assert not any(e.get("status") == "completed" for e in events)
-            elif scenario == "changed_twice":
-                # Checked once for its WAIT, then taken: a page that keeps changing still ends.
-                assert result == "second old answer" and len(frames) == 3
-                assert len(refreshes) == 1
             else:
                 assert result == "new answer" and len(frames) >= 3
                 assert not any(
@@ -2355,7 +2380,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         len(frames) == 4 and await page.evaluate("window.finished") == 1
                     )
                     assert len(refreshes) == 1
-                elif scenario == "changed_twice":
+                elif scenario in ("changed_twice", "changed_twice_expired"):
                     assert len(refreshes) == 2 and len(frames) == 5
                 else:
                     assert len(refreshes) == int(
@@ -2363,6 +2388,7 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         in (
                             "changed",
                             "changed_twice",
+                            "changed_twice_expired",
                             "slow-changed",
                             "deadline-changed",
                             "deadline-after-failed",

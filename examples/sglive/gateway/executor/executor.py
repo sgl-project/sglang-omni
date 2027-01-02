@@ -155,6 +155,9 @@ REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 
 EVENT_DRIVEN = os.environ.get("EXECUTOR_EVENT_DRIVEN", "1") == "1"
+# How many replies after one WAIT a changed page may send back. Two, as a dialog that fades in is
+# still changing at the first look; a bound, as a page that never stands still changes at every one.
+RECHECKS_PER_WAIT = 2
 WAIT_INSTRUCTION = (
     "wait                 the requested task is active but the page or opponent is not ready; "
     "wait for a new observation and decide again. Do not use ignore or done just because no action is available."
@@ -794,6 +797,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame = None
         pending_pure_wait = False
+        rechecks = 0
         pending_wait_owner = None
         settle_origin: ScreenSample | None = None
         settle_region = None
@@ -2302,8 +2306,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     is VisualChange.STRONG
                                 ):
                                     guessed = ""
-                                    # Once for each WAIT: a page that never stands still changes
-                                    # under every reply, so the next one is taken as it is.
+                                    rechecks += 1
+                                    pending_pure_wait = rechecks < RECHECKS_PER_WAIT
                                     pending_wait_owner = None
                                     if valid and decision_capture.reusable(
                                         self.page,
@@ -3321,6 +3325,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                 capture.capture
                                             )
                                         observed_wait = True
+                                        rechecks = 0
                                         pending_pure_wait = (
                                             len(results) == communication_results
                                             and not DESKTOP
