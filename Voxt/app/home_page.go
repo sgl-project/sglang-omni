@@ -13,9 +13,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-// homeBrandH is the height of the names in Home's title bar.
-const homeBrandH = 20
-
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
 	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, func() { homeBrand(c) })
@@ -34,13 +31,16 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	})
 }
 
-// homeBrand is "Voxt by SGLang Omni" at the right of Home's title bar.
-// Note (Jiaxin Deng): in the title bar and not in a card, as it left Home with the card that held it.
+// homeBrand is "Voxt × SGLang Omni" at the right of Home's title bar.
+// Note (Jiaxin Deng): the names have the page title's font, size and weight; logo pictures and smaller text both clashed with it.
 func homeBrand(c *ui.Context) {
 	t := c.Theme()
-	h := px(t, homeBrandH)
-	ui.Row(c.Key("home-brand")).Gap(h * .3).AlignItems(ui.Center).Shrink(0).Role(ui.RoleImage).Label("Voxt by SGLang Omni").PassThrough().Children(func() {
-		brandNames(c, h, tok(t).Text)
+	k := tok(t)
+	size := px(t, fsSection)
+	ui.Row(c.Key("home-brand")).Gap(px(t, 6)).AlignItems(ui.Center).Shrink(0).Role(ui.RoleImage).Label("Voxt × SGLang Omni").PassThrough().Children(func() {
+		ui.Text(c, "Voxt").FontSize(size).FontWeight(700).TextColor(k.Text).SingleLine()
+		ui.Text(c, "×").FontSize(size).TextColor(k.Text2).SingleLine()
+		ui.Text(c, "SGLang Omni").FontSize(size).FontWeight(700).TextColor(k.Text).SingleLine()
 	})
 }
 

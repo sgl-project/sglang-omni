@@ -267,8 +267,10 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
             assert gateway.pending is (pending if finished else None)
-            assert panel.view().command == "Press Enter"
-            assert panel.view().brief == ("how far" if finished else "Thinking")
+            assert panel.view().request == "Press Enter"
+            assert panel.view().brief == (
+                "Understanding your request…" if finished else "Thinking"
+            )
             assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
             assert not gateway.speech and not gateway.preroll
@@ -468,8 +470,7 @@ def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
             assert gateway.start_text.call_args.args[0] == "confirm"
             gateway.on_input(False)
             await asyncio.sleep(0)
-            gateway.stop.assert_awaited_once()
-            gateway.stop.reset_mock()
+            gateway.stop.assert_not_called()
             gateway.on_input(True, True)
             await asyncio.sleep(0)
             assert gateway.stop.await_args.args[0] == "key"

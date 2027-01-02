@@ -17,6 +17,7 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
+from patching import unfocused_page
 from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
@@ -91,12 +92,13 @@ class Run:
         self.loads = iter(loads) if loads is not None else None
         self.load_checks = self.draft_posts = 0
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
-        self.page = MagicMock()
-        self.page.is_closed.return_value = False
+        self.page = unfocused_page()
+        self.page.is_closed = MagicMock(return_value=False)
+        self.page.on = MagicMock()
+        self.page.remove_listener = MagicMock()
         self.page.screenshot = AsyncMock(side_effect=self.screenshot)
         self.page.wait_for_load_state = AsyncMock()
         self.page.evaluate = AsyncMock(side_effect=self.evaluate)
-        self.page.evaluate_handle = AsyncMock()
         self.page.title = AsyncMock(return_value="Inbox")
         self.page.mouse.click = AsyncMock()
         self.page.keyboard.press = AsyncMock()
@@ -111,10 +113,20 @@ class Run:
         )
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
+        self.real_observe_settle, self.agent.observe_settle = (
+            self.agent.observe_settle,
+            self.observe_settle,
+        )
 
     async def settle(self, *args) -> bytes | None:
         self.settling = True
         shot = await self.real_settle(*args)
+        self.settling = False
+        return shot
+
+    async def observe_settle(self, *args, **kwargs) -> ScreenSample | None:
+        self.settling = True
+        shot = await self.real_observe_settle(*args, **kwargs)
         self.settling = False
         return shot
 
@@ -322,7 +334,7 @@ def test_drafted_wait_uses_adaptive_observation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
-    run = Run([FIRST, "wait\n", "done fresh"])
+    run = Run([FIRST, "wait\n", "done stale", "done fresh"])
     run.page.is_closed.return_value = False
     adaptive_wait = wait.WaitPace.wait
     released_frames: list[bytes] = []
@@ -339,12 +351,14 @@ def test_drafted_wait_uses_adaptive_observation(
 
     assert asyncio.run(run.answer()) == "fresh"
     assert run.clicks == 1
-    assert len(run.bodies) == 3
+    assert len(run.bodies) == 4
     assert [event["action"]["action"] for event in run.actions] == ["click", "wait"]
     assert [event["drafted"] for event in run.actions] == [False, True]
     assert len(released_frames) == 1
-    actual_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    actual_image = run.bodies[-2]["messages"][1]["content"][0]["image_url"]["url"]
     assert actual_image == executor_requests.data_url(released_frames[0])
+    refreshed_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    assert refreshed_image == executor_requests.data_url(jpeg(80))
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -594,6 +608,27 @@ def test_draft_remembers_only_valid_selections(selection: str, accepted: bool) -
     prompt = str(run.bodies[-1])
     assert "The day is Saturday instead, do not submit." in prompt
     assert ("Lunch is ready" in prompt) != accepted
+    # The user is told once the model has said which words it took.
+    verdicts = [
+        (event["accepted"], event["dismissed"])
+        for (event,), _ in run.emit.await_args_list
+        if event["type"] == "speech_verdict"
+    ]
+    correction = "The day is Saturday instead, do not submit."
+    assert verdicts == ([([correction], ["Lunch is ready."])] if accepted else [])
+
+
+def test_the_user_is_told_that_the_model_dismissed_their_words() -> None:
+    run = Run([f"retain none\n{FIRST}", FIRST, "done ok"])
+    run.agent.may_act.speech = TaskSpeech(pending=["Lunch is ready."])
+    asyncio.run(run.answer())
+    run.emit.assert_any_await(
+        {
+            "type": "speech_verdict",
+            "accepted": [],
+            "dismissed": ["Lunch is ready."],
+        }
+    )
 
 
 def test_a_spoken_revision_outlasts_later_background_speech() -> None:

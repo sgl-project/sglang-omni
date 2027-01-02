@@ -79,6 +79,8 @@ EVENT_MASK = sum(
     )
 )
 MODIFIER_FLAGS = Q.kCGEventFlagMaskSecondaryFn | sum(MODIFIER_KEY_CODES)
+# Return, Space and the Enter of the number pad.
+PRESSING_KEY_CODES = (KEYS["return"], KEYS["space"], 76)
 MARKER = int.from_bytes(b"SGLive", "big")
 # The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
 VOXT_MARKER = int.from_bytes(b"VOXT", "big")
@@ -474,7 +476,7 @@ class InputMonitor:
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
-        self.acted_at = 0.0
+        self.acted_at = self.pressed_at = 0.0
         self.ignored_process_id: int | None = None
         self.client_process_id: int | None = None
         # process_at returns nothing in a process that has not loaded AppKit.
@@ -582,6 +584,17 @@ class InputMonitor:
             if not is_bar_input:
                 self.generation += 1
                 self.acted_at = monotonic()
+                if kind == Q.kCGEventKeyDown:
+                    key = Q.CGEventGetIntegerValueField(
+                        event, Q.kCGKeyboardEventKeycode
+                    )
+                    is_press = key in PRESSING_KEY_CODES
+                else:
+                    is_press = kind != Q.kCGEventScrollWheel
+                if is_press:
+                    self.pressed_at = self.acted_at
+                else:
+                    pass
             # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
             # but no finger is on the trackpad, so the task goes on.
             if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(

@@ -1,6 +1,7 @@
 package snippet
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -20,10 +21,12 @@ var ErrNotSnippets = errors.New("not a list of snippets")
 // "keyword" or "name" (Wispr Flow's), its text its "text", "expansion",
 // "content" or "snippet". Items without both, over the limits or with a
 // Chinese trigger under MinWordless characters are skipped and counted.
+// The file may start with the byte order mark that Windows editors write.
 func Import(data []byte) (out []Snippet, skipped int, err error) {
 	if len(data) > MaxImportBytes {
 		return nil, 0, ErrNotSnippets
 	}
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 	var items []map[string]any
 	if err := json.Unmarshal(data, &items); err != nil {
 		var doc struct {

@@ -407,7 +407,7 @@ func (h *headStart) near(ask partAsk) (*headCall, []spokenWord, []headChange) {
 		}
 		old := spokenWords(c.text)
 		changes, ok := headChanges(old, c.text, text)
-		if !ok {
+		if !ok || h.r.settings.Features.Transcribe.CleanAskOnPunctuation && !sameBreaks(c.text, text) {
 			continue
 		}
 		m := match{call: c, old: old, changes: changes, done: done, err: err}

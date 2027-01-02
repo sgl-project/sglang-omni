@@ -56,6 +56,12 @@ ENDINGS = {
         "请查看屏幕，手动完成这一步，或换一种说法。",
         "Look at the screen, then do this step yourself or say it in another way.",
     ),
+    "same_download": (
+        "同一文件已连续下载三次。",
+        "The same download was started three times in a row.",
+        "请查看“下载”文件夹，再说明剩余的要求。",
+        "Look in the Downloads folder, then say what is left to do.",
+    ),
     "step_failed": (
         "同一操作连续三次失败。",
         "The same step failed three times in a row.",

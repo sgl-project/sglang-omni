@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -480,6 +481,9 @@ func (a *app) sessionEnded(s session.Snapshot) {
 			}
 		}
 		a.taskHeard(taskSpeech{s.Result, s.Selection, s.Target, s.TaskField, home}, a.tasks.heardFor) // tasks_controller.go: the user checks it first
+		if s.ID == a.tasks.sendHeard && s.Result != "" && strings.Contains(a.tasksUI.draft, strings.TrimSpace(s.Result)) {
+			a.sendTask() // Return already asked for it
+		}
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) && !quiet {
 		text, more, action := sessionProblemText(p)

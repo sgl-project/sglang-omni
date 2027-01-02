@@ -17,7 +17,7 @@ import time
 import types
 from array import array
 from collections import deque
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -680,6 +680,32 @@ def test_capture_shares_timeout_between_callbacks(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_a_caption_that_opens_during_a_task_is_not_in_the_next_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chenyang: the captions stay, and SGLive must see what is under them. The stream leaves out only the windows it was started without."""
+    bar_process_id = 42
+    shown = [
+        {"kCGWindowNumber": 7, "kCGWindowOwnerPID": bar_process_id},
+        {"kCGWindowNumber": 1, "kCGWindowOwnerPID": 9},
+    ]
+    monkeypatch.setattr(macos, "on_screen_windows", lambda: shown)
+    stream = Mock(generation=0)
+    stream.frame.return_value = Mock(), 0.0
+
+    def left_out() -> tuple[int, ...]:
+        macos.screenshot(
+            Mock(), 70, hidden_process_id=bar_process_id, stream=stream, sample=True
+        )
+        # With another key the stream starts again.
+        return stream.frame.call_args.args[0][-1]
+
+    assert left_out() == (7,)
+    shown.append({"kCGWindowNumber": 8, "kCGWindowOwnerPID": bar_process_id})
+    assert left_out() == (7, 8)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
 @pytest.mark.parametrize(
     "late,timeout,tries,succeeds",
     [(2, 0, 3, True), (3, 0, 3, False), (1, 1000, 1, False)],
@@ -1265,16 +1291,35 @@ def test_windows_touch_and_pen_taps_count_as_the_user(
     assert interruptions == expected
 
 
+class SharedWindowsDesktop(Desktop):
+    """A Windows desktop that the user goes on using."""
+
+    def foreground(self) -> windows_desktop.Window:
+        return windows_desktop.Window(self.window, self.monitor.generation)
+
+    def has_user_acted(self, target: windows_desktop.Window) -> bool:
+        return target.generation != self.monitor.generation
+
+    @contextlib.contextmanager
+    def acting_on(
+        self, target: windows_desktop.Window, *, beside_drag: bool = False
+    ) -> Iterator[None]:
+        if self.has_user_acted(target):
+            raise browser.UserActed()
+        else:
+            yield
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,confirm_acts,question_acts",
     [
         (77, "LeftMouseDown", 77, True, True),
-        (77, "LeftMouseDown", 78, False, False),
+        (77, "LeftMouseDown", 78, False, True),
         (77, "ScrollWheel", 77, True, True),
-        (77, "ScrollWheel", 78, False, False),
+        (77, "ScrollWheel", 78, False, True),
         (77, "KeyDown", 77, True, True),
-        (77, "KeyDown", 78, False, False),
+        (77, "KeyDown", 78, False, True),
         (77, "Escape", 77, False, False),
         (None, "LeftMouseDown", 77, False, True),
         ("77", "LeftMouseDown", 77, False, True),
@@ -1290,7 +1335,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
     confirm_acts: bool,
     question_acts: bool,
 ) -> None:
-    """When a Windows client names its process in hello, only input on its windows is exempt during prompts."""
+    """After other input meanwhile a yes does nothing, so it cannot act on what the user changed. Only Esc ends the task."""
     acts = confirm_acts if asks == "confirm_request" else question_acts
     user32 = Mock()
     user32.GetForegroundWindow.return_value = 500
@@ -1314,7 +1359,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
 
         key_filter = keyboard_listener.call_args.kwargs["win32_event_filter"]
         mouse_filter = mouse_listener.call_args.kwargs["win32_event_filter"]
-        page = Desktop(monitor=listeners)
+        page = SharedWindowsDesktop(monitor=listeners)
         page.keyboard = Mock(
             press=AsyncMock(side_effect=lambda key: page.actions.append("press_key"))
         )
@@ -1335,8 +1380,10 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         monkeypatch.setattr(Executor, "run", ask)
         monkeypatch.setattr(gateway, "broadcast", record)
         monkeypatch.setattr(server, "gateway", gateway)
-        patch_all(monkeypatch, "session", "DESKTOP", True)
-        patch_all(monkeypatch, "session", "MACOS", False)
+        for part in ("session", "executor"):
+            patch_all(monkeypatch, part, "DESKTOP", True)
+            patch_all(monkeypatch, part, "MACOS", False)
+        patch_all(monkeypatch, "executor", "WINDOWS", True)
         patch_all(monkeypatch, "session", "FRONT_WS", "")
         monkeypatch.setattr(server, "own_page", lambda socket: True)
         monkeypatch.setattr(server, "local_client", lambda socket: True)
@@ -1395,7 +1442,12 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
 @pytest.mark.parametrize(
     ("escape_stops", "modifier", "calls"),
-    [(True, 0, [True]), (True, 0x12, [True]), (False, 0, []), (False, 0x12, [False])],
+    [
+        (True, 0, [True]),
+        (True, 0x12, [True]),
+        (False, 0, [False]),
+        (False, 0x12, [False]),
+    ],
 )
 def test_windows_escape_with_another_shortcut_for_stopping(
     monkeypatch: pytest.MonkeyPatch,
@@ -1403,7 +1455,7 @@ def test_windows_escape_with_another_shortcut_for_stopping(
     modifier: int,
     calls: list[bool],
 ) -> None:
-    """Escape alone is then for the app in front, and one with a modifier is the user taking over."""
+    """Escape is then a key like any other, for the app in front."""
     user32 = Mock()
     user32.GetAsyncKeyState.side_effect = lambda key: 0x8000 * (key == modifier)
     monkeypatch.setattr(windows_desktop, "user32", user32)
@@ -3794,6 +3846,7 @@ def test_windows_open_app_falls_back_to_start_search(
     )
     match_windows = Mock(side_effect=[[], [], [43]])
     monkeypatch.setattr(windows_desktop, "matching_windows", match_windows)
+    monkeypatch.setattr(windows_desktop, "user_holds_button", lambda: False)
     activate = Mock()
     monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
 

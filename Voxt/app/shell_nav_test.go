@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -97,5 +98,56 @@ func TestStartHidden(t *testing.T) {
 	}
 	if startHidden(true, settings.General{MenuBar: false, CloseToTray: true}) || startHidden(true, settings.General{MenuBar: true}) {
 		t.Error("a window that would not come back")
+	}
+}
+
+// TestFoldedSidebarHoldsTheWindowButtons locks what Chenyang Zhao chose: on a
+// Mac the folded sidebar is 98 wide, so that its edge is right of the three
+// window buttons and the icons stay in its middle. Do not change this without
+// their permission. Without window buttons at the left, as on Windows and in
+// full screen, it stays 52 wide.
+func TestFoldedSidebarHoldsTheWindowButtons(t *testing.T) {
+	// Where macOS draws the last of the three buttons ends.
+	const buttonsEnd = 79
+	for _, c := range []struct {
+		name        string
+		left, scale float32
+		want        int
+	}{
+		{"Mac", 80, 1, 98},
+		{"Mac, interface at 125%", 80, 1.25, 98},
+		{"Mac, interface at 90%", 80, .9, 98},
+		{"no window buttons", 0, 1, railWidth},
+	} {
+		for _, dark := range []bool{false, true} {
+			a, _, tt := newTestApp(t)
+			setSnapshotMode(a, tt, dark)
+			a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = float64(c.scale) })
+			tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: c.left})
+			tt.SetSize(windowMinWidth, windowMinHeight)
+			a.setRail(true)
+			a.navigate("/history")
+			frames(tt)
+			// The edge of the sidebar is the first change of colour from the left
+			// in the title bar, over the page's title and next to the buttons.
+			img := tt.Image()
+			edge := 1
+			for edge < img.Rect.Dx() && img.RGBAAt(edge, 4) == img.RGBAAt(0, 4) {
+				edge++
+			}
+			if edge != c.want || c.left > 0 && edge <= buttonsEnd {
+				t.Errorf("%s, dark %v: the sidebar ends at %d, want %d", c.name, dark, edge, c.want)
+			}
+			for y := range img.Rect.Dy() {
+				if img.RGBAAt(edge, y) != img.RGBAAt(edge, 4) {
+					t.Errorf("%s, dark %v: the edge is not straight at %d", c.name, dark, y)
+					break
+				}
+			}
+			icon, ok := tt.Find("Show sidebar")
+			if mid := icon.X + icon.W/2; !ok || mid < float32(c.want)/2-1 || mid > float32(c.want)/2+1 {
+				t.Errorf("%s, dark %v: an icon at %v in a sidebar %d wide", c.name, dark, icon, c.want)
+			}
+		}
 	}
 }

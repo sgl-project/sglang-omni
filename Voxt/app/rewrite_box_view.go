@@ -314,7 +314,7 @@ func boxSendKeys(context *ui.Context, state rewriteBoxViewState, actions rewrite
 	if local.typing || boxMenuOpen(actions, local) {
 		return
 	}
-	if state.EnterSends && context.Shortcut(0, ui.KeyEnter) || context.Shortcut(ui.Cmd, ui.KeyEnter) || context.Shortcut(ui.Ctrl, ui.KeyEnter) {
+	if returnPressed(context, state.EnterSends) {
 		actions.send()
 	}
 }
@@ -405,7 +405,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	textArea.OnTextKey(func(key ui.TextKey) bool {
 		switch {
-		case key.Key == ui.KeyEnter && (key.Mods == ui.Cmd || key.Mods == ui.Ctrl || key.Mods == 0 && state.EnterSends):
+		case returnKeySends(key, state.EnterSends):
 			if !boxMenuOpen(actions, local) {
 				changed()
 				actions.send()

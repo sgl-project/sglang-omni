@@ -39,12 +39,7 @@ from gateway.executor.options import (
     STYLE,
     dump,
 )
-from gateway.executor.page_scripts import (
-    BEYOND_JS,
-    LIST_CONTROLS_JS,
-    OFFERS_JS,
-    UNSEEN_JS,
-)
+from gateway.executor.page_scripts import BEYOND_JS, OFFERS_JS, PAGE_LIST_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
     CONTROLS_HELP,
@@ -811,6 +806,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
+            timing = MODEL_TIMING.get()
             async for raw in sse_lines(reply):
                 payload = sse_payload(raw)
                 if not payload:
@@ -838,7 +834,16 @@ class ModelCalls:
                 elif finish_reason and finish_reason not in ("stop", "tool_calls"):
                     raise BrokenReply("Incomplete tool call stream")
                 else:
-                    self.thinking += delta.get("reasoning_content") or ""
+                    reasoning = delta.get("reasoning_content") or ""
+                    self.thinking += reasoning
+                if timing is not None and (reasoning or delta.get("reasoning")):
+                    timing.reached("first_reasoning_ms")
+                else:
+                    pass
+                if timing is not None and timing.record_stages and delta.get("content"):
+                    timing.text_received()
+                else:
+                    pass
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
@@ -1100,12 +1105,10 @@ class ModelCalls:
                             )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
-                            if (
-                                not typed
-                                and command.startswith("append")
-                                and not await self.in_text_field()
+                            # A Tab moves to another cell, but later parts assume the same field.
+                            if (not typed and not await self.takes_parts(command)) or (
+                                "\t" in part[0] and await self.grid_cell()
                             ):
-                                # A rich editor may drop some lines, and only type can enter the whole text again.
                                 in_parts = False
                                 continue
                             else:
@@ -1372,11 +1375,12 @@ class ModelCalls:
 
     async def list_page(self) -> str:
         page = self.page
-        found, (below, above, *_), unseen = await asyncio.wait_for(
+        (found, unseen), (below, above, *_) = await asyncio.wait_for(
             asyncio.gather(
-                page.evaluate(LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS]),
+                page.evaluate(
+                    PAGE_LIST_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS, UNSEEN_CHARS]
+                ),
                 page.evaluate(BEYOND_JS),
-                page.evaluate(UNSEEN_JS),
             ),
             timeout=1,
         )
@@ -1754,6 +1758,8 @@ class ModelCalls:
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning
+                if timing := MODEL_TIMING.get():
+                    timing.reached("first_reasoning_ms")
             else:
                 pass
             for tool_call in delta.get("tool_calls") or []:
@@ -1800,6 +1806,15 @@ class ModelCalls:
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])
+        _, _, payload = lines[0].lstrip().partition(" ")
+        if payload.lstrip(" ").startswith("\t"):
+            return {
+                "action": "unreadable",
+                "message": (
+                    "Plain text would lose the leading tab. No text was entered. "
+                    f"Use {action['action']}_json with a complete JSON string and encode the tab as \\t."
+                ),
+            }, " ".join(lines)
         text = "\n".join([action["text"], *lines[1:]])
         action["text"] = text.lstrip("\n") if action["action"] == "type" else text
         try:
@@ -1856,20 +1871,20 @@ class ModelCalls:
 
     def from_pixels(self, action: dict) -> dict:
         if self.pixel_coordinates:
-            if "x" in action:
-                action.update(
-                    x=pixel_to_grid(action["x"], self.image_size[0]),
-                    y=pixel_to_grid(action["y"], self.image_size[1]),
-                )
-            else:
-                pass
-            if "to_x" in action:
-                action.update(
-                    to_x=pixel_to_grid(action["to_x"], self.image_size[0]),
-                    to_y=pixel_to_grid(action["to_y"], self.image_size[1]),
-                )
-            else:
-                pass
+            width, height = self.image_size
+            for axis, span in (
+                ("x", width),
+                ("y", height),
+                ("to_x", width),
+                ("to_y", height),
+            ):
+                if axis not in action:
+                    continue
+                elif action["action"] == "drag" and 0 <= action[axis] <= span:
+                    # Rounding either end of a text selection can move it across the middle of a letter.
+                    action[axis] = action[axis] * 1000 / span
+                else:
+                    action[axis] = pixel_to_grid(action[axis], span)
         elif not DESKTOP and any(
             not 0 <= action[axis] <= 1000
             for axis in ("x", "y", "to_x", "to_y")

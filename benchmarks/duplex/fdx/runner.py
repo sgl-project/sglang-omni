@@ -37,7 +37,9 @@ LOOPBACK_AMPLITUDE = 6000
 LOOPBACK_ONSET_TIMEOUT_S = 5
 LOOPBACK_TAIL_S = 0.5
 # note (luojiaxuan): these may differ between the legs of one resumed run, such as after a server restart; every other argument defines the run.
-RESUMABLE_ARGV_KEYS = frozenset({"output", "served_config", "endpoint", "warmup"})
+RESUMABLE_ARGV_KEYS = frozenset(
+    {"output", "served_config", "endpoint", "warmup", "warmup_timeout_s"}
+)
 
 
 def git_commit() -> str | None:
@@ -84,9 +86,12 @@ def resume_run(
     """The manifest and recorded sessions of an earlier run with the same defining arguments; sessions cut off midway are removed so that they run again."""
     manifest = json.loads((output_dir / "run.json").read_text())
     current = json.loads(json.dumps(argv, default=str))
+    resumable_keys = RESUMABLE_ARGV_KEYS
+    if current.get("profile") == "cascade":
+        resumable_keys = RESUMABLE_ARGV_KEYS - {"endpoint", "served_config"}
     differing = sorted(
         key
-        for key in (manifest["argv"].keys() | current.keys()) - RESUMABLE_ARGV_KEYS
+        for key in (manifest["argv"].keys() | current.keys()) - resumable_keys
         if manifest["argv"].get(key) != current.get(key)
     )
     if differing:
