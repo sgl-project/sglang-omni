@@ -95,7 +95,7 @@ class StepAudio2Executor:
 
     def audio_embeddings(self, waveform: Tensor) -> Tensor:
         if not waveform.isfinite().all():
-            raise ValueError("Step-Audio-2-mini requires finite audio samples")
+            raise ValueError("Step-Audio-2-mini request: expected finite audio samples")
         else:
             pass
         segments: list[Tensor] = []
@@ -127,7 +127,7 @@ class StepAudio2Executor:
             or media.videos
         ):
             raise ValueError(
-                "Step-Audio-2-mini expects text and audio ending in a user message"
+                "Step-Audio-2-mini request: expected text and audio ending in a user message"
             )
         else:
             pass
@@ -137,7 +137,7 @@ class StepAudio2Executor:
         for message in messages:
             role = message["role"]
             if role not in ("user", "assistant", "system"):
-                raise ValueError(f"Unsupported Step-Audio-2 role: {role}")
+                raise ValueError(f"Step-Audio-2-mini request: unsupported role: {role}")
             else:
                 pass
             if role == "user":
@@ -156,7 +156,7 @@ class StepAudio2Executor:
                         remaining_samples -= waveform.numel()
                         if remaining_samples < 0:
                             raise ValueError(
-                                "Step-Audio-2-mini accepts up to 60 seconds of audio per request"
+                                "Step-Audio-2-mini request: at most 60 seconds of audio allowed"
                             )
                         else:
                             pass
@@ -176,20 +176,34 @@ class StepAudio2Executor:
         inputs = payload.request.inputs
         transcribe = isinstance(inputs, dict) and "audio_bytes" in inputs
         speak = "audio" in payload.request.metadata.get("output_modalities", [])
+        if speak and parameters.get("stream"):
+            raise ValueError("Step-Audio-2-mini request: speech output does not stream")
+        else:
+            pass
         if speak and self.speech is None:
             raise ValueError(
-                "Step-Audio-2-mini speech output requires a server voice reference"
+                "Step-Audio-2-mini request: speech output requires a server voice reference"
             )
         else:
             pass
         if parameters.get("task", "transcribe") != "transcribe":
             raise ValueError(
-                "Step-Audio-2-mini accepts chat and transcription requests only"
+                "Step-Audio-2-mini request: chat and transcription requests only"
             )
         else:
             pass
         if parameters.get("temperature") not in (None, 0):
-            raise ValueError("Step-Audio-2-mini requires temperature=0")
+            raise ValueError("Step-Audio-2-mini request: expected temperature=0")
+        else:
+            pass
+        repetition_penalty = parameters.get("repetition_penalty")
+        if repetition_penalty is None:
+            repetition_penalty = 1.05 if speak else 1.0
+        elif (
+            type(repetition_penalty) not in (float, int)
+            or not 0 < repetition_penalty <= 2
+        ):
+            raise ValueError("repetition_penalty must be in (0, 2]")
         else:
             pass
         max_new_tokens = parameters.get("max_new_tokens")
@@ -202,13 +216,13 @@ class StepAudio2Executor:
         if transcribe:
             if parameters.get("keyterms") or parameters.get("return_word_timestamps"):
                 raise ValueError(
-                    "Step-Audio-2-mini does not support keyterms or word timestamps"
+                    "Step-Audio-2-mini request: keyterms and word timestamps are unsupported"
                 )
             else:
                 pass
             if parameters.get("prompt") or parameters.get("language"):
                 raise ValueError(
-                    "Step-Audio-2-mini uses automatic transcription without language or prompt overrides"
+                    "Step-Audio-2-mini request: language and prompt overrides are unsupported"
                 )
             else:
                 pass
@@ -233,9 +247,7 @@ class StepAudio2Executor:
             prompt.shape[1] + max_new_tokens
             > self.decoder.config.max_position_embeddings
         ):
-            raise ValueError(
-                "Step-Audio-2-mini request exceeds the model context window"
-            )
+            raise ValueError("Step-Audio-2-mini request: model context window exceeded")
         else:
             pass
         output = self.decoder.generate(
@@ -245,7 +257,7 @@ class StepAudio2Executor:
             ),
             max_new_tokens=max_new_tokens,
             eos_token_id=self.stop_ids,
-            repetition_penalty=1.05 if speak else 1.0,
+            repetition_penalty=float(repetition_penalty),
             do_sample=False,
             use_cache=True,
         )[0].tolist()

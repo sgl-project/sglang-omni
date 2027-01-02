@@ -48,6 +48,7 @@ _BAD_REQUEST_MARKERS = (
     "MiniCPM-o video inputs must have shape",
     "MiniCPM-o video frames must have",
     "MiniCPM-o speech output does not stream",
+    "Step-Audio-2-mini request:",
     "speech input must be nonempty text",
     "speech requests require the speech pipeline",
     "speech input has no speakable tokens",
