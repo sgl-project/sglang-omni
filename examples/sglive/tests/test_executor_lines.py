@@ -2630,6 +2630,37 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "replacement,second,pressed",
+    [
+        ("Review", "Next", ["Next"]),
+        ("Next", "Next", ["Next", "Next"]),
+        ("Next 1", "Next", ["Next", "Next 1"]),
+        ("Next · Syncing", "Next", ["Next", "Next · Syncing"]),
+        ("→", "Next", ["Next", "→"]),
+        ("Review", "", ["Next", "Review"]),
+        ("Review", "Review", ["Next", "Review"]),
+    ],
+)
+def test_a_repeated_next_does_not_press_its_replacement(
+    monkeypatch: pytest.MonkeyPatch, replacement: str, second: str, pressed: list[str]
+) -> None:
+    """The second Next in one reply used to press Review at the end of the lesson."""
+    content = f"""<style>button{{position:fixed;inset:0}}</style><button>Next</button>
+    <script>window.pressed = []; document.onclick = e => {{
+      pressed.push(e.target.innerText);
+      e.target.outerHTML = '<button><span>{replacement}</span></button>';
+    }}</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (len(pressed) == 1)
+
+    first = "Next" if second else ""
+    reply = f"click 500 500 {first}\nclick 500 500 {second}\n"
+    run_script(monkeypatch, [reply, "done"], check, content)
+
+
 def test_next_click_in_the_same_reply_can_change_the_page(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
