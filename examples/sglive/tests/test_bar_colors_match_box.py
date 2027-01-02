@@ -11,7 +11,7 @@ if sys.platform != "darwin":
 
 from approved_desktop import CONNECTED, MIC, Desktop
 from gateway.bar import macos as bar_macos
-from gateway.bar.colors import COLORS
+from gateway.bar.colors import COLORS, bar_colors
 
 
 def test_the_bar_is_as_dark_as_the_box_under_it(
@@ -33,3 +33,11 @@ def test_the_bar_is_as_dark_as_the_box_under_it(
         assert bar_macos.CAPSULE_INK == COLORS.text
 
     desktop.run(scenario)
+
+
+def test_the_surfaces_and_ink_are_voxts() -> None:
+    # makeTokensMode in Voxt/app/ui_tokens.go: the overlays' face (Pop) and the ink of each appearance.
+    assert [
+        (colors.face, colors.ink)
+        for colors in map(bar_colors, ("light", "dark", "black"))
+    ] == [("#ffffff", "#111111"), ("#232323", "#f2f2f2"), ("#121212", "#ffffff")]

@@ -1303,9 +1303,10 @@ def main() -> None:
                 status.setStringValue_(view.status)
                 status.setTextColor_(
                     text_color(
-                        {Phase.CONFIRMING: "#784508", Phase.FAILED: "#9a2534"}.get(
-                            view.phase, CAPSULE_INK
-                        )
+                        {
+                            Phase.CONFIRMING: COLORS.warning,
+                            Phase.FAILED: COLORS.danger,
+                        }.get(view.phase, CAPSULE_INK)
                     )
                 )
                 continue
