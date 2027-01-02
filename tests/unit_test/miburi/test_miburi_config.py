@@ -31,12 +31,14 @@ from sglang_omni.models.personaplex.session_hooks import AGENT_FRAMES, PERSONAPL
 from sglang_omni.pipeline.session_graph import SessionGraphRunner
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
+    GRAPH_INPUT,
     ChunkPayload,
     OutputChunk,
     SessionIdentity,
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import SAY
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.utils.hf import try_resolve_arch_from_miburi_layout
 from sglang_omni.utils.imports import import_string
@@ -87,6 +89,9 @@ def test_both_backbones_build_the_speech_route_and_the_gesture_node(config_cls):
     assert not graph.is_published("speech", AGENT_FRAMES)
     assert graph.is_published("speech", PERSONAPLEX_REPLY)
     assert graph.is_published("gesture", SMPLX_MOTION)
+    assert [target for target, _ in graph.control_targets(GRAPH_INPUT, SAY)] == [
+        "speech"
+    ]
     assert config.plugin_output_ports() == (SMPLX_MOTION_PORT,)
     assert config.stage_factory_kwargs("code2wav")["relays_agent_frames"]
 

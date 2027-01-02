@@ -27,8 +27,8 @@ from sglang_omni.models.personaplex.request_builders import (
 from sglang_omni.models.personaplex.session_hooks import CALLER_FRAMES
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-
-from .test_model_runner import FakeModel, make_runner
+from sglang_omni.proto.streams import CONTROL, INTERRUPT, SAY, SESSION_CONTROL
+from tests.unit_test.fixtures.personaplex_fakes import FakeModel, make_runner
 
 CALL = SessionIdentity("call")
 PROMPT_IDS = [11, 12, 13]
@@ -101,8 +101,13 @@ def run_offline(num_frames: int, tokens: list[int], *, moshi: bool = False):
 
 
 class PieceTokenizer:
+    """Spells token n as the word tn, and a token from 5000 on as the end of a word."""
+
     def id_to_piece(self, token: int) -> str:
-        return f"▁t{token}"
+        return f"▁t{token}" if token < 5000 else f"-{token}"
+
+    def encode(self, text: str) -> list[int]:
+        return [int(token) for token in text.split(" ")]
 
 
 def open_adapter(context_length: int = CONTEXT_LENGTH) -> PersonaPlexSessionAdapter:
@@ -406,3 +411,40 @@ def test_interleaved_histories_and_reopened_call_own_their_storage():
     )
     assert new_history.model_inputs["decode_feedback"].launched_frames == 2
     assert adapter.states[other_call].history is second_history
+
+
+def control(kind: str, **fields: str) -> TimedChunk:
+    return TimedChunk(
+        CONTROL, 0, 0, 0, {"type": kind, **fields}, format=SESSION_CONTROL
+    )
+
+
+def test_given_text_is_queued_word_by_word_and_a_cancel_empties_the_queue() -> None:
+    adapter = open_adapter()
+    adapter.control(CALL, control(SAY, text=" 4001\n 5001  4002 "))
+    driver = CallDriver(adapter)
+    driver.unit(caller_codes(1), [77, 78])
+    given_speech = adapter.states[CALL].history.model_inputs["given_speech"]
+    adapter.control(CALL, control(SAY, text="4003"))
+    assert [(piece.token, piece.starts_word) for piece in given_speech.pieces] == [
+        (4001, True),
+        (5001, False),
+        (4002, True),
+        (4003, True),
+    ]
+
+    adapter.control(CALL, control(INTERRUPT))
+    adapter.control(CALL, control(SAY, text="4004"))
+    assert [piece.token for piece in given_speech.pieces] == [4004]
+
+
+def test_an_offline_request_has_no_given_speech() -> None:
+    payload = StagePayload(
+        "offline",
+        request=OmniRequest(inputs={}),
+        data=PersonaPlexState(
+            text_prompt_ids=PROMPT_IDS, user_codes=caller_codes(1)
+        ).to_dict(),
+    )
+    data = build_lm_request(payload, vocab_size=32000)
+    assert "given_speech" not in data.talker_model_inputs

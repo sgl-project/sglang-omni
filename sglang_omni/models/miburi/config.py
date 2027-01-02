@@ -7,10 +7,12 @@ from pydantic import Field
 from sglang_omni.config.schema import FactoryArgs, SessionNodeConfig, StageConfig
 from sglang_omni.models.miburi.formats import SMPLX_MOTION, SMPLX_MOTION_PORT
 from sglang_omni.models.personaplex.config import (
+    CANCEL_INPUT,
     CODE2WAV_STAGE,
     LM_STAGE,
     MIMI_ENCODE_STAGE,
     PREPROCESSING_STAGE,
+    SAY_INPUT,
     PersonaPlexSessionPipelineConfig,
     personaplex_session_stages_factory,
 )
@@ -79,7 +81,7 @@ class MiburiPipelineConfig(PersonaPlexSessionPipelineConfig):
                     LM_STAGE,
                     CODE2WAV_STAGE,
                 ],
-                inputs=[GRAPH_INPUT],
+                inputs=[GRAPH_INPUT, SAY_INPUT, CANCEL_INPUT],
             ),
             GESTURE_NODE: SessionNodeConfig(
                 stages=[GESTURE_STAGE], inputs=[f"{SPEECH_NODE}:{AGENT_FRAMES}"]
