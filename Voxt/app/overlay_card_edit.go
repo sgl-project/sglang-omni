@@ -26,7 +26,7 @@ const pressSettles = 200 * time.Millisecond
 // cardAnswerText is the answer as draw shows it, or its field.
 func cardAnswerText(c *ui.Context, card *sessionCardViewState, block sessionCardBlock, index int, size float32, font string, actions sessionOverlayActions, local sessionOverlayLocal, draw func() ui.Element) {
 	if local.Card.editing && index == sessionCardBlockCount(card)-1 && !block.User {
-		cardAnswerField(c, size, font, actions, local.Card)
+		cardAnswerField(c, size, font, actions, local.Card, card.Kind == "translate")
 		return
 	}
 	box := ui.Column(c.Key("answer-text").Key(index)).MinWidth(0)
@@ -63,12 +63,24 @@ func cardAnswerText(c *ui.Context, card *sessionCardViewState, block sessionCard
 	}
 }
 
-func cardAnswerField(c *ui.Context, size float32, font string, actions sessionOverlayActions, local *answerCardUI) {
+func cardAnswerField(c *ui.Context, size float32, font string, actions sessionOverlayActions, local *answerCardUI, closeOnEscape bool) {
+	if local.closeAfterEscape {
+		local.closeAfterEscape = false
+		actions.closeAnswer()
+		return
+	}
 	field := readingFont(ui.TextAreaBase(c.Key("answer-field"), &local.draft).Label(i18n.T("Edit the answer")).Lines(1, 200).
 		FontSize(size).TextColor(ovCardText(c)).AutoFocus(), font)
 	field.OnTextKey(func(key ui.TextKey) bool {
 		if key.Key != ui.KeyEscape {
 			return false
+		}
+		if closeOnEscape {
+			// AppKit finishes interpretKeyEvents after this callback. Moving the
+			// focus now would let that Escape reach the restored Rewrite draft.
+			local.closeAfterEscape = true
+			c.After(0)
+			return true
 		}
 		local.editDone = true
 		return true

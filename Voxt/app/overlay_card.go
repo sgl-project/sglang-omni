@@ -24,6 +24,7 @@ type answerCardUI struct {
 	// The answer's text (overlay_card_edit.go): being edited, as draft;
 	// selection is what is selected in it.
 	editing, editFocused, editDone bool
+	closeAfterEscape               bool
 	draft, selection               string
 	pressedAt                      time.Time
 	thumbs                         []*ui.Bitmap

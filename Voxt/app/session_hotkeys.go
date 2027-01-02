@@ -162,7 +162,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		a.endRename() // the cancel shortcut ends the typing first, then closes the card
 		return
 	}
-	if e.Binding == proto.HotkeyCancel && a.answer.ui.editing {
+	if e.Binding == proto.HotkeyCancel && a.answer.ui.editing && a.answer.kind != store.KindTranslate {
 		a.editAnswer(a.answer.ui.draft, false) // the same for the answer's field
 		return
 	}
