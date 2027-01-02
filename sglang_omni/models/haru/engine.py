@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import atexit
+import importlib
 import json
 import shutil
 import tempfile
@@ -55,6 +56,8 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         max_sessions: int,
         codec_backend: Literal["torch", "triton", "auto"],
         reference_cache_bytes: int,
+        fa3_single_split_decode: bool = False,
+        gdn_single_row_decode_norm: bool = False,
         tp_rank: int = 0,
         tp_size: int = 1,
         nccl_port: int | None = None,
@@ -62,6 +65,8 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         self.reference_cache_bytes = reference_cache_bytes
         self.max_sessions: int = max_sessions
         self.codec_backend: Literal["torch", "triton", "auto"] = codec_backend
+        self.fa3_single_split_decode: bool = fa3_single_split_decode
+        self.gdn_single_row_decode_norm: bool = gdn_single_row_decode_norm
         self.tp_rank: int = tp_rank
         self.tp_size: int = tp_size
         self.nccl_port: int | None = nccl_port
@@ -156,6 +161,12 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 "Haru realtime requires CUDA or XPU without pipeline or expert "
                 "parallelism"
             )
+        elif self.fa3_single_split_decode and config.device != "cuda":
+            raise ValueError("Haru single-split FA3 decode requires CUDA")
+        elif self.gdn_single_row_decode_norm and (
+            config.device != "cuda" or config.quantization is not None
+        ):
+            raise ValueError("Haru single-row GDN decode requires unquantized CUDA")
         elif config.tp_size != self.tp_size:
             raise ValueError(
                 f"Haru runs on the haru stage's {self.tp_size} tensor-parallel ranks; "
@@ -190,6 +201,16 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         assert isinstance(
             model_worker.model_runner.req_to_token_pool, HybridReqToTokenPool
         )
+        if self.fa3_single_split_decode:
+            # Loading the FA3 backend requires CUDA kernels even before it is initialized.
+            fa3 = importlib.import_module("sglang_omni.models.haru.fa3")
+            fa3.enable_single_split_fa3_decode(model_worker.model_runner)
+        else:
+            pass
+        if self.gdn_single_row_decode_norm:
+            model.enable_single_row_gdn_decode_norm()
+        else:
+            pass
 
     def make_adapters(self, model: nn.Module) -> tuple[None, None]:
         return None, None
@@ -233,6 +254,8 @@ def create_executor(
     max_sessions: int = 1,
     reference_cache_bytes: int,
     codec_backend: Literal["torch", "triton", "auto"] = "auto",
+    fa3_single_split_decode: bool = False,
+    gdn_single_row_decode_norm: bool = False,
     server_args_overrides: Mapping[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[SGLangARRequestData]:
@@ -240,6 +263,8 @@ def create_executor(
         max_sessions=max_sessions,
         reference_cache_bytes=reference_cache_bytes,
         codec_backend=codec_backend,
+        fa3_single_split_decode=fa3_single_split_decode,
+        gdn_single_row_decode_norm=gdn_single_row_decode_norm,
         tp_rank=tp_rank,
         tp_size=tp_size,
         nccl_port=nccl_port,
