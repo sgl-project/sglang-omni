@@ -26,8 +26,18 @@ func TestVocodeBridge(t *testing.T) {
 	}
 	a.prefs.Features.TaskTold = true
 	req.Number = 2
+	var starting string
+	a.bar.vocode.notify = func(s string) {
+		notice = s
+		if a.bar.vocode.starting != nil {
+			starting = s
+		}
+	}
 	a.handleVocode(req)
 	a.handleVocode(req)
+	if !strings.Contains(starting, "#2") {
+		t.Fatalf("missing acknowledgement before startup completed: %q", starting)
+	}
 	if len(*r.runs) != 1 || len(a.tasks.items) != 1 {
 		t.Fatalf("runs %d, notice %s problem %+v", len(*r.runs), notice, a.tasks.problem)
 	}

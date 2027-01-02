@@ -131,4 +131,27 @@ class TestVocode(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(bar.is_running())
         bar.question_id = 1
         bar.apply({"type": "vocode_notice", "text": "new status"})
-        self.assertNotEqual(bar.notice, "new status")
+        self.assertNotIn("new status", bar.view().notice)
+
+    def test_background_notice_preserves_foreground_result(self):
+        for event in (
+            {"type": "done", "answer": "Foreground answer"},
+            {"type": "error", "message": "Foreground failure", "terminal": True},
+            {"type": "stopped", "reason": "key"},
+        ):
+            with self.subTest(event=event):
+                bar = Bar()
+                bar.apply({"type": "task", "route": "look", "text": "read screen"})
+                before = bar.apply(event)
+                outcome, notice = bar.outcome, bar.notice
+                after = bar.apply({"type": "vocode_notice", "text": "Vocode #1"})
+                self.assertEqual(after.phase, before.phase)
+                self.assertEqual(after.status, before.status)
+                self.assertEqual(after.brief, before.brief)
+                self.assertEqual(after.assistant_text, before.assistant_text)
+                self.assertEqual(after.is_box_over, before.is_box_over)
+                self.assertEqual((bar.outcome, bar.notice), (outcome, notice))
+                self.assertIn(before.notice, after.notice)
+                self.assertIn("Vocode #1", after.notice)
+                next_view = bar.apply({"type": "task", "route": "look", "text": "next"})
+                self.assertNotIn("Vocode #1", next_view.notice)

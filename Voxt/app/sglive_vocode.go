@@ -64,6 +64,7 @@ func (a *app) handleVocode(req sglive.VocodeRequest) {
 			delegation: &vocodeJob{start: a.bar.start, number: req.Number},
 		}
 		v.starting = item
+		a.vocodeStatus(item)
 		a.sayToTask(item, words, "", false, "")
 		if v.starting == item && !item.sending {
 			a.vocodeStartFailed(item)

@@ -53,6 +53,8 @@ jobs:
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]] &&
              git diff --quiet HEAD^1 HEAD -- examples/sglive/gateway/bar/ \
+               examples/sglive/gateway/{vocode,supervised,session/routing}.py \
+               examples/sglive/tests/{test_supervised_bar,native_stand_ins}.py Voxt/scripts/sglive/requirements.in \
                'examples/sglive/tests/test_native_confirmation_*.py' \
                'examples/sglive/tests/test_approved_*.py' examples/sglive/tests/approved_desktop.py .github/workflows/playground-test.yaml; then
             echo "run_native_bar=false" >> "${GITHUB_OUTPUT}"
@@ -114,7 +116,7 @@ jobs:
             tests/test_client_risk.py "${gateway_tests[@]}" tests/test_desktop_stop.py \
             tests/test_shipped_packages.py tests/test_turn_timeline.py \
             tests/test_front_frames.py tests/test_speaker.py tests/test_kept_screens.py \
-            tests/test_endings.py tests/test_minicpm55.py
+            tests/test_endings.py tests/test_minicpm55.py tests/test_vocode.py
 
   sglive-browser-guards:
     needs: [playback-test]
@@ -185,3 +187,8 @@ jobs:
         working-directory: examples/sglive
         run: |
           python -m pytest -q tests/test_native_confirmation_position.py tests/test_native_confirmation_layout.py tests/test_approved_bar.py tests/test_approved_caption.py
+      - name: Test supervised Vocode routing with native stand-ins
+        run: |
+          python -m pip install -r Voxt/scripts/sglive/requirements.in
+          cd examples/sglive
+          HF_HUB_OFFLINE=1 python -m pytest -q tests/test_supervised_bar.py::test_vocode_round_trip tests/test_supervised_bar.py::test_spoken_vocode_request
