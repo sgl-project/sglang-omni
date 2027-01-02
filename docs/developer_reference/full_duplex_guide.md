@@ -350,6 +350,16 @@ Its `session.update` takes `modalities: ["text", "audio"]`, `input_audio_format`
 
 With audio output, speech that the detector hears during a reply cancels it with reason `turn_detected`; `turn_detection.interrupt_response: false` turns that off, and `response.cancel` cancels with `client_cancelled`. The client must stop its playback on `input_audio_buffer.speech_started` and drop every later `response.audio.delta` of that response; if playback had begun, it sends `conversation.item.truncate` with the assistant `item_id` from `response.audio.delta`, `content_index: 0` and the played `audio_end_ms`, and the server removes the whole assistant item from the history. Both fields are required, and `content_index` must be 0 although the audio delta carries 1. The browser example is `playground/qwen-omni/realtime`; [its README](https://github.com/sgl-project/sglang-omni/blob/main/playground/qwen-omni/realtime/README.md) gives the rest of the client contract, such as checking `turn_detection` in the capabilities before asking for `semantic_vad` and dropping a response that an interruption already ended. The benchmark records this protocol with the profile `qwen3-omni-half-duplex` (see {ref}`Turn-based recordings <turn-based-recordings>`).
 
+For live captions in a conversation on this speech pipeline, enable `interim_transcription` before speech starts. By default, it is off and the server transcribes each utterance after speech stops.
+
+```json
+{"type": "session.update", "session": {"interim_transcription": true}}
+```
+
+During speech, each `conversation.item.input_audio_transcription.interim` event carries the `item_id` from `input_audio_buffer.speech_started`, `content_index: 0`, `text` and `partial_style: "revising"`. Replace the caption for that item with the full `text` each time. The final transcript in `conversation.item.input_audio_transcription.completed` can differ and is the one used for conversation history.
+
+By default, the server waits two seconds between refreshes and requires at least 200 ms of new audio. Each refresh decodes the entire uncommitted utterance again and incurs a full prefill. A failed interim decode sends no `error` event to the client. See the [ASR streaming roadmap](https://github.com/sgl-project/sglang-omni/issues/1837) for background.
+
 ### Streaming Cascade
 
 The cascade composes independent speech recognition, language model and speech synthesis services into a turn-based conversation; the server adds voice activity detection, the conversation history, turn taking and interruption. A profile, a `launch.yaml` under `examples/streaming_cascade/profiles/`, names the services and the nodes that call them, and one command starts both.
