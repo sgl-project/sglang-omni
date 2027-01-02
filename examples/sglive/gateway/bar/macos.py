@@ -544,6 +544,7 @@ def main() -> None:
         anchor, (panel_width, panel_height), visible_frame(start_screen)
     )
     tracked_screen = screen_key(start_screen)
+    reported_display = 0
     checked_at = time.monotonic()
     panel = FloatingPanel.alloc().initWithContentRect_styleMask_backing_defer_(
         (start, (panel_width, panel_height)),
@@ -1235,7 +1236,7 @@ def main() -> None:
         )
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal panel_visible, hidden_for_pointer_lock, tracked_screen
+        nonlocal panel_visible, hidden_for_pointer_lock, tracked_screen, reported_display
         nonlocal checked_at, current_view, limit_notice_until, request_points
         now = time.monotonic()
         limit_notice_expired = bool(
@@ -1246,6 +1247,15 @@ def main() -> None:
         else:
             pass
         if has_controls:
+            screen = panel.screen()
+            display_id = (
+                int(screen.deviceDescription()["NSScreenNumber"]) if screen else 0
+            )
+            if display_id != reported_display:
+                send_message({"type": "bar_display", "id": display_id})
+                reported_display = display_id
+            else:
+                pass
             hovered = bool(
                 panel.isVisible()
                 and AppKit.NSMouseInRect(

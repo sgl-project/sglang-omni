@@ -140,6 +140,25 @@ LOOK_TOOL = tool(
         }
     },
 )
+MANAGE_DESKTOP_TOOL = tool(
+    "manage_desktop",
+    "Create, switch to, or explicitly remove one macOS virtual desktop (Space) on the floating bar's display. "
+    "Use look for other displays, multiple steps, or multiple desktops. "
+    "Never use this to close an app or window, or to manage desktop files.",
+    {
+        "operation": {"type": "string", "description": "create, switch, or delete"},
+        "desktop": {
+            "type": "string",
+            "description": "Empty for create. For switch or delete, use the desktop number as digits, "
+            "counting ordinary desktops from 1. Switch also accepts next or previous. "
+            "For delete, use current only when the current desktop is explicitly requested.",
+        },
+        "rest": {
+            "type": "string",
+            "description": "Any other requested work, or an empty string",
+        },
+    },
+)
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
     "Change the default output volume or mute state only for the whole computer. "
@@ -343,6 +362,10 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
             or (macos and sys.platform == "darwin")
         )
     ):
+        if macos:
+            tools.append(MANAGE_DESKTOP_TOOL)
+        else:
+            pass
         tools.append(SYSTEM_VOLUME_TOOL)
     else:
         pass
@@ -1330,6 +1353,22 @@ async def route_request(
             }
         else:
             return {"action": "look"}
+    if route["action"] == "manage_desktop":
+        if route.get("rest", "").strip():
+            return {"action": "look"}
+        operation, desktop = route["operation"], route["desktop"].strip()
+        if operation == "create" and not desktop:
+            return {"action": "create_desktop"}
+        elif operation == "switch" and (
+            desktop in ("next", "previous") or re.fullmatch(r"[1-9][0-9]{0,2}", desktop)
+        ):
+            return {"action": "switch_desktop", "desktop": desktop}
+        elif operation == "delete" and (
+            desktop == "current" or re.fullmatch(r"[1-9][0-9]{0,2}", desktop)
+        ):
+            return {"action": "delete_desktop", "desktop": desktop}
+        else:
+            raise ValueError("Invalid macOS desktop operation or target")
     if route["action"] == "system_volume":
         operation, percent = route["operation"], route["percent"]
         if re.search(r"\w", route.get("rest", "")):

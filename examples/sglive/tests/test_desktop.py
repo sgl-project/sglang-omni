@@ -12860,3 +12860,145 @@ def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
     assert output.latest is None
     assert output.latest_idle_at is None
     assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1, "stopped": 1}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Mission Control")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "added",
+        "unchanged",
+        "stopped",
+        "missing",
+        "single",
+        "ambiguous",
+        "switch",
+        "delete",
+        "changed",
+    ],
+)
+async def test_create_desktop_presses_once_and_checks_the_display(
+    outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allowed, stopped = asyncio.Event(), asyncio.Event()
+    allowed.set()
+    button = Mock(AXIdentifier="mc.spaces.add")
+    listing = Mock(AXIdentifier="mc.spaces.list", AXChildren=[1])
+    spaces = Mock(AXIdentifier="mc.spaces", AXChildren=[listing, button])
+    display = Mock(AXIdentifier="mc.display", AXDisplayID=7, AXChildren=[spaces])
+    other = Mock(AXIdentifier="mc.display", AXDisplayID=8, AXChildren=[])
+    control = Mock(AXIdentifier="mc", AXChildren=[other, display])
+    dock = Mock(AXChildren=[])
+    framework = Mock(kAXErrorSuccess=0)
+    framework.AXUIElementCreateApplication.return_value = dock
+    apps = MagicMock()
+    workspace = apps.NSWorkspace.sharedWorkspace.return_value
+
+    def open_control(url: str) -> bool:
+        if outcome == "stopped":
+            stopped.set()
+        if outcome != "missing":
+            dock.AXChildren = [control]
+        return True
+
+    def press(element: Mock, action: str) -> int:
+        if outcome in ("added", "single"):
+            listing.AXChildren.append(2)
+        return 0
+
+    workspace.openURL_.side_effect = open_control
+    framework.AXUIElementPerformAction.side_effect = press
+    monkeypatch.setattr(macos, "AX", framework)
+    monkeypatch.setattr(macos, "AppKit", apps)
+    monkeypatch.setattr(macos.ax, "attribute", getattr)
+    monkeypatch.setattr(macos, "MISSION_CONTROL_TIMEOUT", 0.05)
+    monkeypatch.setattr(macos, "MISSION_CONTROL_POLL", 0.01)
+    displays = {7: ()} if outcome == "single" else {7: (), 8: ()}
+    monkeypatch.setattr(macos, "active_displays", lambda: displays)
+    target = 0 if outcome in ("single", "ambiguous") else 7
+    if outcome == "ambiguous":
+        with pytest.raises(PlaywrightError, match="target display"):
+            macos.DesktopPage.desktop_display(Mock(), target)
+        return
+    display_id = macos.DesktopPage.desktop_display(Mock(), target)
+    snapshot = None
+    action = {"action": "create_desktop"}
+    if outcome in ("switch", "delete", "changed"):
+        listing.AXChildren = [1, 22, 3]
+        snapshot = macos.Spaces(1, (1, 22, 3), (1, 3))
+        assert snapshot.resolve("next", False) == 2
+        assert snapshot.resolve("current", True) == 1
+        switched = outcome == "switch"
+        action = {
+            "action": "switch_desktop" if switched else "delete_desktop",
+            "desktop": 2,
+        }
+        after = (
+            macos.Spaces(3, (1, 22, 3), (1, 3))
+            if switched
+            else macos.Spaces(1, (1, 22), (1,))
+        )
+        with pytest.raises(PlaywrightError):
+            macos.Spaces(1, (1, 22), (1,)).resolve("current", True)
+        monkeypatch.setattr(
+            macos,
+            "read_spaces",
+            Mock(
+                side_effect=[
+                    snapshot,
+                    after if outcome == "changed" else snapshot,
+                    after,
+                ]
+            ),
+        )
+    task = macos.DesktopPage.manage_desktop(
+        Mock(), display_id, action, snapshot, allowed, stopped
+    )
+    if outcome in ("added", "single"):
+        assert await task
+    elif outcome == "unchanged":
+        with pytest.raises(macos.Unanswered):
+            await task
+    elif outcome == "missing":
+        with pytest.raises(PlaywrightError, match="did not appear"):
+            await task
+    elif outcome == "changed":
+        with pytest.raises(PlaywrightError, match="changed"):
+            await task
+    elif outcome in ("switch", "delete"):
+        assert await task
+        framework.AXUIElementPerformAction.assert_called_once_with(
+            3, "AXPress" if outcome == "switch" else "AXRemoveDesktop"
+        )
+        return
+    else:
+        assert not await task
+    if outcome in ("added", "unchanged", "single"):
+        framework.AXUIElementPerformAction.assert_called_once_with(button, "AXPress")
+    else:
+        framework.AXUIElementPerformAction.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_desktop_prompts_even_with_approve_all(desktop: Desktop) -> None:
+    confirm = AsyncMock(return_value=False)
+    runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+    runner.approves_all = True
+    runner.may_act.set()
+    action = {"action": "delete_desktop", "desktop": 2}
+    assert not await runner.allowed(action, 1, 2)
+    confirm.assert_awaited_once_with(action)
+
+
+@pytest.mark.asyncio
+async def test_delete_desktop_confirmation_survives_window_change(
+    desktop: Desktop,
+) -> None:
+    async def confirm(action: dict) -> bool:
+        desktop.window += 1
+        return True
+
+    runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+    runner.may_act.set()
+    assert await runner.allowed({"action": "delete_desktop", "desktop": 2}, 1, 2)

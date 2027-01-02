@@ -136,6 +136,8 @@ def test_bar_control_commands_and_matching_pointer_ack() -> None:
         command = Mock()
         panel = controller(command)
         try:
+            panel.receive(b'{"type":"bar_display","id":9}')
+            assert panel.display_id == 9
             panel.receive(b'{"type":"bar_command","command":"toggle_mic"}')
             panel.receive(b'{"type":"bar_command","command":"something_else"}')
             panel.receive(b"not json")

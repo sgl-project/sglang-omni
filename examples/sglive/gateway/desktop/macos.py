@@ -48,6 +48,7 @@ from gateway.desktop.macos_input import (
     user_holds_button,
     window_frames,
 )
+from gateway.desktop.macos_spaces import Spaces, read_spaces
 from gateway.desktop.macos_volume import set_muted, set_volume
 from gateway.desktop.observation import NativeCapture
 from gateway.desktop.page_answer import (
@@ -657,6 +658,25 @@ def has_chromium_pages(pid: int) -> bool:
     return is_chromium(pid) or is_electron(pid)
 
 
+MISSION_CONTROL_TIMEOUT = 3.0
+MISSION_CONTROL_POLL = 0.1
+# Dock acknowledges Space button presses during the opening animation without switching.
+MISSION_CONTROL_SETTLE = 0.8
+
+
+def mission_control_child(
+    parent: AX.AXUIElementRef | None, identifier: str, display_id: int | None = None
+) -> AX.AXUIElementRef | None:
+    if parent is None:
+        return None
+    for child in ax.attribute(parent, "AXChildren") or ():
+        if ax.attribute(child, "AXIdentifier") == identifier and (
+            display_id is None or ax.attribute(child, "AXDisplayID") == display_id
+        ):
+            return child
+    return None
+
+
 def front_app() -> AppKit.NSRunningApplication:
     # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
     Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
@@ -928,6 +948,115 @@ class DesktopPage:
         pid = front.processIdentifier() if front else 0
         if system_asks(pid, on_screen_windows(), bundle_id):
             raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
+
+    def desktop_display(self, display_id: int) -> int:
+        displays = active_displays()
+        if display_id in displays:
+            return display_id
+        if not display_id and len(displays) == 1:
+            return next(iter(displays))
+        raise PlaywrightError("Cannot identify the floating bar's target display")
+
+    def desktop_spaces(self, display_id: int) -> Spaces:
+        return read_spaces(display_id)
+
+    async def manage_desktop(
+        self,
+        display_id: int,
+        action: dict,
+        snapshot: Spaces | None,
+        may_act: asyncio.Event,
+        stopped: asyncio.Event,
+    ) -> bool:
+        if stopped.is_set() or not may_act.is_set():
+            return False
+        self.leave_system_prompts()
+        if not AX.AXIsProcessTrusted():
+            raise PlaywrightError("Managing desktops requires Accessibility access")
+        removing = action["action"] == "delete_desktop"
+        if snapshot is not None:
+            selected = snapshot.desktops[action["desktop"] - 1]
+            if snapshot != read_spaces(display_id):
+                raise PlaywrightError("Desktops changed before execution")
+            if not removing and selected == snapshot.current:
+                return True
+        else:
+            selected = None
+        docks = AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(
+            "com.apple.dock"
+        )
+        if not docks:
+            raise PlaywrightError("Dock is unavailable")
+        dock = AX.AXUIElementCreateApplication(docks[0].processIdentifier())
+        if not mission_control_child(dock, "mc"):
+            workspace = AppKit.NSWorkspace.sharedWorkspace()
+            url = workspace.URLForApplicationWithBundleIdentifier_(
+                "com.apple.exposelauncher"
+            )
+            if not url or not workspace.openURL_(url):
+                raise PlaywrightError("Could not open Mission Control")
+        if snapshot is not None:
+            await asyncio.sleep(MISSION_CONTROL_SETTLE)
+        else:
+            pass
+        before = None
+        deadline = time.monotonic() + MISSION_CONTROL_TIMEOUT
+        while time.monotonic() < deadline:
+            if stopped.is_set() or not may_act.is_set():
+                return False
+            control = mission_control_child(dock, "mc")
+            display = mission_control_child(control, "mc.display", display_id)
+            spaces = mission_control_child(display, "mc.spaces")
+            listing = mission_control_child(spaces, "mc.spaces.list")
+            items = ax.attribute(listing, "AXChildren") if listing else None
+            if before is not None:
+                if snapshot is None:
+                    if items and len(items) == before + 1:
+                        return True
+                else:
+                    actual = read_spaces(display_id)
+                    if removing:
+                        if actual.desktops == tuple(
+                            value for value in snapshot.desktops if value != selected
+                        ):
+                            return True
+                    elif actual.current == selected:
+                        return True
+            elif items:
+                if snapshot is None:
+                    button = mission_control_child(spaces, "mc.spaces.add")
+                    if not button:
+                        await asyncio.sleep(MISSION_CONTROL_POLL)
+                        continue
+                else:
+                    if len(items) != len(snapshot.ordered):
+                        await asyncio.sleep(MISSION_CONTROL_POLL)
+                        continue
+                    if snapshot != read_spaces(display_id):
+                        raise PlaywrightError("Desktops changed in Mission Control")
+                    button = items[snapshot.ordered.index(selected)]
+                self.leave_system_prompts()
+                before = len(items)
+                operation = "AXRemoveDesktop" if removing else "AXPress"
+                if AX.AXUIElementPerformAction(button, operation) != AX.kAXErrorSuccess:
+                    raise Unanswered("Could not confirm the Mission Control action")
+                deadline = time.monotonic() + MISSION_CONTROL_TIMEOUT
+            else:
+                pass
+            await asyncio.sleep(MISSION_CONTROL_POLL)
+        if before is not None:
+            raise Unanswered("Could not verify the desktop change")
+        if not control:
+            raise PlaywrightError(
+                "Mission Control did not appear in Dock accessibility"
+            )
+        if not display:
+            raise PlaywrightError(
+                f"Mission Control did not expose display {display_id}"
+            )
+        raise PlaywrightError(
+            f"Mission Control did not expose desktop controls on display {display_id}"
+        )
 
     def set_system_volume(self, percent: int, *, relative: bool = False) -> int:
         self.leave_system_prompts()
