@@ -35,3 +35,13 @@ def test_the_desktop_and_other_styles_keep_the_switches_off():
             False,
             False,
         )
+
+
+def test_a_kimi_k3_router_thinks_at_low_unless_it_is_set():
+    def effort(**chosen):
+        return Settings.model_validate(chosen).executor_reasoning
+
+    assert effort(executor_model="kimi-k3-2-flash") == "low"
+    assert effort(executor_model="kimi-k3-2-flash", executor_reasoning="") == ""
+    assert effort(executor_model="kimi-k3-2-flash", desktop=True) is None
+    assert effort(executor_model="Qwen/Qwen3.8-27B") is None

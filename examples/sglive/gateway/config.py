@@ -364,6 +364,15 @@ class Settings(BaseModel):
                     object.__setattr__(self, name, value)  # the settings are frozen
         else:
             pass
+        # The first action waits for the router, which at the model's own effort thinks longer than the first step.
+        if (
+            model_profile(self.executor_model).faster_defaults
+            and not (self.desktop or self.client_screen)
+            and "executor_reasoning" not in self.model_fields_set
+        ):
+            object.__setattr__(self, "executor_reasoning", "low")
+        else:
+            pass
         return self
 
     @model_validator(mode="after")
