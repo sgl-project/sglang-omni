@@ -20,6 +20,7 @@ import numpy as np
 import onnxruntime
 import pytest
 import yaml
+from fastapi import Depends, FastAPI, Request
 
 import sglang_omni.audio.speaker_embedding as speaker_embedding
 from sglang_omni.admission import QueueFullError
@@ -64,6 +65,7 @@ from sglang_omni.models.streaming_cascade.recognizers import (
     TURN_END_QUESTION,
     TURN_STATE_TOOL,
     OpenAITranscriptionRecognizer,
+    OpenAITranscriptionRecognizerConfig,
     UtteranceRecognizer,
     probe_realtime_service,
 )
@@ -76,9 +78,14 @@ from sglang_omni.models.streaming_cascade.session import (
     ComponentSession,
 )
 from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    SpeakerTranscriptionRecognizer,
+    SpeakerTranscriptionRecognizerConfig,
     parse_speaker_segments,
 )
-from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
+from sglang_omni.models.streaming_cascade.synthesizers import (
+    OpenAISpeechSynthesizer,
+    OpenAISpeechSynthesizerConfig,
+)
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.models.vad.session import boundary_chunk
 from sglang_omni.proto import StagePayload
@@ -139,6 +146,10 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+from sglang_omni.serve.speech_to_text import (
+    SpeechToTextForm,
+    parse_speech_to_text_form,
+)
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.cascade_backends import CHAT_MODEL
 from tests.unit_test.fixtures.cascade_fakes import QUIET, Emitted, build, drain
@@ -5316,3 +5327,217 @@ def test_node_stages_admit_max_sessions_and_refuse_the_next(flags, admitted):
     finally:
         for session in sessions:
             dialog.close_session(session, dialog.open_sessions[session])
+
+
+@pytest.mark.parametrize(
+    ("kind", "reserved_field", "field_value"),
+    [
+        ("openai_speech", "stream", False),
+        ("openai_speech", "voice", "other"),
+        ("openai_speech", "speaker", "other"),
+        ("openai_speech", "stream_format", "sse"),
+        ("openai_speech", "sample_rate", 16000),
+        ("openai_speech", "references", []),
+        ("openai_speech", "ref_audio", "data:audio/wav;base64,AAAA"),
+        ("openai_speech", "ref_text", "hello"),
+        ("openai_transcription", "model", "other"),
+        ("openai_transcription", "file", "audio.wav"),
+        ("openai_transcription", "language", "en"),
+        ("openai_transcription", "response_format", "json"),
+        ("speaker_transcription", "stream", True),
+        ("speaker_transcription", "model", "other"),
+    ],
+)
+def test_extra_body_rejects_reserved_fields_on_speech_and_transcription_kinds(
+    kind: str, reserved_field: str, field_value: object
+) -> None:
+    payload = {
+        "kind": kind,
+        **HTTP_SERVICE,
+        "extra_body": {reserved_field: field_value},
+    }
+
+    with pytest.raises(ValueError, match="extra_body cannot set"):
+        COMPONENTS.parse(payload)
+
+
+@pytest.mark.asyncio
+async def test_openai_speech_merges_extra_body_into_request_and_isolates_session_temperature() -> (
+    None
+):
+    captured_bodies: list[dict[str, object]] = []
+    pcm_payload = np.array([1000, -1000, 1000], dtype="<i2").tobytes()
+    extra_body: dict[str, object] = {
+        "speed": 1.1,
+        "stage_params": {
+            "tts_engine": {
+                "subtalker_temperature": 0.45,
+                "subtalker_top_p": 0.85,
+            }
+        },
+    }
+
+    async def handle_speech(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"X-Sample-Rate": "24000"},
+            content=pcm_payload,
+        )
+
+    configured = OpenAISpeechSynthesizer(
+        OpenAISpeechSynthesizerConfig(
+            base_url="http://tts.test/v1",
+            model="qwen3-tts",
+            extra_body=extra_body,
+        )
+    )
+    baseline = OpenAISpeechSynthesizer(
+        OpenAISpeechSynthesizerConfig(
+            base_url="http://tts.test/v1",
+            model="qwen3-tts",
+        )
+    )
+    configured.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handle_speech),
+    )
+    baseline.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handle_speech),
+    )
+
+    try:
+        _ = [chunk async for chunk in configured.speak("Hello world.", "English", None)]
+        _ = [chunk async for chunk in baseline.speak("Hello world.", "English", None)]
+    finally:
+        await configured.close()
+        await baseline.close()
+
+    graph = profile_config("qwen3-asr-qwen3-tts-base-clone").component_graph()
+    session_updates = dict(graph.standard_options({"sampling": {"temperature": 0.0}}))
+
+    assert (
+        captured_bodies[0]["speed"] == 1.1
+    ), "top-level extra_body fields must merge into /audio/speech JSON"
+    assert (
+        captured_bodies[0]["stage_params"] == extra_body["stage_params"]
+    ), "nested extra_body mappings must forward verbatim into /audio/speech JSON"
+    assert (
+        "speed" not in captured_bodies[1] and "stage_params" not in captured_bodies[1]
+    ), "empty extra_body must leave the default /audio/speech JSON unchanged"
+    assert (
+        "tts" not in session_updates
+    ), "session sampling.temperature must not leak into OpenAISpeechSynthesizerConfig"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_transcription_recognizers_encode_extra_body_into_multipart_form() -> (
+    None
+):
+    captured: list[tuple[SpeechToTextForm, list[str]]] = []
+    pcm_bytes = speaker_audio(1000, 100)
+    app = FastAPI()
+
+    @app.post("/v1/audio/transcriptions")
+    async def handle_transcription(
+        request: Request,
+        form: SpeechToTextForm = Depends(parse_speech_to_text_form),
+    ) -> dict[str, str]:
+        raw_form = await request.form()
+        captured.append((form, list(raw_form.keys())))
+        return {"text": "hello world", "language": "English"}
+
+    asr_json_keyterms = OpenAITranscriptionRecognizer(
+        OpenAITranscriptionRecognizerConfig(
+            base_url="http://asr.test/v1",
+            model="qwen3-asr",
+            extra_body={
+                "prompt": "Keywords: SGLang",
+                "keyterms": ["SGLang", "Voxt"],
+                "return_no_speech_prob": True,
+                "return_word_timestamps": False,
+                "temperature": 0.0,
+                "beam_width": 4,
+                "omitted": None,
+            },
+        )
+    )
+    asr_repeated_keyterms = OpenAITranscriptionRecognizer(
+        OpenAITranscriptionRecognizerConfig(
+            base_url="http://asr.test/v1",
+            model="qwen3-asr",
+            extra_body={"keyterms[]": ["SGLang", "Voxt", None]},
+        )
+    )
+    speaker_asr = SpeakerTranscriptionRecognizer(
+        SpeakerTranscriptionRecognizerConfig(
+            base_url="http://diarize.test/v1",
+            model="moss-td",
+            extra_body={"keyterms": ["SGLang"], "temperature": 0.2},
+        )
+    )
+    for recognizer in (asr_json_keyterms, asr_repeated_keyterms, speaker_asr):
+        recognizer.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
+
+    async def one_pcm_chunk() -> AsyncIterator[TimedChunk]:
+        yield TimedChunk(AUDIO, 0, 100, 0, pcm_bytes, format=PCM16)
+
+    try:
+        _ = await asr_json_keyterms.transcribe(pcm_bytes)
+        _ = await asr_repeated_keyterms.transcribe(pcm_bytes)
+        _ = [chunk async for chunk in speaker_asr.utterance(one_pcm_chunk())]
+    finally:
+        await asr_json_keyterms.close()
+        await asr_repeated_keyterms.close()
+        await speaker_asr.close()
+
+    json_form, json_raw_keys = captured[0]
+    repeated_form, _ = captured[1]
+    speaker_form, _ = captured[2]
+
+    assert (
+        json_form.prompt == "Keywords: SGLang"
+    ), "string extra_body values must be parsed by parse_speech_to_text_form"
+    assert json_form.keyterms == [
+        "SGLang",
+        "Voxt",
+    ], "JSON-encoded keyterms list must round-trip through parse_speech_to_text_form"
+    assert (
+        json_form.return_no_speech_prob is True
+        and json_form.return_word_timestamps is False
+    ), "boolean extra_body values must parse as true/false flags"
+    assert (
+        json_form.temperature == 0.0 and json_form.beam_width == 4
+    ), "numeric extra_body values must parse cleanly"
+    assert (
+        "omitted" not in json_raw_keys
+    ), "None extra_body entries must be omitted from multipart form data"
+    assert repeated_form.keyterms == [
+        "SGLang",
+        "Voxt",
+    ], "[]-suffixed list extra_body values must round-trip as repeated keyterms[] fields"
+    assert (
+        speaker_form.keyterms == ["SGLang"] and speaker_form.temperature == 0.2
+    ), "speaker_transcription must forward its extra_body fields to /audio/transcriptions"
+
+
+def test_cli_dotted_override_sets_speech_and_transcription_extra_body() -> None:
+    manager = ConfigManager(profile_config("qwen3-asr-qwen3-tts-vivian"))
+    flags = [
+        "--session_nodes.tts.extra_body.stage_params.tts_engine.subtalker_temperature",
+        "0.45",
+        "--session_nodes.asr.extra_body.return_no_speech_prob",
+        "true",
+    ]
+
+    config = manager.merge_config(manager.parse_extra_args(flags))
+    graph = config.component_graph()
+    tts_node = next(node for node in graph.nodes if node.name == "tts")
+    asr_node = next(node for node in graph.nodes if node.name == "asr")
+
+    assert tts_node.component.extra_body == {
+        "stage_params": {"tts_engine": {"subtalker_temperature": 0.45}}
+    }, "dotted CLI overrides must populate nested extra_body fields on openai_speech"
+    assert asr_node.component.extra_body == {
+        "return_no_speech_prob": True
+    }, "dotted CLI overrides must populate extra_body fields on openai_transcription"

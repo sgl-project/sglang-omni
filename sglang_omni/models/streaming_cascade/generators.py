@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import httpx
@@ -24,6 +25,7 @@ from sglang_omni.models.streaming_cascade.base import (
     Replier,
     Replies,
     bearer_headers,
+    check_extra_body_fields,
     control_chunk,
     message_dict,
     messages_of,
@@ -68,16 +70,12 @@ CHAT_REQUEST_FIELDS = frozenset(
 )
 
 
-def check_extra_body(extra_body: dict[str, object]) -> dict[str, object]:
-    if CHAT_REQUEST_FIELDS & set(extra_body):
-        raise ValueError(
-            f"extra_body cannot set {sorted(CHAT_REQUEST_FIELDS & set(extra_body))}"
-        )
-    else:
-        return extra_body
-
-
-ChatExtraBody = Annotated[dict[str, object], AfterValidator(check_extra_body)]
+ChatExtraBody = Annotated[
+    dict[str, object],
+    AfterValidator(
+        partial(check_extra_body_fields, reserved_fields=CHAT_REQUEST_FIELDS)
+    ),
+]
 WARM_UP_MESSAGES = [ChatMessage(role="user", content="Hi")]
 
 logger = logging.getLogger(__name__)

@@ -29,6 +29,7 @@ from sglang_omni.models.streaming_cascade.base import (
     transcript_chunk,
 )
 from sglang_omni.models.streaming_cascade.recognizers import (
+    TranscriptionExtraBody,
     TranscriptionResult,
     UtteranceRecognizer,
     request_transcription,
@@ -62,6 +63,7 @@ class SpeakerTranscriptionRecognizerConfig(ComponentConfig):
     # note (fweilun): tuned on Movies800Time clips and AISHELL-4 meetings: of 0.2 to 0.5, 0.3 had the lowest summed speaker error.
     speaker_similarity: float = Field(default=0.3, ge=-1, le=1)
     api_key_env: str = "OPENAI_API_KEY"
+    extra_body: TranscriptionExtraBody = Field(default_factory=dict)
 
 
 async def probe_speaker_transcription(
@@ -207,6 +209,7 @@ class SpeakerTranscriptionRecognizer(UtteranceRecognizer):
             SESSION_INPUT_SAMPLE_RATE_HZ,
             language=None,
             response_format="json",
+            extra_body=self.config.extra_body,
         )
         response.raise_for_status()
         segments = parse_speaker_segments(
