@@ -17,6 +17,7 @@
     "minimumSystemVersion": "15.0",
     "infoPlist": {
       "CFBundleDevelopmentRegion": "en",
+      "LSUIElement": true,
       "LSApplicationCategoryType": "public.app-category.productivity",
       "NSMicrophoneUsageDescription": "Voxt records your voice while you use its shortcut, during a meeting you start, or while SGLive's microphone is on, and recognises it on this Mac, or with the speech service you set up.",
       "NSAudioCaptureUsageDescription": "Voxt records the sound other apps play during a meeting you start, and recognises it on this Mac, or with the speech service you chose for meetings.",
