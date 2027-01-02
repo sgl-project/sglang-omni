@@ -6,7 +6,7 @@ import random
 from types import SimpleNamespace
 
 import pytest
-from gateway.executor import browser, screen, wait
+from gateway.executor import browser, executor, screen, wait
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
@@ -17,6 +17,7 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from PIL import Image, ImageDraw
+from playwright.async_api import async_playwright
 
 CENTER_REGION = (0.44, 0.40, 0.56, 0.60)
 TILE = (57, 33, 70, 46)
@@ -1917,5 +1918,50 @@ def test_lazy_effect_is_discarded_or_consumed_at_observation_boundaries(
         pacing.decision("tab", after, remaining_steps=24)
         pacing.decision("tab", after, remaining_steps=24)
         assert len(calls) == 2 and pacing.action_effect_sample is after
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_task_ends_on_a_page_that_keeps_moving(monkeypatch, on):
+    """A page that never stands still changes under every check of done."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", on)
+    monkeypatch.setattr(executor, "DESKTOP", False)
+    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(browser, "DESKTOP", False)
+    page_html = """<body style="margin:0"><div id=a style="position:fixed;inset:0"></div><script>
+let n=0; setInterval(()=>{n++; a.style.background = `repeating-linear-gradient(${n*37%180}deg, hsl(${n*67%360} 90% 50%) 0 60px, hsl(${n*131%360} 90% 20%) 60px 130px)`}, 40)</script>"""
+
+    async def run():
+        async with async_playwright() as playwright:
+            chromium = await playwright.chromium.launch()
+            context = await chromium.new_context(viewport=executor.VIEWPORT)
+            page = await context.new_page()
+            await page.set_content(page_html)
+            calls = []
+
+            async def emit(event):
+                pass
+
+            async def confirm(action):
+                return True
+
+            async def reply(client, image, text, *more):
+                calls.append(1)
+                yield "wait\n" if len(calls) == 1 else "done Playing\n"
+
+            runner = executor.Executor(
+                "http://127.0.0.1:1/v1", "local", executor.Tabs([page]), emit, confirm
+            )
+            runner.may_act.set()
+            monkeypatch.setattr(runner, "deltas", reply)
+            try:
+                assert (
+                    await asyncio.wait_for(runner.run("play the video"), 60)
+                    == "Playing"
+                )
+                assert len(calls) <= 4
+            finally:
+                await chromium.close()
 
     asyncio.run(run())
