@@ -1977,7 +1977,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     kept = await self.enter_part(action, kept)
                                 else:
                                     pass
-                            except TextTooLong as error:
+                            except (browser.GridCellLocked, TextTooLong) as error:
                                 failure = f"FAILED: {error} The earlier part was already typed."
                             except PlaywrightError:
                                 moved = True
