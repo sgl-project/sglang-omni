@@ -14,13 +14,16 @@ import pytest
 import torch
 
 from sglang_omni.client import Client
+from sglang_omni.comm.stage_io import payload_has_cuda_tensor
 from sglang_omni.config.manager import resolve_config_cls_for_model_path
 from sglang_omni.models.indextts2 import stages
 from sglang_omni.models.indextts2.config import IndexTTS2PipelineConfig
-from sglang_omni.models.indextts2.reference import speech_inputs
+from sglang_omni.models.indextts2.reference import IndexSpeech, speech_inputs
 from sglang_omni.models.indextts2.request import IndexTTS2SpeechRequestValidator
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.pipeline_state import load_state, store_state
 from sglang_omni.serve.speech_errors import SpeechAPIError
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 MODEL = "IndexTeam/IndexTTS-2"
 
@@ -112,3 +115,18 @@ def test_shutdown_during_decoder_restart(
     assert decoder.process.poll() is not None
     with pytest.raises(RuntimeError, match="stopped"):
         decoder(payload)
+
+
+@pytest.mark.accelerator
+def test_reference_features_do_not_require_shared_cuda_ordinals() -> None:
+    require_cuda()
+    semantic = torch.arange(8, dtype=torch.float32, device="cuda").view(1, 2, 4)
+    emotion = semantic + 1
+    payload = StagePayload(
+        request_id="reference", request=OmniRequest(inputs={}), data={}
+    )
+    store_state(payload, IndexSpeech(semantic=semantic, emotion=emotion))
+    assert not payload_has_cuda_tensor(payload)
+    restored = load_state(payload, IndexSpeech)
+    torch.testing.assert_close(restored.semantic, semantic.cpu())
+    torch.testing.assert_close(restored.emotion, emotion.cpu())
