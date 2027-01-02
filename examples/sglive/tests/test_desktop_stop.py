@@ -17,7 +17,9 @@ from gateway.config import Settings
 from gateway.executor import browser
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
 from gateway.session import routing
+from gateway.session.first_words import record_transcript
 from gateway.session.gateway import Gateway
 from patching import FakeObservation, judge_by, patch_all, patched
 from PIL import Image
@@ -497,6 +499,12 @@ def test_a_second_phrase_can_correct_an_update_before_the_look(
         ("它写错了，改成周六。", False, False),
         ("Wait, that’s wrong.", True, False),
         ("等等，不对，改成周六。", False, False),
+        ("等等，不对。改成周六。", False, False),
+        ("Wait, that's wrong. Switch to Saturday instead.", False, False),
+        ("等等，不对。先别发。", True, False),
+        ("等等，不对。晚饭吃什么？", True, False),
+        ("等等，不对。它写错了。", True, False),
+        ("改成周六。等等，不对。", True, False),
         ("小王，等等，不对。", False, False),
         ("他说“等等，不对”。", False, False),
         ("Wait, switch to Saturday instead.", False, False),
@@ -517,6 +525,8 @@ def test_a_second_phrase_can_correct_an_update_before_the_look(
 def test_a_spoken_refusal_blocks_a_later_payment(
     monkeypatch: pytest.MonkeyPatch, words: str, refused: bool, cannot: bool
 ) -> None:
+    """An objection followed by a correction in the same utterance could wrongly block a later payment."""
+
     async def scenario() -> None:
         desktop = Desktop()
         router = AsyncMock()
@@ -554,6 +564,35 @@ def test_a_spoken_refusal_blocks_a_later_payment(
         assert confirm.await_count == int(not refused)
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize(
+    ("words", "refused"),
+    [
+        ("等等，不对。改成周六。", False),
+        ("Wait, that's wrong. Switch to Saturday instead.", False),
+        ("它写错了。换成第二份。", False),
+        ("小助手，错了，错了！改到明天。", False),
+        ("等等，不对。不是周五，而是周六。", False),
+        ("Wait, that's wrong. Switch to Saturday, not Friday.", False),
+        ("改成周六。等等，不对。", True),
+        ("等等，不对。周六。", True),
+        ("等等，不对。取消。", True),
+        ("等等，不对。算了。", True),
+        ("等等，不对。不要改成周六。", True),
+        ("Wait, that's wrong. Don't switch to Saturday.", True),
+        ("等等，不对。小王，改成周六。", True),
+        ("Wait, that's wrong. Sam, switch to Saturday.", True),
+        ("等等，不对。改成周六？", True),
+        ("等等，不对。改成周六。先别发。", True),
+        ("等等，不对。改成周六。算了。", True),
+    ],
+)
+def test_multi_sentence_objection_replacement_rules(words: str, refused: bool) -> None:
+    """Only an unambiguous post-objection replacement may clear the standalone objection veto."""
+    speech = TaskSpeech()
+    record_transcript(speech, words)
+    assert speech.refused is refused
 
 
 @pytest.mark.parametrize(

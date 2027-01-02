@@ -57,6 +57,21 @@ REFUSAL = re.compile(
     r"(.+?)(?: it)?(?: yet|了)?(?:[,，、 ]*(?:先?(?:等等|等一下|停一下)|wait\b))?",
     re.IGNORECASE,
 )
+REPLACEMENT = re.compile(
+    r"改(?:成(?!功)|为|到)\s*\S+|换[成到]\s*\S+|而是\s*\S+|(?<=\S)\s+instead\b|\bi mean(?:t)?\s+\S+",
+    re.IGNORECASE,
+)
+CHANGE_VERB = re.compile(r"\b(?:change|switch)\b", re.IGNORECASE)
+CHANGE_TARGET = re.compile(r"\b(?:to|into|for|with)\s+\S+", re.IGNORECASE)
+REPLACEMENT_VETO = re.compile(
+    r"取消|算了|不用了|不要|(?<!特)别|不对|错了|停|等等|等一下"
+    r"|\b(?:cancel|never ?mind|forget it|don['’]?t|do not|never|stop|wrong|wait)\b",
+    re.IGNORECASE,
+)
+REPLACEMENT_LEAD = re.compile(
+    rf"^(?:{OWN_NAME}|please|请|ok(?:ay)?|well|oh|嗯|好[了的]?|不好意思|抱歉)$",
+    re.IGNORECASE,
+)
 
 
 def revisions(text: str) -> list[str]:
@@ -68,20 +83,51 @@ def revisions(text: str) -> list[str]:
     ]
 
 
+def is_replacement(sentence: str) -> bool:
+    """Whether a sentence states a positive replacement rather than an objection, stop, or side talk."""
+    text = sentence.strip()
+    if not text or text.endswith(("?", "？")) or is_stop(text):
+        return False
+    elif REPLACEMENT_VETO.search(text):
+        return False
+    else:
+        body = text.rstrip(" .!?。！？")
+    clauses = map(str.strip, re.split(r"[,，;；]", body))
+    for clause in filter(None, clauses):
+        change = CHANGE_VERB.search(clause) and CHANGE_TARGET.search(clause)
+        if REPLACEMENT.search(clause) or change:
+            return True
+        elif REPLACEMENT_LEAD.fullmatch(clause) or CORRECTION.search(clause):
+            continue
+        else:
+            return False
+    return False
+
+
 def record_transcript(speech: TaskSpeech, text: str) -> None:
     changes = revisions(text)
     speech.pending.append(text)
     speech.changed.set()
     speech.revised |= changes != revisions(speech.observed)
     speech.observed = ""
-    # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
-    for change in changes:
-        # A standalone objection has no replacement value to retain. It still vetoes a later send.
-        if OBJECTION.fullmatch(change.strip()):
+    quote = QUOTE.search(text)
+    parts = sentences(in_simplified(text[: quote.start()] if quote else text))
+    objections = [
+        i
+        for i, part in enumerate(parts)
+        if OBJECTION.fullmatch(part.strip(" .!?。！？"))
+    ]
+    # A standalone objection has no replacement value to retain. It still vetoes a later send.
+    for i in objections[-1:]:
+        tail = parts[i + 1 :]
+        veto = not tail or is_stop(tail[-1]) or REPLACEMENT_VETO.search(tail[-1])
+        if quote or veto or not any(map(is_replacement, tail)):
             speech.refused = True
-            break
+            return
         else:
             pass
+    # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
+    for change in changes:
         # Note (Zihao Wang): a correction may end in a refusal, but a name before a comma can address somebody else.
         candidates = [change.strip()]
         parts = re.split(r"[,，;；]", change, maxsplit=1)
