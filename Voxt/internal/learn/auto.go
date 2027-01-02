@@ -31,7 +31,9 @@ func confident(s Suggestion) bool {
 	if len(a) < 4 || len(b) < 4 || len(b) > 24 || a[0] != b[0] || a != b && (strings.HasPrefix(b, a) || strings.HasPrefix(a, b)) {
 		return false
 	}
-	return levenshtein([]rune(a), []rune(b)) <= min(2, len(a)/4)
+	// An alias is replaced wherever it is said, so an ordinary word is only
+	// suggested.
+	return levenshtein([]rune(a), []rune(b)) <= min(2, len(a)/4) && !ordinaryWord(a)
 }
 
 // Only create a new mapping. A previously learned alias that disappeared

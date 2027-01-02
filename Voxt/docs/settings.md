@@ -435,7 +435,7 @@ to Pat. The saved name stays in the meeting.
 | `dictionary.speechContext` | string | `""` | Free text about the speech (who speaks, about what) for the speech model |
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
-| `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my fixes. Close spelling corrections to mixed-case names such as WeChat become terms, with the original spelling as an alias. Delete the learned term to undo and keep future matches for review in this profile. Other corrections wait as suggestions |
+| `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my fixes. Close spelling corrections to mixed-case names such as WeChat become terms, with the original spelling as an alias; one that is an English word or a regular form of one (web2, 1934) is only suggested, since an alias is replaced wherever it is said. Delete the learned term to undo and keep future matches for review in this profile. Other corrections wait as suggestions |
 
 ### App enhancement (App enhancement page)
 

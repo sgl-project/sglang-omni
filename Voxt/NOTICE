@@ -28,6 +28,12 @@ Chinese word frequencies
   Jieba (https://github.com/fxsjy/jieba), Copyright (c) 2013 Sun Junyi,
   MIT (LICENSES/jieba.txt).
 
+English word list
+  internal/learn/english_words.txt is a filtered copy of the word list of
+  Webster's New International Dictionary, Second Edition (1934), as macOS
+  and FreeBSD ship it (web2), which is in the public domain. See
+  scripts/english-words.py.
+
 KaTeX
   internal/transcriptpreview/katex.min.js contains KaTeX 0.19.1
   (https://katex.org), Copyright the KaTeX authors, MIT
