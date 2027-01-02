@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -30,6 +31,52 @@ func TestDictationDuringAMeeting(t *testing.T) {
 	}
 	s.meetingFinish()
 	s.pump("the meeting's end", func() bool { return !s.meetingActive() })
+}
+
+// Translate and Rewrite also hear the meeting's microphone during a meeting
+// and deliver their answer card to the target app without ending the meeting.
+func TestVoiceFeaturesDuringAMeeting(t *testing.T) {
+	for _, tc := range []struct{ name, binding, chat, result string }{
+		{name: "translate", binding: "translate/0", chat: "你好", result: "你好"},
+		{name: "rewrite", binding: "rewrite/0", chat: `{"title":"Short","content":"Shorter"}`, result: "Shorter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := &fakeChat{text: tc.chat}
+			model := &streamAndFile{
+				fakeStreamer: fakeStreamer{final: "we speak during this meeting", partial: "we speak during this meeting"},
+				file:         &fakeTranscriptions{text: "we speak during this meeting"},
+			}
+			svc := withChat(&fakeLocal{ASRP: model}, chat)
+			s := newSessionApp(t, "", func(st *settings.Settings) {
+				st.Features.Meeting.NoFinalPass, st.Features.Meeting.NoAutoSummary = true, true
+				st.Features.Translate.Target = "zh-Hans"
+				st.Features.Translate.ShowCard = true
+				st.Features.Rewrite.ShowCard = true
+			}, svc)
+			useTestSounds(t, s.app)
+			s.playSound = func(sounds.Target) {}
+			s.startMeeting()
+			s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
+			tap(s, tc.binding, textEditApp)
+			s.pump("the voice entry", func() bool { return s.sess.State == session.Recording || s.sess.State.Ended() })
+			if s.sess.State != session.Recording {
+				t.Fatalf("%s during the meeting: %s %+v", tc.name, s.sess.State, s.sess.Problem)
+			}
+			s.drain(400 * time.Millisecond)
+			tap(s, tc.binding, textEditApp)
+			s.pump("its end", func() bool { return s.sess.State.Ended() })
+			if s.sess.State != session.Done || s.sess.Problem != nil || s.sess.Result != tc.result || !s.meetingActive() {
+				t.Fatalf("%s's end: %s %+v, meeting %s", tc.name, s.sess.State, s.sess.Problem, s.meetSnap.State)
+			}
+			s.insertAnswer()
+			s.pump("the result's insertion", func() bool { return len(s.pasted()) > 0 })
+			if p := s.pasted(); len(p) != 1 || p[0].Text != tc.result {
+				t.Fatalf("%s's result did not reach the target app: %+v", tc.name, p)
+			}
+			s.meetingFinish()
+			s.pump("the meeting's end", func() bool { return !s.meetingActive() })
+		})
+	}
 }
 
 func TestTaskDuringMeetingLeavesChatFocused(t *testing.T) {
