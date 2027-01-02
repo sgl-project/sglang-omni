@@ -25,6 +25,8 @@ else:
         "Quartz",
         "ScreenCaptureKit",
         "objc",
+        "gateway.desktop.accessibility",
+        "gateway.desktop.macos_keyboard_layout",
         "gateway.desktop.screen_stream",
     )
     with (
@@ -80,7 +82,7 @@ async def test_create_desktop_presses_once_and_checks_the_display(
     framework.AXUIElementPerformAction.side_effect = press
     monkeypatch.setattr(macos, "AX", framework)
     monkeypatch.setattr(macos, "AppKit", apps)
-    monkeypatch.setattr(macos.ax, "attribute", getattr)
+    monkeypatch.setattr(macos, "ax", Mock(attribute=getattr))
     monkeypatch.setattr(macos, "MISSION_CONTROL_SETTLE", 0)
     monkeypatch.setattr(macos, "MISSION_CONTROL_TIMEOUT", 0.05)
     monkeypatch.setattr(macos, "MISSION_CONTROL_POLL", 0.01)
