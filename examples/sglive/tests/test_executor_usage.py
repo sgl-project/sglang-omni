@@ -21,6 +21,8 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
     async def test_action_reports_cached_tokens_after_early_stop(self) -> None:
         """Usage only arrived after the last chunk, which an early stop never reads."""
         page = AsyncMock(url="http://site/")
+        # The focus check sees no change while the reply streams.
+        page.evaluate_handle.return_value.evaluate.return_value = False
         page.evaluate.side_effect = lambda script, *args: (
             None if script.startswith("([x,y,") else ["", False, False]
         )
