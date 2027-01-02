@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from sglang_omni import platforms
-from sglang_omni.models.llada2_uni import stages
+from sglang_omni.models.llada2_uni import bootstrap, stages
 from sglang_omni.models.llada2_uni.cfg_attention_backend import CFG_ATTENTION_BACKEND
 
 
@@ -25,9 +25,12 @@ def test_thinker_factory_preserves_tp_and_cfg_configuration(
     override_args = Mock()
     monkeypatch.setattr(stages, "override_server_args", override_args)
     monkeypatch.setattr(stages, "resolved_view", lambda args: args)
-    monkeypatch.setattr(
-        platforms, "current_platform", SimpleNamespace(device_type="cuda")
-    )
+    # Both modules bind current_platform at import time, so patching the
+    # platforms package alone leaves the host platform in play.
+    cuda_platform = SimpleNamespace(device_type="cuda", is_npu=lambda: False)
+    monkeypatch.setattr(platforms, "current_platform", cuda_platform)
+    monkeypatch.setattr(stages, "current_platform", cuda_platform)
+    monkeypatch.setattr(bootstrap, "current_platform", cuda_platform)
 
     scheduler = stages.create_sglang_dllm_thinker_executor_from_config(
         "model",
