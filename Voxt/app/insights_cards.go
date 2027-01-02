@@ -149,6 +149,8 @@ func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks ins
 // week, shaded by each day's results; its weeks come one after another.
 // months writes the months under it.
 func insightsCalendar(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration, cell, gap, radius float32, months bool) {
+	// Home and every share-card placement share the same compact cell cap.
+	cell = min(cell, activityCellMax)
 	ui.Column(c.Key("weeks")).Gap(7).Shrink(0).Children(func() {
 		ui.Row(c.Key("grid")).Gap(gap).Children(func() {
 			for w, week := range face.Weeks {

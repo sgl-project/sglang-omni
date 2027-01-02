@@ -1,6 +1,13 @@
 package main
 
-import "testing"
+import (
+	"image"
+	"image/color"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
 
 func TestHomeFillSectionOrder(t *testing.T) {
 	host, err := loadMeetingDemoHost("testdata/meeting")
@@ -47,4 +54,59 @@ func TestHomeRecentEmptyState(t *testing.T) {
 	if tt.HasText("The design review moves to Thursday.") {
 		t.Error("empty recent section shows a record")
 	}
+}
+
+// TestHomeHeatmapsStayCompact covers the shared share-card renderer: an
+// oversized deck input must not survive as a heatmap cell wider than 12pt.
+func TestHomeHeatmapsStayCompact(t *testing.T) {
+	face := homeShareCardTestFace()
+	inks := insightsThemeInks(face.Theme)
+	img := ui.Render(func(c *ui.Context) {
+		// The deck's days card used to pass 17pt cells here. The shared
+		// renderer must keep them compact no matter where it is placed.
+		insightsCalendar(c, &face, inks, 2*time.Second, 17, 4, 4.5, true)
+	}, 600, 300, 1)
+	if hasSolidCell(img, rgbaOf(inks.Accent), 13, 4) {
+		t.Error("a heatmap cell wider than 12pt survived the shared renderer's cap")
+	}
+}
+
+// TestHomeSummaryHeatmapStaysNineCells: the deck's 12pt cap must not enlarge
+// the summary card's original squares or push them out of the days tile.
+func TestHomeSummaryHeatmapStaysNineCells(t *testing.T) {
+	face := homeShareCardTestFace()
+	inks := insightsThemeInks(face.Theme)
+	img := ui.Render(func(c *ui.Context) {
+		insightsCardFace(c, &face, insightsSettled, false)
+	}, insightsCardW, insightsCardH, 1)
+	accent := rgbaOf(inks.Accent)
+	if !hasSolidCell(img, accent, 7, 7) {
+		t.Error("summary heatmap has no full-strength 9pt cell")
+	}
+	if hasSolidCell(img, accent, 10, 4) {
+		t.Error("summary heatmap cell exceeds 9pt and overflows its days tile")
+	}
+}
+
+func hasSolidCell(img *image.RGBA, want color.RGBA, width, height int) bool {
+	for y := 0; y+height <= img.Bounds().Dy(); y++ {
+		for x := 0; x+width <= img.Bounds().Dx(); x++ {
+			if img.RGBAAt(x, y) != want {
+				continue
+			}
+			solid := true
+			for dy := 0; dy < height && solid; dy++ {
+				for dx := 0; dx < width; dx++ {
+					if img.RGBAAt(x+dx, y+dy) != want {
+						solid = false
+						break
+					}
+				}
+			}
+			if solid {
+				return true
+			}
+		}
+	}
+	return false
 }
