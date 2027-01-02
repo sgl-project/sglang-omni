@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import re
 import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
+from urllib.parse import urlsplit
 
 import yaml
+from gateway.model_profiles import model_profile
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -44,6 +47,15 @@ def option(
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+def is_own_server(url: str) -> bool:
+    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
+    host = urlsplit(url).hostname
+    try:
+        return host == "localhost" or not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 class RequestShape(BaseModel):
@@ -193,6 +205,16 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    executor_select_text: bool = option(
+        False,
+        "executor",
+        'offer select "TEXT" to select that text in a rich-text editor, in line style',
+    )
+    fresh_verifier: bool = option(
+        False,
+        "executor",
+        "ask a model without the task's history to verify the first done, in line style",
+    )
     executor_screens: int | None = option(
         None,
         "executor",
@@ -335,6 +357,42 @@ class Settings(BaseModel):
             raise ValueError("Input should be a valid number")
         else:
             return value
+
+    @model_validator(mode="after")
+    def measured_defaults(self) -> Settings:
+        # select "TEXT" acts only in the browser in line style, and low reasoning is not used without it.
+        # A server of one's own may send raw reasoning, whose lines would run as actions, so it keeps thinking off.
+        if (
+            model_profile(self.vision_model).faster_defaults
+            and self.executor_style == "line"
+            and not (self.desktop or self.client_screen)
+            and not is_own_server(self.vision_base_url or self.executor_base_url)
+        ):
+            if "executor_select_text" not in self.model_fields_set:
+                # The settings are frozen.
+                object.__setattr__(self, "executor_select_text", True)
+            else:
+                pass
+            if (
+                "vision_reasoning" not in self.model_fields_set
+                and self.executor_select_text
+            ):
+                object.__setattr__(self, "vision_reasoning", "low")
+            else:
+                pass
+        else:
+            pass
+        # The first action waits for the router, which at the model's own effort thinks longer than the first step.
+        if (
+            model_profile(self.executor_model).faster_defaults
+            and not (self.desktop or self.client_screen)
+            and not is_own_server(self.executor_base_url)
+            and "executor_reasoning" not in self.model_fields_set
+        ):
+            object.__setattr__(self, "executor_reasoning", "low")
+        else:
+            pass
+        return self
 
     @model_validator(mode="after")
     def validate_tts(self) -> Settings:

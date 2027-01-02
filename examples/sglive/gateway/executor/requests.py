@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import ipaddress
 import itertools
 import json
 import os
@@ -15,10 +14,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
 import httpx
 from gateway import config
+from gateway.config import is_own_server
 from gateway.executor.prompts import SYSTEM_PROMPT
 from gateway.model_profiles import model_profile
 from pydantic import JsonValue
@@ -309,15 +308,6 @@ def data_url(shot: bytes) -> str:
 
 def request_key(body: dict) -> bytes:
     return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
-
-
-def is_own_server(url: str) -> bool:
-    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
-    host = urlsplit(url).hostname
-    try:
-        return host == "localhost" or not ipaddress.ip_address(host).is_global
-    except ValueError:
-        return False
 
 
 # Note (Jiaxin Deng): httpx counts any byte as an answer, so a server that sent only keep-alives held a step forever.

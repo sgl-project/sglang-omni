@@ -566,6 +566,7 @@ function describe(action = {}) {
     case "goto":
     case "navigate": return texts.goTo(action.url);
     case "select": return texts.select(quoted(action.option || action.value || action.text || name));
+    case "select_text": return texts.select(quoted(action.text));
     case "wait": return texts.waitForPage;
     default: return name ? texts.operate(quoted(name)) : texts.operateScreen;
   }

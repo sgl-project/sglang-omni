@@ -46,6 +46,7 @@ from gateway.executor.prompts import (
     DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
+    FRESH_VERIFIER_PROMPT,
     GRID_COORDS,
     HOLD_WORDS,
     KEPT_SCREENS_LINES,
@@ -95,6 +96,10 @@ KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 SCREEN_NOTES_TOKENS = 700
 SCREEN_NOTES_TIMEOUT_S = 60
+# With low reasoning's extra room this is the 2300 the verifier was measured with.
+FRESH_VERIFIER_TOKENS = 300
+FRESH_VERIFIER_TIMEOUT_S = 30
+FRESH_VERIFIER_FINDING_CHARS = 300
 REQUEST = "Request: "
 CLICK_FORMAT = (
     "a click needs coordinates: find the target on this screen and write click X Y NAME, "
@@ -417,6 +422,8 @@ class ModelCalls:
     # The list in the body that just claimed a draft, for the request that takes it.
     claimed_list: str | None = None
     last_list = ""
+    # The words of the step request last sent, for the fresh verifier.
+    step_sent = ""
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
@@ -634,6 +641,56 @@ class ModelCalls:
                 )
                 body = with_more_room(body)
         return ""
+
+    async def fresh_verdict(self, shot: bytes) -> list[str]:
+        """The lines a model without the task's history found wrong; none accepts the done, also when it cannot be asked."""
+        try:
+            asked = self.step_sent.split("\nControls:")[0]
+            done = self.step_sent[self.step_sent.index("Actions already done") :]
+            body = {
+                "model": self.model,
+                "stream": False,
+                "max_tokens": FRESH_VERIFIER_TOKENS,
+                "messages": [
+                    {"role": "system", "content": FRESH_VERIFIER_PROMPT},
+                    look_message([data_url(shot)], f"{asked}\n\n{done}"),
+                ],
+            }
+            body = with_reasoning(body, "low", self.base_url)
+            async with (
+                asyncio.timeout(FRESH_VERIFIER_TIMEOUT_S),
+                screen_upload(self.emit),
+                model_call("fresh_verifier") as call_id,
+            ):
+                reply = await self.notes_client.post(
+                    f"{self.base_url}/chat/completions",
+                    json=with_call_id(body, call_id, self.base_url),
+                    headers=executor_headers(self.key_variable),
+                )
+                reply.raise_for_status()
+                data = reply.json()
+                timing = MODEL_TIMING.get()
+                if timing is not None:
+                    timing.usage = data.get("usage")
+                else:
+                    pass
+                content = data["choices"][0]["message"]["content"]
+            verdicts = re.findall(r"(?i)VERDICT\W*(yes|no|unseen)", content)
+        # The verifier is extra: no failure of it may end the task.
+        except Exception as error:
+            logger.warning(f"The done was not verified: {error!r}")
+            return []
+        if not verdicts or verdicts[-1].lower() != "no":
+            return []
+        else:
+            wrong = [
+                line.strip(" -")
+                for line in content.splitlines()
+                if re.search(r"(?i)\bno\W*$", line)
+                and "VERDICT" not in line.upper()
+                and not ORDERS_TO_ASSISTANTS.search(line)
+            ]
+            return wrong or ["something is not as asked | | no"]
 
     def request(self, body: dict) -> dict:
         if self.reasoning == "none":
@@ -944,6 +1001,7 @@ class ModelCalls:
                     yield action, call
             return
         text = await self.step_text(task, history) + note
+        self.step_sent = text
         # Before the request, so a step that is interrupted or fails is in the log too.
         self.dump_told(text)
         self.last_reply = self.last_reasoning = self.last_tool_calls = (

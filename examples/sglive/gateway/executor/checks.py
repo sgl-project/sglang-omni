@@ -95,7 +95,7 @@ PLAIN_BUTTONS = (
     "input[type=submit],input[type=button],input[type=image],input[type=reset],[role=menuitem]"
 )
 # Any other kind waits for the words, such as a drag, which can drop a file into the trash.
-UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
+UNDONE = ("scroll", "select", "select_text", "tab", "goto", "open_app", "draw", "wait")
 # Actions that do the same whichever window is in front.
 WINDOWLESS_ACTIONS = (
     "open_app",

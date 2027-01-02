@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
-from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES, SELECT_TEXT
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -199,6 +199,10 @@ ASKABLE = (
 ASK_IN_TEXT = re.compile(
     r"ask\s+(?:enter[.。]?|key\s+\S+|(?:click|double|drag|hold|select)\s.*\d.*)"
 )
+
+
+# A closing quote and another opening one: Bob" in "Guests. Quotes inside one text do not look like this.
+SECOND_TEXT = re.compile(r'"\s*(?:,|and|in|&)\s*"')
 
 
 # The commands that end in free text, which is kept as it is written.
@@ -415,6 +419,17 @@ def parse_action(line: str) -> dict:
         }
     elif kind == "open":
         return {"action": "open_app", "name": rest}
+    elif kind == "select" and SELECT_TEXT and rest.startswith('"'):
+        quoted = re.fullmatch(r'"(.+)"[.。]?', rest)
+        if quoted is None:
+            raise ValueError(f"no quoted text: {line!r}")
+        elif SECOND_TEXT.search(quoted[1]):
+            return {
+                "action": "unreadable",
+                "message": 'select "TEXT" takes one text. This action did not run. Write one line for each text.',
+            }
+        else:
+            return {"action": "select_text", "text": quoted[1]}
     elif kind == "select":
         x, y, option = split_point(rest)
         if not option:

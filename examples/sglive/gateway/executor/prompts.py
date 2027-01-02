@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, VIEWPORT
+from gateway.executor.options import (
+    CLIENT,
+    DESKTOP,
+    MACOS,
+    NOTES,
+    SELECT_TEXT,
+    VIEWPORT,
+)
 from gateway.tool_calls import ToolDefinition
 
 COMPUTER = "Mac" if MACOS or CLIENT else "Windows computer"
@@ -243,6 +250,7 @@ DESKTOP_ANNOTATE_RULE = (
     "annotate circle 120 260 200 360 | VGA port or annotate arrow 240 820 160 880 | GPU port here. "
     "Use annotate clear to remove all marks."
 )
+SELECT_TEXT_LINE = 'select "TEXT"        selects exactly TEXT in the rich-text editor, then click a toolbar button or type; never select with arrow keys'
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -290,6 +298,12 @@ DRAW_PROMPT = (
     "A full circle is M left y A r r 0 1 0 right y A r r 0 1 0 left y; other lines are C curves. "
     "A new wave has one C curve for each half period, from the middle line back to the middle line."
 )
+if SELECT_TEXT:
+    SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+        "\nscroll DY", f"\n{SELECT_TEXT_LINE}\nscroll DY", 1
+    )
+else:
+    pass
 if not CLIENT:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
 # Outside the command list, like the held click.
@@ -538,3 +552,11 @@ def tools_definitions(
         else:
             updated.append(entry)
     return updated
+
+
+# Measured offline in exactly these words.
+FRESH_VERIFIER_PROMPT = """You check another agent's work. You did not do it. From the request, the actions it says it took and the screenshot of the screen as it is now, decide whether the request was carried out exactly, with nothing wrong, missing or changed that was not asked.
+Write one short line for each name, number, choice and condition in the request:
+- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | yes, no or unseen
+Then one line for anything changed that was not asked, ending in no. An action in the list is not evidence that it worked.
+End with one line: VERDICT yes, VERDICT no or VERDICT unseen."""
