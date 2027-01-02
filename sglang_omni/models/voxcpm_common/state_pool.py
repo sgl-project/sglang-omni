@@ -49,6 +49,7 @@ class VoxCPMRequestStatePool:
         self.stop_token_ids = torch.zeros(
             self.num_rows, device=device, dtype=torch.long
         )
+        self.row_indices = torch.arange(self.num_rows, device=device, dtype=torch.long)
         self.request_rows: dict[str, int] = {}
         self.free_rows = list(range(capacity - 1, -1, -1))
         self.row_lock = threading.RLock()
@@ -72,7 +73,7 @@ class VoxCPMRequestStatePool:
                 pass
             row = self.free_rows.pop()
             self.request_rows[rid] = row
-            self.zero_rows(torch.tensor([row], device=self.feedback.device))
+            self.zero_rows(self.row_indices[row : row + 1])
             return row
 
     acquire_row = acquire
@@ -88,7 +89,7 @@ class VoxCPMRequestStatePool:
                 return
             else:
                 pass
-            self.zero_rows(torch.tensor([row], device=self.feedback.device))
+            self.zero_rows(self.row_indices[row : row + 1])
             self.free_rows.append(row)
 
     reset_request = reset
