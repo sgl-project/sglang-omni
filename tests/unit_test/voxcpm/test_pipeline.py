@@ -30,7 +30,9 @@ from sglang_omni.models.voxcpm_common.request_builders import (
     build_generation_kwargs,
     build_voxcpm_state,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.serve.protocol import CreateSpeechRequest
 from sglang_omni.serve.speech_service import SpeechRequestValidator, build_tts_params
 from sglang_omni.utils.hf import try_resolve_arch_from_raw_config
@@ -516,6 +518,43 @@ def test_speech_protocol_accepts_voxcpm_parameters(guidance: float) -> None:
     assert generation["inference_timesteps"] == 12
     assert generation["min_len"] == 2
     assert generation["streaming_prefix_len"] == 3
+
+
+@pytest.mark.parametrize(
+    ("is_npu", "configured", "expected"),
+    [(True, {}, "1"), (False, {}, None), (True, {"PER_STREAM_QUEUE": "0"}, "0")],
+)
+def test_voxcpm2_worker_queue_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    is_npu: bool,
+    configured: dict[str, str],
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_npu", lambda: is_npu)
+    config = VoxCPM2PipelineConfig(model_path="test", env_defaults=configured)
+    for stage in config.stages:
+        environment = config.resolved_stage_env_defaults(stage.name)
+        assert environment.get("PER_STREAM_QUEUE") == expected
+    assert config.env_defaults == configured
+
+
+def test_voxcpm2_npu_graph_requires_per_stream_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The asynchronous VAE must reject a shared host queue before capture."""
+    builder = VoxCPMEngineBuilder(variant="voxcpm2")
+    builder.device = "npu:1"
+    decode = SimpleNamespace(backend=CudaGraphBackend.FULL)
+    server_args = SimpleNamespace(
+        max_total_tokens=16384,
+        cuda_graph_config=SimpleNamespace(decode=decode),
+        model_override_args={},
+    )
+    monkeypatch.setenv("PER_STREAM_QUEUE", "0")
+    with pytest.raises(ValueError, match="PER_STREAM_QUEUE"):
+        builder.validate_before_infrastructure(server_args)
+    decode.backend = CudaGraphBackend.DISABLED
+    builder.validate_before_infrastructure(server_args)
 
 
 def test_voxcpm_stage_uses_engine_stage_config_and_bounds_kv_capacity() -> None:

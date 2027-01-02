@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fused Triton kernels for VoxCPM rotary embeddings and AudioVAE Snake1d."""
+"""Fused kernels for VoxCPM rotary embeddings and AudioVAE Snake1d."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def apply_fused_snake1d(
     alpha_values: torch.Tensor,
     reciprocal_alpha_values: torch.Tensor,
 ) -> torch.Tensor:
-    """Apply fused Snake1d activation on a contiguous 3D CUDA tensor."""
+    """Apply fused Snake1d to a batch of channel-first waveforms."""
     contiguous_states = hidden_states.contiguous()
     batch_size, channel_count, frame_count = contiguous_states.shape
     output_states = torch.empty_like(contiguous_states)
@@ -131,6 +131,21 @@ def apply_fused_snake1d(
         BLOCK_SIZE=block_size,
     )
     return output_states
+
+
+def rotate_npu_query_key(
+    query_key: torch.Tensor,
+    cosine: torch.Tensor,
+    sine: torch.Tensor,
+) -> torch.Tensor:
+    """Rotate all packed Q and K heads in a single BSND operation."""
+    length, head_dim = cosine.shape
+    heads = query_key.shape[-1] // head_dim
+    return torch.ops.npu.npu_rotary_mul(
+        query_key.contiguous().view(-1, length, heads, head_dim),
+        cosine.to(query_key.dtype).view(1, length, 1, head_dim),
+        sine.to(query_key.dtype).view(1, length, 1, head_dim),
+    ).view_as(query_key)
 
 
 def apply_fused_causal_rotary_embedding(
@@ -185,4 +200,5 @@ __all__ = [
     "HAS_TRITON",
     "apply_fused_causal_rotary_embedding",
     "apply_fused_snake1d",
+    "rotate_npu_query_key",
 ]

@@ -25,6 +25,7 @@ from sglang_omni.models.voxcpm_common.audio_vae_arena import (
 from sglang_omni.models.voxcpm_common.kernels import (
     HAS_TRITON,
     apply_fused_causal_rotary_embedding,
+    rotate_npu_query_key,
 )
 from sglang_omni.models.voxcpm_common.payload_types import DEFAULT_V1_PREFIX_PATCHES
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
@@ -87,6 +88,11 @@ def rope_field(
     return cfg_get(rope_scaling, name, default)
 
 
+NPU_ROTARY_HEAD_DIMS = (64, 128)
+# note (Codex): The Ascend half-rotation kernel requires a BSND batch smaller than 1000.
+NPU_ROTARY_BATCH_LIMIT = 1000
+
+
 class MiniCPMLongRoPE(nn.Module):
     """LongRoPE preserving the checkpoint-specific V1/V2 cache math."""
 
@@ -141,6 +147,7 @@ class MiniCPMLongRoPE(nn.Module):
         if (self.dim & (self.dim - 1)) != 0 or self.cos_cached.device.type not in (
             "cuda",
             "xpu",
+            "npu",
         ):
             return
         else:
@@ -156,6 +163,23 @@ class MiniCPMLongRoPE(nn.Module):
         self, positions: torch.Tensor, query: torch.Tensor, key: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if (
+            query.device.type == "npu"
+            and self.dim in NPU_ROTARY_HEAD_DIMS
+            and positions.numel() > 0
+            and self.fused_cos is not None
+            and self.fused_sin is not None
+        ):
+            positions = positions.reshape(-1)
+            query_key = rotate_npu_query_key(
+                torch.cat((query, key), dim=-1),
+                self.fused_cos.index_select(0, positions),
+                self.fused_sin.index_select(0, positions),
+            )
+            rotated_query, rotated_key = query_key.split(
+                (query.shape[-1], key.shape[-1]), dim=-1
+            )
+            return rotated_query, rotated_key
+        elif (
             HAS_TRITON
             and query.device.type in ("cuda", "xpu")
             and positions.numel() > 0
@@ -310,7 +334,7 @@ class CausalMiniCPMMLP(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         gate_up, _ = self.gate_up_proj(hidden_states)
-        if self.act_fn is not None and gate_up.device.type in ("cuda", "xpu"):
+        if self.act_fn is not None and gate_up.device.type in ("cuda", "xpu", "npu"):
             activated = self.act_fn(gate_up)
         else:
             gate, up = gate_up.chunk(2, dim=-1)
@@ -491,6 +515,29 @@ class LocalRMSNorm(nn.Module):
         )
         return normalized * self.weight
 
+    def normalize_residual(
+        self, hidden_states: torch.Tensor, residual: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if hidden_states.device.type == "npu":
+            if residual is None:
+                return (
+                    torch.ops.npu.npu_rms_norm(
+                        hidden_states, self.weight, self.variance_epsilon
+                    )[0],
+                    hidden_states,
+                )
+            else:
+                normalized, _, residual = torch.ops.npu.npu_add_rms_norm(
+                    hidden_states, residual, self.weight, self.variance_epsilon
+                )
+                return normalized, residual
+        else:
+            residual = hidden_states if residual is None else residual + hidden_states
+            normalized = F.rms_norm(
+                residual, (residual.shape[-1],), self.weight, self.variance_epsilon
+            )
+            return normalized, residual
+
 
 class LocalMiniCPMModel(nn.Module):
     """Bidirectional MiniCPM block for LocEnc/DiT (outside radix KV cache)."""
@@ -537,13 +584,7 @@ class LocalMiniCPMModel(nn.Module):
             for layer in self.layers:
                 hidden_states, residual = layer.forward_packed(hidden_states, residual)
             assert residual is not None
-            hidden_states = hidden_states + residual
-            return F.rms_norm(
-                hidden_states,
-                (hidden_states.shape[-1],),
-                self.norm.weight,
-                self.norm.variance_epsilon,
-            )
+            return self.norm.normalize_residual(hidden_states, residual)[0]
         else:
             for layer in self.layers:
                 hidden_states = layer(hidden_states)
@@ -617,11 +658,12 @@ class LocalAttention(nn.Module):
         cache_length = min(
             LOCAL_ROPE_CACHE_LENGTH, int(self.rotary_emb.cos_cached.shape[0])
         )
+        cache_dtype = dtype if device.type == "npu" else torch.float32
         self.register_buffer(
             "cos_local",
             self.rotary_emb.cos_cached[:cache_length]
             .detach()
-            .to(device=device, dtype=torch.float32)
+            .to(device=device, dtype=cache_dtype)
             .unsqueeze(0)
             .unsqueeze(0)
             .contiguous(),
@@ -631,7 +673,7 @@ class LocalAttention(nn.Module):
             "sin_local",
             self.rotary_emb.sin_cached[:cache_length]
             .detach()
-            .to(device=device, dtype=torch.float32)
+            .to(device=device, dtype=cache_dtype)
             .unsqueeze(0)
             .unsqueeze(0)
             .contiguous(),
@@ -646,6 +688,35 @@ class LocalAttention(nn.Module):
             and self.sin_local is not None
         ):
             qkv = self.qkv_proj(x)
+            if (
+                x.device.type == "npu"
+                and x.dtype == torch.bfloat16
+                and self.head_dim in NPU_ROTARY_HEAD_DIMS
+                and 0 < batch < NPU_ROTARY_BATCH_LIMIT
+                and 0 < length <= self.cos_local.shape[2]
+            ):
+                query_key, value = qkv.split(
+                    (self.q_size + self.kv_size, self.kv_size), dim=-1
+                )
+                query_key = rotate_npu_query_key(
+                    query_key,
+                    self.cos_local[0, 0, :length],
+                    self.sin_local[0, 0, :length],
+                )
+                query, key = query_key.split((self.q_size, self.kv_size), dim=-1)
+                # note (Codex): Parallel mask generation introduces an extra stream during NPU graph capture.
+                attended = torch.ops.npu.npu_fusion_attention_v3(
+                    query,
+                    key,
+                    value,
+                    self.heads,
+                    "BSH",
+                    scale=self.head_dim**-0.5,
+                    gen_mask_parallel=False,
+                )[0]
+                return self.o_proj(attended)
+            else:
+                pass
             query, key, value = qkv.split(
                 (self.q_size, self.kv_size, self.kv_size), dim=-1
             )
@@ -771,26 +842,20 @@ class LocalLayer(nn.Module):
         self, hidden_states: torch.Tensor, residual: torch.Tensor | None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         assert self.gate_up_proj is not None
-        if residual is None:
-            residual = hidden_states
-        else:
-            residual = residual + hidden_states
-        normed = F.rms_norm(
-            residual,
-            (residual.shape[-1],),
-            self.input_layernorm.weight,
-            self.input_layernorm.variance_epsilon,
+        normed, residual = self.input_layernorm.normalize_residual(
+            hidden_states, residual
         )
         hidden_states = self.self_attn(normed)
-        residual = residual + hidden_states
-        normed = F.rms_norm(
-            residual,
-            (residual.shape[-1],),
-            self.post_attention_layernorm.weight,
-            self.post_attention_layernorm.variance_epsilon,
+        normed, residual = self.post_attention_layernorm.normalize_residual(
+            hidden_states, residual
         )
-        gate, up = self.gate_up_proj(normed).chunk(2, dim=-1)
-        return self.mlp.down_proj(F.silu(gate) * up), residual
+        gate_up = self.gate_up_proj(normed)
+        if gate_up.device.type == "npu":
+            activated = torch.ops.npu.npu_swiglu(gate_up)
+        else:
+            gate, up = gate_up.chunk(2, dim=-1)
+            activated = F.silu(gate) * up
+        return self.mlp.down_proj(activated), residual
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.gate_up_proj is not None:
