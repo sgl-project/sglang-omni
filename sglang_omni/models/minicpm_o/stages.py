@@ -56,6 +56,7 @@ from sglang_omni.models.minicpm_o.routing import (
     TALKER_STAGE,
     code2wav_reference_audio,
 )
+from sglang_omni.models.minicpm_o.video_frontend import VideoDecodeCache
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
@@ -119,6 +120,10 @@ def create_preprocessing_executor(
     max_concurrency: int,
     video_decode_threads: int | None = None,
     downsample_mode: str = "16x",
+    video_decode_cache_max_entries: int = 0,
+    video_decode_cache_max_bytes: int = 0,
+    video_decode_cache_max_source_bytes: int = 0,
+    video_decode_cache_max_inflight: int = 1,
 ) -> (
     SimpleScheduler[StagePayload, StagePayload]
     | ThreadedSimpleScheduler[StagePayload, StagePayload]
@@ -135,6 +140,12 @@ def create_preprocessing_executor(
         video_decode_threads=video_decode_threads,
         downsample_mode=downsample_mode,
         image_cache=encoder_output_cache(IMAGE_STAGE),
+        video_decode_cache=VideoDecodeCache(
+            max_entries=video_decode_cache_max_entries,
+            max_bytes=video_decode_cache_max_bytes,
+            max_source_bytes=video_decode_cache_max_source_bytes,
+            max_inflight=video_decode_cache_max_inflight,
+        ),
     )
 
     async def preprocess_with_events(payload: StagePayload) -> StagePayload:
