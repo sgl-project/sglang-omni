@@ -16,7 +16,7 @@ import AppKit
 import objc
 import Quartz
 from gateway.bar.box import APPEARANCE, BarGrip, RequestBox, TaskBox, is_draggable
-from gateway.bar.colors import COLORS, components
+from gateway.bar.colors import COLORS, components, mix
 from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.fonts import BAR_SCALE, bar_font, bar_points
 from gateway.bar.input import LINE_POINTS, TextInput
@@ -60,8 +60,9 @@ POINTER_HIDE_POLL_SECONDS = 0.005
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
-CAPSULE_INK = "#112941"
-CAPSULE_TINT = "#cbe3fa"
+# The bar has the colors of the box under it.
+CAPSULE_INK = COLORS.text
+CAPSULE_TINT = COLORS.face
 LARGE_BAR = BAR_SCALE > 1
 CARD_HEIGHT = 54
 GAP = 8
@@ -597,10 +598,14 @@ def main() -> None:
     bar.layer().setMasksToBounds_(True)
     bar.layer().setCornerRadius_(BAR_HEIGHT / 2)
     bar.setAppearance_(
-        AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantLight)
+        AppKit.NSAppearance.appearanceNamed_(
+            AppKit.NSAppearanceNameVibrantDark
+            if COLORS.is_dark
+            else AppKit.NSAppearanceNameVibrantLight
+        )
     )
     frost = FrostView.alloc().initWithFrame_(bar.bounds())
-    frost.setMaterial_(AppKit.NSVisualEffectMaterialPopover)
+    frost.setMaterial_(AppKit.NSVisualEffectMaterialHUDWindow)
     frost.setBlendingMode_(AppKit.NSVisualEffectBlendingModeBehindWindow)
     frost.setState_(AppKit.NSVisualEffectStateActive)
     frost.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
@@ -637,14 +642,14 @@ def main() -> None:
                 layer.addAnimation_forKey_(pulse, "speech")
             else:
                 pass
-        frost.setAlphaValue_(0 if opaque else 0.49)
-        color = "#badcfc" if speaking else CAPSULE_TINT
-        tint.layer().setBackgroundColor_(layer_color(color, 1 if opaque else 0.61))
+        frost.setAlphaValue_(0 if opaque else 1)
+        color = mix(COLORS.accent, CAPSULE_TINT, 0.12) if speaking else CAPSULE_TINT
+        tint.layer().setBackgroundColor_(
+            layer_color(color, 1 if opaque else GLASS_OPACITY)
+        )
         bar_outline.layer().setBorderWidth_(1 if contrast else 0.5)
         bar_outline.layer().setBorderColor_(
-            layer_color(
-                CAPSULE_INK if contrast else "#ffffff", 0.7 if contrast else 0.24
-            )
+            layer_color(CAPSULE_INK, 0.7) if contrast else layer_color(COLORS.edge)
         )
 
     bar.addSubview_(bar_outline)
@@ -681,7 +686,7 @@ def main() -> None:
     )
     action_button.setImagePosition_(AppKit.NSImageOnly)
     action_button.setContentTintColor_(text_color(CAPSULE_INK))
-    action_button.layer().setBackgroundColor_(layer_color("#ffffff", 0.22))
+    action_button.layer().setBackgroundColor_(layer_color(COLORS.control))
     voice_button = button(
         ((0, 0), (bar_points(26), bar_points(26))), controls, "toggleMic:", "", None
     )
