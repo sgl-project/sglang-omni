@@ -6386,3 +6386,13 @@ def test_native_settle_receives_the_action_region(monkeypatch):
     two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
     region = settle.await_args.args[2]
     assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))
+
+
+def test_select_refuses_two_texts_and_keeps_quotes_within_one(monkeypatch):
+    monkeypatch.setattr(executor_actions, "SELECT_TEXT", True)
+    for line in ('select "Bob" in "Guests"', 'select "Bob" and "Ann".'):
+        action = executor_actions.parse_action(line)
+        assert action["action"] == "unreadable"
+        assert "takes one text" in action["message"]
+    quoted = executor_actions.parse_action('select "He said "hi" twice"')
+    assert quoted == {"action": "select_text", "text": 'He said "hi" twice'}

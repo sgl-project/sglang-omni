@@ -201,6 +201,10 @@ ASK_IN_TEXT = re.compile(
 )
 
 
+# A closing quote and another opening one: Bob" in "Guests. Quotes inside one text do not look like this.
+SECOND_TEXT = re.compile(r'"\s*(?:,|and|in|&)\s*"')
+
+
 # The commands that end in free text, which is kept as it is written.
 FREE_TEXT = ("type", "append", "question", "done", "cannot", "progress", "note")
 
@@ -419,6 +423,11 @@ def parse_action(line: str) -> dict:
         quoted = re.fullmatch(r'"(.+)"[.。]?', rest)
         if quoted is None:
             raise ValueError(f"no quoted text: {line!r}")
+        elif SECOND_TEXT.search(quoted[1]):
+            return {
+                "action": "unreadable",
+                "message": 'select "TEXT" takes one text. This action did not run. Write one line for each text.',
+            }
         else:
             return {"action": "select_text", "text": quoted[1]}
     elif kind == "select":

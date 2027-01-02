@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import re
 import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
+from urllib.parse import urlsplit
 
 import yaml
 from gateway.model_profiles import model_profile
@@ -45,6 +47,15 @@ def option(
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+def is_own_server(url: str) -> bool:
+    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
+    host = urlsplit(url).hostname
+    try:
+        return host == "localhost" or not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 class RequestShape(BaseModel):
@@ -349,19 +360,25 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def measured_defaults(self) -> Settings:
-        # select "TEXT" and the fresh verifier act only in the browser in line style, and low reasoning is not used without them.
+        # select "TEXT" and the fresh verifier act only in the browser in line style, and low reasoning is not used without
+        # them. A server of one's own may send raw reasoning, whose lines would run as actions, so it keeps thinking off.
         if (
             model_profile(self.vision_model).faster_defaults
             and self.executor_style == "line"
             and not (self.desktop or self.client_screen)
+            and not is_own_server(self.vision_base_url or self.executor_base_url)
         ):
-            for name, value in (
-                ("vision_reasoning", "low"),
-                ("executor_select_text", True),
-                ("fresh_verifier", True),
-            ):
+            for name in ("executor_select_text", "fresh_verifier"):
                 if name not in self.model_fields_set:
-                    object.__setattr__(self, name, value)  # the settings are frozen
+                    object.__setattr__(self, name, True)  # the settings are frozen
+            if (
+                "vision_reasoning" not in self.model_fields_set
+                and self.executor_select_text
+                and self.fresh_verifier
+            ):
+                object.__setattr__(self, "vision_reasoning", "low")
+            else:
+                pass
         else:
             pass
         return self
