@@ -116,7 +116,6 @@ class Front:
         self.front_seq = 0
         self.front_supports_inject = False
         self.mic_ms = 0.0
-        self.last_speech_mic_ms = 0.0
 
     def start_front(self) -> None:
         if FRONT_WS and self.clients and self.front_task is None:

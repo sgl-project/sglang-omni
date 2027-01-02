@@ -890,13 +890,8 @@ class SophonFront(FrontHooks):
         elif name == "answer_confirmation":
             approve = args.get("approve")
             if isinstance(approve, bool):
-                metadata = event.get("sglang")
                 output, spoken = await self.answer_confirmation(
-                    approve,
-                    pending,
-                    voice_connection,
-                    response_id,
-                    metadata if isinstance(metadata, dict) else None,
+                    approve, pending, voice_connection, response_id
                 )
             else:
                 # Only a real true confirms: "false" or "no" as a string must not run the submit.
@@ -922,9 +917,7 @@ class SophonFront(FrontHooks):
         else:
             pass
 
-    async def refuse_yes(
-        self, metadata: Mapping[str, object] | None = None
-    ) -> str | None:
+    async def refuse_yes(self) -> str | None:
         """Why the user's yes does not count, told to the model; None when it does."""
         return None
 
@@ -934,7 +927,6 @@ class SophonFront(FrontHooks):
         pending: asyncio.Future[bool] | None,
         voice_connection: websockets.ClientConnection,
         response_id: str | None,
-        metadata: Mapping[str, object] | None = None,
     ) -> tuple[str, str | None]:
         gateway = self.gateway
         if pending is None or pending.done() or gateway.pending_confirm is not pending:
@@ -967,7 +959,7 @@ class SophonFront(FrontHooks):
                 pass
         else:
             pass
-        refusal = await self.refuse_yes(metadata) if approve else None
+        refusal = await self.refuse_yes() if approve else None
         if refusal is not None:
             return refusal, None
         elif (

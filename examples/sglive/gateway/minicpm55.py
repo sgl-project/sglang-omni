@@ -15,7 +15,7 @@ import json
 import re
 import time
 import wave
-from collections.abc import Coroutine, Mapping
+from collections.abc import Coroutine
 
 import httpx
 from gateway import sophon
@@ -718,29 +718,9 @@ class MiniCPMFront(SophonFront):
             await asyncio.wait([asked], timeout=wait_s)
         return self.talk_for()
 
-    async def refuse_yes(
-        self, metadata: Mapping[str, object] | None = None
-    ) -> str | None:
-        """A spoken yes must cover the latest words addressed to SGLive."""
+    async def refuse_yes(self) -> str | None:
+        """A yes must be addressed to SGLive and still be clear in the full reply."""
         gateway = self.gateway
-        if metadata is not None and "media_time" in metadata:
-            media = metadata["media_time"]
-            if not isinstance(media, dict):
-                return YES_UNKNOWN
-            start_ms, duration_ms = media.get("t_start_ms"), media.get("duration_ms")
-            if not (
-                type(start_ms) in (float, int)
-                and type(duration_ms) in (float, int)
-                and start_ms >= 0
-                and duration_ms > 0
-                and start_ms + duration_ms < float("inf")
-            ):
-                return YES_UNKNOWN
-            elif start_ms + duration_ms < gateway.last_speech_mic_ms:
-                if not gateway.speech and self.talk_for() == SGLIVE:
-                    # Keep the transcript for repeated calls, but transcribe a fresh answer by itself.
-                    self.talk.clear()
-                return sophon.SPOKE_ON[self.task_lang]
         if not model_profile(VISION_MODEL).takes_sound:
             return None
         generation = gateway.speech_generation
@@ -756,6 +736,7 @@ class MiniCPMFront(SophonFront):
                 or written.exception() is not None
                 or not clear_yes(written.result())
             ):
+                # Keep the transcript for repeated calls, but judge the next reply by itself.
                 self.talk.clear()
                 return sophon.SPOKE_ON[self.task_lang]
             return None

@@ -158,35 +158,29 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             for _ in range(6):
                 await self.gateway.on_mic(bytes(4096))
 
-    async def test_a_yes_from_before_the_last_words_cannot_confirm(self) -> None:
-        """A single utterance continued past the audio unit that produced the yes."""
+    async def test_a_clear_yes_can_span_audio_units(self) -> None:
+        """The last sound of a plain yes falls in the unit after the call."""
         gateway = self.gateway
         await self.say_and_call("a", "computer", request="submit the form")
         await self.ask_aloud()
         pending = gateway.pending_confirm
-        voice = array("h", [2000] * 2048).tobytes()
-        await gateway.on_mic(voice)
-        await gateway.on_mic(bytes(4096))
-        await gateway.on_mic(voice)
-        await self.finish_spoken_reply()
-        assert not gateway.speech
-        for call, duration_ms in (("answer", 128), ("computer", 384)):
-            argument = "words" if call == "answer" else "request"
+        with (
+            patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            patch.object(gateway.hooks, "ask_chat", side_effect=["确认", "task"]),
+        ):
+            voice = array("h", [2000] * 2048).tobytes()
+            await gateway.on_mic(voice)
+            await gateway.on_mic(voice)
+            await self.finish_spoken_reply()
             await gateway.hooks.on_call(
                 {
-                    "call_id": call,
-                    "name": call,
-                    "arguments": json.dumps({argument: "yes"}),
-                    "sglang": {
-                        "media_time": {"t_start_ms": 0, "duration_ms": duration_ms}
-                    },
+                    "call_id": "b",
+                    "name": "answer",
+                    "arguments": json.dumps({"words": "确认"}),
+                    "sglang": {"media_time": {"t_start_ms": 0, "duration_ms": 128}},
                 }
             )
-            if call == "answer":
-                assert not pending.done()
-                assert self.sent[-1]["item"]["output"] == sophon.SPOKE_ON["en"]
-            else:
-                assert pending.result() is True
+            assert pending.result() is True
 
     async def test_late_yes_after_correction(self) -> None:
         """The transcript includes a withdrawal that the model omitted from its call."""
@@ -226,19 +220,9 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         ):
             voice = array("h", [2000] * 2048).tobytes()
             await gateway.on_mic(voice)
-            await gateway.on_mic(voice)
             await self.finish_spoken_reply()
-            assert await gateway.hooks.whom == minicpm55.SGLIVE
-            for call_id in ("b", "repeat"):
-                await gateway.hooks.on_call(
-                    {
-                        "call_id": call_id,
-                        "name": "answer",
-                        "arguments": json.dumps({"words": "好的"}),
-                        "sglang": {"media_time": {"t_start_ms": 0, "duration_ms": 128}},
-                    }
-                )
-                assert not pending.done()
+            await self.say_and_call("b", "answer", spoke=False, words="好的")
+            assert not pending.done()
 
             await self.ask_aloud()
             await gateway.on_mic(voice)
