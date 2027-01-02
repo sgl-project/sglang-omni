@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
 import yaml
+from gateway.model_profiles import model_profile
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -326,6 +327,10 @@ class Settings(BaseModel):
             values[f"vision_{name}"] = values.get(f"vision_{name}") or values.get(
                 f"executor_{name}", defaults[f"executor_{name}"].default
             )
+        if model_profile(str(values["vision_model"])).faster_defaults:
+            values.setdefault("vision_reasoning", "low")
+            values.setdefault("executor_select_text", True)
+            values.setdefault("fresh_verifier", True)
         return values
 
     @field_validator(
