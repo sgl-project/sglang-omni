@@ -984,7 +984,7 @@ class PageChecks:
                     # The question names the button, not the group around it.
                     hit = item
                     break
-        if WINDOWS and not risky and action["action"] != "drag":
+        if WINDOWS and action["action"] != "drag":
             enter = presses_enter(action)
             presses_checkout = getattr(self.page, "presses_checkout", None)
             if presses_checkout is not None:

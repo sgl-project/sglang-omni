@@ -1488,7 +1488,13 @@ class DesktopPage:
                 second_ids.add(second_hit.runtime_id)
             if first_ids and second_ids and not first_ids.isdisjoint(second_ids):
                 return first_label == second_label or not (
-                    first_label and second_label and risky_control(second_label)
+                    first_label
+                    and second_label
+                    and (
+                        risky_control(second_label)
+                        or second_hit.checkout
+                        or second_hit.contextual_risk
+                    )
                 )
             return False
 

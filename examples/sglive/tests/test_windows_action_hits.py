@@ -862,9 +862,102 @@ def test_windows_checks_confirms_contextual_risk_without_checkout_label_and_reje
     Hit = windows_desktop.WindowsHit
     safe = (Hit((4,), ((4,),)), "Continue")
     checkout = (Hit((4,), ((4,),), checkout=True), "Continue")
+    checkout_renamed = (Hit((4,), ((4,),), checkout=True), "Submit")
     contextual = (Hit((4,), ((4,),), contextual_risk=True), "Delete")
+    contextual_renamed = (Hit((4,), ((4,),), contextual_risk=True), "Remove")
     safe_delete = (Hit((4,), ((4,),)), "Delete")
     assert windows_desktop.DesktopPage.same_hits(1, (safe,), (checkout,)) is False
     assert (
+        windows_desktop.DesktopPage.same_hits(1, (checkout,), (checkout_renamed,))
+        is False
+    )
+    assert (
         windows_desktop.DesktopPage.same_hits(1, (safe_delete,), (contextual,)) is False
     )
+    assert (
+        windows_desktop.DesktopPage.same_hits(1, (contextual,), (contextual_renamed,))
+        is False
+    )
+
+
+@ON_WINDOWS
+def test_describe_hit_reads_paragraph_group_sibling_and_focused_custom_checkout() -> (
+    None
+):
+    window = FakeTreeElement(uia.UIA.UIA_WindowControlTypeId, "Chrome", (1,))
+    doc = FakeTreeElement(
+        uia.UIA.UIA_DocumentControlTypeId,
+        "Checkout",
+        (2,),
+        parent=window,
+        value="https://shop.test/checkout",
+    )
+    dialog = FakeTreeElement(uia.UIA.UIA_GroupControlTypeId, "", (3,), parent=doc)
+    paragraph = FakeTreeElement(uia.UIA.UIA_GroupControlTypeId, "", (4,), parent=dialog)
+    FakeTreeElement(
+        uia.UIA.UIA_TextControlTypeId,
+        "This action cannot be undone",
+        (5,),
+        parent=paragraph,
+    )
+    del_btn = FakeTreeElement(
+        uia.UIA.UIA_ButtonControlTypeId, "Delete", (6,), parent=dialog
+    )
+    focused_custom = FakeTreeElement(
+        uia.UIA.UIA_CustomControlTypeId, "Continue", (7,), invoke=False, parent=doc
+    )
+
+    del_hit = uia.describe_hit(del_btn, FakeTreeWalker)
+    assert del_hit is not None
+    assert del_hit.get("contextual_risk") is True
+    assert del_hit.get("checkout") is True
+
+    custom_hit = uia.describe_hit(focused_custom, FakeTreeWalker, for_focus=True)
+    assert custom_hit is not None
+    assert custom_hit.get("checkout") is True
+
+
+@ON_WINDOWS
+def test_windows_checks_ask_mark_on_checkout_button_is_not_marked_extra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = SimpleNamespace(size=(1000, 1000))
+    page.no_controls = set()
+    page.monitor = None
+    monkeypatch.setattr(page, "foreground", lambda: 123)
+
+    window = FakeTreeElement(uia.UIA.UIA_WindowControlTypeId, "Chrome", (1,))
+    doc = FakeTreeElement(
+        uia.UIA.UIA_DocumentControlTypeId,
+        "Checkout",
+        (2,),
+        parent=window,
+        value="https://shop.test/checkout",
+    )
+    cont_btn = FakeTreeElement(
+        uia.UIA.UIA_ButtonControlTypeId, "Continue", (3,), parent=doc
+    )
+    monkeypatch.setattr(
+        uia, "hit_point", lambda x, y: uia.describe_hit(cont_btn, FakeTreeWalker)
+    )
+
+    async def run() -> None:
+        asked: list[dict] = []
+
+        async def confirm(prompt: dict) -> bool:
+            asked.append(prompt)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed(
+            {"action": "click", "x": 200, "y": 200, "ask": True}, 123
+        )
+        assert len(asked) == 1
+        assert asked[0]["checkout"] is True
+        assert asked[0].get("extra") is not True
+        assert runner.irreversible == []
+
+    asyncio.run(run())

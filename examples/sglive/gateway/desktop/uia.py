@@ -304,13 +304,33 @@ def _nearby_text(control, walker) -> str:
             try:
                 if not _is_offscreen(child) and not _is_password(child):
                     text = _normalized_name(child)
-                    if (
-                        not text
-                        and child.CurrentControlType == UIA.UIA_TextControlTypeId
-                    ):
+                    child_type = child.CurrentControlType
+                    if not text and child_type == UIA.UIA_TextControlTypeId:
                         text = " ".join(_element_value(child).split())[:MAX_HIT_NAME]
                     if text:
                         texts.append(text)
+                    elif child_type == UIA.UIA_GroupControlTypeId:
+                        # Browsers wrap paragraph text (<p>) in an unnamed Group containing Text nodes.
+                        nested = get_first(child)
+                        nested_seen = 0
+                        while nested and nested_seen < 4:
+                            nested_seen += 1
+                            if (
+                                nested.CurrentControlType == UIA.UIA_TextControlTypeId
+                                and not _is_offscreen(nested)
+                            ):
+                                nested_text = _normalized_name(nested) or (
+                                    " ".join(_element_value(nested).split())[
+                                        :MAX_HIT_NAME
+                                    ]
+                                )
+                                if nested_text:
+                                    texts.append(nested_text)
+                                else:
+                                    pass
+                            else:
+                                pass
+                            nested = get_next(nested)
                     else:
                         pass
                 else:
@@ -478,13 +498,21 @@ def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
     if for_focus and leaf_type in CUSTOM_INVOKABLE_TYPES:
         focus_name = _normalized_name(element)
         if focus_name:
-            return {
+            result = {
                 "runtime_id": leaf_id,
                 "chain": tuple(dict.fromkeys(chain)),
                 "labels": (focus_name,),
                 "disabled": leaf_disabled,
                 "is_page": False,
             }
+            checkout, has_contextual_risk = _control_risk(
+                element, (focus_name,), walker
+            )
+            if checkout:
+                result["checkout"] = True
+            if has_contextual_risk:
+                result["contextual_risk"] = True
+            return result
     result = {
         "runtime_id": leaf_id,
         "chain": tuple(dict.fromkeys(chain)),
