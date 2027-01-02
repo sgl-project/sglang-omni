@@ -17,6 +17,7 @@ import soundfile
 import torch
 
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
+from sglang_omni.utils.audio import AudioDecodeError
 
 from .base import MediaIO, is_url
 from .resource_connector import await_media_cleanup
@@ -40,8 +41,9 @@ def decode_audio_bytes_av(
     container = av.open(io.BytesIO(data))
     try:
         audio_stream = next((s for s in container.streams if s.type == "audio"), None)
-        if audio_stream is None:
-            raise ValueError("No audio stream found in data")
+        # note: PyAV 16.1 segfaults when it decodes a stream without a codec context.
+        if audio_stream is None or audio_stream.codec_context is None:
+            raise ValueError("No decodable audio stream found in data")
         else:
             pass
 
@@ -92,25 +94,36 @@ def decode_audio_bytes(
     decode when the header states the length.
     """
     try:
-        sound_file = soundfile.SoundFile(io.BytesIO(data))
-    except soundfile.LibsndfileError:
-        return decode_audio_bytes_av(data, max_seconds)
-    with sound_file:
-        if 0 < sound_file.frames < LIBSNDFILE_UNKNOWN_FRAMES:
-            if (
-                max_seconds is not None
-                and sound_file.frames > max_seconds * sound_file.samplerate
-            ):
-                raise AudioTooLongError(f"audio is longer than {max_seconds:.1f}s")
+        with soundfile.SoundFile(io.BytesIO(data)) as sound_file:
+            if 0 < sound_file.frames < LIBSNDFILE_UNKNOWN_FRAMES:
+                if (
+                    max_seconds is not None
+                    and sound_file.frames > max_seconds * sound_file.samplerate
+                ):
+                    raise AudioTooLongError(f"audio is longer than {max_seconds:.1f}s")
+                else:
+                    pass
+                audio = sound_file.read(dtype="float32", always_2d=True)
+                return audio.mean(axis=1), int(sound_file.samplerate)
             else:
                 pass
-            audio = sound_file.read(dtype="float32", always_2d=True)
-            return audio.mean(axis=1), int(sound_file.samplerate)
-        else:
-            pass
+    except soundfile.LibsndfileError:
+        pass
     # note (ratish): libsndfile reads the frames a header states; a writer that could not
     # seek back leaves them at 0 or unknown, and FFmpeg reads to the end of the data.
     return decode_audio_bytes_av(data, max_seconds)
+
+
+def decode_media_audio_bytes(
+    data: bytes, *, source_name: str
+) -> tuple[npt.NDArray[np.float32], int]:
+    """Decode caller-provided audio and report malformed data as AudioDecodeError."""
+    try:
+        return decode_audio_bytes(data)
+    except (AudioTooLongError, AudioDecodeError):
+        raise
+    except (ValueError, EOFError, soundfile.LibsndfileError) as exc:
+        raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
 
 
 def parse_wav_bytes(
@@ -250,7 +263,7 @@ def load_audio_path(
 ) -> npt.NDArray[np.float32]:
     with open(path, "rb") as f:
         data = f.read()
-    audio, sample_rate = decode_audio_bytes(data)
+    audio, sample_rate = decode_media_audio_bytes(data, source_name="local")
     return resample_linear(audio, sample_rate, target_sr)
 
 
@@ -270,7 +283,7 @@ class AudioMediaIO(MediaIO[tuple[npt.NDArray[np.float32], float]]):
 
     def load_bytes(self, data: bytes) -> tuple[npt.NDArray[np.float32], float]:
         """Load audio from raw bytes (WAV, WebM/Opus, MP3, OGG, FLAC, etc.)."""
-        audio, sample_rate = decode_audio_bytes(data)
+        audio, sample_rate = decode_media_audio_bytes(data, source_name="uploaded")
         resampled = resample_linear(audio, sample_rate, self.target_sr)
         return resampled, float(self.target_sr)
 
@@ -286,7 +299,7 @@ class AudioMediaIO(MediaIO[tuple[npt.NDArray[np.float32], float]]):
         """Load audio from a local file path (WAV, WebM/Opus, MP3, OGG, FLAC, etc.)."""
         with open(filepath, "rb") as f:
             data = f.read()
-        audio, sample_rate = decode_audio_bytes(data)
+        audio, sample_rate = decode_media_audio_bytes(data, source_name="local")
         resampled = resample_linear(audio, sample_rate, self.target_sr)
         return resampled, float(self.target_sr)
 
