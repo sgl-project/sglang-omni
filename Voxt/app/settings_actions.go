@@ -29,6 +29,7 @@ type settingsAppearanceActions interface {
 }
 
 type settingsPrivacyActions interface {
+	setPersonalVoice(enabled bool)
 	historyAccessActions
 	setKeepHistory(on bool)
 	setKeepAudio(on bool)
@@ -38,6 +39,7 @@ type settingsPrivacyActions interface {
 }
 
 type settingsMeetingActions interface {
+	setExcludeVoiceInputs(enabled bool)
 	keyActions
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)

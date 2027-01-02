@@ -13,26 +13,26 @@ import (
 // are the notes app name and the history reopen, shared with the notes and
 // history changes byte for byte; 11 is the dictionary profiles, 12 is
 // the Rewrite input box's typed text, 13 indexes that text for search and
-// 14 is a meeting's own context.
+// 14 adds meeting context, 15 adds voice input intervals.
 func TestMigrationNumbering(t *testing.T) {
 	for i, m := range migrations {
 		if m.version != i+1 {
 			t.Fatalf("migration %d is missing", i+1)
 		}
 	}
-	if Version() != 14 {
-		t.Fatalf("schema version %d, want 14", Version())
+	if Version() != 15 {
+		t.Fatalf("schema version %d, want 15", Version())
 	}
 }
 
 // TestCombinedUpgrade opens a database at each schema the merged tree can
 // meet — 8 (before the notes, history and profile changes), 9 (notes app
 // name), 10 (plus history reopen), 11 (dictionary profiles) — and migrates
-// it to 14: every change's columns land and the old dictionary's terms move
+// it to 15: every change's columns land and the old dictionary's terms move
 // into the active Default profile. A typed Rewrite saved at 12 joins the
 // search index, and a meeting recorded before 14 has no context of its own.
 func TestCombinedUpgrade(t *testing.T) {
-	for _, from := range []int{8, 9, 10, 11, 12, 13} {
+	for _, from := range []int{8, 9, 10, 11, 12, 13, 14} {
 		t.Run(strconv.Itoa(from), func(t *testing.T) {
 			saved := migrations
 			t.Cleanup(func() { migrations = saved })
@@ -68,7 +68,7 @@ func TestCombinedUpgrade(t *testing.T) {
 			for table, cols := range map[string][]string{
 				"notes":    {"app_name"},
 				"history":  {"title", "replaces", "typed_text"},
-				"meetings": {"context"},
+				"meetings": {"context", "voice_inputs"},
 			} {
 				rows, err := s.db.Query(ctx, "PRAGMA table_info("+table+")")
 				if err != nil {
@@ -98,7 +98,7 @@ func TestCombinedUpgrade(t *testing.T) {
 			if len(profiles) != 1 || profiles[0].Name != "Default" || !profiles[0].Active {
 				t.Errorf("profiles after upgrade: %+v", profiles)
 			}
-			if old, _, err := s.Meetings().Meeting(ctx, "old-meeting"); err != nil || old.Context != "" {
+			if old, _, err := s.Meetings().Meeting(ctx, "old-meeting"); err != nil || old.Context != "" || old.VoiceInputs != "" {
 				t.Errorf("meeting after upgrade: context %q, error %v", old.Context, err)
 			}
 			if from == 12 {

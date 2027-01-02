@@ -52,6 +52,22 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 	if err != nil {
 		return err
 	}
+	if m.cfg.Settings().ExcludeVoiceInputs {
+		// Earlier live notes may have been requested before the option changed.
+		if ls != nil {
+			ls.cancel()
+			ls = nil
+		}
+		original := len(segs)
+		segs, err = summaryRows(segs, mt.VoiceInputs)
+		if err != nil {
+			return fmt.Errorf("meeting voice input intervals: %w", err)
+		}
+		if original > 0 && len(segs) == 0 {
+			// Do not send an empty prompt or keep an earlier unfiltered summary.
+			return m.cfg.Store.SetMeetingSummary(ctx, meetingID, "", "")
+		}
+	}
 	if m.cfg.LLM == nil {
 		return fmt.Errorf("meeting: no language model")
 	}

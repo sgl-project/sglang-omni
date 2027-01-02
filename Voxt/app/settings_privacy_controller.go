@@ -10,6 +10,8 @@ import (
 
 func (a *app) privacySettingsModel(now time.Time) settingsPrivacyViewState {
 	return buildSettingsPrivacyViewState(i18n.CurrentTranslator(), settingsPrivacyStateInput{
+		PersonalVoice: a.personalVoice.Load() != nil, VoiceSetup: a.personalSetup,
+
 		History: a.prefs.History,
 		Privacy: a.prefs.Privacy, SessionsOn: a.prefs.Features.SessionsOn, ClearHistoryAsk: a.clearHistoryAsk,
 		HistoryAccess: a.historyAccessModel(now),

@@ -59,6 +59,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 			}
 		}},
 		{name: "log text", fixture: "en/settings-about-normal", scroll: "Include what you said in the logs", steps: historySteps("Include what you said in the logs"), want: []string{"setLogText true"}},
+		{name: "personal voice", fixture: "en/settings-privacy-normal", scroll: "Only transcribe my voice", steps: historySteps("Only transcribe my voice"), want: []string{"setPersonalVoice true"}},
 		{name: "privacy access off", fixture: "en/settings-privacy-normal", scroll: "Allow reading", steps: historySteps("Allow reading"), want: []string{"setHistoryAccess false"}},
 		{name: "privacy access on", fixture: "en/settings-privacy-offline-disabled", scroll: "Allow reading", steps: historySteps("Allow reading", "Turn on"), want: []string{"setHistoryAccess true"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.historyAccessUI.ask {

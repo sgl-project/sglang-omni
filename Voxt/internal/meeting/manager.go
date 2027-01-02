@@ -71,6 +71,7 @@ type Manager struct {
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	inputs        voiceInputs
 	// A stored "finishing" row can also be left by a previous app session.
 	finalizing map[string]finalPass // the final passes that run, by meeting
 	// summarizing holds the meetings whose transcript is being corrected
@@ -136,6 +137,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.micDevices = req.MicDevices
 	m.state = StateStarting
 	m.jobGen = 0
+	m.inputs = voiceInputs{}
 	m.timeline = newTimeline(m.cfg.Now, started)
 	m.snap = Snapshot{
 		ID: id, Mode: req.Mode, State: StateStarting, Started: started,
@@ -256,6 +258,7 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 		m.mu.Unlock()
 		return nil // an End claimed the meeting while the tracks stopped, and ends it
 	}
+	m.inputs.closePeriod()
 	m.timeline.NotePause()
 	m.snap.LiveSpeakers = nil
 	// A pause is not evidence that the system track stayed silent.
@@ -290,6 +293,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		if err := m.archive.NewPeriod(); err != nil && m.cfg.Warn != nil {
 			m.cfg.Warn("meeting: aligning the recordings after a pause: " + err.Error())
 		}
+		m.inputs.resume(m.archive.End(SourceMic))
 	}
 	m.state = StateRecording
 	m.snap.State = StateRecording
@@ -302,6 +306,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		m.mu.Lock()
 		rolledBack := m.id == id && m.state == StateRecording
 		if rolledBack {
+			m.inputs.closePeriod()
 			m.state = StatePaused
 			m.snap.State = StatePaused
 			m.timeline.NotePause()
@@ -365,6 +370,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrNoMeeting
 	}
+	m.inputs.closePeriod()
 	ended := m.cfg.Now()
 	elapsed := m.timeline.Elapsed()
 	// Allow one slow classifier request at End, without counting it as recording time.
@@ -379,11 +385,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	mt := store.Meeting{
-		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
-		Status: store.MeetingDone, Mode: StoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
-	}
+	mt := m.endedMeeting(ended, elapsed)
 	mistake := m.mistakeLocked(elapsed)
 	if !keep || mistake {
 		m.state = StateAsking

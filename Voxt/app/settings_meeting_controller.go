@@ -168,3 +168,7 @@ func (a *app) applyMeetingLiveSpeakers(enabled bool) {
 		a.meetMgr.RefreshLiveSpeakers()
 	}
 }
+
+func (a *app) setExcludeVoiceInputs(enabled bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.ExcludeVoiceInputs = enabled })
+}

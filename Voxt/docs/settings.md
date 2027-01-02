@@ -400,7 +400,24 @@ And their own fields:
 | `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Tell speakers apart → As they speak |
 | `features.meeting.speakers` | bool | `false` | `true` numbers remote speakers after the meeting with MOSS-Transcribe-Diarize, independently of live labels; a document from before version 8 gets `true` | Tell speakers apart → After |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
+| `features.meeting.excludeVoiceInputs` | bool | `false` | Skip microphone lines labeled Me during dictation, voice tasks and spoken rewrite or translation input. Live lines must fall entirely inside one interval. Final lines need at least 90% overlap with one interval and may extend at most 250 ms on either side. System audio and other speakers stay in the summary input. Meetings store start and stop times for personal input even with this option off, so you can regenerate minutes either way. Turn this off and regenerate to include all lines. This setting does not redact transcripts sent for correction or follow-up questions. The recording and transcript stay intact. | Skip personal voice input in summaries |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | In this file only: Settings → How it works lists it once changed |
+
+**Only transcribe my voice** in Settings → Privacy also starts off and requires
+separate permission. Select the local CAM++ model and a 3–12 second
+WAV or M4A recording of yourself speaking alone. Voxt checks short microphone
+clips on this device before sending accepted audio to the speech model for
+Transcribe and voice tasks. This adds a few seconds of delay. If the check
+fails, Voxt stops that input. The reference stays in memory until you turn
+the switch off or quit. Voxt keeps the original file where you selected it.
+
+Short utterances may be missed. A matching clip can contain someone else's
+speech, especially when people talk over one another. Do not rely on this
+filter to keep a conversation private. A configured remote speech service
+can receive everything in an accepted clip. Meetings record independently.
+The summary setting uses timing and microphone labels, independently of
+voiceprint matching. It can skip a remark you intended to include.
+
 
 Voiceprint matching (CAM++) has no control in the app and is always off.
 

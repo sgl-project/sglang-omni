@@ -24,6 +24,10 @@ import (
 // run is one session. Its fields are the session goroutine's, but for
 // ended (Manager.mu) and what is atomic or a channel.
 type run struct {
+	voiceFilter   VoiceFilter
+	voiceFiltered atomic.Bool
+	drainingVoice atomic.Bool
+
 	m        *Manager
 	id       string
 	req      StartRequest
@@ -221,28 +225,6 @@ func (r *run) logError(err error) string {
 }
 
 func (r *run) now() time.Time { return r.m.cfg.Now() }
-
-func (r *run) recordStopAt(at time.Time) time.Time {
-	r.stopAtMu.Lock()
-	defer r.stopAtMu.Unlock()
-	if r.stopAt.IsZero() {
-		r.stopAt = at
-	}
-	return r.stopAt
-}
-
-func (r *run) stoppedAt() time.Time {
-	r.stopAtMu.Lock()
-	defer r.stopAtMu.Unlock()
-	return r.stopAt
-}
-
-func (r *run) stopRecording() {
-	r.stopOnce.Do(func() {
-		r.recordStopAt(r.now())
-		close(r.stop)
-	})
-}
 
 // firstState is where a session starts: composing with its text,
 // reading the selection (Translate), else recording.
@@ -490,6 +472,9 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		default:
 			r.logf("info", "not inserted (%s; %s in front) in %v", dres.Reason, dres.Front.BundleID, dres.Elapsed.Round(time.Millisecond))
 		}
+	}
+	if r.voiceFiltered.Load() && problem == nil {
+		problem = &Problem{Code: ProblemVoicePartial, Degraded: true}
 	}
 	if r.asrDegraded != nil && (problem == nil || problem.Degraded) {
 		problem = r.asrDegraded

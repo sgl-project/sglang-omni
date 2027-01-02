@@ -12,6 +12,9 @@ import (
 
 // Config is what a Manager needs. Audio, Text and Resolve are required.
 type Config struct {
+	// VoiceFilter snapshots the optional personal voice match for one recording.
+	VoiceFilter func() VoiceFilter
+
 	Audio   Audio
 	Text    deliver.TextIO
 	Resolve Resolver

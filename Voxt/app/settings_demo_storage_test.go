@@ -50,6 +50,7 @@ func settingsDemoStorageCases() []settingsDemoCase {
 			}
 		}},
 		{name: "report bug", fixture: "en/settings-about-normal", steps: historySteps("Report…"), want: []string{"openReport"}},
+		{name: "meeting skip voice input", fixture: "en/meeting-settings-normal", scroll: "Skip personal voice input in summaries", steps: historySteps("Skip personal voice input in summaries"), want: []string{"setExcludeVoiceInputs true"}},
 		{name: "meeting hide from sharing", fixture: "en/meeting-settings-normal", steps: historySteps("Hide from screen sharing"), want: []string{"setMeetingHideFromSharing false"}},
 		{name: "report", fixture: "en/settings-about-normal", steps: historySteps("Report…"), want: []string{"openReport"}},
 		{name: "prompt ignore", fixture: "en/shortcut-prompt-conflict", steps: historySteps("Ignore"), want: []string{"answerShortcutPrompt"}},

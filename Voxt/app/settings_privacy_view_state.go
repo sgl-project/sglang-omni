@@ -6,7 +6,9 @@ import (
 )
 
 type settingsPrivacyViewState struct {
-	KeepHistory bool `json:"keep_history"`
+	PersonalVoice bool `json:"personal_voice,omitempty"`
+	VoiceSetup    bool `json:"voice_setup,omitempty"`
+	KeepHistory   bool `json:"keep_history"`
 	// SessionsOn: Experimental's Sessions switch is on, which Keep a history
 	// then says it covers.
 	SessionsOn       bool                     `json:"sessions_on,omitempty"`
@@ -20,11 +22,12 @@ type settingsPrivacyViewState struct {
 }
 
 type settingsPrivacyStateInput struct {
-	Privacy         settings.Privacy
-	History         settings.History
-	SessionsOn      bool
-	ClearHistoryAsk bool
-	HistoryAccess   historyAccessViewState
+	PersonalVoice, VoiceSetup bool
+	Privacy                   settings.Privacy
+	History                   settings.History
+	SessionsOn                bool
+	ClearHistoryAsk           bool
+	HistoryAccess             historyAccessViewState
 }
 
 func buildSettingsPrivacyViewState(translator *i18n.Translator, input settingsPrivacyStateInput) settingsPrivacyViewState {
@@ -38,6 +41,7 @@ func buildSettingsPrivacyViewState(translator *i18n.Translator, input settingsPr
 		}
 	}
 	return settingsPrivacyViewState{
+		PersonalVoice: input.PersonalVoice, VoiceSetup: input.VoiceSetup,
 		KeepFor: keepFor, KeepForOptions: options,
 		KeepHistory: input.Privacy.KeepHistory, KeepAudio: input.Privacy.KeepAudio, KeepAudioEnabled: input.Privacy.KeepHistory,
 		SessionsOn: input.SessionsOn,

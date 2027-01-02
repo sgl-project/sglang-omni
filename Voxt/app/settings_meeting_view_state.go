@@ -14,6 +14,7 @@ import (
 )
 
 type settingsMeetingViewState struct {
+	ExcludeVoiceInputs           bool                        `json:"exclude_voice_inputs,omitempty"`
 	Shortcuts                    featureShortcutsViewState   `json:"shortcuts"`
 	DetectMeetings               bool                        `json:"detect_meetings"`
 	AutoStart                    bool                        `json:"auto_start"`
@@ -59,6 +60,7 @@ type settingsMeetingStateInput struct {
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
 	state := settingsMeetingViewState{
+		ExcludeVoiceInputs:           input.Meeting.ExcludeVoiceInputs,
 		DetectMeetings:               !input.Meeting.NoDetect,
 		AutoStart:                    input.Meeting.AutoStart,
 		OfferCaptions:                !input.Meeting.NoCaptionOffer,

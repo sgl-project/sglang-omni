@@ -273,3 +273,11 @@ func (host *meetingDemoHost) setProxyMode(mode int) { host.record("setProxyMode 
 func (host *meetingDemoHost) setDownloadSource(source int) {
 	host.record("setDownloadSource %d", source)
 }
+
+func (host *meetingDemoHost) setPersonalVoice(enabled bool) {
+	host.record("setPersonalVoice %t", enabled)
+}
+
+func (host *meetingDemoHost) setExcludeVoiceInputs(enabled bool) {
+	host.record("setExcludeVoiceInputs %t", enabled)
+}

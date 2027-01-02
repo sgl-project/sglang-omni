@@ -33,6 +33,14 @@ func meetingSettings(c *ui.Context, state settingsMeetingViewState, choice model
 				actions.setMeetingHideFromSharing(local.hide)
 			}
 		})
+		exclude := state.ExcludeVoiceInputs
+		settingRowNote(c, "mt-exclude-voice", i18n.T("Skip personal voice input in summaries"),
+			i18n.T("Skip your microphone lines during personal voice input, allowing brief padding on finalized lines. Mixed and unidentified lines stay. Recordings and transcripts stay intact. Turn this off and regenerate to include everything."), func() {
+				if toggle(c.Key("mt-exclude-voice-sw"), &exclude).Label(i18n.T("Skip personal voice input in summaries")).Changed() {
+					actions.setExcludeVoiceInputs(exclude)
+				}
+			})
+
 	})
 	ui.Column(c).Gap(px(c.Theme(), sp2)).Shrink(0).Children(func() {
 		settingGroup(c, i18n.T("When a call starts"), func() {

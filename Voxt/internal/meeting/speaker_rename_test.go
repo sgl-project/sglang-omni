@@ -89,6 +89,7 @@ func TestSpeakerNamesSurviveInterruptionAndLateSummary(t *testing.T) {
 	run := newVoiceRun(&voiceTestModel{ready: make(chan struct{})}, nil, nil)
 	defer run.close()
 	m.voice = run
+	m.inputs.spans = [][2]int64{{10, 120}}
 	if err := m.interrupt(ctx, row.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +99,9 @@ func TestSpeakerNamesSurviveInterruptionAndLateSummary(t *testing.T) {
 		t.Error("speaker worker still loading after interrupt")
 	}
 	before, _, err := m.cfg.Store.Meeting(ctx, row.ID)
+	if before.VoiceInputs != "[[10,120]]" {
+		t.Errorf("lost input intervals: %q", before.VoiceInputs)
+	}
 	if err != nil || speakerNames(before.Speakers)["s1"] != "Alex" {
 		t.Errorf("interrupted: %q %v", before.Speakers, err)
 	}

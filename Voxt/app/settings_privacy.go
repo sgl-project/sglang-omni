@@ -19,6 +19,19 @@ type settingsPrivacyLocalUI struct {
 }
 
 func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI, historyLocal *historyAccessLocalUI) {
+	settingGroup(c, i18n.T("Voice filtering"), func() {
+		t := c.Theme()
+		enabled := state.PersonalVoice
+		settingRowTip(c, "priv-personal-voice", i18n.T("Only transcribe my voice"), i18n.T("Check short clips on this device before Transcribe or Tasks processes them. Adds a short delay and can miss or mix up voices. Meeting audio stays unchanged. Turns off when you quit Voxt."), func() {
+			if state.VoiceSetup {
+				ui.Text(c, i18n.T("Checking voice sample…")).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+				return
+			}
+			if toggle(c.Key("priv-personal-voice-sw"), &enabled).Label(i18n.T("Only transcribe my voice")).Changed() {
+				actions.setPersonalVoice(enabled)
+			}
+		})
+	})
 	settingGroup(c, i18n.T("Other programs"), func() { historyAccessSection(c, &state.HistoryAccess, actions, historyLocal) })
 }
 

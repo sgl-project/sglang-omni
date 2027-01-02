@@ -5,11 +5,9 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
 // bluetoothHold is how long the helper keeps a Bluetooth headset's input
@@ -34,7 +32,7 @@ func (r *run) listen() (string, bool) {
 		// MaxSeconds: the user's length limit only (0: a podcast runs until Stop; StopGrace covers a lost stop).
 		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
 			HoldSeconds: bluetoothHold.Seconds()}
-		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
+		res, err := r.recordAudio(capCtx, params)
 		r.noteStartEnded()
 		r.pcm.close()
 		capDone <- capResult{res, err}
@@ -351,6 +349,11 @@ func (r *run) listen() (string, bool) {
 			}()
 			stopTimer = time.After(cfg.StopGrace)
 		case <-stopTimer:
+			if r.drainingVoice.Swap(false) {
+				// Give the bounded queue a separate deadline without extending microphone capture.
+				stopTimer = time.After(15 * time.Second)
+				continue
+			}
 			r.logf("warning", "the recording did not end %v after Stop: discarding the capture job", cfg.StopGrace)
 			capCancel()
 		case c := <-capDone:
@@ -575,23 +578,4 @@ func (r *run) listen() (string, bool) {
 		return "", false
 	}
 	return raw, true
-}
-
-// inScript writes recognised Chinese text in the script of dictation
-// (SpeechScript). Text in another language stays as it is, or its kanji
-// would be rewritten: said is the language the speech model reported (""
-// when it did not, as for a stream's partials and pieces), and kana marks
-// Japanese either way.
-func (r *run) inScript(text, said string) string {
-	if c := lang.Canonical(said); c != "" && c != "zh" && c != "yue" {
-		return text
-	}
-	if strings.ContainsFunc(text, func(c rune) bool { return unicode.In(c, unicode.Hiragana, unicode.Katakana) }) {
-		return text
-	}
-	var reads []string
-	if r.m.cfg.Languages != nil {
-		reads = r.m.cfg.Languages()
-	}
-	return lang.RenderChineseScript(text, SpeechScript(r.settings, r.m.cfg.Locale(), reads))
 }
