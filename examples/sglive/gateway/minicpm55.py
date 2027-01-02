@@ -882,8 +882,20 @@ class MiniCPMFront(SophonFront):
         if must_ask:
             said = ""
             if name == "computer" and not asked:
-                said = await self.exact_words()
-            whom = await self.words_for()
+                while True:
+                    said = await self.exact_words()
+                    written = self.written
+                    whom = await self.words_for()
+                    if (
+                        self.written is written
+                        or self.written is None
+                        or whom == OTHERS
+                    ):
+                        break
+                    else:
+                        pass
+            else:
+                whom = await self.words_for()
             if said:
                 event = {**event, "arguments": json.dumps({"request": said})}
             if said or self.heard_since(self.taken_at):

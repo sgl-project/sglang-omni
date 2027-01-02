@@ -42,6 +42,8 @@ VOICE_TITLE = "LIVE VOICE"
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
 # The screen shows through the boxes and the capsule.
 BOX_HEIGHT, GLASS_OPACITY = 256, 0.8
+# Of the accent, behind selected text.
+SELECTION_OPACITY = 0.22
 # A box is as high as its text, up to this height and this part of the screen, and then scrolls.
 BOX_MOST_HEIGHT, BOX_SCREEN_SHARE = 640, 0.6
 # A reply comes whole and is typed out at this pace.
@@ -1183,7 +1185,7 @@ class Bar:
             self.task = self.request = self.command
             self.skipped_until = 0.0
             self.has_acted = self.has_drawn = self.is_acting = False
-            self.is_drawing = self.is_paused = False
+            self.is_drawing = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
                 self.notice = ""
@@ -1206,6 +1208,10 @@ class Bar:
             self.can_pause = True
         elif kind in ("paused", "resumed"):
             self.is_paused = kind == "paused"
+            if kind == "resumed" and event.get("text") == unjudged:
+                self.pending_command = ""
+            else:
+                pass
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):
@@ -1491,6 +1497,7 @@ class Bar:
             or (kind == "session_state" and not self.connected)
             or (kind in ("error", "ignored") and event.get("terminal"))
         ):
+            self.is_paused = False
             if (
                 kind == "stopped" or (kind == "session_state" and not self.connected)
             ) and self.annotations_json:

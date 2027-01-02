@@ -17,6 +17,7 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
+from patching import unfocused_page
 from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
@@ -91,12 +92,13 @@ class Run:
         self.loads = iter(loads) if loads is not None else None
         self.load_checks = self.draft_posts = 0
         self.shades = itertools.count(10, 20) if moving else itertools.repeat(200)
-        self.page = MagicMock()
-        self.page.is_closed.return_value = False
+        self.page = unfocused_page()
+        self.page.is_closed = MagicMock(return_value=False)
+        self.page.on = MagicMock()
+        self.page.remove_listener = MagicMock()
         self.page.screenshot = AsyncMock(side_effect=self.screenshot)
         self.page.wait_for_load_state = AsyncMock()
         self.page.evaluate = AsyncMock(side_effect=self.evaluate)
-        self.page.evaluate_handle = AsyncMock()
         self.page.title = AsyncMock(return_value="Inbox")
         self.page.mouse.click = AsyncMock()
         self.page.keyboard.press = AsyncMock()

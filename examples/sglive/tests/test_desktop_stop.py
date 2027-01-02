@@ -936,6 +936,7 @@ def test_ignored_text_during_speech_returns_the_bar_to_the_running_task(
 
     async def scenario() -> None:
         desktop, gate = Desktop(), asyncio.Event()
+        desktop.stop_capture = AsyncMock()
         started: list[Executor] = []
         panel = Bar(chinese=True)
         session, bar = native_session(desktop, panel)
@@ -964,8 +965,12 @@ def test_ignored_text_during_speech_returns_the_bar_to_the_running_task(
             )
             assert session.task is original and not original.done()
             assert panel.view().phase is Phase.WORKING
+            desktop.stop_capture.assert_not_called()
             gate.set()
             await original
+            desktop.stop_capture.assert_awaited_once_with(
+                desktop.screen_stream.generation
+            )
             assert desktop.injected == [(1, "click")]
             assert panel.view().phase is Phase.IDLE
             assert panel.view().mic_active

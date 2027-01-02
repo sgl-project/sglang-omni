@@ -1257,7 +1257,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
         """The next key could reach a different page after Return submitted a form."""
-        page = AsyncMock()
+        page = unfocused_page()
         calls = "".join(
             f"<function=key><parameter=key>{name}</parameter></function>"
             for name in ("Return", "ArrowLeft")
@@ -2033,6 +2033,38 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             {"action": "drag", "id": 2, "to_x": 500, "to_y": 250},
         )
 
+    async def test_tools_record_reasoning_and_xml_text_only_when_requested(
+        self,
+    ) -> None:
+        """The step record missed both stages even when the executor read the XML answer."""
+        stream = event({"reasoning_content": "A"}) + event(
+            {
+                "content": "<function=answer><parameter=content>green</parameter></function>"
+            },
+            "stop",
+        )
+        emit = AsyncMock()
+        executor_requests.start_turn(emit, "colors")
+        with patch.dict(os.environ, SGLIVE_STEP_TIMING="0"):
+            await self.stream_actions(stream)
+        with patch.dict(os.environ, SGLIVE_STEP_TIMING="1"):
+            await self.stream_actions(stream)
+            answer = {"name": "answer", "arguments": '{"content":"green"}'}
+            tool = {"index": 0, "id": "a", "function": answer}
+            alternative = {"index": 1, "delta": {"reasoning": "B", "content": "red"}}
+            await self.stream_actions(
+                f"data: {json.dumps({'choices': [alternative]})}\n\n"
+                + event({"tool_calls": [tool]}, "tool_calls")
+            )
+        previous, measured, structured = [call.args[0] for call in emit.await_args_list]
+        self.assertIsNone(previous["first_text_ms"])
+        self.assertNotIn("first_reasoning_ms", previous)
+        self.assertLessEqual(measured["first_chunk_ms"], measured["first_reasoning_ms"])
+        self.assertLessEqual(measured["first_reasoning_ms"], measured["first_text_ms"])
+        self.assertLessEqual(measured["first_text_ms"], measured["elapsed_ms"])
+        self.assertIsNone(structured["first_text_ms"])
+        self.assertNotIn("first_reasoning_ms", structured)
+
     async def test_drag_tool_call_parses_destination_coordinates(self) -> None:
         call = {
             "index": 0,
@@ -2226,7 +2258,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first, [{"action": "click", "x": 45, "y": 97}])
         self.assertEqual(
             second,
-            [{"action": "drag", "x": 953, "y": 875, "to_x": 500, "to_y": 450}],
+            [{"action": "drag", "x": 953.125, "y": 875, "to_x": 500, "to_y": 450}],
         )
         self.assertEqual(third, [{"action": "click", "x": 956, "y": 143}])
 

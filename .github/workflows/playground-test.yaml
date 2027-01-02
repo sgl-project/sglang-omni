@@ -105,6 +105,10 @@ jobs:
             gateway_tests+=(
               tests/test_approved_input_box.py tests/test_approved_windows_*.py tests/test_windows_copy.py
             )
+            # Comes with the start sounds (#7363): skipped while it is not there.
+            if [[ -f tests/test_approved_start.py ]]; then
+              gateway_tests+=(tests/test_approved_start.py)
+            fi
           fi
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
             tests/test_client_risk.py "${gateway_tests[@]}" tests/test_desktop_stop.py \

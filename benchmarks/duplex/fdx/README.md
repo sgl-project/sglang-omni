@@ -128,3 +128,24 @@ One JSON object per line. Audio paths are relative to the items file, and all au
 ## CI
 
 `tests/test_model/test_fdx_ci.py` runs MiniCPM-o on six sets of recorded speech ([dataset](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev)) under the `run-native-duplex` label. The sets are there to catch regressions and are too few to compare systems. [CI Labels](../../../docs/developer_reference/ci_labels.md#duplex) describes the gates.
+
+### Cascade calibration
+
+Select `run-cascaded-duplex` and set `cascade_fdx_playback` to `tentative`, `priority` or `legacy` in Omni CI. Pull requests and default dispatches use the repository variable `FDX_CASCADE_PLAYBACK`. Leave it empty to keep calibration opt-in. The separate FDB checks keep their existing thresholds.
+
+The two-GPU Inkling-2-Mini deployment runs one unscored warmup and 150 sessions (30 items repeated five times) on dataset revision `80feef49798d56130b362062adb6c7c57a89c6f4`. It reuses the FDB model environment without starting a semantic judge.
+
+For a local run, leave `FDB_LAUNCH_CONFIG` unset and choose a new run name. Use 1 to 16 concurrent sessions. CI uses 8.
+
+```bash
+OMNI_CI_HOME=/data/omni-ci/pr-N CUDA_VISIBLE_DEVICES=0,1 \
+  FDX_CASCADE_PLAYBACK=priority FDX_CASCADE_RUN_NAME=calibration-1 \
+  FDX_CASCADE_CONCURRENCY=8 \
+  pytest tests/test_model/test_fdx_cascade_ci.py -v -s -x
+```
+
+- **Startup** — CI allows 1,500 seconds for cold graph capture. The warmup allows 180 seconds per event. Measured sessions keep the 30-second timeout. Calibration sets `SGLANG_OMNI_REQUIRE_FRESH_SERVICES=1` so another process cannot supply a healthy listener.
+- **Records** — Under `$OMNI_CI_HOME/fdx-cascade`, `receipts/<run-name>/` holds dataset and audio hashes, prefetched model revisions and the launch configuration. `runs/<run-name>/` holds scores, session results and `outcomes.json`. A failed session, missing item or duplicate repeat invalidates the run.
+- **Coverage** — An interjection counts as exposed when the model is still speaking. Each speech control needs an exposed pair with its matching interruption. Silence needs one exposed trial. Missing coverage fails the run.
+- **Behavior** — `calibration.json` reports paired hits, false stops, balanced accuracy and confirmed interruptions without quality thresholds. An acoustic gap can also be a natural ending.
+- **Reply latency** — Median and p95 cover observed replies on exposed `interrupt` trials, measured from the annotated end of the caller’s speech. `without_confirmed_cut` counts replies without a confirmed interruption. Trials with no reply in the observation window count as missing.
