@@ -804,6 +804,8 @@ class Bar:
         # The words of the speech that goes on, and whether the recognizer has read all of it.
         self.live = ""
         self.is_live_read = False
+        # The words of the parts that a long speech was cut into ahead of the live ones.
+        self.spoken_before = ""
         # The user has stopped, and the recognizer has still to read the end of it.
         self.is_unread = False
         # Until when the capsule says that the last words were no request.
@@ -1121,6 +1123,7 @@ class Bar:
                 and self.phase is not Phase.CONFIRMING
             ):
                 self.live = event["text"].encode("utf-8", "ignore").decode().strip()
+                self.spoken_before = str(event.get("earlier", ""))
                 self.is_live_read = False
                 self.skipped_until = 0.0
             else:
@@ -1135,6 +1138,7 @@ class Bar:
                 pass
             elif self.is_hearing and event.get("partial"):
                 self.live, self.is_live_read = words, True
+                self.spoken_before = str(event.get("earlier", ""))
                 self.skipped_until = 0.0
             else:
                 self.say(words)
@@ -1630,7 +1634,9 @@ class Bar:
                 else "Not a request for SGLive, skipped"
             ),
             skipped_until=self.skipped_until,
-            preview=self.live,
+            preview=(
+                join_sentences([self.spoken_before, self.live]) if self.live else ""
+            ),
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
             assistant_text="\n\n".join(

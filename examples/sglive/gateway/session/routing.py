@@ -1516,6 +1516,8 @@ class Routing:
             # Note (Jiaxin Deng): the line of the part being judged. The line of the newest speech made two
             # sentences share one when the first was judged after the second had begun.
             event["caption_id"] = self.routed.caption
+        if partial and self.routed is not None and self.routed.before is not None:
+            event["earlier"] = self.routed.words_before()
         return event
 
     async def commit_transcript(self, text: str, partial: bool) -> None:

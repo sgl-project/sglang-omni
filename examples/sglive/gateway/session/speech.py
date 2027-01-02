@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
+from gateway.bar.state import join_sentences
 from gateway.config import settings
 from gateway.executor.checks import CAREFUL_WAIT_S, SpeechCheck
 from gateway.executor.executor import Executor, ScreenPrefill
@@ -158,6 +159,15 @@ class Heard:
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
     is_lost: bool = False
+
+    def words_before(self) -> str:
+        """The words of the parts that a long speech was cut into ahead of this one."""
+        words, part = [], self.before
+        while part is not None:
+            words.insert(0, part.text or part.partial)
+            part = part.before
+        return join_sentences([sentence for sentence in words if sentence])
+
     # Someone who did not ask for the task said it, so nothing in it counts.
     is_other_voice: bool = False
 
