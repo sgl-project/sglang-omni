@@ -64,7 +64,7 @@ from gateway.executor.screen import (
     ordinary_settle_ready,
     sequence_feedback,
 )
-from gateway.executor.tabs import DOWNLOAD_STARTED, Tabs
+from gateway.executor.tabs import DOWNLOAD_STARTED, TITLE_TIMEOUT_S, Tabs
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -1637,10 +1637,23 @@ class BrowserActions:
         return kept
 
     async def mark(self, point: tuple[float, float] | None) -> None:
+        # A popup can become active between the click and the next action.
+        if point is None:
+            page = self.tabs.marked_page
+            self.tabs.marked_page = None
+            if page is None or page.is_closed():
+                return
+        else:
+            page = self.page
+            self.tabs.marked_page = page
+            self.tabs.click_mark_id += 1
         try:
-            await self.page.evaluate(MARK_JS, list(point) if point else [None, None])
-        except PlaywrightError:
-            # The click may have started a navigation; the new page has no mark to clear or place.
+            async with asyncio.timeout(
+                TITLE_TIMEOUT_S if page is not self.page else None
+            ):
+                await page.evaluate(MARK_JS, [point, self.tabs.click_mark_id])
+        except (PlaywrightError, TimeoutError):
+            # A background tab may be busy or navigating when the next action starts.
             pass
 
     @asynccontextmanager

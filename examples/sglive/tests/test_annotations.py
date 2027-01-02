@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import pytest
 from gateway.executor import actions
 from gateway.executor.browser import BrowserActions
+from gateway.executor.tabs import Tabs
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright, expect
 
@@ -35,6 +36,7 @@ async def annotation_page() -> AsyncIterator[tuple[Page, BrowserActions]]:
         page = await browser.new_page()
         executor = BrowserActions()
         executor.page = page
+        executor.tabs = Tabs([page])
         try:
             yield page, executor
         finally:

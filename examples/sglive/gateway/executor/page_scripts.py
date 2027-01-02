@@ -5,8 +5,13 @@ from __future__ import annotations
 from gateway.executor.targets import BOXES, KINDS
 
 # Note (Jiaxin Deng): static on purpose; an animated mark changes the frame during settle, so frame prefill would miss.
-MARK_JS = """([x,y])=>{document.getElementById('__sglive_mark')?.remove();if(x===null)return;
-const m=document.createElement('div');m.id='__sglive_mark';
+MARK_JS = """([point,id])=>{
+const old=document.getElementById('__sglive_mark');
+// A timed-out cleanup can still run after the next click.
+if(point || old?.__sgliveMarkId===id)old?.remove();
+if(!point)return;
+const [x,y]=point;
+const m=document.createElement('div');m.id='__sglive_mark';m.__sgliveMarkId=id;
 m.style.cssText=`position:fixed;left:${x-14}px;top:${y-14}px;width:28px;height:28px;border:3px solid #ff3b30;
 border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;document.documentElement.appendChild(m)}"""
 CONTROLS = "a,button,input,select,textarea,label,[role=button]"
