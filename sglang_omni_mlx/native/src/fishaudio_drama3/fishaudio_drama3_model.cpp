@@ -111,11 +111,12 @@ Drama3Model::Drama3Model(const std::filesystem::path &model_directory,
       static_cast<int>(head_dim_ * rope.value("partial_rotary_factor",
                                               kDefaultPartialRotaryFactor));
   rope_theta_ = rope.value("rope_theta", kDefaultRopeTheta);
-  linear_key_head_count_ = text.at("linear_num_key_heads").get<int>();
-  linear_value_head_count_ = text.at("linear_num_value_heads").get<int>();
-  linear_key_head_dim_ = text.at("linear_key_head_dim").get<int>();
-  linear_value_head_dim_ = text.at("linear_value_head_dim").get<int>();
-  convolution_kernel_size_ = text.at("linear_conv_kernel_dim").get<int>();
+  gated_delta_ = {text.at("linear_num_key_heads").get<int>(),
+                  text.at("linear_key_head_dim").get<int>(),
+                  text.at("linear_num_value_heads").get<int>(),
+                  text.at("linear_value_head_dim").get<int>(),
+                  text.at("linear_conv_kernel_dim").get<int>(),
+                  rms_norm_eps_};
   expert_count_ = text.at("num_experts").get<int>();
   experts_per_token_ = text.at("num_experts_per_tok").get<int>();
   semantic_begin_ = config_.at("semantic_start_token_id").get<int>();
