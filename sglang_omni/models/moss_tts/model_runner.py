@@ -217,6 +217,20 @@ class MossTTSModelRunner(ModelRunner):
         delay_row = int(end) - int(self.model.config.n_vq)
         return not (delay_row < int(position) <= int(end))
 
+    def audio_channel_limit(
+        self, datas: list[MossTTSSGLangRequestData], positions: list[int]
+    ) -> int:
+        """Bound mixed audio draws from committed rows without reading device state."""
+        limit = 0
+        for data, position in zip(datas, positions, strict=True):
+            if self.needs_full_text_vocabulary(data, position):
+                limit += self.model.config.n_vq
+            else:
+                # note (Damon1934): Each step after the first delay slot retires one more codebook.
+                assert data.audio_end_step is not None
+                limit += data.audio_end_step - position
+        return limit
+
     def text_draw_rows(
         self,
         datas: list[MossTTSSGLangRequestData],
@@ -554,6 +568,11 @@ class MossTTSModelRunner(ModelRunner):
             delay_state=delay_state,
             seeds=seeds,
             generation_steps=generation_steps,
+            audio_channel_limit=(
+                self.audio_channel_limit(datas, sampling_positions)
+                if device.type == "npu" and text_rows is not None
+                else None
+            ),
         )
         text_logits = channel_logits[0].to(torch.float32)
         if full_text_vocabulary:

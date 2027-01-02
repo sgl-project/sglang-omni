@@ -778,6 +778,58 @@ def test_text_draw_rows_skips_only_the_forced_countdown() -> None:
     assert rows.tolist() == [1]
 
 
+def test_mixed_audio_channel_limit_covers_unresolved_and_boundary_rows() -> None:
+    runner = MossTTSModelRunner.__new__(MossTTSModelRunner)
+    runner.model = SimpleNamespace(config=make_config(n_vq=32))
+    countdown = audio_routing_state(is_audio=True, audio_end_step=42)
+    unresolved = audio_routing_state(is_audio=True, audio_end_step=None)
+    text = audio_routing_state(is_audio=False, audio_end_step=42)
+    assert runner.audio_channel_limit([text] + [countdown] * 7, [41] * 8) == 39
+    assert runner.audio_channel_limit([countdown] * 2, [11, 42]) == 31
+    assert (
+        runner.audio_channel_limit([unresolved, countdown, countdown], [41, 10, 43])
+        == 96
+    )
+
+
+def test_mixed_audio_compaction_preserves_channel_draws(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each retained draw must use the original request seed, position and logits."""
+    draw_sizes = []
+
+    def draw(
+        scores: torch.Tensor, seeds: torch.Tensor, positions: torch.Tensor
+    ) -> torch.Tensor:
+        draw_sizes.append(scores.shape[0])
+        return (scores.argmax(dim=-1) + seeds + positions) % (scores.shape[1] - 1)
+
+    monkeypatch.setattr(
+        "sglang_omni.models.moss_tts.sampler.multinomial_with_seed", draw
+    )
+    sampler = MossTTSDelayMixedGraphSampler(make_config(n_vq=32, audio_vocab=65))
+    batch = DelayGraphBatch(
+        delay_state=torch.tensor(
+            [[40, 30, 1], [32, INT64_MAX, 1], [41, 31, 1], [0, 0, 0]]
+        ),
+        seeds=torch.tensor([11, 22, 33, 0]),
+        generation_steps=torch.tensor([40, 37, 41, 0]),
+    )
+    generator = torch.Generator().manual_seed(3296)
+    text = torch.randn(1, 20, generator=generator)
+    audio = torch.randn(4, 32, 65, generator=generator)
+    audio[:, :, -1] = 100
+    rows = torch.tensor([1])
+    full = sampler(text, audio, batch, text_rows=rows)
+    compact_batch = DelayGraphBatch(
+        batch.delay_state, batch.seeds, batch.generation_steps, audio_channel_limit=64
+    )
+    compact = sampler(text, audio, compact_batch, text_rows=rows)
+    assert draw_sizes == [1, 128, 1, 64]
+    assert torch.equal(compact.rows, full.rows)
+    assert torch.equal(compact.next_delay_state, full.next_delay_state)
+
+
 def test_mixed_text_mask_respects_audio_and_step_boundaries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -992,11 +1044,13 @@ def test_lookahead_routes_using_launched_position_after_audio_end() -> None:
 
 @pytest.mark.accelerator
 @pytest.mark.parametrize(
-    ("text_count", "expected_width"), [(1, 1), (2, 2), (3, 4), (4, 4), (5, None)]
+    ("text_count", "expected_width", "delay"),
+    [(1, 1, 1), (2, 2, 1), (3, 4, 1), (4, 4, 1), (5, None, 1), (1, 1, 31)],
 )
 def test_lookahead_compacted_graph_uses_committed_countdown_history(
     text_count: int,
     expected_width: int | None,
+    delay: int,
     graph_device: torch.device,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1039,10 +1093,10 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
             is_audio = False
             state = torch.tensor([0, INT64_MAX, 0], device=device)
         else:
-            output_rows = [delay_token.clone()]
-            generation_steps, sampling_steps = 1, 1
+            output_rows = [delay_token.clone() for _ in range(delay)]
+            generation_steps, sampling_steps = delay, delay
             is_audio = True
-            state = torch.tensor([32, 1, 1], device=device)
+            state = torch.tensor([32, delay, 1], device=device)
         states.append(state)
         data = SimpleNamespace(
             is_audio=is_audio,
@@ -1095,11 +1149,12 @@ def test_lookahead_compacted_graph_uses_committed_countdown_history(
 
     monkeypatch.setattr(torch.Tensor, "__int__", forbid_device_scalar)
     full_graph = graph.graphs[8].graph
-    expected_graph = (
-        full_graph
-        if expected_width is None
-        else graph.compacted_graphs[8][expected_width].graph
-    )
+    if expected_width is None:
+        expected_graph = full_graph
+    elif device.type == "npu" and delay == 31:
+        expected_graph = graph.compacted_audio_graphs[8, 1, 64].graph
+    else:
+        expected_graph = graph.compacted_graphs[8][expected_width].graph
     graph_type = type(full_graph)
     replay = Mock(side_effect=graph_type.replay)
     monkeypatch.setattr(graph_type, "replay", lambda device_graph: replay(device_graph))
