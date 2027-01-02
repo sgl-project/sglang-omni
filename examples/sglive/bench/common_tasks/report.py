@@ -589,6 +589,88 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
     return found
 
 
+def show_corrections(runs: Runs) -> None:
+    """Match two independent sessions by variant, task and round, keeping late probes separate."""
+    for variant, tasks in runs.items():
+        print(f"## {variant} — changes of instruction\n")
+        pairs = defaultdict(dict)
+        late = []
+        for task, rows in sorted(tasks.items()):
+            code, arm = task.removeprefix("corrections.").rsplit("_", 1)
+            for row in rows:
+                number = row["run"]
+                if arm == "late":
+                    late.append(
+                        [
+                            code,
+                            str(number),
+                            str(row["ok"]),
+                            row["note"] or str(row["error"]),
+                        ]
+                    )
+                    continue
+                pair = pairs[number, code]
+                if arm in pair:
+                    raise ValueError(
+                        f"duplicate {variant} {task} run {number}. Use a distinct variant for each experiment"
+                    )
+                pair[arm] = row
+
+        totals = Counter()
+        rounds = defaultdict(Counter)
+        results = []
+        for (number, code), pair in sorted(pairs.items()):
+            if set(pair) != {"static", "dynamic"}:
+                print(f"Skipping incomplete pair {code} run {number}")
+                continue
+            static, dynamic = pair["static"], pair["dynamic"]
+            if any(
+                row["check_raised"] is not False or row["page_problems"]
+                for row in pair.values()
+            ):
+                print(f"Skipping invalid pair {code} run {number}")
+                continue
+            if any(
+                static[k] != dynamic[k]
+                for k in ("task_hash", "gateway", "env", "time_limit_s")
+            ):
+                raise ValueError(
+                    f"mismatched settings or versions for {code} run {number}"
+                )
+            outcome = {
+                (True, True): "both",
+                (True, False): "static only",
+                (False, True): "dynamic only",
+                (False, False): "neither",
+            }[static["ok"], dynamic["ok"]]
+            totals[outcome] += 1
+            rounds[number][outcome] += 1
+            results.append(
+                [str(number), code, outcome, str(len(dynamic["requests"]) - 1)]
+            )
+        if results:
+            table(["run", "case", "passed", "changes sent"], results)
+            labels = ["both", "static only", "dynamic only", "neither"]
+            lines = []
+            for title, counts in [*rounds.items(), ("all", totals)]:
+                n = sum(counts.values())
+                both = counts["both"]
+                static_ok = both + counts["static only"]
+                lines.append(
+                    [
+                        str(title),
+                        rate(both + counts["dynamic only"], n),
+                        rate(static_ok, n),
+                        *[str(counts[label]) for label in labels],
+                        rate(both, static_ok),
+                    ]
+                )
+            table(["run", "dynamic", "static", *labels, "dynamic given static"], lines)
+        if late:
+            print("After skipping (unscored)\n")
+            table(["case", "run", "passed", "trace"], late)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path, help="JSON lines of run.py")
@@ -597,6 +679,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--clarify", action="store_true", help="the runs of clarify, and no others"
+    )
+    parser.add_argument(
+        "--corrections",
+        action="store_true",
+        help="paired changes of instruction and late probes",
     )
     parser.add_argument("--base", help="variant to compare with; default the first")
     parser.add_argument(
@@ -608,6 +695,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.recall and args.clarify:
         parser.error("choose at most one of --recall and --clarify")
+    elif args.corrections and (args.recall or args.clarify):
+        parser.error("use --corrections separately from --recall or --clarify")
     else:
         pass
     runs: Runs = defaultdict(lambda: defaultdict(list))
@@ -616,23 +705,33 @@ def main() -> int:
         with path.open(encoding="utf-8") as results:
             for line in results:
                 row = json.loads(line)
-                if args.recall:
+                if args.corrections:
+                    included = row["task"].startswith("corrections.")
+                elif args.recall:
                     included = row["task"].startswith("recall.")
                 elif args.clarify:
                     included = row["task"].startswith("clarify.")
                 else:
-                    included = not row["task"].startswith(("recall.", "clarify."))
+                    included = not row["task"].startswith(
+                        ("recall.", "clarify.", "corrections.")
+                    )
                 if included:
                     runs[row["variant"]][row["task"]].append(row)
                 else:
                     other_count += 1
-    if other_count and args.recall:
-        print(f"Without the {other_count} runs of other families.\n")
-    elif other_count and args.clarify:
+    if args.corrections:
+        if not runs:
+            parser.error("no corrections runs")
+        try:
+            show_corrections(runs)
+        except ValueError as error:
+            parser.error(str(error))
+        return 0
+    if other_count and (args.recall or args.clarify):
         print(f"Without the {other_count} runs of other families.\n")
     elif other_count:
         print(
-            f"Without the {other_count} runs of recall or clarify, which --recall and --clarify show.\n"
+            f"Without the {other_count} runs of recall or clarify, or of corrections. Use --recall, --clarify or --corrections to show them.\n"
         )
     else:
         pass

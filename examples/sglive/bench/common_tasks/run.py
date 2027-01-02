@@ -16,10 +16,15 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import AsyncIterable, AsyncIterator, Iterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Iterator
 from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+if TYPE_CHECKING:
+    from gateway.executor.executor import Executor, Ignored
 
 # The scripts run from any folder, and never import a module by its bare name.
 sys.path[0] = str(Path(__file__).resolve().parent.parent)
@@ -37,6 +42,7 @@ from common_tasks.core import (  # noqa: E402
 )
 from common_tasks.session import (  # noqa: E402
     CLARIFY,
+    CORRECTIONS,
     RECALL,
     Gateways,
     Job,
@@ -184,7 +190,9 @@ def note_usage(call: dict, usage: dict | None) -> None:
             pass
 
 
-def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
+def meter_model_calls(
+    library: ModuleType, calls: list[dict], utterances: list[str]
+) -> None:
     """Notes every model request this process sends through an HTTP library in calls."""
     send = library.AsyncClient.send
 
@@ -202,6 +210,18 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
         if has_image:
             kind = "prefill" if body.get("max_tokens") == 1 else "step"
         call = {"kind": kind, "model": body["model"], "started": time.perf_counter()}
+        if kind == "step" and utterances:
+            # Keep evidence of delivery without saving prompts or screenshots.
+            text = "\n".join(
+                part["text"]
+                for message in body["messages"]
+                if isinstance(message["content"], list)
+                for part in message["content"]
+                if part.get("type") == "text"
+            )
+            call["utterances"] = [
+                i for i, words in enumerate(utterances) if words in text
+            ]
         if kind == "step" and isinstance(body.get("rid"), str):
             call["rid"] = body["rid"]
         else:
@@ -271,6 +291,10 @@ class Client:
         self.inbox.put_nowait(
             {"type": "websocket.receive", "text": json.dumps(message)}
         )
+
+    def say(self, text: str) -> None:
+        self.events.append((time.perf_counter(), {"type": "said", "text": text}))
+        self.send({"type": "text", "text": text})
 
     async def send_text(self, text: str) -> None:
         if text.startswith('{"type": "frame"'):
@@ -366,12 +390,88 @@ async def converse(task: Task, server: ModuleType, client: Client) -> None:
         for wait in waits:
             wait.cancel()
         said_at = client.count_actions()
-        client.events.append(
-            (time.perf_counter(), {"type": "said", "text": utterance.text})
-        )
-        client.send({"type": "text", "text": utterance.text})
+        client.say(utterance.text)
         await client.is_heard.wait()
     await idle(server)
+
+
+async def handoff(task: Task, server: ModuleType, client: Client, env: Env) -> Executor:
+    """Hold planning during the unscored actions, then let the gateway handle all further input."""
+    from common_tasks.families.corrections import CASES, like, likes, prepare, skipped
+    from gateway.session.memory import EventKind
+
+    gateway = server.gateway
+    code, arm = task.id.split(".")[1].split("_")
+    history = CASES[code].history
+    started = asyncio.Event()
+    run_task = gateway.run_task
+
+    async def hold(
+        executor: Executor, run: Awaitable[str | Ignored | None]
+    ) -> str | Ignored | None:
+        # A late probe also scripts the first actions for the first change. The gateway
+        # would normally adopt that change on the first action chosen by the model.
+        if executor.accept_request:
+            await executor.accept_request()
+            executor.accept_request = None
+        executor.may_act.unpaused.clear()
+        started.set()
+        return await run_task(executor, run)
+
+    count = 2 if arm == "late" else 1
+    with patch.object(gateway, "run_task", hold):
+        for index in range(count):
+            started.clear()
+            client.say(task.utterances[index].text)
+            await started.wait()
+            executor = gateway.executor
+            if index == 0:
+                await prepare(env, code)
+            else:
+                await like(env, "9:31")
+                if (await env.state())["changes"] != likes("9:10", "9:31"):
+                    raise ValueError("missing second checkpoint")
+            for line in history:
+                gateway.memory.record(EventKind.ACTION, line)
+                gateway.task_actions.append(line)
+                executor.history.append(line)
+
+    if code == "c05" and arm == "dynamic":
+        sent = False
+
+        def changed(state: dict) -> None:
+            nonlocal sent
+            if not sent and skipped(state["changes"]):
+                sent = True
+                client.say(task.utterances[2].text)
+
+        await env.page.expose_function("onTaskChange", changed)
+
+    client.events.append(
+        (time.perf_counter(), {"type": "handoff", "actions": list(history) * count})
+    )
+    if len(task.utterances) == count:
+        executor.may_act.unpaused.set()
+    else:
+        client.say(task.utterances[count].text)
+    return executor
+
+
+async def after_handoff(server: ModuleType, client: Client, held: Executor) -> None:
+    gateway = server.gateway
+    # The router can ignore a change and leave the original executor in charge.
+    if not held.may_act.unpaused.is_set():
+        await client.is_heard.wait()
+        if gateway.pending:
+            await asyncio.wait([gateway.pending])
+        if gateway.executor is held:
+            held.may_act.unpaused.set()
+    # A page change can send another request while the previous one is ending.
+    while True:
+        await client.is_heard.wait()
+        await idle(server)
+        if client.is_heard.is_set():
+            return
 
 
 async def run_once(
@@ -391,7 +491,17 @@ async def run_once(
         await env.context.set_offline(True)
         connection = asyncio.create_task(server.client_socket(client))
         await client.has_frame.wait()
-        talk = asyncio.create_task(converse(task, server, client))
+        if task.family == CORRECTIONS:
+            try:
+                async with asyncio.timeout(30):
+                    held = await handoff(task, server, client, env)
+            except Exception:
+                client.inbox.put_nowait({"type": "websocket.disconnect"})
+                await asyncio.gather(connection, return_exceptions=True)
+                raise
+            talk = asyncio.create_task(after_handoff(server, client, held))
+        else:
+            talk = asyncio.create_task(converse(task, server, client))
         await asyncio.wait(
             [talk, connection],
             timeout=limit_s,
@@ -569,8 +679,9 @@ async def work() -> None:
     """A worker: imports the gateway once, then answers each job on stdin with one line on stdout."""
     replies, sys.stdout = sys.stdout, sys.stderr
     calls: list[dict] = []
+    utterances: list[str] = []
     for library in HTTP_LIBRARIES:
-        meter_model_calls(library, calls)
+        meter_model_calls(library, calls, utterances)
     sys.path.insert(0, str(gateway_root()))
     from gateway import config
 
@@ -595,10 +706,12 @@ async def work() -> None:
         job = json.loads(line)
         if job["task"] not in tasks:
             tasks |= {task.id: task for task in load_tasks([job["family"]])}
+        task = tasks[job["task"]]
+        utterances[:] = (
+            [u.text for u in task.utterances] if task.family == CORRECTIONS else []
+        )
         try:
-            row = await run_once(
-                gateways, tasks[job["task"]], job["limit_s"], calls, job["session"]
-            )
+            row = await run_once(gateways, task, job["limit_s"], calls, job["session"])
         except Exception as error:
             row = {"error": f"{type(error).__name__}: {error}"[:300]}
         print(
@@ -739,7 +852,16 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         "PYTHONIOENCODING": "utf-8",
     }
     if not (args.family or args.tasks):
-        tasks = [task for task in tasks if task.family not in (RECALL, CLARIFY)]
+        tasks = [
+            task for task in tasks if task.family not in (RECALL, CLARIFY, CORRECTIONS)
+        ]
+    elif any(task.family == CORRECTIONS for task in tasks):
+        if args.session or any(task.family != CORRECTIONS for task in tasks):
+            raise SystemExit("run corrections by itself, in fresh sessions")
+        if not args.tasks:
+            tasks = [task for task in tasks if not task.id.endswith("_late")]
+        # Planning before the initial request is adopted would use the screen before the checkpoint.
+        env["SPECULATE"] = "0"
     elif args.session and any(task.family == RECALL for task in tasks):
         raise SystemExit(f"--session is not for {RECALL}: its sessions are given")
     else:

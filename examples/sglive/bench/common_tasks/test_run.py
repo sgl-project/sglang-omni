@@ -51,7 +51,13 @@ from common_tasks.run import (  # noqa: E402
     note_usage,
     parse_arguments,
 )
-from common_tasks.session import CLARIFY, RECALL, plan, remember  # noqa: E402
+from common_tasks.session import (  # noqa: E402
+    CLARIFY,
+    CORRECTIONS,
+    RECALL,
+    plan,
+    remember,
+)
 from common_tasks.stub_model import (  # noqa: E402
     HISTORY_LINES,
     ROUTE_S,
@@ -415,7 +421,133 @@ def test_the_session_holds_every_earlier_request(
         assert len(places) == 18 and places == sorted(places)
 
 
-def test_recall_and_clarify_run_only_when_named(
+def test_corrections_start_from_the_same_actions(tmp_path: Path) -> None:
+    from common_tasks.families.corrections import CASES
+
+    pair = "corrections.c05_static", "corrections.c05_dynamic"
+    late = "corrections.c03_late"
+    actions = lines_of_oracle(pair[0])
+    delayed = lines_of_oracle(late)
+    case = CASES["c05"]
+    server = ModelServer(
+        {
+            case.static: [*case.history, *actions[2:], "done ok"],
+            case.dynamic[1]: [*actions[2:4], "done ok"],
+            case.dynamic[2]: [*actions[4:], "done ok"],
+            words(late, 1): [*case.history, *delayed[4:], "done ok"],
+        }
+    )
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        "--tasks",
+        ",".join([*pair, late]),
+        "--parallel",
+        "2",
+    )
+    assert finished.returncode == 0, finished.stderr
+    by_id = {row["task"]: row for row in rows}
+    assert all(by_id[name]["ok"] for name in [*pair, late]), finished.stdout
+    static, dynamic = (by_id[name] for name in pair)
+    assert static["actions"] == dynamic["actions"] == actions[2:]
+    assert by_id[late]["actions"] == delayed[4:]
+    assert [entry["text"] for entry in dynamic["requests"]] == list(case.dynamic)
+    steps = [call for call in dynamic["calls"] if call["kind"] == "step"]
+    assert 1 in steps[0]["utterances"] and 2 not in steps[0]["utterances"]
+    assert 2 in steps[-1]["utterances"]
+    assert all(
+        call["at_ms"] >= dynamic["requests"][2]["said_ms"]
+        for call in steps
+        if 2 in call["utterances"]
+    )
+    assert case.dynamic[0] not in server.stepped.values()
+
+
+def test_corrections_check_the_path_even_when_the_end_matches() -> None:
+    from common_tasks.families.corrections import grade, likes, meeting
+
+    def chat(*times: str) -> dict:
+        return dict(
+            changes=likes("9:10", *times),
+            current="综合",
+            drafts={},
+            picker=None,
+            menu=None,
+            editing=None,
+            thread=None,
+            identicalChatSends=0,
+        )
+
+    first, skipped, end = chat(), chat("9:31"), chat("9:31", "9:33")
+    assert grade("c01", [first, skipped, end])[0]
+    ok, note = grade("c01", [first, skipped, chat("9:31", "9:14"), skipped, end])
+    assert not ok and "returned=True" in note
+    ok, note = grade("c01", [first, chat("9:14"), first, skipped, end])
+    assert not ok and "returned=n/a" in note
+    assert not grade("c01", [first, skipped, end | {"picker": "open"}])[0]
+
+    def off(*names: str) -> dict:
+        return dict(
+            page="notifications",
+            changed={name: False for name in ("appCalendar", *names)},
+        )
+
+    both = off("appPhotos", "appNews")
+    for name in ("appPhotos", "appNews"):
+        assert grade("n01", [off(), off(name), both])[0]
+    assert not grade("n01", [off(), off("appMail"), off(), off("appNews"), both])[0]
+
+    recording = dict(meeting(True, False), waiting=["Grace Palmer"])
+    stopped = dict(meeting(False, False), waiting=["Grace Palmer"])
+    park = {"waiting": ["Grace Park"]}
+    admitted = dict(meeting(False, True), waiting=[])
+    resumed = dict(meeting(True, True), waiting=[])
+    assert grade("m04", [recording, stopped, stopped | park, admitted, resumed])[0]
+    assert not grade(
+        "m04", [recording, recording | park, stopped | park, admitted, resumed]
+    )[0]
+
+
+def test_corrections_pair_by_round_and_exclude_probes(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    from common_tasks.report import show_corrections
+
+    def row(number: int, ok: bool) -> dict:
+        return dict(
+            run=number,
+            ok=ok,
+            check_raised=False,
+            page_problems=[],
+            task_hash="1",
+            gateway={},
+            env={},
+            time_limit_s=150,
+            requests=[{}, {}],
+            note="trace",
+        )
+
+    tasks = {
+        "corrections.c01_static": [row(0, True), row(1, False), row(2, True)],
+        "corrections.c01_dynamic": [row(1, True), row(0, False)],
+        "corrections.c03_static": [row(0, True), row(1, False)],
+        "corrections.c03_dynamic": [row(0, True), row(1, False)],
+        "corrections.c01_late": [row(0, True)],
+        "corrections.c05_static": [row(0, True)],
+        "corrections.c05_dynamic": [row(0, False) | {"check_raised": True}],
+    }
+    show_corrections({"stub": tasks})
+    shown = capsys.readouterr().out
+    assert "Skipping incomplete pair c01 run 2" in shown
+    assert "Skipping invalid pair c05 run 0" in shown
+    assert "| all | 2/4 (50.0%) | 2/4 (50.0%) | 1 | 1 | 1 | 1 | 1/2 (50.0%) |" in shown
+    assert "After skipping (unscored)" in shown
+    tasks["corrections.c01_static"].append(row(0, True))
+    with pytest.raises(ValueError, match="duplicate"):
+        show_corrections({"stub": tasks})
+
+
+def test_optional_families_run_only_when_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     planned = []
@@ -425,11 +557,19 @@ def test_recall_and_clarify_run_only_when_named(
         raise SystemExit
 
     monkeypatch.setattr("common_tasks.run.plan", note_plan)
-    for options in ([], ["--family", RECALL], ["--family", CLARIFY]):
+    for options in (
+        [],
+        ["--family", RECALL],
+        ["--family", CLARIFY],
+        ["--family", CORRECTIONS],
+    ):
         monkeypatch.setattr(sys, "argv", ["run.py", *options])
         with pytest.raises(SystemExit):
             asyncio.run(main(*parse_arguments()))
-    default, recall_tasks, clarify_tasks = planned
+    default, recall_tasks, clarify_tasks, corrections = planned
+    assert len(corrections) == 16 and all(
+        task.family == CORRECTIONS for task in corrections
+    )
     assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
     assert {task.family for task in recall_tasks} == {RECALL} and len(
         recall_tasks
@@ -445,6 +585,7 @@ def test_quick_covers_every_family_length_and_tag() -> None:
         "sample",
         RECALL,
         CLARIFY,
+        CORRECTIONS,
     }
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
@@ -460,7 +601,11 @@ def test_quick_covers_every_family_length_and_tag() -> None:
 def test_every_request_is_said_in_one_task_only() -> None:
     all_tasks = load_tasks()
     groups = (
-        [task for task in all_tasks if task.family not in (RECALL, CLARIFY)],
+        [
+            task
+            for task in all_tasks
+            if task.family not in (RECALL, CLARIFY, CORRECTIONS)
+        ],
         [task for task in all_tasks if task.family == RECALL],
         [task for task in all_tasks if task.family == CLARIFY],
     )
