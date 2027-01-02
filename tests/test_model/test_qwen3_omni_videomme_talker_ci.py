@@ -47,6 +47,7 @@ from tests.utils import (
     MetricCheckCollector,
     assert_speed_thresholds,
     assert_wer_partitioned,
+    check_talker_replies,
     persist_wer_in_benchmark_results,
     wait_for_gpu_memory_release,
 )
@@ -55,6 +56,9 @@ CONCURRENCY = 16
 MAX_SAMPLES = 20
 MAX_TOKENS = 256
 ASR_DEVICE = "cuda:0"
+# note (wenyao): ASR can group hundreds of repeated digits into a single word.
+QWEN3_OMNI_MAX_PER_SAMPLE_WER = 1.5
+QWEN3_OMNI_MAX_PER_SAMPLE_CER = 1.0
 SHORT_ANSWER_PROMPT = (
     "For the audio response, answer briefly in one sentence and end with "
     "'Answer: $LETTER'. Do not include step-by-step reasoning."
@@ -233,6 +237,15 @@ def test_videomme_talker_wer(
         ),
         collector=checks,
     )
+    if omni_ci_model.name == "qwen3-omni":
+        check_talker_replies(
+            wer["per_sample"],
+            max_wer=QWEN3_OMNI_MAX_PER_SAMPLE_WER,
+            max_cer=QWEN3_OMNI_MAX_PER_SAMPLE_CER,
+            collector=checks,
+        )
+    else:
+        pass
     thresholds.require_calibrated(omni_ci_model.name, "videomme_talker", checks)
     checks.assert_all()
 
