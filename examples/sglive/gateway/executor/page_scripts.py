@@ -266,6 +266,20 @@ IN_PLACE_JS = (
     "const key=actionKey(c);if(key)add(after,key,enabled(c))}"
     "return [placed,before.size!==after.size||[...before].some(([key,count])=>after.get(key)!==count)]}"
 )
+# Where the control under a point of the layout is by now, or null if it is still there or cannot be told for certain.
+# Its text holds its row's, so the same button of another row never stands in for one that is gone.
+RELOCATE_JS = (
+    f"([layout,[x,y]])=>{{{CONTROL_JS}{ACTIONABLE_JS}"
+    "const on=r=>x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom,mid=r=>[r.x+r.width/2,r.y+r.height/2];"
+    "const [control,place,old,,,,key]=layout.filter(([,r])=>on(r))"
+    ".sort(([,a,,p],[,b,,q])=>q-p||a.width*a.height-b.width*b.height)[0]||[];"
+    "if(!key?.[3])return null;const wanted=JSON.stringify(key);"
+    "const same=all().filter(e=>{const r=rect(e);"
+    "return r.width&&r.height&&JSON.stringify(actionKey(e))===wanted&&text(e)===old&&open(e,r)});"
+    "const near=same.filter(e=>Math.hypot(...mid(rect(e)).map((v,i)=>v-mid(place)[i]))<=20);"
+    "const found=same.includes(control)?control:near.length===1?near[0]:same.length===1?same[0]:null;"
+    "return found&&!on(rect(found))?mid(rect(found)):null}"
+)
 # The element at a point of a document, or the one with the focus, through its open shadow roots.
 INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
