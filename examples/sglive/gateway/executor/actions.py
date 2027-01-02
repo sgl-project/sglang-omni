@@ -212,7 +212,11 @@ def unwrapped(line: str) -> str:
     cleaned = cleaned[opened:].lstrip()
     closing = len(cleaned) - len(cleaned.rstrip("`"))
     words = cleaned.split(maxsplit=1)
-    if len(words) < 2 or words[0] not in FREE_TEXT or not words[1].strip(" `"):
+    if (
+        len(words) < 2
+        or words[0] not in FREE_TEXT
+        or (words[0] not in ("type", "append") and not words[1].strip(" `"))
+    ):
         # No other command ends in a mark, so there it is a closing fence glued to the line.
         pass
     elif opened:

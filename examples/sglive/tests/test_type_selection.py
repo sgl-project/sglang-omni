@@ -94,6 +94,23 @@ def test_type_replaces_only_the_selected_word(
     run_script(monkeypatch, [f"{WORD}\ntype Tuesday\n", "done"], check, content)
 
 
+def test_type_replaces_an_indented_word_with_a_backtick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backtick was dropped, or typing it erased the spaces before the selected word."""
+    content = (
+        STYLE
+        + '<div class=note contenteditable style="white-space:pre-wrap"><p>    Monday</p></div>'
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate(READ_LINES) == ["    `"]
+
+    run_script(monkeypatch, [f"{WORD}\ntype `\n", "done"], check, content)
+
+
 @pytest.mark.parametrize("content", [TEXTAREA, EDITOR], ids=["textarea", "editor"])
 def test_lines_typed_over_a_selected_line_leave_the_others(
     monkeypatch: pytest.MonkeyPatch, content: str
