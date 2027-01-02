@@ -34,6 +34,14 @@ SpeechOutputSampleRate = Annotated[
 ]
 
 
+# note (dundysm): SGLang's sampler takes a signed 64-bit seed and msgpack cannot
+# encode an integer past 2**64 - 1, so a seed outside int64 is rejected with the
+# request instead of failing inside the pipeline.
+SAMPLING_SEED_MIN = -(2**63)
+SAMPLING_SEED_MAX = 2**63 - 1
+SamplingSeed = Annotated[int, Field(ge=SAMPLING_SEED_MIN, le=SAMPLING_SEED_MAX)]
+
+
 class UsageResponse(BaseModel):
     """Token usage statistics."""
 
@@ -241,7 +249,7 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
-    seed: int | None = None
+    seed: SamplingSeed | None = None
     num_beams: int | None = Field(default=None, ge=1)
     beam_width: int | None = Field(default=None, ge=1)
     beam_search_diversity_rate: float | None = None
@@ -334,6 +342,28 @@ class ChatCompletionRequest(BaseModel):
     def effective_beam_width(self) -> int | None:
         return self.num_beams if self.num_beams is not None else self.beam_width
 
+    @field_validator("stage_sampling")
+    @classmethod
+    def validate_stage_sampling_seed(
+        cls, value: dict[str, dict[str, object]] | None
+    ) -> dict[str, dict[str, object]] | None:
+        # note (dundysm): chat stage_sampling stays an untyped dict, so its
+        # per-stage seed gets the same int64 bound as the top-level seed here.
+        for stage_name, params in (value or {}).items():
+            seed = params.get("seed")
+            if (
+                isinstance(seed, int)
+                and not isinstance(seed, bool)
+                and not SAMPLING_SEED_MIN <= seed <= SAMPLING_SEED_MAX
+            ):
+                raise ValueError(
+                    f"stage_sampling.{stage_name}.seed must be in "
+                    f"[-2**63, 2**63 - 1], got {seed}"
+                )
+            else:
+                pass
+        return value
+
     @property
     def effective_max_tokens(self) -> int | None:
         return self.max_completion_tokens or self.max_tokens
@@ -413,7 +443,7 @@ class RolloutSamplingParams(BaseModel):
     repetition_penalty: float | None = Field(default=None, gt=0.0)
     stop: str | list[str] | None = None
     stop_token_ids: list[int] | None = None
-    seed: int | None = None
+    seed: SamplingSeed | None = None
     max_new_tokens: int | None = Field(default=None, ge=1)
     max_tokens: int | None = Field(default=None, ge=1)
     num_beams: int | None = Field(default=None, ge=1)
@@ -547,6 +577,57 @@ class RolloutGenerateRequest(BaseModel):
             else:
                 pass
         return input_ids
+
+
+# VoxCPM passes seeds directly to torch.Generator, which accepts both signed
+# and unsigned 64-bit values.
+VoxCPMSamplingSeed = Annotated[int, Field(ge=SAMPLING_SEED_MIN, le=2**64 - 1)]
+UINT64_SEED_ARCHITECTURES = frozenset(
+    {
+        "voxcpm",
+        "voxcpm2",
+        "VoxCPM",
+        "VoxCPM1",
+        "VoxCPM2",
+        "VoxCPMForConditionalGeneration",
+        "VoxCPM1ForConditionalGeneration",
+        "VoxCPM2ForConditionalGeneration",
+        "VoxCPM2TalkerForConditionalGeneration",
+    }
+)
+
+
+class VoxCPMRolloutSamplingParams(RolloutSamplingParams):
+    seed: VoxCPMSamplingSeed | None = None
+
+
+class VoxCPMRolloutGenerateRequest(RolloutGenerateRequest):
+    sampling_params: VoxCPMRolloutSamplingParams = Field(
+        default_factory=VoxCPMRolloutSamplingParams
+    )
+    stage_sampling: dict[str, VoxCPMRolloutSamplingParams] | None = None
+
+
+class VoxCPMChatCompletionRequest(ChatCompletionRequest):
+    seed: VoxCPMSamplingSeed | None = None
+
+    @field_validator("stage_sampling")
+    @classmethod
+    def validate_stage_sampling_seed(
+        cls, value: dict[str, dict[str, object]] | None
+    ) -> dict[str, dict[str, object]] | None:
+        for stage_name, params in (value or {}).items():
+            seed = params.get("seed")
+            if (
+                isinstance(seed, int)
+                and not isinstance(seed, bool)
+                and not SAMPLING_SEED_MIN <= seed <= 2**64 - 1
+            ):
+                raise ValueError(
+                    f"stage_sampling.{stage_name}.seed must be in "
+                    f"[-2**63, 2**64 - 1], got {seed}"
+                )
+        return value
 
 
 class GenerateFinishReason(BaseModel):
