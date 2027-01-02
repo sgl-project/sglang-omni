@@ -28,6 +28,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/announce"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/taskcommand"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/updates"
 )
 
@@ -42,6 +43,11 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	// DeepSeek Harness starts a task's commands through this on Windows: no
+	// window, no data, no lock.
+	if len(os.Args) > 1 && os.Args[1] == taskcommand.Arg {
+		os.Exit(taskcommand.Run(os.Args[2:]))
 	}
 	// `Voxt history …` (history_cli.go) only talks to the running app: no
 	// window, no data, no lock.
