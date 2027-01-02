@@ -38,7 +38,7 @@
     "notice": {
       "text": "Your microphone is muted",
       "action": "sound",
-      "action_label": "Sound settings…",
+      "action_label": "Sound settings",
       "tone": "mic"
     }
   },

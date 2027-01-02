@@ -32,21 +32,21 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "next page", fixture: "en/page-normal", steps: steps("Next page"), want: []string{"showMeetingsPage 1"}},
 		{name: "previous page", fixture: "en/page-normal", prepare: func(host *meetingDemoHost) { host.pageUI.page = 1 }, steps: steps("Previous page"), want: []string{"showMeetingsPage 0"}},
 		{name: "open detail", fixture: "en/page-normal", steps: []meetingDemoStep{{label: "Fixture recording", click: true}}, want: []string{"openMeetingDetail meeting-recording"}},
-		{name: "delete", fixture: "en/detail-normal", steps: moreSteps("Delete meeting…", "Delete meeting"), want: []string{"deleteMeeting detail-1"}},
-		{name: "delete cancel", fixture: "en/detail-normal", steps: moreSteps("Delete meeting…", "Cancel")},
+		{name: "delete", fixture: "en/detail-normal", steps: moreSteps("Delete meeting", "Delete meeting"), want: []string{"deleteMeeting detail-1"}},
+		{name: "delete cancel", fixture: "en/detail-normal", steps: moreSteps("Delete meeting", "Cancel")},
 		{name: "continue", fixture: "en/detail-interrupted", steps: steps("Continue processing"), want: []string{"continueMeeting detail-1"}},
 		{name: "reprocess", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Reprocess with the speech model", menu: true}}, want: []string{"meetingReprocess detail-1"}},
 		{name: "fill missing speaker labels", fixture: "en/detail-normal", prepare: func(host *meetingDemoHost) {
 			host.current().state.Page.Detail.CanFillSpeakers = true
-		}, steps: moreSteps("Fill missing speaker labels…"), want: []string{"meetingFillSpeakers detail-1"}},
+		}, steps: moreSteps("Fill missing speaker labels"), want: []string{"meetingFillSpeakers detail-1"}},
 		{name: "correct", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Correct with the language model", menu: true}}, want: []string{"meetingCorrect detail-1"}},
 		{name: "finder", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: i18n.Platform("Show in Finder", "Show in File Explorer"), menu: true}}, want: []string{"showMeetingInFinder detail-1"}},
 		{name: "regenerate", fixture: "en/detail-normal", steps: moreSteps("Regenerate summary"), want: []string{"regenerateMeetingSummary detail-1"}},
 		{name: "follow up", fixture: "en/detail-normal", prepare: func(host *meetingDemoHost) { host.pageUI.detail = &meetingDetailLocalUI{question: "What happened?"} }, steps: steps("Send question"), want: []string{`askMeetingFollowUp detail-1 "What happened?"`}},
-		{name: "language models", fixture: "en/detail-empty-no-llm", steps: steps("Set up…"), want: []string{"openMeetingLanguageModels"}},
+		{name: "language models", fixture: "en/detail-empty-no-llm", steps: steps("Configure"), want: []string{"openMeetingLanguageModels"}},
 		{name: "copy", fixture: "en/detail-normal", steps: steps("Transcript", "Copy transcript"), want: []string{"copyMeetingTranscript detail-1"}},
-		{name: "export text", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Export .txt…", export: true}}, want: []string{"saveMeetingExport detail-1 txt"}},
-		{name: "export markdown", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Export Markdown…", export: true}}, want: []string{"saveMeetingExport detail-1 md"}},
+		{name: "export text", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Export .txt", export: true}}, want: []string{"saveMeetingExport detail-1 txt"}},
+		{name: "export markdown", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Export Markdown", export: true}}, want: []string{"saveMeetingExport detail-1 md"}},
 		{name: "play", fixture: "en/detail-normal", steps: steps("Play"), want: []string{"toggleMeetingPlayback detail-1"}},
 		{name: "name speakers", fixture: "en/detail-speakers-installed", prepare: func(host *meetingDemoHost) {
 			host.pageUI.detail = &meetingDetailLocalUI{names: map[string]string{"s1": "  王芳 "}}
@@ -74,10 +74,10 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "translate", fixture: "en/state-recording-meeting", steps: steps("Translate each line", "Japanese"), want: []string{"toggleMeetingMenu 3", "meetingSetTargetID ja"}},
 		{name: "translate no more", fixture: "en/meeting-card-translated", steps: steps("Translate each line", "Don’t translate"), want: []string{"toggleMeetingMenu 3", "meetingSetTargetID "}},
 		{name: "copy live", fixture: "en/state-paused", steps: steps("More", "Copy transcript"), want: []string{"toggleMeetingMenu 2", "chooseMeetingMore copy"}},
-		{name: "discard live", fixture: "en/state-recording-meeting", steps: steps("More", "Discard meeting…", "Discard"), want: []string{"toggleMeetingMenu 2", "chooseMeetingMore discard", "answerMeetingCard discard true"}},
+		{name: "discard live", fixture: "en/state-recording-meeting", steps: steps("More", "Discard meeting", "Discard"), want: []string{"toggleMeetingMenu 2", "chooseMeetingMore discard", "answerMeetingCard discard true"}},
 		{name: "collapse", fixture: "en/state-recording-meeting", steps: steps("More", "Fold into a pill"), want: []string{"toggleMeetingMenu 2", "chooseMeetingMore fold"}},
 		{name: "captions to the top", fixture: "en/state-recording-captions", steps: steps("More", "Move to the top"), want: []string{"toggleMeetingMenu 2", "chooseMeetingMore move"}},
-		{name: "no sound", fixture: "en/meeting-card-silent-app", steps: steps("Allow…"), want: []string{"allowMeetingSystemAudio"}},
+		{name: "no sound", fixture: "en/meeting-card-silent-app", steps: steps("Allow"), want: []string{"allowMeetingSystemAudio"}},
 		{name: "no sound, hidden", fixture: "en/meeting-card-silent-collapsed", steps: steps("No sound from Zoom. Show why"), want: []string{"setMeetingOverlayCollapsed false"}},
 		{name: "go on", fixture: "en/meeting-card-stopped", steps: steps("Continue recording"), want: []string{"keepMeetingRecording"}},
 		{name: "saved", fixture: "en/meeting-card-saved", steps: steps("Open"), want: []string{"openSavedMeeting"}},
@@ -103,7 +103,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 						t.Fatalf("%s: %v (texts %q)", step.label, err, tester.Texts())
 					}
 				} else if step.export {
-					if err := tester.ChooseMenuItem("Export…", step.label); err != nil {
+					if err := tester.ChooseMenuItem("Export", step.label); err != nil {
 						t.Fatal(err)
 					}
 				} else if step.menu {

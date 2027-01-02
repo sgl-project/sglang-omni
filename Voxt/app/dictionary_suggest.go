@@ -56,7 +56,7 @@ func suggestionRow(c *ui.Context, suggestion dictionarySuggestionViewState, acti
 		if ghostButton(c.Key("suggest-ignore-"+suggestion.Key), i18n.T("Ignore")).Label(i18n.T("Ignore %s", suggestion.Term)).Shrink(0).Clicked() {
 			actions.dismissSuggestion(suggestion.Key)
 		}
-		if ghostButton(c.Key("suggest-edit-"+suggestion.Key), i18n.T("Edit…")).Label(i18n.T("Edit %s first, then add it", suggestion.Term)).Shrink(0).Clicked() {
+		if ghostButton(c.Key("suggest-edit-"+suggestion.Key), i18n.T("Edit")).Label(i18n.T("Edit %s first, then add it", suggestion.Term)).Shrink(0).Clicked() {
 			actions.editDictionarySuggestion(suggestion.Key)
 		}
 		if ui.Button(c.Key("suggest-add-"+suggestion.Key), i18n.T("Add")).Label(i18n.T("Add %s to the dictionary", suggestion.Term)).Shrink(0).Clicked() {

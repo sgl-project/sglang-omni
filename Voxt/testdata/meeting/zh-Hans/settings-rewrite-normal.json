@@ -148,7 +148,7 @@
             "note": "下载一个，你的声音就不会离开这台设备",
             "warning": true,
             "action": "models",
-            "action_label": "选择模型…"
+            "action_label": "选择模型"
           },
           {
             "key": "rw-no-llm",
@@ -156,7 +156,7 @@
             "note": "连接一个，这里和听写都能用",
             "warning": true,
             "action": "language",
-            "action_label": "设置…"
+            "action_label": "设置"
           }
         ],
         "after": null,

@@ -76,7 +76,7 @@ func TestHomeReadiness(t *testing.T) {
 	if _, ok := tt.Find("Hears your voice: Download (" + a.obDownloadLeft() + ")"); !ok {
 		t.Fatalf("no download on the speech line: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Polishes, translates and writes: Set up…")
+	clickControl(t, tt, "Polishes, translates and writes: Configure")
 	if a.shownPath() != remotePath || !a.provDlg.open || a.provDlg.id != "custom" {
 		t.Fatalf("Home LLM setup opened %q on %s, dialog %v", a.provDlg.id, a.shownPath(), a.provDlg.open)
 	}

@@ -43,7 +43,7 @@ func developerBlock(c *ui.Context, d *developerResult, actions tasksActions, too
 				title = i18n.T("Code block")
 			}
 			ui.Text(c, title).FontWeight(600).FontSize(12).TextColor(k.Text2).Grow(1).MinWidth(0)
-			if d.kind == "shell" && linkButton(c.Key("review"), i18n.T("Run…")).Clicked() {
+			if d.kind == "shell" && linkButton(c.Key("review"), i18n.T("Run")).Clicked() {
 				*confirm = key
 			}
 			if d.kind == "table" && iconButtonSized(c.Key("csv"), icons.DownloadMinimalistic, i18n.T("Export all rows as CSV"), 24, 14).Clicked() {

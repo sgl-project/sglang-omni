@@ -61,14 +61,14 @@ func TestCardChain(t *testing.T) {
 	confirm := func(item *taskItem) *ui.Tester {
 		tt := openListedTask(t, a, tt, item)
 		before := read(file)
-		click(t, tt, "Undo file changes…")
+		click(t, tt, "Undo file changes")
 		click(t, tt, "Changed · \"a.txt\"")
 		if read(file) != before || !hasExact(tt, "Cancel") {
 			t.Fatal("missing confirmation")
 		}
 		click(t, tt, "Undo")
 		frames(tt)
-		if has(tt, "Undo file changes…") {
+		if has(tt, "Undo file changes") {
 			t.Fatal("spent operation is still available")
 		}
 		return tt
@@ -96,7 +96,7 @@ func TestCardChain(t *testing.T) {
 	trash, err := filepath.Glob(filepath.Join(dir, ".trash", "undo-*", "a.txt"))
 	must(err)
 	refusal := hasExact(tt, "The file or backup changed. Voxt could not undo this change.")
-	t.Logf("manual edit disk=%s refusal=%t undoVisible=%t trashCount=%d", read(file), refusal, has(tt, "Undo file changes…"), len(trash))
+	t.Logf("manual edit disk=%s refusal=%t undoVisible=%t trashCount=%d", read(file), refusal, has(tt, "Undo file changes"), len(trash))
 	if read(file) != "mine" || !refusal || len(trash) != 3 {
 		t.Fatal("manual change not protected")
 	}

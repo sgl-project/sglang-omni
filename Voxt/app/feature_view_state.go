@@ -135,7 +135,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 		state.ASR.Value = selectValue(input.Local.asr, state.ASR)
 		state.LLM.Value = selectValue(input.Local.llm, state.LLM)
 	}
-	openModels := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-asr", Action: "models", ActionLabel: translator.T("Choose a model…")}
+	openModels := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-asr", Action: "models", ActionLabel: translator.T("Choose a model")}
 	if len(input.ReadyASR) == 0 {
 		openModels.Warning = true
 		switch feature {
@@ -149,7 +149,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 		}
 		state.Before = append(state.Before, openModels)
 	}
-	setUpLLM := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-llm", Action: "language", ActionLabel: translator.T("Set up…"), Warning: true}
+	setUpLLM := featureModelNoticeViewState{Key: uitext.FeaturePrefix(feature) + "-no-llm", Action: "language", ActionLabel: translator.T("Configure"), Warning: true}
 	if len(input.ReadyLLM) == 0 {
 		switch feature {
 		case hotkey.Translate:
@@ -204,7 +204,7 @@ func buildFeatureModelStatus(translator *i18n.Translator, key string, input feat
 		Key: key + "-service", Text: uitext.JoinFor(translator, card.Name, card.StatusText),
 		Service: &featureServiceViewState{
 			Kind: card.Kind, ID: card.ID, Status: card.Status,
-			EditLabel: translator.T("Edit…"), EditAccessibilityLabel: translator.T("Edit %s", card.Name),
+			EditLabel: translator.T("Edit"), EditAccessibilityLabel: translator.T("Edit %s", card.Name),
 		},
 	}
 }
@@ -248,7 +248,7 @@ func buildFeatureEndWordViewState(translator *i18n.Translator, input featureEndW
 	if !input.Streaming {
 		return nil
 	}
-	off, custom := translator.T("Off"), translator.T("Custom…")
+	off, custom := translator.T("Off"), translator.T("Custom")
 	state := &featureEndWordViewState{Current: input.Current, Value: off}
 	for _, word := range slices.Concat([]string{""}, endWordPresets) {
 		label := word

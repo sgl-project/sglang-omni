@@ -18,7 +18,7 @@ import (
 
 // Decide is what deleting model id would do: who else uses it (Users,
 // LoadedBy: the dialog's "Remove from Voxt" or "Delete for all
-// apps…"), what it frees. It reads the family's files: off the main
+// apps"), what it frees. It reads the family's files: off the main
 // thread.
 func (m *Manager) Decide(id string) (fammodels.Decision, error) {
 	mod, ok := m.Lookup(id)

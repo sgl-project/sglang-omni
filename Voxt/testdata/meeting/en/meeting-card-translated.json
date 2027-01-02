@@ -171,16 +171,16 @@
       },
       {
         "id": "context",
-        "label": "Context for this meeting…",
+        "label": "Context for this meeting",
         "rule": true
       },
       {
         "id": "dictionary",
-        "label": "Dictionary…"
+        "label": "Dictionary"
       },
       {
         "id": "discard",
-        "label": "Discard meeting…",
+        "label": "Discard meeting",
         "danger": true,
         "rule": true
       }

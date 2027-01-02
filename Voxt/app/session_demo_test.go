@@ -116,7 +116,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		{name: "retry", fixture: "en/card-failed", methods: []string{"retryAnswer"}, steps: steps("Try again"), want: []string{`retryAnswer ""`}},
 		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask", "toggleResultMenu"}, steps: steps("More", "Hand to DeepSeek Harness"), want: []string{"toggleResultMenu", "toggleResultMenu", "answerToTask"}},
 		{name: "reset position", fixture: "en/card-short", methods: []string{"resetVoicePlace"}, steps: steps("More", "Reset position"), want: []string{"toggleResultMenu", "toggleResultMenu", "resetVoicePlace"}},
-		{name: "add a word", fixture: "en/card-short", methods: []string{"addWordFromCard"}, steps: steps("More", "Add a word to Dictionary…"), want: []string{"toggleResultMenu", "toggleResultMenu", "addWordFromCard"}},
+		{name: "add a word", fixture: "en/card-short", methods: []string{"addWordFromCard"}, steps: steps("More", "Add a word to Dictionary"), want: []string{"toggleResultMenu", "toggleResultMenu", "addWordFromCard"}},
 		{name: "save as note", fixture: "en/card-short", methods: []string{"saveAnswerNote"}, steps: steps("More", "Save as note"), want: []string{"toggleResultMenu", "toggleResultMenu", "saveAnswerNote"}},
 		{name: "insert", fixture: "en/card-short", methods: []string{"insertAnswer"}, steps: steps("Insert"), want: []string{"insertAnswer"}},
 		{name: "copy", fixture: "en/card-short", methods: []string{"copyAnswer"}, steps: steps("Copy"), want: []string{"copyAnswer"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
@@ -130,7 +130,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 			}
 		}},
 		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession", "askClearSessions"},
-			steps: steps("Session 2", "New session", "Delete session 1", "More", "Clear all sessions…"), want: []string{"switchSession 7", "newSession", "deleteSession 3", "toggleResultMenu", "toggleResultMenu", "askClearSessions"}},
+			steps: steps("Session 2", "New session", "Delete session 1", "More", "Clear all sessions"), want: []string{"switchSession 7", "newSession", "deleteSession 3", "toggleResultMenu", "toggleResultMenu", "askClearSessions"}},
 		{name: "session add menu", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
 			sessionDemoRow(host)
 			host.sessionState.Card.Sessions[0].CanNewTask = true
@@ -138,7 +138,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		{name: "task session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
 			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}, {Task: true, TaskID: "weekly", Title: "Report"}}
 		}, check: func(t *testing.T, _ *meetingDemoHost, tester *ui.Tester) {
-			if _, ok := tester.Find("Clear all sessions…"); ok {
+			if _, ok := tester.Find("Clear all sessions"); ok {
 				t.Fatal("a task counted as a second conversation")
 			}
 		}, methods: []string{"switchTaskSession"}, steps: steps("Session 2"), want: []string{"switchTaskSession weekly"}},
@@ -154,7 +154,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			// The current session came into view, which put the first out of it.
 			frames(tester)
-			if _, ok := tester.Find("Clear all sessions…"); ok {
+			if _, ok := tester.Find("Clear all sessions"); ok {
 				t.Fatal("clear belongs in More")
 			}
 			now, ok := tester.Find("20 New session")

@@ -346,7 +346,7 @@ func (a *app) sessionsMenu(act func(func()) func(*mygo.MenuItem, *mygo.Window)) 
 		&mygo.MenuItem{Label: i18n.T("New session"), Click: act(a.newSession)},
 		&mygo.MenuItem{Label: i18n.T("Rename session"), Click: act(a.renameCurrentSession)})
 	if len(a.slots) > 1 {
-		items = append(items, &mygo.MenuItem{Label: i18n.T("Clear all sessions…"), Click: act(a.askClearSessions)})
+		items = append(items, &mygo.MenuItem{Label: i18n.T("Clear all sessions"), Click: act(a.askClearSessions)})
 	}
 	return items
 }

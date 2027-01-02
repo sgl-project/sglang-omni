@@ -24,12 +24,12 @@ func settingsDemoStorageCases() []settingsDemoCase {
 		{name: "cancel model move", fixture: "en/settings-storage-model-move-progress", steps: historySteps("Cancel"), want: []string{"cancelStorageModelMove"}},
 		{name: "model backup", fixture: "en/settings-storage-normal", scroll: "Back up models with Time Machine", steps: historySteps("Back up models with Time Machine"), want: []string{"setStorageModelBackup false"}},
 		{name: "reset look", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("The look"), want: []string{"resetLook"}},
-		{name: "reset settings", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("All settings…", "Reset settings"), want: []string{"resetSettings"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "reset settings", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("All settings", "Reset settings"), want: []string{"resetSettings"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "" {
 				t.Fatal("reset confirmation stayed open")
 			}
 		}},
-		{name: "reset settings cancel", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("All settings…", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "reset settings cancel", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("All settings", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "" {
 				t.Fatal("reset confirmation stayed open")
 			}
@@ -39,19 +39,19 @@ func settingsDemoStorageCases() []settingsDemoCase {
 				t.Fatal("erase completion kept confirmation state")
 			}
 		}},
-		{name: "ask erase", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("Everything…"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "ask erase", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("Everything"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "everything" || host.settingsStorageUI.resetText != "" {
 				t.Fatal("erase confirmation did not open with empty text")
 			}
 		}},
-		{name: "erase cancel", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("Everything…", "Cancel"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "erase cancel", fixture: "en/settings-storage-normal", scroll: "Reset Voxt", steps: resetSteps("Everything", "Cancel"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "" {
 				t.Fatal("erase confirmation stayed open")
 			}
 		}},
-		{name: "report bug", fixture: "en/settings-about-normal", steps: historySteps("Report…"), want: []string{"openReport"}},
+		{name: "report bug", fixture: "en/settings-about-normal", steps: historySteps("Report"), want: []string{"openReport"}},
 		{name: "meeting hide from sharing", fixture: "en/meeting-settings-normal", steps: historySteps("Hide from screen sharing"), want: []string{"setMeetingHideFromSharing false"}},
-		{name: "report", fixture: "en/settings-about-normal", steps: historySteps("Report…"), want: []string{"openReport"}},
+		{name: "report", fixture: "en/settings-about-normal", steps: historySteps("Report"), want: []string{"openReport"}},
 		{name: "prompt ignore", fixture: "en/shortcut-prompt-conflict", steps: historySteps("Ignore"), want: []string{"answerShortcutPrompt"}},
 		{name: "prompt escape", fixture: "en/shortcut-prompt-conflict", steps: []historyDemoStep{{key: ui.KeyEscape}}, want: []string{"answerShortcutPrompt"}},
 		{name: "prompt other settings", fixture: "en/shortcut-prompt-conflict", steps: historySteps("Open Fixture Other App settings"), want: []string{"openShortcutPromptLink fixture-other:///shortcuts"}},

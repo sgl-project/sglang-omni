@@ -48,18 +48,18 @@ func TestPermissionsMeetingSystemAudio(t *testing.T) {
 	// Its status and Ask sit side by side at the row's end, as on the other rows.
 	name, _ := tt.Find("System audio recording")
 	status, _ := tt.Find("Not asked yet")
-	ask, _ := tt.Find("Allow…")
+	ask, _ := tt.Find("Allow")
 	if status.X < name.X+name.W || ask.X < status.X+status.W || ask.Y > status.Y+2 || ask.Y < status.Y-2 {
 		t.Errorf("name at %v, status at %v, Ask at %v: want the status, then Ask, after the name", name, status, ask)
 	}
 	row := func(when, want string, open bool) {
 		t.Helper()
 		frames(tt)
-		if !has(tt, want) || hasExact(tt, "Allow…") || has(tt, "Open System Settings") != open || hasExact(tt, "Checking…") {
+		if !has(tt, want) || hasExact(tt, "Allow") || has(tt, "Open System Settings") != open || hasExact(tt, "Checking…") {
 			t.Errorf("%s: want %q, Open System Settings %v: %q", when, want, open, firstTexts(tt))
 		}
 	}
-	click(t, tt, "Allow…")
+	click(t, tt, "Allow")
 	row("after Allow", "Allowed", false)
 	if a.prefs.Setup.SystemAudio != proto.PermGranted {
 		t.Errorf("kept %q", a.prefs.Setup.SystemAudio)

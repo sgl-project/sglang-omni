@@ -66,7 +66,7 @@ func TestMeetingCardControlsFit(t *testing.T) {
 			a.meetSnap.Problem = &meeting.Problem{Key: meeting.ProblemKeySystemSilent}
 			a.prefs.Features.Meeting.Collapsed = collapsed
 			tt, m := meetingCardTester(t, a, true)
-			labels := []string{"1:12:34", "Mode: Meeting", "Pause", "Stop and save", "More", "Translate each line", "Allow…"}
+			labels := []string{"1:12:34", "Mode: Meeting", "Pause", "Stop and save", "More", "Translate each line", "Allow"}
 			if collapsed {
 				labels = []string{"1:12:34", "No sound from the other apps. Show why", "Expand", "Pause", "Stop and save", "More"}
 			}
@@ -419,8 +419,8 @@ func TestMeetingCardMenus(t *testing.T) {
 	}
 	open("Mode: Meeting", meetingMenuMode, "A call on Zoom, Meet or Teams", "Subtitles", "Captions for a talk, a video or your own slides", "Voice memo", "Thinking out loud, or a talk in the room")
 	open("Translate each line", meetingMenuTarget, "Don’t translate", "Japanese")
-	tt := open("More", meetingMenuMore, "Copy transcript", "Context for this meeting…", "Dictionary…", "Discard meeting…")
-	if err := tt.ClickControl("Discard meeting…"); err != nil {
+	tt := open("More", meetingMenuMore, "Copy transcript", "Context for this meeting", "Dictionary", "Discard meeting")
+	if err := tt.ClickControl("Discard meeting"); err != nil {
 		t.Fatal(err)
 	}
 	if tt, _ = meetingCardTester(t, a, false); a.meetOvUI.menu != meetingMenuNone || !tt.HasText("Discard this meeting?") || !tt.HasText("Recording stops and everything so far is deleted") {
@@ -428,11 +428,11 @@ func TestMeetingCardMenus(t *testing.T) {
 	}
 	a.answerMeetingCard(meetingAskDiscard, false)
 	tt = open("More", meetingMenuMore)
-	if err := tt.ClickControl("Dictionary…"); err != nil {
+	if err := tt.ClickControl("Dictionary"); err != nil {
 		t.Fatal(err)
 	}
 	if frames(tt); a.router.Path() != "/dictionary" {
-		t.Fatalf("Dictionary…: at %q", a.router.Path())
+		t.Fatalf("Dictionary: at %q", a.router.Path())
 	}
 	// Captions go without a translation too.
 	a.meetSnap.Mode, a.meetSnap.Presenting, a.meetSnap.Translate = meeting.ModeCaptions, true, "en"

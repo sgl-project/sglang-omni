@@ -118,30 +118,30 @@ func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions diction
 			actions.openDictionaryTerm("")
 		}
 		moreMenu(c.Key("dict-more"), "", func(menu *ui.Menu) {
-			if menu.Item(i18n.T("Import…")).Chosen() {
+			if menu.Item(i18n.T("Import")).Chosen() {
 				actions.importTerms()
 			}
-			if state.LegacyImport && menu.Item(i18n.T("Import from Voxt 1.x…")).Chosen() {
+			if state.LegacyImport && menu.Item(i18n.T("Import from Voxt 1.x")).Chosen() {
 				actions.importLegacy()
 			}
-			if len(state.Profiles) <= 1 && menu.Item(i18n.T("Separate lists for work and personal…")).Chosen() {
+			if len(state.Profiles) <= 1 && menu.Item(i18n.T("Separate lists for work and personal")).Chosen() {
 				actions.openDictionaryProfileEdit("")
 			}
-			if menu.Item(i18n.T("Export as CSV…")).Chosen() {
+			if menu.Item(i18n.T("Export as CSV")).Chosen() {
 				actions.exportTerms("csv")
 			}
-			if menu.Item(i18n.T("Export as text…")).Chosen() {
+			if menu.Item(i18n.T("Export as text")).Chosen() {
 				actions.exportTerms("txt")
 			}
 			if state.CanScan {
-				if menu.Item(i18n.T("Find words in your history…")).Chosen() {
+				if menu.Item(i18n.T("Find words in your history")).Chosen() {
 					actions.openDictionaryScan()
 				}
-			} else if menu.Item(i18n.T("Find words in your history (needs an LLM service)…")).Chosen() {
+			} else if menu.Item(i18n.T("Find words in your history (needs an LLM service)")).Chosen() {
 				actions.openDictionaryModels()
 			}
 			menu.Separator()
-			if menu.Item(i18n.T("Dictionary settings…")).Chosen() {
+			if menu.Item(i18n.T("Dictionary settings")).Chosen() {
 				local.settingsOpen = true
 			}
 		}).Shrink(0)

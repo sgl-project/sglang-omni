@@ -20,7 +20,7 @@ func histExportTextRow(c *ui.Context, state *historySettingsViewState, actions h
 		}
 		ui.Select(c.Key("hist-set-text-scope"), &local.textScope, state.TextScopes).Label(i18n.T("Which entries")).Width(px(t, 150)).Shrink(1).MinWidth(px(t, 100))
 		ui.Select(c.Key("hist-set-text-format"), &local.textFormat, state.TextFormats).Label(i18n.T("Format")).Width(px(t, 110)).Shrink(0)
-		if ui.Button(c.Key("hist-set-text-go"), i18n.T("Export text…")).Disabled(state.TextBusy).Clicked() {
+		if ui.Button(c.Key("hist-set-text-go"), i18n.T("Export")).Label(i18n.T("Export text")).Disabled(state.TextBusy).Clicked() {
 			format := historyTextMarkdown
 			if local.textFormat == "JSONL" {
 				format = historyTextJSONL
@@ -52,7 +52,7 @@ func historyExportDialog(c *ui.Context, actions historyActions, local *historyLo
 		if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Clicked() {
 			local.exporting = false
 		}
-		if primaryButton(c.Key("go"), i18n.T("Export…")).Clicked() {
+		if primaryButton(c.Key("go"), i18n.T("Export")).Clicked() {
 			local.exporting = false
 			format := historyTextMarkdown
 			if local.export.format == 1 {

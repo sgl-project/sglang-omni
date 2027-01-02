@@ -87,12 +87,12 @@ func storedRules(t *testing.T, a *app) appctx.Rules {
 
 func TestAppEnhancementEmpty(t *testing.T) {
 	a, _, tt := aeTester(t)
-	for _, s := range []string{"App rules", "New rule…", "Write differently in the apps you choose", "No app rules yet"} {
+	for _, s := range []string{"App rules", "New rule", "Write differently in the apps you choose", "No app rules yet"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}
 	}
-	click(t, tt, "New rule…")
+	click(t, tt, "New rule")
 	if !a.aeUI.editing {
 		t.Error("the new rule's editor did not open")
 	}
@@ -100,7 +100,7 @@ func TestAppEnhancementEmpty(t *testing.T) {
 	if len(a.aeRules.Groups) != 0 {
 		t.Fatalf("Cancel kept a rule: %+v", a.aeRules)
 	}
-	click(t, tt, "New rule…")
+	click(t, tt, "New rule")
 	if !has(tt, "New app rule") {
 		t.Fatalf("no sheet: %q", firstTexts(tt))
 	}
@@ -124,7 +124,7 @@ func TestAppEnhancementEdit(t *testing.T) {
 	a.setRules(sampleRules())
 	a.aeUI.sel = "g-code"
 	frames(tt)
-	click(t, tt, "Edit…")
+	click(t, tt, "Edit")
 	for _, s := range []string{"Team chat", "Code review", "Work browser", "Slack, WeChat", "Instruction", "Works when you use github.com, gitlab.com/acme/*", "Use this rule", "Added after your instructions"} {
 		if !has(tt, s) {
 			t.Errorf("no %q", s)
@@ -145,7 +145,7 @@ func TestAppEnhancementEdit(t *testing.T) {
 		t.Fatalf("stored before Done: %q", g.Name)
 	}
 	click(t, tt, "Done")
-	click(t, tt, "Edit…")
+	click(t, tt, "Edit")
 	g, _ := storedRules(t, a).Group("g-code")
 	if g.Name != "Code review 2" || !strings.HasSuffix(g.Prompt, "backticks. Thanks.") {
 		t.Errorf("stored %q %q", g.Name, g.Prompt)
@@ -191,7 +191,7 @@ func TestAppEnhancementEdit(t *testing.T) {
 	}
 	// Delete the rule.
 	click(t, tt, "More actions")
-	if err := tt.ChooseMenuItem("Delete rule…"); err != nil {
+	if err := tt.ChooseMenuItem("Delete rule"); err != nil {
 		t.Fatal(err)
 	}
 	click(t, tt, "Delete")
@@ -245,14 +245,14 @@ func TestAppEnhancementDraftReset(t *testing.T) {
 	a.aeUI.sel, a.aeUI.editing = "g-chat", true
 	frames(tt)
 	clickControl(t, tt, "Then press")
-	click(t, tt, "Custom…")
+	click(t, tt, "Custom")
 	a.aeUI.keyText = "Command+Return"
 	frames(tt)
 	clickControl(t, tt, "Then press")
 	click(t, tt, "Nothing")
 	frames(tt)
 	clickControl(t, tt, "Then press")
-	click(t, tt, "Custom…")
+	click(t, tt, "Custom")
 	frames(tt)
 	if a.aeUI.keyText != "" {
 		t.Fatalf("reopened custom key with %q, want the committed empty key", a.aeUI.keyText)
@@ -457,7 +457,7 @@ func TestAppEnhancementLayout(t *testing.T) {
 			a.setRules(sampleRules())
 			a.navigate(appRulesPath)
 			frames(tt)
-			add, ok1 := tt.Find(i18n.T("New rule…"))
+			add, ok1 := tt.Find(i18n.T("New rule"))
 			row, ok2 := tt.Find("Code review")
 			edit, ok3 := tt.Find(i18n.T("Then press"))
 			if !ok1 || !ok2 || !ok3 {
@@ -481,7 +481,7 @@ func TestAppRuleStartsWithLastApp(t *testing.T) {
 		t.Errorf("the page is on %q, not the app just used", got)
 	}
 	frames(tt)
-	click(t, tt, "New rule…")
+	click(t, tt, "New rule")
 	if !has(tt, "Starts with the app you used last: Slack") {
 		t.Fatalf("sheet %q", firstTexts(tt))
 	}

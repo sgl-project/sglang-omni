@@ -75,7 +75,7 @@ func (a *app) taskModelDisplayLabel(m settings.TaskModel) string {
 func (a *app) taskModelOptions(firstRun bool) []settingsLanguageViewState {
 	label := taskModelLabel(settings.TaskModel{})
 	if firstRun {
-		label = i18n.T("DeepSeek, add API key…")
+		label = i18n.T("DeepSeek, add API key")
 	}
 	options := []settingsLanguageViewState{{Label: label}}
 	ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) })
@@ -147,7 +147,7 @@ func (a *app) taskModelInput(in *tasksViewStateInput) {
 	}
 	if in.To == "" && !in.Missing && in.ModelProblem == nil && !a.tasksBusy() {
 		in.ModelLabel = a.taskModelDisplayLabel(a.prefs.Features.TaskModel)
-		in.Models = append(a.taskModelOptions(in.NoKey && in.Model == ""), settingsLanguageViewState{Code: addTaskModel, Label: i18n.T("Add another model…")})
+		in.Models = append(a.taskModelOptions(in.NoKey && in.Model == ""), settingsLanguageViewState{Code: addTaskModel, Label: i18n.T("Add another model")})
 	}
 }
 

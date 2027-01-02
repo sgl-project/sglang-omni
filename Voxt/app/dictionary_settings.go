@@ -59,7 +59,7 @@ func dictSettingsDialog(c *ui.Context, state *dictionaryViewState, actions dicti
 				}
 				return
 			}
-			if ui.Button(c.Key("dict-scan"), i18n.T("Find…")).Label(i18n.T("Find words in your history…")).Clicked() {
+			if ui.Button(c.Key("dict-scan"), i18n.T("Find")).Label(i18n.T("Find words in your history")).Clicked() {
 				local.settingsOpen = false
 				actions.openDictionaryScan()
 			}

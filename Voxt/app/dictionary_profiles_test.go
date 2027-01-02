@@ -18,7 +18,7 @@ func TestDictionaryProfileControls(t *testing.T) {
 		t.Errorf("one profile shows its name: %q", firstTexts(tt))
 	}
 	click(t, tt, "More actions")
-	if err := tt.ChooseMenuItem("Separate lists for work and personal…"); err != nil {
+	if err := tt.ChooseMenuItem("Separate lists for work and personal"); err != nil {
 		t.Fatal(err)
 	}
 	click(t, tt, "Profile name")
@@ -45,7 +45,7 @@ func TestDictionaryProfileControls(t *testing.T) {
 		t.Errorf("term saved outside Work: %+v", got)
 	}
 	click(t, tt, "Active dictionary profile")
-	if err := tt.ChooseMenuItem("Rename “Work”…"); err != nil {
+	if err := tt.ChooseMenuItem("Rename “Work”"); err != nil {
 		t.Fatal(err)
 	}
 	a.dictUI.profileEdit.name = "Office"
@@ -55,7 +55,7 @@ func TestDictionaryProfileControls(t *testing.T) {
 		t.Errorf("rename did not apply: %+v", profiles)
 	}
 	click(t, tt, "Active dictionary profile")
-	if err := tt.ChooseMenuItem("Delete “Office”…"); err != nil {
+	if err := tt.ChooseMenuItem("Delete “Office”"); err != nil {
 		t.Fatal(err)
 	}
 	if !has(tt, "Delete “Office”?") {

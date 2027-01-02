@@ -16,7 +16,7 @@ func TestStorageHasOneSimpleLibraryExportEntry(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/storage")
 	frames(tt)
-	for _, unwanted := range []string{"Settings for another computer", "Transfer password", "Export settings…", "Encrypted folder sync"} {
+	for _, unwanted := range []string{"Settings for another computer", "Transfer password", "Export settings", "Encrypted folder sync"} {
 		if has(tt, unwanted) {
 			t.Fatalf("the storage page still offers a second transfer flow: %q", unwanted)
 		}
@@ -27,11 +27,11 @@ func TestStorageHasOneSimpleLibraryExportEntry(t *testing.T) {
 	chooseExportFile = func(_ *app, _, name string, _ func(string)) { suggested = name }
 	t.Cleanup(func() { chooseExportFile = oldSave })
 	click(t, tt, "Export")
-	click(t, tt, "Choose location…")
+	click(t, tt, "Choose location")
 	if filepath.Ext(suggested) != ".voxtlibrary" {
 		t.Fatalf("export suggested %q, want a .voxtlibrary file", suggested)
 	}
-	for _, unwanted := range []string{"Transfer password", "Export settings…", ".voxtsettings"} {
+	for _, unwanted := range []string{"Transfer password", "Export settings", ".voxtsettings"} {
 		if has(tt, unwanted) {
 			t.Fatalf("the export flow contains %q", unwanted)
 		}

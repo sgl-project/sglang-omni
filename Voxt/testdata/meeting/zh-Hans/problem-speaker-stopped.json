@@ -171,16 +171,16 @@
       },
       {
         "id": "context",
-        "label": "这场会议的背景…",
+        "label": "这场会议的背景",
         "rule": true
       },
       {
         "id": "dictionary",
-        "label": "词典…"
+        "label": "词典"
       },
       {
         "id": "discard",
-        "label": "丢弃会议…",
+        "label": "丢弃会议",
         "danger": true,
         "rule": true
       }

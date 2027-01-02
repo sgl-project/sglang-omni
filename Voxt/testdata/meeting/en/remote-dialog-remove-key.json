@@ -23,9 +23,9 @@
     "model_options": [
       "fixture-model",
       "other-model",
-      "Other model…"
+      "Other model"
     ],
-    "other_model": "Other model…",
+    "other_model": "Other model",
     "generation": {
       "think_options": [
         {

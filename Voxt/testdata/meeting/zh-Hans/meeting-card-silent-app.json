@@ -171,16 +171,16 @@
       },
       {
         "id": "context",
-        "label": "这场会议的背景…",
+        "label": "这场会议的背景",
         "rule": true
       },
       {
         "id": "dictionary",
-        "label": "词典…"
+        "label": "词典"
       },
       {
         "id": "discard",
-        "label": "丢弃会议…",
+        "label": "丢弃会议",
         "danger": true,
         "rule": true
       }
@@ -189,7 +189,7 @@
       "key": "meeting.system.silent",
       "text": "30 秒没有听到Zoom的声音。如果有人在说话，Voxt 需要权限才能听到",
       "short": "没有听到Zoom的声音",
-      "action": "允许…"
+      "action": "允许"
     },
     "rows": [
       {

@@ -38,7 +38,7 @@ The setup guide's card in Simplified Chinese:
 
 ### Another Mac
 
-On the old Mac, export the dictionary from Voxt 1.x: Dictionary → More → Export. The file is `Voxt-Dictionary.json` (`Voxt-词典.json` in Chinese). On the new Mac, open Voxt's Dictionary → ••• → **Import…** and pick the file. The export holds the terms and their replacement terms only: no history, no models, and no disabled state, so disabled terms come in enabled.
+On the old Mac, export the dictionary from Voxt 1.x: Dictionary → More → Export. The file is `Voxt-Dictionary.json` (`Voxt-词典.json` in Chinese). On the new Mac, open Voxt's Dictionary → ••• → **Import** and pick the file. The export holds the terms and their replacement terms only: no history, no models, and no disabled state, so disabled terms come in enabled.
 
 Voxt 2.0.0 reads this file as plain text and adds each line as a term. With 2.0.0, do not import it; if you did, delete the terms that look like JSON (`{`, `"version": 3`, …).
 

@@ -27,13 +27,13 @@ func TestOnboardingDemoActionControls(t *testing.T) {
 		{name: "legacy complete", fixture: "en/legacy-imported", steps: historySteps("Complete setup of " + models.ASRAccurate), want: []string{"completeOnboardingLegacyTodo asr " + models.ASRAccurate}},
 		{name: "permissions required", fixture: "en/step-permissions", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},
 		{name: "permissions recheck", fixture: "en/step-permissions", steps: historySteps("Check again"), want: []string{"checkPermissionsAgain"}},
-		{name: "models choose", fixture: "en/models-loading", steps: historySteps("Choose another model…"), want: []string{"obLeave " + modelsPath}},
+		{name: "models choose", fixture: "en/models-loading", steps: historySteps("Choose another model"), want: []string{"obLeave " + modelsPath}},
 		{name: "models language setup", fixture: "en/models-loading", steps: historySteps("Set up a language model"), want: []string{"obLeave " + remotePath}},
 		{name: "models download", fixture: "en/models-loading", steps: historySteps("Download and continue (2.5 GB)"), want: []string{"onboardingDownloadAndContinue"}},
 		{name: "models skip", fixture: "en/models-loading", steps: historySteps("Skip this step"), want: []string{"obGo 3"}},
 		{name: "models reuse continue", fixture: "en/models-reuse", steps: historySteps("Continue"), want: []string{"obGo 3"}},
 		{name: "models reuse use", fixture: "en/models-reuse", steps: historySteps("Use them"), want: []string{"obUse " + models.ASRAccurate + "," + models.VADSilero}},
-		{name: "models reuse choose", fixture: "en/models-reuse", steps: historySteps("Choose models…"), want: []string{"obLeave " + modelsPath}},
+		{name: "models reuse choose", fixture: "en/models-reuse", steps: historySteps("Choose models"), want: []string{"obLeave " + modelsPath}},
 		{name: "models vad download", fixture: "en/models-vad-only", steps: historySteps("Download (2.5 GB)"), want: []string{"obDownload"}},
 		{name: "models alternative download", fixture: "en/models-alternative", steps: historySteps("Download " + onboardingModelName(models.ASRAccurate)), want: []string{"obDownload"}},
 		{name: "models alternative use", fixture: "en/models-alternative", steps: historySteps("Use " + onboardingModelName(models.ASRFast)), want: []string{"obUse " + models.ASRFast}},
@@ -120,14 +120,14 @@ func TestOnboardingDemoPermissionControls(t *testing.T) {
 		fixture            string // "" for en/step-permissions
 		want               string
 	}{
-		{name: "microphone ask", row: "Microphone", control: "Allow…", want: "askPermission " + proto.PermissionMicrophone},
+		{name: "microphone ask", row: "Microphone", control: "Allow", want: "askPermission " + proto.PermissionMicrophone},
 		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "openVoxtPrivacy " + privacyMicrophone},
-		{name: "accessibility ask", row: "Accessibility", control: "Allow…", want: "askPermission " + proto.PermissionAccessibility},
+		{name: "accessibility ask", row: "Accessibility", control: "Allow", want: "askPermission " + proto.PermissionAccessibility},
 		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "openVoxtPrivacy " + privacyAccessibility},
 		// The other rows allowed, so the row's control is the only one with its label.
-		{name: "system audio ask", row: "System audio recording", control: "Allow…", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
+		{name: "system audio ask", row: "System audio recording", control: "Allow", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
 		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "openVoxtPrivacy " + privacyAudioCapture},
-		{name: "speech ask", row: "Speech Recognition", control: "Allow…", want: "askPermission " + proto.PermissionSpeechRecognition},
+		{name: "speech ask", row: "Speech Recognition", control: "Allow", want: "askPermission " + proto.PermissionSpeechRecognition},
 		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "openVoxtPrivacy " + privacySpeech},
 	} {
 		t.Run(test.name, func(t *testing.T) {

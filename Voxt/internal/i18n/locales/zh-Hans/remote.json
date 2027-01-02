@@ -26,7 +26,7 @@
   "No model": "没有模型",
   "Online services": "在线服务",
   "Optional for a server on this Mac. Saved in this Mac's Keychain.": "本机上的服务可不填。保存在这台 Mac 的钥匙串里。",
-  "Other model…": "其他模型…",
+  "Other model": "其他模型",
   "Paste the key": "粘贴密钥",
   "Recognised and selected text is sent to %s.": "识别出的文字和选中的文字会发送给 %s",
   "Recognised and selected text is sent to the server at the address below.": "识别出的文字和选中的文字会发送到下面地址的服务",

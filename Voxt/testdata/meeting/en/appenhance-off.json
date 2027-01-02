@@ -98,13 +98,13 @@
             "value": "Option+Return"
           },
           {
-            "label": "Custom…",
+            "label": "Custom",
             "value": ""
           }
         ],
         "value": "Return",
         "current_label": "Return",
-        "custom_label": "Custom…",
+        "custom_label": "Custom",
         "custom": false,
         "text": "Return"
       },

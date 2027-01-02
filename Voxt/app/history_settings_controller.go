@@ -55,7 +55,7 @@ func (a *app) historySettingsModel() historySettingsViewState {
 }
 
 func (a *app) chooseHistoryRecordingFolder() {
-	chooseFolder(a, i18n.T("Move the recordings to…"), i18n.T("Move here"), a.moveRecordings)
+	chooseFolder(a, i18n.T("Move the recordings to"), i18n.T("Move here"), a.moveRecordings)
 }
 
 func (a *app) showHistoryRecordingFolder() {
@@ -65,7 +65,7 @@ func (a *app) showHistoryRecordingFolder() {
 func (a *app) useDefaultHistoryRecordingFolder() { a.moveRecordings("") }
 
 func (a *app) exportHistoryRecordings(shown bool) {
-	chooseFolder(a, i18n.T("Export the recordings to…"), i18n.T("Export here"), func(directory string) {
+	chooseFolder(a, i18n.T("Export the recordings to"), i18n.T("Export here"), func(directory string) {
 		a.exportRecordings(directory, shown)
 	})
 }

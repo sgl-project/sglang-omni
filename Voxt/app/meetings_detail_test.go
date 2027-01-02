@@ -48,9 +48,9 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	if rows := a.mv.detailView.Segments; len(rows) != 3 || rows[1].Index != 2 || rows[1].Text != "recovered turn" {
 		t.Fatalf("recovered turn out of order: %+v", rows)
 	}
-	for _, label := range []string{"Export .txt…", "Export Markdown…"} {
+	for _, label := range []string{"Export .txt", "Export Markdown"} {
 		clickControl(t, tt, "More")
-		if err := tt.ChooseMenuItem("Export…", label); err != nil {
+		if err := tt.ChooseMenuItem("Export", label); err != nil {
 			t.Fatal(err)
 		}
 		frames(tt)
@@ -126,7 +126,7 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 		}
 	}
 	clickControl(t, tt, "More")
-	if err := tt.ChooseMenuItem("Export…", "Export summary"); err != nil {
+	if err := tt.ChooseMenuItem("Export", "Export summary"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
@@ -135,7 +135,7 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 	}
 	// The transcript's Markdown starts with the summary.
 	clickControl(t, tt, "More")
-	if err := tt.ChooseMenuItem("Export…", "Export Markdown…"); err != nil {
+	if err := tt.ChooseMenuItem("Export", "Export Markdown"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
@@ -171,13 +171,13 @@ func TestMeetingRowOpensDetailAndDeleteConfirms(t *testing.T) {
 		t.Fatal("clicking the row did not open its detail")
 	}
 	clickControl(t, tt, "More")
-	choose(t, tt, "Delete meeting…")
+	choose(t, tt, "Delete meeting")
 	clickControl(t, tt, "Cancel")
 	if _, _, err := repo.Meeting(ctx, "m-del"); err != nil || a.mv.detail == nil {
 		t.Fatalf("cancel deleted the meeting or closed its detail: %v", err)
 	}
 	clickControl(t, tt, "More")
-	choose(t, tt, "Delete meeting…")
+	choose(t, tt, "Delete meeting")
 	if _, ok := tt.Find("Delete this meeting?"); !ok {
 		t.Fatal("Delete did not ask first")
 	}
@@ -263,7 +263,7 @@ func TestMeetingDetailOpensLanguageModels(t *testing.T) {
 	if _, ok := tt.Find("Ask about this meeting"); ok {
 		t.Fatal("Ask shows without a language model")
 	}
-	if err := tt.ClickControl("Set up…"); err != nil {
+	if err := tt.ClickControl("Configure"); err != nil {
 		t.Fatalf("%v (%q)", err, firstTexts(tt))
 	}
 	frames(tt)

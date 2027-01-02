@@ -298,7 +298,7 @@ func TestLearnSwitch(t *testing.T) {
 			if test.page {
 				clickControl(t, tt, "Learn from my fixes")
 			} else {
-				chooseDictionaryMenuItem(t, tt, "Dictionary settings…")
+				chooseDictionaryMenuItem(t, tt, "Dictionary settings")
 				const name = "Learn from my fixes"
 				if _, ok := tt.Find(name); !ok {
 					t.Fatalf("no switch: %q", tt.AccessLabels())

@@ -49,7 +49,7 @@ func openSnippetsImport(t *testing.T, tt *ui.Tester) {
 		return
 	}
 	clickControl(t, tt, i18n.T("More actions"))
-	if err := tt.ChooseMenuItem(i18n.T("Import from a file…")); err != nil {
+	if err := tt.ChooseMenuItem(i18n.T("Import from a file")); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)

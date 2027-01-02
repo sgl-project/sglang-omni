@@ -29,17 +29,17 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 				t.Fatal("settings stayed open over Transcribe")
 			}
 		}},
-		{name: "open scan", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Find words in your history…"), want: []string{"openDictionaryScan"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "open scan", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Find words in your history"), want: []string{"openDictionaryScan"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.dictionaryUI.settingsOpen {
 				t.Fatal("settings stayed open under the scan")
 			}
 		}},
 		{name: "turn on", fixture: "en/dictionary-off", steps: historySteps("Turn on the dictionary"), want: []string{"setDictionaryEnabled true"}},
-		{name: "menu open scan", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Find words in your history…", menu: true}}, want: []string{"openDictionaryScan"}},
-		{name: "import", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Import…", menu: true}}, want: []string{"importTerms"}},
-		{name: "legacy import", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Import from Voxt 1.x…", menu: true}}, want: []string{"importLegacy"}},
-		{name: "export csv", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Export as CSV…", menu: true}}, want: []string{"exportTerms csv"}},
-		{name: "export text", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Export as text…", menu: true}}, want: []string{"exportTerms txt"}},
+		{name: "menu open scan", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Find words in your history", menu: true}}, want: []string{"openDictionaryScan"}},
+		{name: "import", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Import", menu: true}}, want: []string{"importTerms"}},
+		{name: "legacy import", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Import from Voxt 1.x", menu: true}}, want: []string{"importLegacy"}},
+		{name: "export csv", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Export as CSV", menu: true}}, want: []string{"exportTerms csv"}},
+		{name: "export text", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Export as text", menu: true}}, want: []string{"exportTerms txt"}},
 		{name: "empty import", fixture: "en/dictionary-empty", steps: historySteps("Import from a file"), want: []string{"importTerms"}},
 		{name: "add", fixture: "en/dictionary-normal", steps: historySteps("Add a word"), want: []string{`openDictionaryTerm ""`}},
 		{name: "edit", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "Voxt", click: true}}, want: []string{`openDictionaryTerm "term-voxt"`}},
@@ -85,13 +85,13 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 			}
 		}},
 		{name: "switch profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "Work", menu: true}}, want: []string{"switchDictionaryProfile work"}},
-		{name: "new profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "New profile…", menu: true}, {label: "Profile name", text: "Home"}, {label: "Save"}}, want: []string{`openDictionaryProfileEdit ""`, `saveDictionaryProfile "Home"`}},
-		{name: "rename profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "Rename “Default”…", menu: true}}, want: []string{`openDictionaryProfileEdit "default"`}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "new profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "New profile", menu: true}, {label: "Profile name", text: "Home"}, {label: "Save"}}, want: []string{`openDictionaryProfileEdit ""`, `saveDictionaryProfile "Home"`}},
+		{name: "rename profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "Rename “Default”", menu: true}}, want: []string{`openDictionaryProfileEdit "default"`}, check: func(t *testing.T, host *meetingDemoHost) {
 			if edit := host.dictionaryUI.profileEdit; !edit.open || edit.id != "default" || edit.name != "Default" {
 				t.Fatalf("rename dialog %+v", edit)
 			}
 		}},
-		{name: "delete profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "Delete “Default”…", menu: true}, {label: "Delete"}}, want: []string{"deleteDictionaryProfile default"}},
+		{name: "delete profile", fixture: "en/dictionary-normal", prepare: withDemoProfiles, steps: []historyDemoStep{{label: "Active dictionary profile"}, {label: "Delete “Default”", menu: true}, {label: "Delete"}}, want: []string{"deleteDictionaryProfile default"}},
 		{name: "load notes", fixture: "en/notes-error", steps: historySteps("Try again"), want: []string{"loadNotes"}},
 		{name: "copy note", fixture: "en/notes-normal", steps: historySteps("Copy: call Ana"), want: []string{`copyNote "call Ana"`}},
 		{name: "edit note", fixture: "en/notes-normal", steps: []historyDemoStep{{label: "call Ana", click: true}, {label: "Save"}}, want: []string{`saveNoteEdit note-2 "call Ana"`}},
@@ -115,7 +115,7 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 				test.prepare(host)
 			}
 			tester := newMeetingDemoTester(t, host)
-			tester.SetSize(windowWidth, 900) // the keys menu's last item, Custom…, is below 520 DIPs with Linux fonts
+			tester.SetSize(windowWidth, 900) // the keys menu's last item, Custom, is below 520 DIPs with Linux fonts
 			for _, step := range test.steps {
 				step.label = platformText(step.label)
 				var err error
@@ -172,7 +172,7 @@ func TestDictionaryScanUnavailable(t *testing.T) {
 		clickControl(t, tester, "Done")
 	}
 	clickControl(t, tester, "More actions")
-	if err := tester.ChooseMenuItem("Find words in your history (needs an LLM service)…"); err != nil {
+	if err := tester.ChooseMenuItem("Find words in your history (needs an LLM service)"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tester)
@@ -188,5 +188,5 @@ func withDemoProfiles(host *meetingDemoHost) {
 
 // dictSettingsSteps opens Dictionary settings from the page's menu, then clicks labels.
 func dictSettingsSteps(labels ...string) []historyDemoStep {
-	return append([]historyDemoStep{{label: "More actions"}, {label: "Dictionary settings…", menu: true}}, historySteps(labels...)...)
+	return append([]historyDemoStep{{label: "More actions"}, {label: "Dictionary settings", menu: true}}, historySteps(labels...)...)
 }

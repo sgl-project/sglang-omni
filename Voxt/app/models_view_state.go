@@ -319,9 +319,9 @@ func buildModelActions(translator *i18n.Translator, input modelsViewStateInput, 
 	case status.Downloading:
 		return []modelActionViewState{{Kind: modelActionCancel, ModelID: model.ID, Label: translator.T("Cancel"), AccessibilityLabel: translator.T("Cancel downloading %s", name)}}
 	case status.Installed:
-		label, tooltip := translator.T("Delete"), translator.T("Delete %s…", name)
+		label, tooltip := translator.T("Delete"), translator.T("Delete %s", name)
 		if model.Borrowed {
-			label, tooltip = translator.T("Remove"), translator.T("Remove %s…", name)
+			label, tooltip = translator.T("Remove"), translator.T("Remove %s", name)
 		}
 		return []modelActionViewState{{Kind: modelActionDelete, ModelID: model.ID, Label: label, AccessibilityLabel: tooltip, Disabled: input.ModelDeciding == model.ID}}
 	case model.Retired:

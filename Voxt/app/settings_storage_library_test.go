@@ -73,7 +73,7 @@ func TestStorageLibraryExportImport(t *testing.T) {
 		} else {
 			file = plain
 		}
-		click(t, tt, "Choose location…")
+		click(t, tt, "Choose location")
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("no exported file: %v; toasts %q", err, a.toasts)
@@ -104,7 +104,7 @@ func TestStorageLibraryExportImport(t *testing.T) {
 		t.Fatal("restarted before the question")
 	}
 	click(t, tt, "Add missing API keys to this Mac’s Keychain")
-	click(t, tt, "Choose file…")
+	click(t, tt, "Choose file")
 	if !relaunched {
 		t.Fatalf("did not restart to import; toasts %q", b.toasts)
 	}

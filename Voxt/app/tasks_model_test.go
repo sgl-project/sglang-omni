@@ -236,7 +236,7 @@ func TestTaskModelAddFromDraft(t *testing.T) {
 	a.tasksShown()
 	a.tasksUI.draft = "read notes"
 	click(t, tt, "Choose task model")
-	click(t, tt, "Add another model…")
+	click(t, tt, "Add another model")
 	if a.shownPath() != remotePath || a.provDlg.open || !has(tt, "OpenAI Chat Completions API, streaming and tool calls") {
 		t.Fatalf("expected Language models with task requirements: %q", tt.Texts())
 	}
@@ -285,7 +285,7 @@ func TestTaskModelSwitchFromDraft(t *testing.T) {
 	a.tasksUI.draft = "read notes"
 	frames(tt)
 	clickControl(t, tt, "Choose task model")
-	if !has(tt, setupName(local.LLM, first)) || !has(tt, setupName(local.LLM, second)) || !has(tt, "Add another model…") {
+	if !has(tt, setupName(local.LLM, first)) || !has(tt, setupName(local.LLM, second)) || !has(tt, "Add another model") {
 		t.Fatalf("missing models: %q", tt.Texts())
 	}
 	secondModel, _ := taskModelOf(second)
@@ -295,7 +295,7 @@ func TestTaskModelSwitchFromDraft(t *testing.T) {
 		t.Fatal("same-named models must preserve the selected service and draft")
 	}
 	clickControl(t, tt, "Choose task model")
-	click(t, tt, "Add another model…")
+	click(t, tt, "Add another model")
 	if a.shownPath() != remotePath || a.provDlg.open || a.tasksUI.draft != "read notes" {
 		t.Fatal("add should open Language models without changing the draft")
 	}

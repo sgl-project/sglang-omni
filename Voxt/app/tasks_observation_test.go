@@ -33,7 +33,7 @@ func TestTasksFileObservation(t *testing.T) {
 	tt = openListedTask(t, a, tt, item)
 	b, err := os.ReadFile(filepath.Join(dir, "a.txt"))
 	t.Logf("reply=%q steps=%d disk=%q files=%q resultReady=%t observation=%t", item.snap.Result, len(item.snap.Steps), b, filesOf(item), hasExact(tt, "Result ready"), hasExact(tt, noDiffNote))
-	if err != nil || string(b) != "V2" || len(item.files) != 0 || item.reports() || !hasExact(tt, claim) || has(tt, "Undo file changes…") {
+	if err != nil || string(b) != "V2" || len(item.files) != 0 || item.reports() || !hasExact(tt, claim) || has(tt, "Undo file changes") {
 		t.Fatal("reply changed the file, the diff or the answer")
 	}
 	if !item.noDiff || hasExact(tt, noDiffNote) || hasExact(tt, "Result ready") {

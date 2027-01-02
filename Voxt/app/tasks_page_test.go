@@ -606,7 +606,7 @@ func TestTasksNeedTheKeyOfModels(t *testing.T) {
 		t.Fatalf("without a key: %d sent, draft %q, %q", len(*runs), a.tasksUI.draft, tt.Texts())
 	}
 	click(t, tt, "Choose task model")
-	click(t, tt, "DeepSeek, add API key…")
+	click(t, tt, "DeepSeek, add API key")
 	if a.shownPath() != tasksPath || !a.provDlg.open || a.provDlg.id != "deepseek" {
 		t.Errorf("Add the key: on %s, dialog %+v", a.shownPath(), a.provDlg.providerDialogLocalUI)
 	}

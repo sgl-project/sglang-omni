@@ -929,7 +929,7 @@
         "name": "No LLM service yet",
         "state": "Translate and Rewrite need one",
         "status": "warning",
-        "action": "Set up…",
+        "action": "Configure",
         "fix": "language-models"
       }
     ],
@@ -938,7 +938,7 @@
         "id": "ai",
         "title": "Set up LLM polish",
         "text": "Removes ums and repeats. Translate and Rewrite need it too",
-        "action": "Set up…"
+        "action": "Configure"
       },
       {
         "id": "translate",

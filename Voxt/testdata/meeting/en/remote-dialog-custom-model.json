@@ -22,9 +22,9 @@
     "model_options": [
       "fixture-model",
       "other-model",
-      "Other model…"
+      "Other model"
     ],
-    "other_model": "Other model…",
+    "other_model": "Other model",
     "generation": {
       "think_options": [
         {
@@ -99,7 +99,7 @@
     "saving": false,
     "unsaved": false,
     "form": {
-      "model": "Other model…",
+      "model": "Other model",
       "custom_model": "custom-model",
       "generation": {
         "think": "Thinking on",

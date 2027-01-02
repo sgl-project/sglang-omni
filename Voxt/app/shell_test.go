@@ -429,7 +429,7 @@ func TestPermissionsSettings(t *testing.T) {
 		t.Errorf("asked for Automation: %v", fs.methods())
 	}
 	// Allow…: the first is the microphone's, through the helper.
-	click(t, tt, "Allow…")
+	click(t, tt, "Allow")
 	if !slices.Contains(fs.methods(), proto.MethodPermissionsRequest) || a.perms.mic != permission.Granted {
 		t.Errorf("microphone after asking: %+v", a.perms)
 	}
@@ -639,7 +639,7 @@ func TestAboutAndBundle(t *testing.T) {
 	t.Cleanup(func() { bundleDir = "" })
 	a.navigate("/settings/general")
 	frames(tt)
-	clickControl(t, tt, "Save diagnostics…")
+	clickControl(t, tt, "Save diagnostics")
 	if ents, _ := os.ReadDir(bundleDir); len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), ".zip") {
 		t.Errorf("bundle: %v", ents)
 	}

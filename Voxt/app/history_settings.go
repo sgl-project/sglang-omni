@@ -41,7 +41,7 @@ func histRecordingsSection(c *ui.Context, state *historySettingsViewState, actio
 	sectionTitleText(c, i18n.T("Recordings"))
 	move := i18n.T("Choosing another folder moves the recordings there.")
 	settingRowNoteTip(c, "hist-set-dir", i18n.T("Storage location"), move, state.Directory, func() {
-		if ui.Button(c.Key("hist-set-choose"), i18n.T("Choose…")).Disabled(state.Busy).Clicked() {
+		if ui.Button(c.Key("hist-set-choose"), i18n.T("Choose")).Disabled(state.Busy).Clicked() {
 			actions.chooseHistoryRecordingFolder()
 		}
 		if iconButton(c.Key("hist-set-reveal"), icons.FolderOpen, i18n.Platform("Show in Finder", "Show in File Explorer")).Clicked() {
@@ -55,7 +55,7 @@ func histRecordingsSection(c *ui.Context, state *historySettingsViewState, actio
 		notice(c, "hist-set-missing", noticeWarn, state.MissingNotice, "", nil, nil)
 	}
 	settingRowNote(c, "hist-set-usage", i18n.T("Saved recordings"), state.UsageText, func() {
-		if ui.Button(c.Key("hist-set-delete"), i18n.T("Delete all…")).Disabled(!state.CanDelete).Clicked() {
+		if ui.Button(c.Key("hist-set-delete"), i18n.T("Delete all")).Disabled(!state.CanDelete).Clicked() {
 			local.delAudioAsk = true
 		}
 	})
@@ -64,7 +64,7 @@ func histRecordingsSection(c *ui.Context, state *historySettingsViewState, actio
 			local.exportSel = state.RecordingScope
 		}
 		ui.Select(c.Key("hist-set-scope"), &local.exportSel, state.RecordingScopes).Label(i18n.T("Which recordings")).Width(px(t, 200)).Shrink(1).MinWidth(px(t, 120))
-		if ui.Button(c.Key("hist-set-export"), i18n.T("Export…")).Disabled(!state.CanExport).Clicked() {
+		if ui.Button(c.Key("hist-set-export"), i18n.T("Export")).Disabled(!state.CanExport).Clicked() {
 			shown := len(state.RecordingScopes) > 1 && local.exportSel == state.RecordingScopes[1]
 			actions.exportHistoryRecordings(shown)
 		}

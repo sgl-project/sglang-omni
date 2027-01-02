@@ -80,13 +80,13 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 								switch option.Label {
 								case i18n.T("Save as note"):
 									actions.saveAnswerNote()
-								case i18n.T("Add a word to Dictionary…"):
+								case i18n.T("Add a word to Dictionary"):
 									actions.addWordFromCard()
 								case i18n.T("Thinking level"):
 									actions.toggleThinkMenu()
 								case i18n.T("Hand to DeepSeek Harness"):
 									actions.answerToTask()
-								case i18n.T("Clear all sessions…"):
+								case i18n.T("Clear all sessions"):
 									actions.askClearSessions()
 								case i18n.T("Reset position"):
 									actions.resetVoicePlace()

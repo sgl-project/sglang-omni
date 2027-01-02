@@ -90,6 +90,14 @@ func toasted(a *app, tt *ui.Tester, msg string) bool {
 	return slices.Contains(a.toasts, msg) || has(tt, msg)
 }
 
+// confirmModelDeletion clicks Delete, right of Cancel, in the dialog that asks.
+// The model's own button has the same label.
+func confirmModelDeletion(tt *ui.Tester) {
+	cancel, _ := tt.Find("Cancel")
+	tt.ClickAt(cancel.X+cancel.W+40, cancel.Y+cancel.H/2)
+	frames(tt)
+}
+
 // TestModelsInOnePlace: with no model folder chosen, the start keeps
 // every app's models in VoxtNew's folder (SGLang Omni/models): AudioSmith's
 // come over from the family's default library, where they were before
@@ -212,8 +220,8 @@ func TestModelDeleteShared(t *testing.T) {
 
 	// Remove from VoxtNew: the claim goes, the files stay for AudioSmith.
 	drain := queuePosts(a)
-	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)…")
-	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)…")
+	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)")
+	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)")
 	drain()
 	frames(tt)
 	if !has(tt, `Remove "Qwen3-ASR 0.6B (4bit)" from Voxt?`) ||
@@ -235,11 +243,11 @@ func TestModelDeleteShared(t *testing.T) {
 	useModels(t, a, models.ASRFast)
 	a.modelsChanged()
 	frames(tt)
-	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)…")
-	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)…")
+	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)")
+	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)")
 	drain()
 	frames(tt)
-	click(t, tt, "Delete for all apps…")
+	click(t, tt, "Delete for all apps")
 	frames(tt)
 	if !has(tt, `Delete "Qwen3-ASR 0.6B (4bit)" for all apps?`) || !has(tt, "AudioSmith will need to download it again (712.8 MB).") {
 		t.Fatalf("no second confirmation: %q", tt.Texts())
@@ -268,7 +276,7 @@ func TestModelDeleteCancelShared(t *testing.T) {
 	if got := modelRowFamilyText(t, a, models.LLMTranslate); got != "Shared with AudioSmith and Dicta" {
 		t.Fatalf("Shared with tooltip %q", got)
 	}
-	clickControl(t, tt, "Delete Hy-MT2 1.8B (Q4_K_M)…")
+	clickControl(t, tt, "Delete Hy-MT2 1.8B (Q4_K_M)")
 	if !has(tt, "AudioSmith and Dicta also use this model, so its files (1.1 GB) "+platformText("stay on this Mac.")) {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
@@ -294,11 +302,11 @@ func TestModelDeleteBusy(t *testing.T) {
 	a.modelOpen = models.ASRFast
 	frames(tt)
 	drain := queuePosts(a)
-	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)…")
-	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)…")
+	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)")
+	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)")
 	drain()
 	frames(tt)
-	click(t, tt, "Delete Qwen3-ASR 0.6B (4bit)")
+	confirmModelDeletion(tt)
 	drain()
 	frames(tt)
 	if msg := "AudioSmith is downloading or using this model. Try again later."; !toasted(a, tt, msg) {
@@ -525,8 +533,8 @@ func TestBorrowedModel(t *testing.T) {
 					t.Errorf("%s needs %s: neither used nor downloading (%+v)", tc.id, need, st)
 				}
 			}
-			scrollSettingsToText(tt, tc.remove+" "+name+"…")
-			clickControl(t, tt, tc.remove+" "+name+"…")
+			scrollSettingsToText(tt, tc.remove+" "+name)
+			clickControl(t, tt, tc.remove+" "+name)
 			drain()
 			frames(tt)
 			if !has(tt, fmt.Sprintf("Remove %q from Voxt?", name)) {

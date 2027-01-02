@@ -33,7 +33,7 @@ func TestModelsDemoActionControls(t *testing.T) {
 		{name: "discard download", fixture: "en/models-download-stopped", steps: historySteps("Qwen3-ASR 0.6B (4bit)", "Delete the partial download of Qwen3-ASR 0.6B (4bit)"), want: []string{"discardModelDownload " + models.ASRFast}},
 		{name: "discard retired", fixture: "en/models-download-partial-retired", steps: historySteps("Qwen3.5 2B (4bit)", "Delete the partial download of Qwen3.5 2B (4bit)"), want: []string{"discardModelDownload " + models.LLMFast}},
 		{name: "use on disk", fixture: "en/models-download-on-disk", steps: historySteps("Qwen3-ASR 0.6B (4bit)", "Use Qwen3-ASR 0.6B (4bit)"), want: []string{"useModel " + models.ASRFast}},
-		{name: "ask delete", fixture: "en/models-page-normal", steps: historySteps("Qwen3-ASR 1.7B (8bit)", "Delete Qwen3-ASR 1.7B (8bit)…"), want: []string{"askDeleteModel " + models.ASRAccurate}},
+		{name: "ask delete", fixture: "en/models-page-normal", steps: historySteps("Qwen3-ASR 1.7B (8bit)", "Delete Qwen3-ASR 1.7B (8bit)"), want: []string{"askDeleteModel " + models.ASRAccurate}},
 		{name: "delete plain", fixture: "en/models-delete-plain", steps: historySteps("Delete Qwen3-ASR 1.7B (8bit)"), want: []string{"confirmModelDelete " + models.ASRAccurate + " false"}},
 		{name: "delete plain cancel", fixture: "en/models-delete-plain", steps: historySteps("Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.modelsUI.modelAsk != "" {
@@ -41,7 +41,7 @@ func TestModelsDemoActionControls(t *testing.T) {
 			}
 		}},
 		{name: "delete shared", fixture: "en/models-delete-shared", steps: historySteps("Remove from Voxt"), want: []string{"confirmModelDelete " + models.ASRAccurate + " false"}},
-		{name: "delete all", fixture: "en/models-delete-shared", steps: historySteps("Delete for all apps…", "Delete Qwen3-ASR 1.7B (8bit) for all apps"), want: []string{"confirmModelDelete " + models.ASRAccurate + " true"}},
+		{name: "delete all", fixture: "en/models-delete-shared", steps: historySteps("Delete for all apps", "Delete Qwen3-ASR 1.7B (8bit) for all apps"), want: []string{"confirmModelDelete " + models.ASRAccurate + " true"}},
 		{name: "delete shared cancel", fixture: "en/models-delete-shared", steps: historySteps("Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.modelsUI.modelShared != nil {
 				t.Fatal("shared deletion stayed open")
@@ -192,7 +192,7 @@ func TestModelsDemoDisabledControls(t *testing.T) {
 		label   string
 	}{
 		{fixture: "en/models-download-elsewhere", model: "Qwen3-ASR 0.6B (4bit)", label: "Download Qwen3-ASR 0.6B (4bit)"},
-		{fixture: "en/models-deciding-delete", model: "Qwen3-ASR 1.7B (8bit)", label: "Delete Qwen3-ASR 1.7B (8bit)…"},
+		{fixture: "en/models-deciding-delete", model: "Qwen3-ASR 1.7B (8bit)", label: "Delete Qwen3-ASR 1.7B (8bit)"},
 	} {
 		t.Run(test.fixture, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")

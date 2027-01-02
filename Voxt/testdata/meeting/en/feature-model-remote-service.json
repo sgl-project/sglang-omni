@@ -68,7 +68,7 @@
             "custom": false
           },
           {
-            "label": "Custom…",
+            "label": "Custom",
             "value": "",
             "custom": true
           }
@@ -150,7 +150,7 @@
           "kind": "llm",
           "id": "ollama",
           "status": "success",
-          "edit_label": "Edit…",
+          "edit_label": "Edit",
           "edit_accessibility_label": "Edit Ollama"
         }
       }

@@ -115,4 +115,4 @@ Limits worth knowing: the history keeps 90 days by default (Settings → Privacy
 
 ## Saving a file by hand
 
-No script needed: History → History settings → **Export text…** saves Markdown or JSONL to a file you choose (the file is yours: the automatic clean-up and Clear the history do not touch it). It has the same fields and honours the same "selected text" setting, and it works whether the switch is on or off, because you are the one doing it.
+No script needed: History → History settings → **Export text** saves Markdown or JSONL to a file you choose (the file is yours: the automatic clean-up and Clear the history do not touch it). It has the same fields and honours the same "selected text" setting, and it works whether the switch is on or off, because you are the one doing it.

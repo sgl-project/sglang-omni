@@ -57,7 +57,7 @@ func TestCustomOpenAISetupConnectsAndApplies(t *testing.T) {
 	tt.SetSize(windowWidth, 1600)
 	a.navigate("/home")
 	frames(tt)
-	clickControl(t, tt, "Polishes, translates and writes: Set up…")
+	clickControl(t, tt, "Polishes, translates and writes: Configure")
 	if !a.provDlg.open || a.provDlg.id != "custom" {
 		t.Fatalf("Home LLM setup opened service %q, dialog %v", a.provDlg.id, a.provDlg.open)
 	}
@@ -99,7 +99,7 @@ func TestHomeLanguageSetupUsesConfiguredService(t *testing.T) {
 		s.Providers.LLM = []settings.Provider{{ID: "deepseek", Endpoint: "https://deepseek.example/v1", Model: "deepseek-chat"}}
 	})
 	a.navigate("/home")
-	clickControl(t, tt, "Polishes, translates and writes: Set up…")
+	clickControl(t, tt, "Polishes, translates and writes: Configure")
 	d := a.provDlg
 	if !d.open || d.id != "deepseek" || d.endpoint != "https://deepseek.example/v1" || d.setup().Model != "deepseek-chat" {
 		t.Fatalf("Home opened the wrong setup: path %s, dialog %+v", a.shownPath(), d)

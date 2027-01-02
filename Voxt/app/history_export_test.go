@@ -99,7 +99,7 @@ func TestHistoryExportDialog(t *testing.T) {
 	}
 	a.histSetUI.textFormat = "JSONL"
 	frames(tt)
-	click(t, tt, "Export text…")
+	clickControl(t, tt, "Export text")
 	if saved != "voxt-history.jsonl" {
 		t.Errorf("name %q", saved)
 	}

@@ -55,7 +55,7 @@ func (d *providerDialog) unsaved() bool {
 // otherModel is the model menu's last choice: a model id typed in.
 func otherModel() string { return otherModelFor(i18n.CurrentTranslator()) }
 
-func otherModelFor(translator *i18n.Translator) string { return translator.T("Other model…") }
+func otherModelFor(translator *i18n.Translator) string { return translator.T("Other model") }
 
 func (a *app) openProviderDialog(kind local.Kind, id string) {
 	sv := lookupService(kind, id)

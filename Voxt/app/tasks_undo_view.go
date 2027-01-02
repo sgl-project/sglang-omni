@@ -28,7 +28,7 @@ func taskUndoBlock(c *ui.Context, task *taskViewState, actions tasksActions, loc
 	}
 	turn := task.Undo[0].turn
 	open := local.task == task.ID && local.turn.Equal(turn)
-	title := i18n.T("Undo file changes…")
+	title := i18n.T("Undo file changes")
 	if open {
 		title = i18n.T("Close undo")
 	}

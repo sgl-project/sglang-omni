@@ -64,7 +64,7 @@ func TestTaskFolderGoneOnFollowUp(t *testing.T) {
 			a.tasks.selection = taskSelection{Text: "context"}
 			a.sendTask()
 			frames(tt)
-			if a.tasks.problem == nil || a.tasks.problem.Action != "" || hasExact(tt, "Choose a folder…") ||
+			if a.tasks.problem == nil || a.tasks.problem.Action != "" || hasExact(tt, "Choose a folder") ||
 				!has(tt, "Restore the folder at "+homeShort(old, a.homeDir)) || !has(tt, "To use the default folder") {
 				t.Fatalf("missing recovery guidance %+v", a.tasks.problem)
 			}

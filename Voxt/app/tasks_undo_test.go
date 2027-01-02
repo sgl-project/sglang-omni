@@ -66,7 +66,7 @@ func TestTasksUndoConfirmation(t *testing.T) {
 	// The file report can push the undo link under the pinned editor.
 	tt.Scroll(150, 215, 0, 5000)
 	frames(tt)
-	click(t, tt, "Undo file changes…")
+	click(t, tt, "Undo file changes")
 	click(t, tt, "Changed · \"a.txt\"")
 	click(t, tt, "Cancel")
 	check("a.txt", "edited")
@@ -83,14 +83,14 @@ func TestTasksUndoConfirmation(t *testing.T) {
 	// The file report can push the undo link under the pinned editor.
 	tt.Scroll(150, 215, 0, 5000)
 	frames(tt)
-	click(t, tt, "Undo file changes…")
+	click(t, tt, "Undo file changes")
 	// The first undo added a recovery link. Scroll the remaining choice into view.
 	tt.Scroll(150, 215, 0, 250)
 	frames(tt)
 	click(t, tt, "New file · \"unrelated\"")
 	click(t, tt, "Undo")
 	check("unrelated", "mine again")
-	if has(tt, "Undo file changes…") || !has(tt, "The file or backup changed. Voxt could not undo this change.") {
+	if has(tt, "Undo file changes") || !has(tt, "The file or backup changed. Voxt could not undo this change.") {
 		t.Errorf("refused undo still offered: %q", tt.Texts())
 	}
 	r.speak("second")
@@ -101,7 +101,7 @@ func TestTasksUndoConfirmation(t *testing.T) {
 	answer(a, item, "Okay.")
 	a.undoTaskFile(item.id, next)
 	check("unrelated", "mine again")
-	if has(tt, "Undo file changes…") {
+	if has(tt, "Undo file changes") {
 		t.Error("previous turn's undo still offered")
 	}
 }

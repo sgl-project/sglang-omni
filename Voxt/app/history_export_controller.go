@@ -40,7 +40,7 @@ func (a *app) exportHistory(format historyTextFormat, recordings bool) {
 		a.exportShownHistoryText(true, format)
 		return
 	}
-	chooseFolder(a, i18n.T("Export the history to…"), i18n.T("Export here"), func(folder string) {
+	chooseFolder(a, i18n.T("Export the history to"), i18n.T("Export here"), func(folder string) {
 		apiFormat, extension := historyapi.FormatMarkdown, ".md"
 		if format == historyTextJSONL {
 			apiFormat, extension = historyapi.FormatJSONL, ".jsonl"

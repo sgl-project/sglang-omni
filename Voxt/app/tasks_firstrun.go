@@ -148,7 +148,7 @@ func (a *app) setUpHarness(action string) {
 // with the fix; nil when it can.
 func taskSendProblem(dir, own, home string) *taskFixViewState {
 	if st, err := os.Stat(dir); dir != own && (err != nil || !st.IsDir()) {
-		return &taskFixViewState{Text: i18n.T("The folder %s is not there any more.", homeShort(dir, home)), Button: i18n.T("Choose a folder…"), Action: taskFixFolder, Warn: true, Progress: -1}
+		return &taskFixViewState{Text: i18n.T("The folder %s is not there any more.", homeShort(dir, home)), Button: i18n.T("Choose a folder"), Action: taskFixFolder, Warn: true, Progress: -1}
 	}
 	probe := dir
 	if _, err := os.Stat(probe); err != nil {

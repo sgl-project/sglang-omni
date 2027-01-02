@@ -80,7 +80,7 @@ func TestMeetingAskDemoControls(t *testing.T) {
 		{"not now", "en/ask-normal", []string{"Not now"}, []string{"dismissMeetingAsk"}},
 		{"automatic", "en/ask-normal", []string{"More options", "Record calls without asking"}, []string{"toggleMeetingAskMenu", "chooseMeetingAskMenu auto"}},
 		{"disable", "en/ask-menu", []string{"Don’t ask again"}, []string{"chooseMeetingAskMenu disable"}},
-		{"settings", "en/ask-menu", []string{"Meeting settings…"}, []string{"chooseMeetingAskMenu settings"}},
+		{"settings", "en/ask-menu", []string{"Meeting settings"}, []string{"chooseMeetingAskMenu settings"}},
 		{"close menu", "en/ask-menu", []string{"More options"}, []string{"toggleMeetingAskMenu"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

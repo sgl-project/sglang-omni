@@ -43,7 +43,7 @@ func appEnhancementSection(c *ui.Context, state *appEnhancementViewState, action
 	}
 	settingGroup(c, "", func() {
 		settingRowNote(c, "ae-browsers-row", i18n.T("Browsers for website rules"), i18n.T("Safari, Chrome, Arc, Edge and yours"), func() {
-			if ui.Button(c.Key("ae-browsers"), i18n.T("Edit…")).Label(i18n.T("Browsers")).Clicked() {
+			if ui.Button(c.Key("ae-browsers"), i18n.T("Edit")).Label(i18n.T("Browsers")).Clicked() {
 				actions.openAppEnhancementBrowsers()
 			}
 		})
@@ -64,7 +64,7 @@ func appEnhancementRules(c *ui.Context, state *appEnhancementViewState, actions 
 	}
 	ui.Column(c).Shrink(0).Children(func() {
 		groupTitle(c, i18n.T("Rules"), func() {
-			if primaryButton(c.Key("ae-new"), i18n.T("New rule…")).Clicked() {
+			if primaryButton(c.Key("ae-new"), i18n.T("New rule")).Clicked() {
 				actions.addAppEnhancementGroup()
 			}
 		})
@@ -86,7 +86,7 @@ func appEnhancementDialogs(c *ui.Context, state *appEnhancementViewState, action
 func appEnhancementEmpty(c *ui.Context, actions appEnhancementActions, local *appEnhancementLocalUI) {
 	emptyState(c, appEnhancementIcon, i18n.T("No app rules yet"),
 		i18n.T("A rule changes how Voxt writes in the apps you choose, like code in Terminal or a polite tone in Mail"), func() {
-			if primaryButton(c.Key("ae-empty-new"), i18n.T("New rule…")).Clicked() {
+			if primaryButton(c.Key("ae-empty-new"), i18n.T("New rule")).Clicked() {
 				actions.addAppEnhancementGroup()
 			}
 		})
@@ -127,7 +127,7 @@ func appEnhancementSummary(c *ui.Context, state *appEnhancementGroupDetail, acti
 			if menu.Item(i18n.T("Duplicate")).Chosen() {
 				actions.duplicateAppEnhancementGroup(state.ID)
 			}
-			if menu.Item(i18n.T("Delete rule…")).Chosen() {
+			if menu.Item(i18n.T("Delete rule")).Chosen() {
 				local.delAsk = true
 			}
 		})
@@ -138,7 +138,7 @@ func appEnhancementSummary(c *ui.Context, state *appEnhancementGroupDetail, acti
 			ui.Text(c, fact.Text).Grow(1).MinWidth(0).MaxLines(8).Ellipsis("…").Selectable()
 		})
 	}
-	if primaryButton(c.Key("ae-edit"), i18n.T("Edit…")).AlignSelf(ui.Start).Clicked() {
+	if primaryButton(c.Key("ae-edit"), i18n.T("Edit")).AlignSelf(ui.Start).Clicked() {
 		local.editing = true
 	}
 }

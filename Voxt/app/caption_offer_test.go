@@ -103,7 +103,7 @@ func TestOfferedCaptionsStart(t *testing.T) {
 
 func TestCaptionOfferCard(t *testing.T) {
 	state := buildCaptionOfferViewState(i18n.NewTranslator("en"), "You’re presenting in Keynote", true)
-	if len(state.Menu) != 2 || state.Menu[0].Label != "Don’t offer captions again" || state.Menu[1].Label != "Meeting settings…" {
+	if len(state.Menu) != 2 || state.Menu[0].Label != "Don’t offer captions again" || state.Menu[1].Label != "Meeting settings" {
 		t.Fatalf("its menu: %+v", state.Menu)
 	}
 }

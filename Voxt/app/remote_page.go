@@ -258,7 +258,7 @@ func llmOrderList(c *ui.Context, state fallbackViewState, actions fallbackAction
 		})
 	})
 	if len(state.Rest) > 0 {
-		dropButton(c.Key("llm-order-add"), icons.Add, i18n.T("Add…")).AlignSelf(ui.Start).Menu(func(m *ui.Menu) {
+		dropButton(c.Key("llm-order-add"), icons.Add, i18n.T("Add")).AlignSelf(ui.Start).Menu(func(m *ui.Menu) {
 			for _, service := range state.Rest {
 				if m.Item(service.Label).Chosen() {
 					actions.setLLMAsked(service.Code, true)

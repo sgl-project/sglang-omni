@@ -111,12 +111,12 @@ func TestModelsPage(t *testing.T) {
 	a.navigate(modelsPath)
 	frames(tt)
 	a.modelOpen = models.ASRFast
-	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)…")
-	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)…")
+	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)")
+	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)")
 	if !has(tt, "Delete Qwen3-ASR 0.6B (4bit)?") || !has(tt, "This frees 712.8 MB. You can download it again later.") {
 		t.Fatalf("no confirmation: %q", tt.Texts())
 	}
-	click(t, tt, "Delete Qwen3-ASR 0.6B (4bit)")
+	confirmModelDeletion(tt)
 	if a.models.Installed(models.ASRFast) || a.modelStatus[models.ASRFast].Installed {
 		t.Error("still installed")
 	}
@@ -191,9 +191,9 @@ func TestModelsPageDraftAlone(t *testing.T) {
 	if !has(tt, "Speed-up model") || !has(tt, "262.5 MB on disk") || has(tt, "712.8 MB on disk") {
 		t.Fatalf("the draft alone: %q", tt.Texts())
 	}
-	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B DFlash draft…")
-	clickControl(t, tt, "Delete Qwen3-ASR 0.6B DFlash draft…")
+	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B DFlash draft")
 	clickControl(t, tt, "Delete Qwen3-ASR 0.6B DFlash draft")
+	confirmModelDeletion(tt)
 	if has(tt, "Speed-up model") || a.models.Installed(models.ASRFastDraft) {
 		t.Errorf("after the delete: %q", tt.Texts())
 	}

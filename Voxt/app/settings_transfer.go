@@ -75,7 +75,7 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 		if s.NeedsPassword {
 			op = "import"
 		}
-		if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || (s.NeedsPassword && local.transferPassword == "")).Clicked() {
+		if ui.Button(c.Key("xf-import"), i18n.T("Import settings")).Disabled(s.Busy || (s.NeedsPassword && local.transferPassword == "")).Clicked() {
 			withPassword(op)
 		}
 	} else {
@@ -96,15 +96,15 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 				ui.TextInput(c.Key("xf-password"), &local.transferPassword).Password().Label(i18n.T("Transfer password")).Placeholder(i18n.T("Enter a password")).Width(px(t, 210))
 			})
 			settingRowNote(c, "xf-manual", i18n.T("Settings file"), i18n.T("Enter a password to export or open an encrypted .voxtsettings file."), func() {
-				if ui.Button(c.Key("xf-export"), i18n.T("Export settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
+				if ui.Button(c.Key("xf-export"), i18n.T("Export settings")).Disabled(s.Busy || !s.Selected).Clicked() {
 					withPassword("export")
 				}
-				if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
+				if ui.Button(c.Key("xf-import"), i18n.T("Import settings")).Disabled(s.Busy || !s.Selected).Clicked() {
 					withPassword("import")
 				}
 			})
 			settingRowNote(c, "xf-unencrypted", i18n.T("Unencrypted files"), i18n.T("Leave the password blank to read an older settings file or a .voxtlibrary backup. Only open files you trust."), func() {
-				if ui.Button(c.Key("xf-unencrypted-import"), i18n.T("Import unencrypted…")).Disabled(s.Busy || !s.Selected || local.transferPassword != "").Clicked() {
+				if ui.Button(c.Key("xf-unencrypted-import"), i18n.T("Import unencrypted")).Disabled(s.Busy || !s.Selected || local.transferPassword != "").Clicked() {
 					send("import-unencrypted", "", "")
 				}
 			})
@@ -132,7 +132,7 @@ func transferSync(c *ui.Context, s *settingsTransferViewState, send func(op, key
 	t := c.Theme()
 	settingGroup(c, i18n.T("Encrypted folder sync"), func() {
 		settingRowNote(c, "xf-folder", i18n.T("Sync folder"), s.Folder, func() {
-			if ui.Button(c.Key("xf-choose"), i18n.T("Choose folder…")).Disabled(s.Enabled || s.Busy).Clicked() {
+			if ui.Button(c.Key("xf-choose"), i18n.T("Choose folder")).Disabled(s.Enabled || s.Busy).Clicked() {
 				send("folder", "", "")
 			}
 		})

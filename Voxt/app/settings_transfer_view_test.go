@@ -50,15 +50,15 @@ func TestSettingsTransferPanel(t *testing.T) {
 	if has(tt, local.transferPassword) {
 		t.Fatal("unmasked password in panel")
 	}
-	expect("Import settings…", "import", "")
+	expect("Import settings", "import", "")
 	if host.calls[0].Password != "synthetic-pass" || local.transferPassword != "" {
 		t.Fatal("password must be passed once and cleared")
 	}
-	expect("Import unencrypted…", "import-unencrypted", "")
+	expect("Import unencrypted", "import-unencrypted", "")
 	if host.calls[0].Password != "" {
 		t.Fatal("unexpected password on legacy import")
 	}
-	expect("Choose folder…", "folder", "")
+	expect("Choose folder", "folder", "")
 	host.calls = nil
 	chooseOption(t, tt, "Sync direction", "Receive only")
 	if len(host.calls) != 1 || host.calls[0].Op != "mode" || host.calls[0].Value != "Receive only" {
