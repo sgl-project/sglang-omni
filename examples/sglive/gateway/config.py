@@ -385,6 +385,7 @@ class Settings(BaseModel):
         if (
             model_profile(self.executor_model).faster_defaults
             and not (self.desktop or self.client_screen)
+            and not is_own_server(self.executor_base_url)
             and "executor_reasoning" not in self.model_fields_set
         ):
             object.__setattr__(self, "executor_reasoning", "low")

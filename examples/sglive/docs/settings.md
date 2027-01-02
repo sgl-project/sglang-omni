@@ -23,7 +23,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
   For Qwen3.8-27B on SGLang, add `--reasoning-parser qwen3` to the model server command before enabling `--vision-reasoning low`. Check that the stream puts reasoning in `delta.reasoning_content` and only the answer in `delta.content`. The chat template can put the opening `<think>` in the prompt. Without the parser, an action line in the reasoning can run before the gateway receives `</think>`. If you cannot separate the two, leave `--vision-reasoning` unset for this model.
 
-* `--executor-reasoning`: the same for `--executor-model`, on the requests that carry no screenshot: the router and the `LISTEN_AHEAD` check, whose `max_tokens` does not grow with `none`. Set it to `none` when DeepSeek's hosted API serves the router, which otherwise thinks before every route. With a Kimi K3 router model in the browser the default is `low`, because the first action waits for the route; the side answers share it, as do the decision calls unless `--decision-reasoning` is set. An empty value sends none.
+* `--executor-reasoning`: the same for `--executor-model`, on the requests that carry no screenshot: the router and the `LISTEN_AHEAD` check, whose `max_tokens` does not grow with `none`. Set it to `none` when DeepSeek's hosted API serves the router, which otherwise thinks before every route. With a hosted Kimi K3 router model in the browser the default is `low`, because the first action waits for the route; the side answers share it, as do the decision calls unless `--decision-reasoning` is set. An empty value sends none.
 
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 
