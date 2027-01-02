@@ -463,3 +463,26 @@ func TestTaskReturnSendsWhileRecording(t *testing.T) {
 		})
 	}
 }
+
+// Return asks to send what was said. With the draft turned to another task
+// before the words arrive, what waits there is not sent in their place.
+func TestTaskReturnSendsNothingElse(t *testing.T) {
+	a, tt, runs := newVoiceTaskCard(t, "")
+	a.prefs.Features.ReturnFinishes = true
+	a.setTaskCapsule(true)
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	a.pump("opening task card", func() bool { return a.panel.open })
+	click(t, tt, "Record")
+	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+	a.panelFocused(true)
+	a.speak()
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	a.talkToTask("")
+	a.tasksUI.draft = "not said"
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	a.drain(200 * time.Millisecond)
+	if len((*runs)[0].said) != 1 || len(a.tasks.items) != 1 || a.tasksUI.draft != "not said" {
+		t.Fatalf("sent %d times, %d tasks, draft %q", len((*runs)[0].said), len(a.tasks.items), a.tasksUI.draft)
+	}
+}
