@@ -418,6 +418,15 @@ def test_the_partial_result_is_told_from_the_whole_conversation(monkeypatch) -> 
     assert [event["partial_result"] for event in done] == ["Both records say 40."]
 
 
+@pytest.mark.parametrize("kept", [0, 6])
+def test_the_rule_on_waiting_stands_beside_the_request(monkeypatch, kept: int) -> None:
+    """Told only in the system prompt, the model pressed Play at once when asked to do it as soon as a door opens."""
+    monkeypatch.setattr(Executor, "kept_screens", kept)
+    play = Play(monkeypatch, ["done ok"], lambda i, n: picture(0)).start()
+    text = play.newest_texts()[0]
+    assert text.startswith(f"Request: Compare both records{prompts.EVENT_RULE}\n")
+
+
 def test_notes_are_asked_for_on_no_other_screenshots(monkeypatch) -> None:
     monkeypatch.setattr(Executor, "kept_screens", 4)
     replies = [f"click {n} {n} Item {n}" for n in range(12)]

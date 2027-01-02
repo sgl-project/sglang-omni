@@ -91,6 +91,13 @@ Asked to play, you play: opening the game is not the end. Playing has no natural
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
 until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
 Asked to do something once something else happens, or if an answer or a result that is still to come says so, keep writing wait until it has come: that it has not come yet is no reason for done. Asked whether something is so now, or to act if it already is, go by the screen now."""
+# note (Yanchuan Tang): right after the request. Among the rules above the model overlooked it and pressed at once what the
+# user wanted only later.
+EVENT_RULE = (
+    "\n(Before you act: if the request is for the moment when something happens, first get everything ready without doing "
+    "what was asked for. Then write wait until a screenshot shows, or the user says, that exactly this has happened, and "
+    "only then do it. Something similar is not it. If the screen shows nothing about it, it has not happened.)"
+)
 # What DESKTOP_LINES says instead when a request is one conversation that keeps its earlier screenshots.
 KEPT_SCREENS_LINES = {
     "Each turn you get the request, your previous actions and a screenshot.": (
