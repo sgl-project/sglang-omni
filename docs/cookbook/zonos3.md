@@ -106,6 +106,14 @@ The server picks the GPU layout from the visible devices:
 - **One H200:** all three stages share GPU 0 (TP=1).
 - To run on a single GPU with enough memory, expose only that device before starting the server. If you override tensor parallelism, set the engine device list and process placement together.
 
+To keep the experts in NVFP4 as the checkpoint stores them, set `ZONOS3_EXPERTS=nvfp4` and expose one GPU:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 ZONOS3_EXPERTS=nvfp4 sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000
+```
+
+The weights then take about 34 GiB, and the server about 65 GiB once it is ready on a 96 GiB card. The experts run on BF16 activations with SGLang's Marlin kernel, which is compiled on the first start. This mode was measured on one RTX PRO 6000 Blackwell.
+
 The [released Small checkpoint](https://huggingface.co/Zyphra/ZONOS3-Small/tree/42c2fedc4a5e3905054f16fa429c058b45470124) includes its own `autoencoder/`. For a local copy, point `--model-path` at the directory containing `lm/`, `autoencoder/` and `registries/`. Keep `wave_encoder.safetensors` beside `params.json` in `lm/zonos3/`. Older exports with a `serving/` directory and no bundled autoencoder also need access to the Mini autoencoder.
 
 ### Audio inputs
