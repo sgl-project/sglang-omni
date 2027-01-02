@@ -44,6 +44,7 @@ class Qwen3ASRFactoryArgs(FactoryArgs):
     pre_lm_cache_size_bytes: int | None = Field(default=None, ge=1)
     pre_lm_max_batch_size: int | None = Field(default=None, ge=1)
     pre_lm_max_batch_wait_ms: int | None = Field(default=None, ge=0)
+    no_speech_head_path: str | None = None
 
 
 class Qwen3ASRStageConfig(EngineStageConfig):

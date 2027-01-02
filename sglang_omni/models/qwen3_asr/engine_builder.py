@@ -114,6 +114,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         pre_lm_cache_size_bytes: int = 2 * 1024**3,
         pre_lm_max_batch_size: int = 8,
         pre_lm_max_batch_wait_ms: int = 0,
+        no_speech_head_path: str | None = None,
         enable_encoder_cuda_graph: bool = True,
         max_audio_clip_s: float | None = None,
     ) -> None:
@@ -131,6 +132,21 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             raise ValueError(
                 f"pre_lm_max_batch_wait_ms must be >= 0, got {pre_lm_max_batch_wait_ms}"
             )
+        else:
+            pass
+        if no_speech_head_path is not None:
+            if not no_speech_head_path.strip():
+                raise ValueError(
+                    "no_speech_head_path must be a non-empty file path when set"
+                )
+            else:
+                pass
+            if not enable_pre_lm_encoder:
+                raise ValueError(
+                    "no_speech_head_path requires enable_pre_lm_encoder=True"
+                )
+            else:
+                pass
         else:
             pass
         self.max_running_requests = max_running_requests
@@ -162,6 +178,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.pre_lm_cache_size_bytes = pre_lm_cache_size_bytes
         self.pre_lm_max_batch_size = pre_lm_max_batch_size
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
+        self.no_speech_head_path = no_speech_head_path
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
         self.max_audio_clip_s = max_audio_clip_s
         self.tokenizer: PreTrainedTokenizerBase | None = None
@@ -369,6 +386,12 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             )
         else:
             pass
+        if self.uses_torch_mps() and self.no_speech_head_path is not None:
+            raise ValueError(
+                "no_speech_head_path is unsupported on Torch MPS because the pre-LM encoder service is not built"
+            )
+        else:
+            pass
         super().validate_before_infrastructure(server_args)
         # Replace sglang's per-request decode and speculative mrope positions
         # with text-only equivalents before any forward runs.
@@ -565,6 +588,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
                 cache_max_bytes=self.pre_lm_cache_size_bytes,
                 max_batch_size=self.pre_lm_max_batch_size,
                 max_batch_wait_ms=self.pre_lm_max_batch_wait_ms,
+                no_speech_head_path=self.no_speech_head_path,
             )
         else:
             pass
