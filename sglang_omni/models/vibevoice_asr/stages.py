@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Mapping
+from threading import Lock
 from typing import Protocol
 
 import numpy as np
@@ -65,7 +66,6 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
         return defaults
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[SGLangARRequestData]:
-        # Use the scheduler pool but allow only one long recording in the GPU encoder.
         return {"request_build_max_workers": 2, "request_build_max_pending": 1}
 
     def make_adapters(self, model: VibeVoiceAsrForConditionalGeneration) -> tuple[
@@ -74,6 +74,7 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
     ]:
         init_mm_embedding_cache(0)
         self.model = model
+        self.audio_encoder_lock = Lock()
         return self.build_request, self.build_result
 
     @torch.inference_mode()
@@ -147,11 +148,16 @@ class VibeVoiceAsrEngineBuilder(AsrEngineBuilder[SGLangARRequestData]):
         )
         # The acoustic encoder samples latents. All prefill chunks must use the same draw.
         audio_item.set_identity(audio_item_identity(payload.request_id))
-        embeddings = self.model.get_audio_feature([audio_item])
-        if embeddings.is_cuda:
-            torch.cuda.current_stream(embeddings.device).synchronize()
-        else:
-            pass
+        # An aborted build can still be encoding after its scheduler slot is freed.
+        with self.audio_encoder_lock:
+            device = self.model.audio.device
+            try:
+                embeddings = self.model.get_audio_feature([audio_item])
+            finally:
+                if device.type == "cuda":
+                    torch.cuda.current_stream(device).synchronize()
+                else:
+                    pass
         if embeddings.shape[0] != len(positions):
             raise ValueError("Audio feature count does not match the prompt")
         else:
