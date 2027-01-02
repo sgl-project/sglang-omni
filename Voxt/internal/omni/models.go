@@ -103,8 +103,10 @@ type ASRTuning struct {
 	// takes no context (neither the terms nor the speech context).
 	ContextTerms int
 	ContextChars int
-	// AudioLayout is the prompt's audio layout ("voxt_swift": one more mel
-	// frame and its own audio token count, as Voxt's Swift model built it).
+	// AudioLayout is the prompt's audio layout. "reference" has one audio
+	// token per encoder row, as the live session has; "voxt_swift" counts the
+	// last part of a second twice, and the model could end its text early at
+	// the tokens without audio.
 	AudioLayout string
 	// Realtime: the server's /v1/realtime shows the text while the user
 	// speaks. Without it the live text is a Final request over the audio
@@ -181,7 +183,7 @@ func qwenTuning() *ASRTuning {
 		ChunkSeconds: 60, MinChunkSeconds: 1, CutSearch: 5 * time.Second, CutWindow: 100 * time.Millisecond,
 		ContextTerms: 500, ContextChars: 8000,
 		SkipSpeechFree: true,
-		AudioLayout:    "voxt_swift",
+		AudioLayout:    "reference",
 		Realtime:       true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
 		PiecesAfter: 60 * time.Second, PieceMin: 20 * time.Second, PieceSeconds: 30 * time.Second, PieceMax: 45 * time.Second,
 		PauseMin: 300 * time.Millisecond,

@@ -236,7 +236,7 @@ func TestFinal(t *testing.T) {
 	}
 	want := map[string]string{"model": "fake-qwen3_asr", "stream": "true", "response_format": "json", "language": "zh",
 		"prompt": "VoxtNew\nMLX", "max_new_tokens": "344", "stop_at_end_of_text": "true", "stop_on_token_loop": "true",
-		"include_generation_metadata": "true", "audio_layout": "voxt_swift"}
+		"include_generation_metadata": "true", "audio_layout": "reference"}
 	for k, v := range want {
 		if finals[0].Fields[k] != v {
 			t.Errorf("field %s = %q, want %q", k, finals[0].Fields[k], v)
