@@ -87,6 +87,8 @@ class Gateway:
                 "STAND_INS": str(folder),
                 "STAND_IN_MODES": modes,
                 "ANTHROPIC_API_KEY": "sk-of-the-environment",
+                # The stand-in Mac has no screen to prefill from.
+                "LISTEN_PREFILL": "0",
             },
         )
         self.events: list[dict[str, object]] = []

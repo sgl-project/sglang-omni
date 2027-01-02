@@ -71,6 +71,8 @@ async def scenario(
         patch.object(browser, "SETTLE_S", 0),
     ):
         session.gateway = gateway = Gateway()
+        # With Listen Ahead every request carries the session history.
+        gateway.listen_ahead = gateway.partials = None
         await gateway.http.aclose()
         gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(session.respond))
         page = unfocused_page()

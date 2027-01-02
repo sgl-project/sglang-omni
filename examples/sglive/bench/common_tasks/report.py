@@ -589,6 +589,44 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
     return found
 
 
+def show_corrections(runs: Runs) -> None:
+    """Match by round even when parallel workers return out of order."""
+    for variant, tasks in runs.items():
+        pairs = defaultdict(dict)
+        for task, rows in tasks.items():
+            case, arm = task.removeprefix("corrections.").rsplit("_", 1)
+            for row in rows:
+                pair = pairs[row["run"], case]
+                if arm in pair:
+                    raise ValueError(f"duplicate {variant} {task} run {row['run']}")
+                pair[arm] = row
+
+        print(f"## {variant} — changes of instruction\n")
+        results, static, dynamic = [], [], []
+        for (number, case), pair in sorted(pairs.items()):
+            if set(pair) != {"static", "dynamic"} or any(
+                r["check_raised"] is not False or r["page_problems"]
+                for r in pair.values()
+            ):
+                print(f"Skipping incomplete or invalid pair {case} run {number}")
+                continue
+            a, b = pair["static"], pair["dynamic"]
+            if any(
+                a[k] != b[k] for k in ("task_hash", "gateway", "env", "time_limit_s")
+            ):
+                raise ValueError(
+                    f"mismatched settings or versions for {case} run {number}"
+                )
+            static.append(a)
+            dynamic.append(b)
+            passed = "both" if a["ok"] and b["ok"] else "neither"
+            if a["ok"] != b["ok"]:
+                passed = "static only" if a["ok"] else "dynamic only"
+            results.append([str(number), case, passed, str(len(b["requests"]) - 1)])
+        table(["run", "case", "passed", "changes sent"], results)
+        print(f"Static {share(static)}, dynamic {share(dynamic)}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path, help="JSON lines of run.py")
@@ -597,6 +635,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--clarify", action="store_true", help="the runs of clarify, and no others"
+    )
+    parser.add_argument(
+        "--corrections",
+        action="store_true",
+        help="paired changes of instruction",
     )
     parser.add_argument("--base", help="variant to compare with; default the first")
     parser.add_argument(
@@ -608,6 +651,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.recall and args.clarify:
         parser.error("choose at most one of --recall and --clarify")
+    elif args.corrections and (args.recall or args.clarify):
+        parser.error("use --corrections separately from --recall or --clarify")
     else:
         pass
     runs: Runs = defaultdict(lambda: defaultdict(list))
@@ -616,23 +661,35 @@ def main() -> int:
         with path.open(encoding="utf-8") as results:
             for line in results:
                 row = json.loads(line)
-                if args.recall:
+                if args.corrections:
+                    included = row["task"].startswith("corrections.")
+                elif args.recall:
                     included = row["task"].startswith("recall.")
                 elif args.clarify:
                     included = row["task"].startswith("clarify.")
                 else:
-                    included = not row["task"].startswith(("recall.", "clarify."))
+                    included = not row["task"].startswith(
+                        ("recall.", "clarify.", "corrections.")
+                    )
                 if included:
                     runs[row["variant"]][row["task"]].append(row)
                 else:
                     other_count += 1
-    if other_count and args.recall:
-        print(f"Without the {other_count} runs of other families.\n")
-    elif other_count and args.clarify:
+    if args.corrections:
+        if not runs:
+            parser.error("no corrections runs")
+        try:
+            show_corrections(runs)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.sglang_log:
+            show_step_tokens(runs, args.sglang_log)
+        return 0
+    if other_count and (args.recall or args.clarify):
         print(f"Without the {other_count} runs of other families.\n")
     elif other_count:
         print(
-            f"Without the {other_count} runs of recall or clarify, which --recall and --clarify show.\n"
+            f"Without the {other_count} runs of recall or clarify, or of corrections. Use --recall, --clarify or --corrections to show them.\n"
         )
     else:
         pass

@@ -3,10 +3,14 @@
 import asyncio
 import io
 import json
+import os
+import subprocess
+import sys
 import time
 from array import array
 from collections.abc import AsyncIterator
 from itertools import groupby
+from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
 
@@ -1393,3 +1397,21 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
             )
 
     asyncio.run(run_case())
+
+
+def test_only_listen_prefill_is_on_by_default():
+    code = "from gateway.session import listen_ahead, speech; print(listen_ahead.LISTEN_AHEAD, speech.LISTEN_PREFILL)"
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("LISTEN_")
+    }
+    shown = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).parents[1],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert shown.stdout.split() == ["False", "True"]

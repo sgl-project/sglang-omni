@@ -3733,11 +3733,14 @@ def test_the_bar_shows_the_words_at_a_cut_once(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("ahead", [False, True])
 @pytest.mark.parametrize("has_bar", [True, False])
 def test_the_bar_shows_the_words_of_a_request_while_they_are_said(
-    monkeypatch: pytest.MonkeyPatch, has_bar: bool
+    monkeypatch: pytest.MonkeyPatch, has_bar: bool, ahead: bool
 ) -> None:
     """Without a task nothing was read before the first pause, so the bar said no more than that it listens."""
+
+    patch_all(monkeypatch, "session", "LISTEN_AHEAD", ahead)
 
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, client, page):
@@ -3754,8 +3757,8 @@ def test_the_bar_shows_the_words_of_a_request_while_they_are_said(
             if has_bar:
                 assert shown and set(shown) == {"check the first three"}
             else:
-                # Nobody would see it, so the recognizer is left alone.
-                assert shown == samples == []
+                # Nobody would see it, so the recognizer is left alone, unless a draft is made from the words.
+                assert shown == [] and (gateway.partials is not None or samples == [])
             assert not client.of("speech_stopped") and not client.of("user_text")
 
     asyncio.run(run())
