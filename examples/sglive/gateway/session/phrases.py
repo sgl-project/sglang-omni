@@ -214,7 +214,8 @@ CONTINUES = re.compile(
 
 # Note (rickymao-apple): a bare no cancels only in response to the recovery question.
 RESUME_NO_WORDS = re.compile(
-    r"\s*(?:no(?: thanks)?|don't resume|do not resume|不|不要|不用|不必|不继续|否|不用了)[\s。.!！]*",
+    r"\s*(?:no|don['’]t resume|do not resume|不|不要|不用|不必|不继续|否|不用了)"
+    r"(?:[\s,，]*(?:thanks|thank you|谢谢))?[\s。.!！]*",
     re.IGNORECASE,
 )
 RESUME_YES_WORDS = re.compile(
