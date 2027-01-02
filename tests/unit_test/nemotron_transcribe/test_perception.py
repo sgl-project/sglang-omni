@@ -98,6 +98,25 @@ def test_frontend_stays_fp32_when_built_under_bfloat16() -> None:
     assert perception.proj.weight.dtype == torch.bfloat16
 
 
+@pytest.mark.skipif(
+    not hasattr(torch, "npu") or not torch.npu.is_available(), reason="NPU required"
+)
+def test_frontend_builds_hann_window_under_npu_bfloat16_defaults() -> None:
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        with torch.device("npu:0"):
+            frontend = LogMelFrontend(features=4)
+    finally:
+        torch.set_default_dtype(previous_dtype)
+
+    assert frontend.window.device == torch.device("npu:0")
+    reference = torch.hann_window(
+        frontend.win_length, periodic=False, dtype=torch.float32, device="cpu"
+    )
+    torch.testing.assert_close(frontend.window.cpu(), reference)
+
+
 def test_fp8_encoder_linears_keep_the_checkpoint_fp8_weights() -> None:
     torch.manual_seed(2)
     perception = small_perception()
