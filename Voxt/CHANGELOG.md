@@ -99,6 +99,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Live translation stays under its own sentence**: when the language model put blank lines between translations, a meeting’s live translation showed one sentence’s translation under the next and left some sentences without any.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
+- Switching tasks with a session shortcut no longer carries a text selection into another answer that starts with the same words.
 - **Meetings are found by their title**: searching Meetings looked only at what was said, so a meeting did not come up for a word in its own title. It now looks at the titles too.
 - **Snippets beside an English word**: a Chinese trigger right after a name, as in “发给Tom我的邮箱”, ran the name into the address (`Tomme@example.com`). There is a space now. A trigger in Chinese and English, such as “我的LinkedIn”, now also works when its Chinese end touches an English word.
 - **End of a long sentence**: speech is cut after 7 seconds without a pause, and when you stopped within about a second of the cut, the last words were dropped without a notice. This affected `Voxt transcribe` and live meeting text from speech models that take whole recordings.
@@ -278,6 +279,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **实时翻译对应自己的句子**：语言模型在译文之间加空行时，会议的实时翻译会把一句的译文显示到后面的句子下，有的句子没有译文。现在每句译文都对应自己的句子。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
+- 用会话快捷键切换任务时，即使两份回答开头相同，上一份回答的选区也不会出现在另一份里。
 - **会议可以按标题搜索**：会议页的搜索以前只看会议里说的话，搜标题里的字找不到这场会议。现在标题也会一起搜。
 - **片段触发词紧挨着英文单词**：“发给Tom我的邮箱”以前会把名字和邮箱连成 `Tomme@example.com`，现在中间有空格。中英混合的触发词（如“我的LinkedIn”）中文一侧紧挨英文单词时，现在也会换成片段。
 - **长句的结尾**：连续说话超过 7 秒会自动切开；如果切开后不到一秒就说完了，最后几个字会丢掉，也没有提示。`Voxt transcribe` 和会议的实时文字（使用按整段录音识别的语音模型时）都受影响，现在会保留。
