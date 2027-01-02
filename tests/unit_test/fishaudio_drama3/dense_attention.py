@@ -26,13 +26,9 @@ class DenseAttention:
         self.request_ids = request_ids
         self.positions = positions
 
-    def __call__(
-        self,
-        layer_index: int,
-        query: torch.Tensor,
-        key: torch.Tensor,
-        value: torch.Tensor,
-    ) -> torch.Tensor:
+    def store_key_value(
+        self, layer_index: int, key: torch.Tensor, value: torch.Tensor
+    ) -> None:
         for row, (request_id, position) in enumerate(
             zip(self.request_ids, self.positions)
         ):
@@ -47,6 +43,15 @@ class DenseAttention:
                 entries[written_positions.index(position)] = entry
             else:
                 entries.append(entry)
+
+    def __call__(
+        self,
+        layer_index: int,
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+    ) -> torch.Tensor:
+        self.store_key_value(layer_index, key, value)
         group_size = self.head_count // self.kv_head_count
         outputs = []
         for row, (request_id, position) in enumerate(

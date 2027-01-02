@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 import torch
+import torch.nn.functional as F
 from sglang.srt.distributed.utils import divide
 from sglang.srt.layers.activation import SiluAndMul
 from sglang.srt.layers.layernorm import GemmaRMSNorm
@@ -39,6 +40,11 @@ class DecoderAttention(Protocol):
         before the output gate. The callee owns request/position metadata, which
         must match the tower's positions.
         """
+
+    def store_key_value(
+        self, layer_index: int, key: torch.Tensor, value: torch.Tensor
+    ) -> None:
+        """Write key/value rows to tower layer layer_index's KV cache without attending."""
 
 
 @runtime_checkable
@@ -102,6 +108,32 @@ class InterleavedRotaryEmbedding(nn.Module):
                 )
         return query, key
 
+    def rotate_key(self, positions: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
+        """Apply interleaved RoPE to key only, for KV-write-only prefill layers."""
+        row_count = positions.shape[0]
+        rotary_key = key.view(row_count, -1, self.head_dim)[..., : self.rotary_dim]
+        if self.kernel is not None and key.is_cuda:
+            empty_query = rotary_key.new_empty((row_count, 0, self.rotary_dim))
+            empty_query = empty_query.as_strided(
+                (row_count, 0, self.rotary_dim),
+                (rotary_key.stride(0), rotary_key.stride(1), rotary_key.stride(2)),
+            )
+            self.kernel(
+                empty_query, rotary_key, self.cos_sin_cache, positions, is_neox=False
+            )
+            return key
+        else:
+            pass
+        cosine, sine = self.cos_sin_cache[positions].unsqueeze(1).chunk(2, dim=-1)
+        even = rotary_key[..., 0::2].float()
+        odd = rotary_key[..., 1::2].float()
+        rotary_key.copy_(
+            torch.stack(
+                (even * cosine - odd * sine, odd * cosine + even * sine), dim=-1
+            ).flatten(-2)
+        )
+        return key
+
 
 class DecoderSelfAttention(nn.Module):
     """Gated attention over this tensor-parallel rank's heads and key/value heads."""
@@ -136,10 +168,26 @@ class DecoderSelfAttention(nn.Module):
         positions: torch.Tensor,
         attention: DecoderAttention,
         layer_index: int,
+        cache_only: bool = False,
     ) -> torch.Tensor:
         row_count = hidden_states.shape[0]
         query_width = self.head_count * self.head_dim
         key_value_width = self.kv_head_count * self.head_dim
+        if cache_only:
+            assert self.qkv_proj.bias is None
+            key, value = F.linear(
+                hidden_states, self.qkv_proj.weight[2 * query_width :]
+            ).chunk(2, dim=-1)
+            key = self.rotary_embedding.rotate_key(
+                positions,
+                self.k_norm(key.reshape(-1, self.head_dim)).view(
+                    row_count, key_value_width
+                ),
+            )
+            attention.store_key_value(layer_index, key, value)
+            return hidden_states.new_empty(0)
+        else:
+            pass
         query_and_gate, key, value = self.qkv_proj(hidden_states).split(
             [2 * query_width, key_value_width, key_value_width], dim=-1
         )
@@ -220,6 +268,7 @@ class DecoderLayer(nn.Module):
         positions: torch.Tensor,
         attention: DecoderAttention,
         layer_index: int,
+        cache_only: bool = False,
     ) -> torch.Tensor:
         # Clamping keeps placeholder codes of non-semantic labels inside the
         # table; the label mask then zeroes those rows.
@@ -237,6 +286,17 @@ class DecoderLayer(nn.Module):
         mixed = self.eh_proj(
             torch.cat((self.enorm(embeddings), self.hnorm(hidden_states)), dim=-1)
         )
+        if cache_only:
+            self.self_attn(
+                self.input_layernorm(mixed),
+                positions,
+                attention,
+                layer_index,
+                cache_only=True,
+            )
+            return hidden_states.new_empty(0)
+        else:
+            pass
         feedforward_input, residual = self.post_attention_layernorm(
             self.self_attn(
                 self.input_layernorm(mixed), positions, attention, layer_index
