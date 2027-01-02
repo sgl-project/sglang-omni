@@ -20,8 +20,9 @@ stages:
     factory:
       max_seq_len: 32768
     engine:
-      # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
-      disable_radix_cache: true
+      # Reuse conversation prefixes. 160 linear-attention states (5 per running request) take about 9.7 GB; beam search needs disable_radix_cache: true.
+      disable_radix_cache: false
+      max_mamba_cache_size: 160
       # Below about 6,000 tokens a prefill waits on kernel launches, so replay it from graphs.
       cuda_graph_backend_prefill: breakable
       mem_fraction_static: 0.94
