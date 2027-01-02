@@ -123,6 +123,7 @@ type settingsSGLiveActions interface {
 }
 
 type settingsExperimentalActions interface {
+	setSGLiveMeetingVoice(on bool)
 	navigate(path string)
 	setSessionsOn(on bool)
 	privacyActions

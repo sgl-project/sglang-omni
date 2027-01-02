@@ -11,7 +11,9 @@ type settingsExperimentalViewState struct {
 	SGLive *sgliveSettingsViewState `json:"sglive,omitempty"`
 	// SessionsUnsaved: sessions are on with Privacy's history off, so
 	// they end when Voxt quits.
-	SessionsUnsaved bool `json:"sessions_unsaved,omitempty"`
+	SessionsUnsaved       bool `json:"sessions_unsaved,omitempty"`
+	MeetingVoiceAvailable bool `json:"meeting_voice_available,omitempty"`
+	MeetingVoice          bool `json:"meeting_voice,omitempty"`
 }
 
 func buildSettingsExperimentalViewState(features settings.Features, keepHistory bool) settingsExperimentalViewState {

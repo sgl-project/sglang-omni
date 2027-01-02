@@ -54,6 +54,7 @@ PLAYGROUND_TRIGGER_EXACT_PATHS = frozenset(
 )
 PR_DESCRIPTION_CHECK = "description"
 SGLIVE_BROWSER_GUARDS_CHECK = "sglive-browser-guards"
+SGLIVE_MEETING_BAR_CHECK = "sglive-meeting-bar"
 VOXT_GO_SHARD_CHECKS = (
     "go (rest)",
     "go (0)",
@@ -333,7 +334,7 @@ def required_check_names_for_pull(
     else:
         pass
     if any(path.startswith("examples/sglive/") for path in all_paths):
-        required.append(SGLIVE_BROWSER_GUARDS_CHECK)
+        required.extend((SGLIVE_BROWSER_GUARDS_CHECK, SGLIVE_MEETING_BAR_CHECK))
     else:
         pass
 

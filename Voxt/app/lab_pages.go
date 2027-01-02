@@ -112,6 +112,16 @@ func labExperiments(c *ui.Context, state settingsExperimentalViewState, actions 
 	if state.SGLive != nil {
 		sgliveSettings(c, *state.SGLive, actions)
 	}
+	if state.MeetingVoiceAvailable {
+		settingGroup(c, "", func() {
+			title := i18n.T("SG Live meeting voice control")
+			settingRowTip(c, "ex-meetingVoice", title, i18n.T("During a meeting recording, turn on System audio control in the menu bar. Review each request addressed to SGLive before sending it."), func() {
+				if toggle(c.Key("ex-meetingVoice-switch"), &state.MeetingVoice).Label(title).Changed() {
+					actions.setSGLiveMeetingVoice(state.MeetingVoice)
+				}
+			})
+		})
+	}
 	if settingsSearchQuery == "" {
 		ui.Link(c.Key("lab-tell-us"), i18n.T("Tell us how they work for you"), issuesURL).AlignSelf(ui.Start)
 	}
