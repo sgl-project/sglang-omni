@@ -70,3 +70,27 @@ func unsentSurvives(t *testing.T, way string) {
 		t.Fatalf("the unsent input is gone: %q", all)
 	}
 }
+
+// A draft under an answer stays with its tab: the shortcut from another app
+// opens a new one beside it (#7203).
+func TestRewriteDraftStaysWithAnsweredTab(t *testing.T) {
+	selFile := filepath.Join(t.TempDir(), "selection")
+	selectNow(t, selFile, "")
+	a, tr, timers := newBoxCoexistApp(t, selFile, &fakeChat{text: "An answer."}, "first instruction")
+	newNativeBoxWindows(t, a)
+	tr.setText("first instruction")
+	fireBoxHotkey(t, a, "rewrite/0", textEditApp)
+	pumpCoexist(t, a, timers, "the recording", func() bool {
+		return a.box.open && a.sess.State == session.Recording && !a.sess.ReadingSelection && len(a.sess.Levels) >= 5
+	})
+	a.boxSendNow()
+	pumpCoexist(t, a, timers, "the answer", func() bool { return a.sess.State.Ended() && a.boxAnswered() })
+	a.boxActions().textChanged("typed under the answer")
+	a.boxCloseCard()
+
+	fireBoxHotkey(t, a, "rewrite/0", helpertest.Apps["com.tinyspeck.slackmacgap"])
+	pumpCoexist(t, a, timers, "rewrite again", func() bool { return a.sess.State == session.Recording })
+	if len(a.slots) != 2 || a.slots[0].draft.Text != "typed under the answer" || a.box.text != "" {
+		t.Fatalf("tabs %d, old draft %q, new input %q", len(a.slots), a.slots[0].draft.Text, a.box.text)
+	}
+}
