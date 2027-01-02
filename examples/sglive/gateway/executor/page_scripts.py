@@ -464,6 +464,12 @@ if(/m/i.test(part[0]))strokes.push([]);const stroke=strokes.at(-1);if(to>from){i
 const steps=Math.ceil((to-from)/Math.max(4,Math.min(16,(to-from)/12)));
 for(let i=1;i<=steps;i++)stroke.push(at(from+(to-from)*i/steps));from=to}}return strokes.filter(s=>s.length)}"""
 
+CANVAS_STROKE_JS = (
+    f"p=>{{let e=({INNERMOST_JS})(p);if(!e?.matches('canvas'))return false;"
+    "for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.draggable||getComputedStyle(e).webkitUserDrag==='element')return false;return true}"
+)
+
 # A canvas or svg with enough of it on the screen to draw on.
 BIG_JS = """const big=e=>{const r=e.getBoundingClientRect();
 return Math.min(r.right,innerWidth)-Math.max(r.left,0)>=200&&Math.min(r.bottom,innerHeight)-Math.max(r.top,0)>=150};"""
