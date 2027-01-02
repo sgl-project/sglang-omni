@@ -121,7 +121,8 @@ func TestStrictShortcuts(t *testing.T) {
 			if !strict {
 				press("translate/0")
 				a.pump("the switch", func() bool { return a.sess.Kind == store.KindTranslate })
-				if a.sess.State != session.Recording || a.box.open {
+				// Another feature's shortcut leaves the card open.
+				if a.sess.State != session.Recording || !a.box.open {
 					t.Fatalf("after the switch: %s, box open %t", a.sess.State, a.box.open)
 				}
 				press("transcribe/0")

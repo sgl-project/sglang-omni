@@ -485,6 +485,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     is_superseded: bool = field(default=False, init=False)
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
     drafted: asyncio.Future[dict | None] | None = None
+    draft_resume_step: int = field(default=0, init=False)
     key_variable: str = "EXECUTOR_API_KEY"
     # A reasoning model's effort level; its thinking comes out of the same max_tokens budget.
     reasoning: str | None = None
@@ -846,9 +847,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         rows: list[str] = []
         list_asked_again = False
         questioned_sent = False
-        review_enabled = (
-            REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
-        )
         clicked_at = None
         outcome = ""
         guessed = ""
@@ -878,14 +876,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             settle_until: float | None = None
             skipped_step, skips = None, 0
             lost_replies = 0
-            terminal_eligible = False
+            # A speculative run reconciles the draft in step zero. A new plan resumes at the first unused step.
+            first_step = self.draft_resume_step if self.drafted is None else 0
+            review_enabled = (
+                REVIEW_REPEAT
+                and STYLE == "line"
+                and not self.claude
+                and MAX_STEPS - first_step >= 3
+            )
+            terminal_eligible = first_step > 0 and not resumed
             retried_speech_step = -1
-            steps_left = list(range(MAX_STEPS, self.step - 1, -1))
+            start_step = self.step if resumed else first_step
+            steps_left = list(range(MAX_STEPS, start_step - 1, -1))
             while steps_left:
                 await self.drop_drawing()
                 await self.may_act.unpaused.wait()
                 pauses_over = self.may_act.resumed
                 step = self.step = steps_left.pop()
+                step_in_run = step - first_step
+                if self.drafted and self.draft_resume_step and step:
+                    self.draft_resume_step = step
+                else:
+                    pass
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
@@ -915,7 +927,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     await self.emit(
                         {
                             "type": "phase",
-                            "phase": "verifying" if self.metrics else "observing",
+                            "phase": (
+                                "verifying"
+                                if self.metrics or self.draft_resume_step
+                                else "observing"
+                            ),
                         }
                     )
                 else:
@@ -1143,7 +1159,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     focus = None
                     review_before = (
                         previous_shot.data
-                        if review_enabled and step == 1 and previous_shot is not None
+                        if review_enabled
+                        and step_in_run == 1
+                        and previous_shot is not None
                         else None
                     )
                     observed_at = None
@@ -1419,9 +1437,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.expected_clicks = self.expected_round(pattern, fence)
                 else:
                     self.expected_clicks = ()
-                if review_enabled and step <= 2:
+                if review_enabled and step_in_run <= 2:
                     context = (self.page, fence if DESKTOP else self.page.url)
-                    if step == 0:
+                    if step_in_run == 0:
                         review_context = context
                     elif context != review_context:
                         review_enabled = False
@@ -2205,6 +2223,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 results.append(
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
                                 )
+                                terminal_result_count = len(results)
                                 break
                         if (
                             action["action"] in ("progress", "question")
@@ -2561,7 +2580,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
                             or (
-                                step == 0
+                                step == first_step
                                 and len(calls) == communication_results + 1
                                 # What the reply that broke off did is no longer in calls.
                                 and not (resumed and self.action_id)
