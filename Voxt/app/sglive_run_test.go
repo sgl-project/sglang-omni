@@ -18,6 +18,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -116,7 +117,7 @@ func (b *barApp) phase(want sglivePhase) {
 }
 
 func (b *barApp) press() {
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: b.openID(), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLive, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 }
 
 // said waits until the last run got line, a number of times in all.
@@ -160,6 +161,9 @@ func (b *barApp) run(n int) sglivetest.Run {
 func TestSGLiveBarShortcut(t *testing.T) {
 	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
+	b.warmSGLive()
+	// Two probes: the keys of the test are not those with which the app opened.
+	b.pump("the spare process", func() bool { return b.bar.spare.run != nil && b.gateway.Probes(t) == 2 })
 	b.press()
 	if b.sgliveNow().Phase != sgliveStarting {
 		t.Fatalf("after a press: %+v", b.sgliveNow())
@@ -170,7 +174,7 @@ func TestSGLiveBarShortcut(t *testing.T) {
 		b.pump("the microphone", func() bool { return b.sgliveNow() == sgliveView{Phase: sgliveOpen, Mic: on} })
 	}
 	mic(true)
-	if probes := b.gateway.Probes(t); probes != 1 {
+	if probes := b.gateway.Probes(t) - 2; probes != 1 {
 		t.Fatalf("authorized startup used %d gateway permission probes, want 1", probes)
 	}
 	b.press()
@@ -214,7 +218,7 @@ func TestSGLiveMicStaysOff(t *testing.T) {
 	b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
 	b.gateway.Crash(t, b.run(1))
 	b.phase(sgliveFailed)
-	if n := b.notice; n == nil || n.action != actionSGLiveAgain || !strings.Contains(n.text, "ended unexpectedly") || b.sgliveNow().Problem != n.text {
+	if n := b.cachedNotice(); n == nil || n.Action != actionSGLiveAgain || !strings.Contains(n.Text, "ended unexpectedly") || b.sgliveNow().Problem != n.Text {
 		t.Fatalf("notice %+v, %+v", n, b.sgliveNow())
 	}
 	b.drain(50 * time.Millisecond)
@@ -225,7 +229,7 @@ func TestSGLiveMicStaysOff(t *testing.T) {
 	b.phase(sgliveOpen)
 	b.closeSGLive()
 	b.quit()
-	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"mic":true}`}) {
+	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"started":true}`, `{"stop_or_mic":true}`, `{"started":true}`}) {
 		t.Errorf("said %q", said)
 	}
 }
@@ -248,8 +252,8 @@ func TestSGLiveInTheMenuBar(t *testing.T) {
 	click("Close SGLive")
 	b.phase(sgliveClosed)
 	b.quit()
-	if said := b.gateway.Said(t); len(said) > 0 {
-		t.Errorf("said %q", said)
+	if said := b.gateway.Said(t); !slices.Equal(said, []string{`{"started":true}`}) {
+		t.Errorf("said %q", said) // no word of the microphone
 	}
 	b.updateSettings(func(s *settings.Settings) { s.Features.SGLive.On = false })
 	for _, item := range b.trayItems() {
@@ -400,16 +404,16 @@ func TestSGLiveQuitsWhileTheKeychainAsks(t *testing.T) {
 func TestSGLiveMicDoesNotOpen(t *testing.T) {
 	b := newBarApp(t, sglivetest.ModeDeaf)
 	b.press()
+	b.said(`{"mic":true}`, 1)
 	for times := 1; times <= 2; times++ {
-		b.said(`{"mic":true}`, times)
 		b.pump("the answer", func() bool { return !b.bar.wantMic })
 		b.press()
+		b.said(`{"stop_or_mic":true}`, times)
 	}
-	b.said(`{"mic":true}`, 3)
 }
 
-// TestSGLiveEscape: Voxt passes on an Esc that it swallows as its cancel
-// shortcut, also one that ends its own recording, but no other shortcut.
+// TestSGLiveEscape: Esc ends Voxt's own recording and never SGLive's task, which
+// only SGLive's shortcut, the button of its bar and quitting stop.
 func TestSGLiveEscape(t *testing.T) {
 	b := newBarApp(t, "")
 	b.hotkeyFired(escapeKey) // without a bar
@@ -418,13 +422,11 @@ func TestSGLiveEscape(t *testing.T) {
 	b.startSession(session.StartRequest{Kind: store.KindTranscribe})
 	b.pump("the recording", func() bool { return b.sess.State == session.Recording })
 	b.hotkeyFired(escapeKey)
-	b.said(`{"stop":true}`, 1)
 	b.said(`{"hold":false}`, 1)
-	b.updateSettings(func(s *settings.Settings) { s.Features.Cancel.Keys = "Control+Option+X" })
 	b.hotkeyFired(escapeKey)
 	b.press()
-	b.said(`{"mic":true}`, 1)
-	b.said(`{"stop":true}`, 1)
+	b.said(`{"stop_or_mic":true}`, 1)
+	b.said(`{"stop":true}`, 0)
 }
 
 // TestSGLiveLeavesOutTheCleanUpSettings: they are for the text clean-up, and the
@@ -504,14 +506,14 @@ func TestSGLiveChanges(t *testing.T) {
 // does not leave the old one running.
 func TestSGLiveSteps(t *testing.T) {
 	b := newBarApp(t, "")
-	for i, want := range []string{"25", "50"} {
+	for i, want := range []string{"50", "25"} {
 		b.openSGLive(false)
 		b.phase(sgliveOpen)
 		args := b.gateway.Runs(t)[i].Args
 		if at := slices.Index(args, "--max-steps"); at < 0 || args[at+1] != want {
 			t.Fatalf("run %d: arguments %q, want %s steps", i, args, want)
 		}
-		if b.setSGLiveSteps(50); b.settings.Get().Features.SGLive.MaxSteps != 50 {
+		if b.setSGLiveSteps(25); b.settings.Get().Features.SGLive.MaxSteps != 25 {
 			t.Fatal("the limit is not saved")
 		}
 		if closed := b.sgliveNow().Phase == sgliveClosed; closed != (i == 0) {
@@ -582,13 +584,13 @@ func TestSGLiveHeldByADictation(t *testing.T) {
 	b.cancelSession()
 	b.said(`{"hold":false}`, 1)
 	b.press()
-	b.said(`{"mic":true}`, 1)
+	b.said(`{"stop_or_mic":true}`, 1)
 	record()
 	b.said(`{"hold":true}`, 2)
 	b.speak()
 	b.stopSession()
 	b.said(`{"hold":false}`, 2)
-	b.said(`{"mic":true}`, 1)
+	b.said(`{"stop_or_mic":true}`, 1)
 }
 
 // failingAudio is a microphone that fails.

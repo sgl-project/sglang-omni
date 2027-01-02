@@ -37,8 +37,8 @@ func noteKeys(a *app) string { return a.lib.settings.Get().Features.Note.Keys }
 // A click records in place; free keys are saved and leave the recorder.
 func TestKeyRecorder(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Save a note Right ⌘")
-	if a.keyRec.ID != "note/0" || !hasExact(tt, "Type shortcut…") || !tt.Focused("Save a note Type shortcut…") {
+	clickControl(t, tt, "Notes Right ⌘")
+	if a.keyRec.ID != "note/0" || !hasExact(tt, "Type shortcut…") || !tt.Focused("Notes Type shortcut…") {
 		t.Fatalf("not recording: %+v, %q", a.keyRec, tt.Texts())
 	}
 	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
@@ -48,6 +48,78 @@ func TestKeyRecorder(t *testing.T) {
 	}
 }
 
+// Check the model before a view registers any bindings. The primary key
+// and its shifted alias can be taken independently by other features.
+func TestInterfaceSizeBindings(t *testing.T) {
+	a, _, _ := shortcutsTester(t)
+	keys := func(mods ui.Modifiers, key ui.Key) string {
+		name, ok := pressedKeys(ui.InputEvent{Mods: mods, Key: key})
+		if !ok {
+			t.Fatal("missing key name")
+		}
+		return name
+	}
+	plus := keys(ui.Cmd|ui.Shift, ui.KeyEqual)
+	minus := keys(ui.Cmd, ui.KeyMinus)
+	check := func(want ...scaleBindingViewState) {
+		t.Helper()
+		if got := a.navModel().ScaleKeys; !slices.Equal(got, want) {
+			t.Fatalf("window bindings: %v, want %v", got, want)
+		}
+	}
+	defaults := []scaleBindingViewState{{"CmdOrCtrl+=", 1}, {"CmdOrCtrl+Shift+=", 1}, {"CmdOrCtrl+-", -1}, {"CmdOrCtrl+0", 0}}
+	check(defaults...)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: minus, Trigger: settings.TriggerTap}, {Keys: plus, Trigger: settings.TriggerTap}}
+	})
+	check(defaults[0], defaults[3])
+	if a.shortcutsSettingsModel().ScaleKeys[1].Problem != "Used by Transcribe" {
+		t.Fatal("missing conflict warning")
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Hotkeys = nil })
+	check(defaults...)
+	a.recordKeys(a.shortcutsSettingsModel().ScaleKeys[0].Key.ID)
+	for _, bad := range []string{"U", "Fn+Control+U", "Control+F13", keys(ui.Cmd, ui.KeyK), keys(ui.Cmd|ui.Shift, ui.KeyL), keys(ui.Cmd|ui.Shift, ui.KeyZ), minus} {
+		a.pressKeys(bad, true)
+		if a.keyRec.Refused == "" {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	a.pressKeys("RightOption+LeftControl+U", true)
+	const savedKey = "Control+Option+U"
+	if a.settings.Get().General.ScaleKeys.Increase != savedKey {
+		t.Fatal("the helper's sided modifiers did not become a window shortcut")
+	}
+	custom := scaleBindingViewState{savedKey, 1}
+	if ui.Cmd == ui.Ctrl {
+		custom.Keys = "CmdOrCtrl+Option+U"
+	}
+	check(custom, defaults[2], defaults[3])
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.SGLive.On = true
+		s.Features.SGLive.Shortcut = settings.Hotkey{Keys: savedKey, Trigger: settings.TriggerTap}
+	})
+	check(defaults[2], defaults[3])
+	if rows := a.sheetModel().Window.Rows; len(rows) != 2 {
+		t.Fatalf("sheet includes a displaced key: %+v", rows)
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Shortcut = settings.Hotkey{} })
+	check(custom, defaults[2], defaults[3])
+	a.recordKeys(a.shortcutsSettingsModel().ScaleKeys[0].Key.ID)
+	a.pressKeys(deleteKeys, true)
+	check(defaults[2], defaults[3])
+	data, err := json.Marshal(a.settings.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := settings.Migrate(data)
+	if err != nil || saved.General.ScaleKeys.Increase != "off" {
+		t.Fatalf("cleared shortcut: %+v, %v", saved.General.ScaleKeys, err)
+	}
+	a.restoreScaleKeys()
+	check(defaults...)
+}
+
 // Keys that cannot be a shortcut's are refused: the old ones stay, the
 // button says why for a while and goes on listening.
 func TestKeyRecorderRefuses(t *testing.T) {
@@ -55,7 +127,7 @@ func TestKeyRecorderRefuses(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+T", Trigger: settings.TriggerDouble}}
 	})
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	for _, press := range []struct {
 		mods ui.Modifiers
 		key  ui.Key
@@ -89,7 +161,7 @@ func TestKeyRecorderNamesTheOtherApp(t *testing.T) {
 	conflictPeers(t, a)
 	a.scPrompt = nil
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	frames(tt)
 	if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "note/0" || !hasExact(tt, "Used by Auralink") {
@@ -106,7 +178,7 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		"another key": func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Second keys and press style") },
 	} {
 		a, tt, later := shortcutsTester(t)
-		clickControl(t, tt, "Save a note Right ⌘")
+		clickControl(t, tt, "Notes Right ⌘")
 		leave(a, tt, later)
 		frames(tt)
 		if a.keyRec.ID != "" || noteKeys(a) != settings.DefaultNote {
@@ -114,7 +186,7 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		}
 	}
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	tt.Key(0, ui.KeyBackspace)
 	frames(tt)
 	if noteKeys(a) != "" || a.keyRec.ID != "" || !hasExact(tt, "Not set") {
@@ -127,7 +199,7 @@ func TestKeyRecorderCancelTakesEscape(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.Cancel = settings.Hotkey{} })
 	frames(tt)
-	clickControl(t, tt, "Cancel Not set")
+	clickControl(t, tt, "Cancel recording Not set")
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
 	if keys := a.lib.settings.Get().Features.Cancel.Keys; keys != "Escape" {
@@ -170,7 +242,7 @@ func TestKeyRecorderHelper(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	frames(tt)
 	if got := strings.Join(calls, " "); got != "pause record record resume" || noteKeys(a) != "RightOption+Space" {
 		t.Errorf("calls %q, saved %q", got, noteKeys(a))
@@ -197,7 +269,7 @@ func TestTranscribeMouseButton(t *testing.T) {
 	}
 }
 
-// Vocode has no keys at first; its row takes some, and its press style.
+// After clearing the Vocode shortcut, choose new keys and a press style.
 func TestTaskCustomShortcut(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.Task = settings.Hotkey{} })
@@ -223,7 +295,7 @@ func TestKeyRecorderNoAccessibility(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	tt.Key(ui.Alt, ui.KeySpace)
 	frames(tt)
 	if noteKeys(a) != "Option+Space" {

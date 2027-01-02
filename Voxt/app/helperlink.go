@@ -125,6 +125,7 @@ func (a *app) helperChanged(st helper.Status) {
 		if !a.speechWarmed { // once: a restarted helper loads no model again
 			a.speechWarmed = true
 			a.warmSpeech() // models_omni.go: the first session finds its model loaded
+			a.warmSGLive() // sglive_run_gateway.go: and the first bar its process
 		}
 		// The app in front until the first app.activated: the target of a
 		// session started from the menu bar.
@@ -166,7 +167,6 @@ func (a *app) helperNotified(m proto.Message) {
 		}
 		a.hotkeys = st
 		a.syncCarbon(a.hotkeyPlan()) // the Carbon fallback while the tap is missing
-		a.tellSGLiveStopKeys()
 	case proto.MethodOutputChanged, proto.MethodOutputReleased:
 		a.muteNotified(m) // mute_link.go
 	case proto.MethodMicChanged:

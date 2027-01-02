@@ -140,7 +140,8 @@
             }
           ],
           "disabled": false
-        }
+        },
+        "recheck": false
       },
       "llm_status": {
         "key": "tr-llm-service",

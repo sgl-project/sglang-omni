@@ -18,6 +18,7 @@ type featureActions interface {
 	setFeatureStructure(on bool)
 	setFeatureCard(feature string, on bool)
 	setFeatureCleanWhen(when string) // a settings.Clean* value
+	setFeatureCleanRecheck(on bool)
 	selectFeatureTarget(code string)
 	addFeatureTargetVariable()
 	setFeatureEndWord(word string)

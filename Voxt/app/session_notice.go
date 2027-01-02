@@ -36,12 +36,14 @@ const (
 // after a few seconds.
 type sessionNotice struct {
 	text, more string
+	localize   func(*i18n.Translator) string // when set, supplies text in the language of the overlay
 	action     string
 	entry      string        // actionRetry's history entry, actionMeeting's meeting
 	warn       bool          // a warning (the session went on), not an error
 	ok         bool          // done as asked (a term added, a note saved), not a problem
 	info       bool          // neither done nor wrong (a draft kept)
 	quiet      bool          // nothing was heard: grey words, a flat line for the waveform
+	wide       bool          // as wide as the box of a recording (SGLive starts)
 	mic        bool          // what is wrong with the microphone
 	seq        int           // which notice: its timer hides only itself
 	over       bool          // shows before the card that came back as its session ended (#4013)

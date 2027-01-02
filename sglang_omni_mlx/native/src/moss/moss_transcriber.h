@@ -97,6 +97,7 @@ private:
     std::vector<int> output_ids;
     omni_common::FinishReason finish_reason =
         omni_common::FinishReason::kLength;
+    bool stopped_on_token_loop = false;
     int reused_prompt_token_count = 0;
   };
   // Whether the last kTagLoopTokens decode to tags alone, checked every
@@ -210,7 +211,7 @@ bool IsTagsOnly(std::string_view text);
 // Timestamp tags [12.34] shifted by offset_seconds, printed with 2 decimals.
 std::string OffsetTimestampTags(const std::string &text, double offset_seconds);
 // [start][Sxx]text[end] segments; one unlabelled segment spanning the audio
-// when none parse.
+// when none parse, and none for an empty text.
 std::vector<omni_common::SpeakerSegment> ParseSegments(const std::string &text,
                                                        double duration_seconds,
                                                        double offset_seconds);

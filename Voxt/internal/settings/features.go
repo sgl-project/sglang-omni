@@ -46,7 +46,7 @@ type Features struct {
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
 	// Transcribe session whose text waits there for the user to send it.
-	// Tap, double tap or long press. Empty keys (the default) turn it off.
+	// Tap, double tap or long press. Empty keys turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
 	TaskDir        string    `json:"taskDir,omitempty"`
@@ -96,8 +96,8 @@ type Features struct {
 	// (#3644 FB41).
 	CardSizes map[string]int `json:"cardSizes,omitempty"`
 	// CardFrames are the answer card's sizes by feature, as the user
-	// dragged its edges (wall 145): each overrides that feature's
-	// CardSizes until a size is picked on the feature's page.
+	// dragged its edges (wall 145), and the recording bar's. They have one
+	// width together, except where CardSizes has an entry; each keeps its height.
 	CardFrames map[string]CardFrame `json:"cardFrames,omitempty"`
 }
 
@@ -189,6 +189,10 @@ type Transcribe struct {
 	// session's live and early clean-ups). The Transcribe page sets both
 	// through CleanWhen.
 	CleanAfterStop bool `json:"cleanAfterStop,omitempty"`
+	// CleanAskOnPunctuation, with the head start, asks about the Final again
+	// when it has the words of the text asked about but other commas or full
+	// stops within. Off by default: the early answer is taken.
+	CleanAskOnPunctuation bool `json:"cleanAskOnPunctuation,omitempty"`
 	// CleanByTurn, with CleanAfterStop off, cleans up while the user speaks
 	// one turn at a time only: no head start request for the whole text at
 	// pauses (session's headstart.go). Off: both, the fastest and costliest.
@@ -368,7 +372,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut, f.SGLive.StopShortcut}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {

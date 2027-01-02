@@ -22,6 +22,8 @@ from sglang_omni.models.zonos3.hf_config import (
     chat_weight_directory,
     checkpoint_weight_bytes,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import compute_process_thread_defaults
 from sglang_omni.utils.gpu_compat import get_compute_capability
 from sglang_omni.utils.gpu_memory import get_gpu_device_info
 
@@ -154,6 +156,7 @@ class Zonos3PipelineConfig(PipelineConfig):
         if (
             self.model_path
             and "stages" not in self.model_fields_set
+            and not current_platform.is_cpu()
             and torch.cuda.is_available()
         ):
             weight_directory = chat_weight_directory(self.model_path)
@@ -227,6 +230,15 @@ class Zonos3PipelineConfig(PipelineConfig):
         else:
             pass
         super().validate_general()
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        # The engine and the codec stages run OpenMP teams at once in one process; a team per NUMA node's cores each made streaming and batched decode several times slower on CPU.
+        return {
+            **compute_process_thread_defaults(
+                self, stage_name, self.stage_config_types, current_platform
+            ),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def has_sm9_pair(self, engine_stage: StageConfig) -> bool:
         """Decide on one capture grid before the launcher narrows device visibility."""

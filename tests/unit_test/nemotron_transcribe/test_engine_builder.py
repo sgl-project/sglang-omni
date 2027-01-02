@@ -35,6 +35,7 @@ from sglang_omni.models.nemotron_transcribe.speech_transformer import (
 from sglang_omni.models.nemotron_transcribe.stages import (
     create_nemotron_transcribe_executor,
 )
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
@@ -132,6 +133,7 @@ def test_mtp_draft_stays_unregistered_without_speculative_decoding(
     registered_draft = engine_builder.ModelRegistry.models.get(
         "NemotronHForCausalLMMTP"
     )
+    monkeypatch.setattr(engine_builder, "current_platform", CUDAOmniPlatform())
     builder = make_builder()
     builder.checkpoint_dir = "/checkpoints/nemotron"
     overrides: dict[str, object] = {"enable_mixed_chunk": True}

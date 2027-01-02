@@ -19,11 +19,15 @@ from sglang_omni.models.minicpm_o.components.token2wav.flow_graph_shapes import 
     SEEDTTS_EN_DENSE_PACKED_DIT_CUDA_GRAPH_SHAPES,
     build_default_flow_cuda_graph_shapes,
 )
-from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineConfig
+from sglang_omni.models.minicpm_o.native_config import (
+    MiniCPMODuplexPipelineConfig,
+    resolve_thread_defaults,
+)
 from sglang_omni.utils.checkpoint import names_hub_repo
 
 PKG = "sglang_omni.models.minicpm_o"
 THINKER_STAGE = "thinker"
+AUDIO_ENCODER_STAGE = "audio_encoder"
 VL_ONLY_DSPARK_DRAFT = "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
 VL_ONLY_DSPARK_AUDIO_INPUT_ERROR = (
     "audio input is not supported with the MiniCPM-o 5.5 VL-only DSpark draft"
@@ -64,14 +68,28 @@ def image_encoder_stage(*, gpu: int, process: str) -> StageConfig:
     )
 
 
-def audio_encoder_stage(*, gpu: int, process: str) -> StageConfig:
-    return StageConfig(
-        name="audio_encoder",
+class MiniCPMOAudioEncoderFactoryArgs(FactoryArgs):
+    """Batching and device graph settings for the offline audio encoder."""
+
+    enable_encoder_cuda_graph: bool | None = None
+
+
+class MiniCPMOAudioEncoderStageConfig(StageConfig):
+    factory: MiniCPMOAudioEncoderFactoryArgs = Field(
+        default_factory=MiniCPMOAudioEncoderFactoryArgs
+    )
+
+
+def audio_encoder_stage(*, gpu: int, process: str) -> MiniCPMOAudioEncoderStageConfig:
+    return MiniCPMOAudioEncoderStageConfig(
+        name=AUDIO_ENCODER_STAGE,
         process=process,
         factory_path=f"{PKG}.stages.create_audio_encoder_executor",
         # note (wirybeaver): the frame budget admits eight full 30-second chunks.
-        factory=FactoryArgs(
-            max_batch_size=8, max_batch_wait_ms=0, max_batch_mel_frames=24000
+        factory=MiniCPMOAudioEncoderFactoryArgs(
+            max_batch_size=8,
+            max_batch_wait_ms=0,
+            max_batch_mel_frames=24000,
         ),
         gpu=gpu,
         disable_direct_cuda_ipc_payload=True,
@@ -257,6 +275,7 @@ class MiniCPMOPipelineConfig(PipelineConfig):
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         THINKER_STAGE: EngineStageConfig,
+        AUDIO_ENCODER_STAGE: MiniCPMOAudioEncoderStageConfig,
     }
 
     model_path: str
@@ -266,6 +285,12 @@ class MiniCPMOPipelineConfig(PipelineConfig):
     # placeholders from the encoder's token count.
     downsample_mode: Literal["16x", "4x"] = "16x"
     stages: list[StageConfig] = Field(default_factory=text_stages)
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **resolve_thread_defaults(self, stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
         kwargs = dict(super().stage_factory_kwargs(stage_name))
@@ -304,6 +329,7 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         THINKER_STAGE: EngineStageConfig,
+        AUDIO_ENCODER_STAGE: MiniCPMOAudioEncoderStageConfig,
         "talker": EngineStageConfig,
         "code2wav": MiniCPMOCode2WavStageConfig,
     }

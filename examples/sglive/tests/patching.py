@@ -79,9 +79,10 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
 
 def unfocused_page() -> AsyncMock:
     """A page without a focused control, as the executor asks for it before it types."""
-    page = AsyncMock()
+    page = AsyncMock(url="http://site/")
+    # The focus check sees no change while the reply streams.
     page.evaluate_handle.return_value = AsyncMock(
-        as_element=MagicMock(return_value=None)
+        as_element=MagicMock(return_value=None), evaluate=AsyncMock(return_value=False)
     )
     return page
 
@@ -110,6 +111,7 @@ class FakeObservation:
             screen_stream=self.page.screen_stream,
             action_generation=0,
             dispatching=False,
+            rebuilt_page=None,
             check=lambda target: None,
             focus=self.page.focus,
             capture_sample=sample,

@@ -49,6 +49,14 @@ KNOWN_GAPS = {
         "running_batch",
     ): "omni's own loops call it without arguments",
     (
+        "GPTSoVITSScheduler.get_next_batch_to_run",
+        "last_batch",
+    ): "omni's own loops call it without arguments",
+    (
+        "GPTSoVITSScheduler.get_next_batch_to_run",
+        "running_batch",
+    ): "omni's own loops call it without arguments",
+    (
         "SGLModelRunner.post_capture_resize_kv_pool",
         "draft_runners",
     ): "only SGLang's scheduler constructor passes it, and omni resizes from its own runner",
@@ -68,6 +76,26 @@ KNOWN_GAPS = {
         "AppleOmniPlatform.get_device",
         "local_rank",
     ): "every caller passes the device index by position",
+    (
+        "OmniScheduler.flush_cache",
+        "pp_all_idle",
+    ): "only SGLang's pipeline parallel loop passes it",
+    (
+        "PDKVLifecycle.is_fully_idle",
+        "ignore_idle_batches",
+    ): "only the elastic expert parallel tick passes it",
+    (
+        "OmniDecodeScheduler.is_fully_idle",
+        "ignore_idle_batches",
+    ): "only the elastic expert parallel tick passes it",
+    (
+        "SeededDraftProposer.propose",
+        "before_forward",
+    ): "SGLang's DSpark worker does not pass it",
+    (
+        "TalkerDraftProposer.propose",
+        "before_forward",
+    ): "the talker passes its own hook to the draft forward",
 }
 
 

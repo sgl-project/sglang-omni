@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 
 import torch
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 

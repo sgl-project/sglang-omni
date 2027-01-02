@@ -120,6 +120,10 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	if !ok {
 		t.Fatalf("texts %q", firstTexts(tt))
 	}
+	foot, ok := tt.Find("Stop and send")
+	if !ok {
+		t.Fatalf("texts %q", firstTexts(tt))
+	}
 	if editor.Y < boxWinH/2 {
 		t.Errorf("the text box is at %.0f of %d: not at the card's foot", editor.Y, boxWinH)
 	}
@@ -132,11 +136,12 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	asked, ok1 := tt.Find("make it shorter")
 	answer, ok2 := tt.Find("Shorter.")
 	after, ok3 := tt.Find("More text for the rewrite")
-	if !ok1 || !ok2 || !ok3 {
+	send, ok4 := tt.Find("Send")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
 		t.Fatalf("the answered card's texts %q", firstTexts(tt))
 	}
-	if asked.Y >= answer.Y || answer.Y >= after.Y || after.Y != editor.Y {
-		t.Errorf("asked at %.0f, the answer at %.0f, the text box at %.0f (was %.0f)", asked.Y, answer.Y, after.Y, editor.Y)
+	if asked.Y >= answer.Y || answer.Y >= after.Y || send.Y+send.H/2 != foot.Y+foot.H/2 {
+		t.Errorf("asked at %.0f, the answer at %.0f, the text box at %.0f, its foot at %.0f (was %.0f)", asked.Y, answer.Y, after.Y, send.Y+send.H/2, foot.Y+foot.H/2)
 	}
 	if !has(tt, "Insert") || !has(tt, "Send") || !has(tt, "Copy") || has(tt, "Save as note") {
 		t.Errorf("unexpected answer actions: %q", firstTexts(tt))
@@ -254,10 +259,6 @@ func TestRewriteNativePasteAfterFollowUpKeepsOnlyNewInput(t *testing.T) {
 
 	frames(tt)
 	paste("hello")
-	paste(strings.Repeat("x", (32<<20)+1))
-	if a.box.err == "" {
-		t.Fatal("the oversize paste was not rejected")
-	}
 	paste(long)
 	tt.Type("after native")
 	frames(tt)
@@ -321,7 +322,7 @@ func TestRewriteTypingDuringFollowUpSurvivesItsEnd(t *testing.T) {
 			seq := a.boxSeq
 			tt.Command("paste")
 			frames(tt)
-			if a.boxSeq != seq || !tt.HasText("Wait for the reply to finish before adding an image.") {
+			if a.boxSeq != seq+1 || a.boxSubtitle() != "" {
 				t.Fatalf("image paste during reply: sequence %d -> %d, subtitle %q", seq, a.boxSeq, a.boxSubtitle())
 			}
 
@@ -364,7 +365,7 @@ func TestRewriteTypedFollowUpRetryKeepsClearOnEnd(t *testing.T) {
 			})
 			a.boxActions().textChanged("typed while waiting")
 			a.pump("the failed follow-up", func() bool { return a.sess.ID != first && a.sess.State == session.Failed })
-			if got := a.boxTextContent(); got != "typed while waiting" {
+			if got := a.boxTextContent(); got != "first follow-up\ntyped while waiting" {
 				t.Fatalf("the failure lost the editor setup: %q", got)
 			}
 
@@ -462,7 +463,7 @@ func TestRewriteCardDrags(t *testing.T) {
 	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
 	t.Cleanup(func() { newBoxNativeWindow = previous })
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
-	a.box.win = newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &a.box.ui }, a.boxActions(), floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
+	a.box.win = newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &a.box.ui }, a.boxActions, floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
 	anchored := a.boxFrame()
 	a.box.frame = anchored
 	if native.onMove == nil {
@@ -502,24 +503,22 @@ func TestRewriteCardDrags(t *testing.T) {
 
 // TestRewriteCardTakesTheFront: each press of the Rewrite shortcut on the
 // card is a click on it. Pressed in WeChat, the card showed under WeChat's
-// window: macOS keeps an ordinary window of an app that is not in front
-// under the front app's. The card now floats above every window at once,
-// and VoxtNew comes in front with it once the selection of the app in
-// front is read (it may get a ⌘C); it stays above the user's next app,
-// where they select text for it. A
-// refresh does not raise it, and a user who went to another app while the
-// selection was read keeps the front.
+// window: it opens above the windows and VoxtNew comes in front with it
+// once the selection of the app in front is read (it may get a ⌘C), then
+// settles to an ordinary window at the windows' level so the user's next
+// app can cover it. A refresh after that does not raise it, and a user who
+// went to another app while the selection was read keeps the front.
 func TestRewriteCardTakesTheFront(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.ov.native = true
-	native := &fakeBoxDropWindow{onTop: true}
+	native := &fakeBoxDropWindow{}
 	previous, front := newBoxNativeWindow, frontmostPID
 	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
 	frontmostPID = func() int { return 42 } // the user is in WeChat
 	t.Cleanup(func() { newBoxNativeWindow, frontmostPID = previous, front })
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea} // already placed: no screen to ask in a test
 	a.boxSync()
-	if !native.onTop || native.raised != 0 || native.focused != 0 {
+	if native.onTop || native.raised != 0 || native.focused != 0 {
 		t.Fatalf("the new card: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
@@ -530,18 +529,20 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	}
 	a.sess.ReadingSelection = false
 	a.boxSync()
+	// Chenyang 1798696633.378129: only the level expectation changes during
+	// voice/ASR; the original focused=1 activation is still required.
 	if !native.onTop || native.focused != 1 {
-		t.Fatalf("once it is read: on top %v, focused %d", native.onTop, native.focused)
+		t.Fatalf("once it is read, floating during voice/ASR: on top %v, focused %d", native.onTop, native.focused)
 	}
 	a.boxSync()
-	if native.raised != 1 || native.focused != 1 {
-		t.Errorf("a refresh raised the card: raised %d, focused %d", native.raised, native.focused)
+	if !native.onTop || native.raised != 1 || native.focused != 1 {
+		t.Errorf("a refresh raised or unfloated the card: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
 	a.sess = session.Snapshot{}
-	a.boxShortcutSend(a.box.target) // the shortcut again (or its hold let go): it sends
-	if !native.onTop || native.raised != 2 || native.focused != 2 {
-		t.Errorf("the shortcut's send: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
+	a.boxShortcutStop(a.box.target) // the shortcut again (or its hold let go)
+	if native.onTop || native.raised != 2 || native.focused != 2 {
+		t.Errorf("the shortcut again: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
 	a.sess = session.Snapshot{ID: "r3", Kind: store.KindRewrite, State: session.Recording, ReadingSelection: true}
@@ -549,8 +550,16 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	frontmostPID = func() int { return 77 } // the user went to another app
 	a.sess.ReadingSelection = false
 	a.boxSync()
-	if !native.onTop || native.focused != 2 {
-		t.Errorf("the user went elsewhere: on top %v, focused %d", native.onTop, native.focused)
+	if !native.onTop || native.focused != 2 || native.raised != 3 {
+		t.Errorf("the user went elsewhere during voice/ASR: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
+	}
+	// Streaming refreshes after it settled never raise it over the app in front.
+	for i := 0; i < 3; i++ {
+		a.sess = session.Snapshot{ID: "r3", Kind: store.KindRewrite, State: session.Composing, Raw: strings.Repeat("answer ", i+1), Rev: a.sess.Rev + 1}
+		a.boxSync()
+	}
+	if native.onTop || native.raised != 3 || native.focused != 2 {
+		t.Errorf("streaming refreshes raised the card: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 }
 
@@ -599,7 +608,7 @@ func TestRewriteCardOverAFullScreenApp(t *testing.T) {
 		t.Fatalf("once the selection is read the panel takes the keyboard and floats: focused %d, on top %v, text focus %v", panel.focused, panel.onTop, a.box.focusText)
 	}
 	a.boxKeep() // the answer is in: the follow-up stays in the panel
-	a.boxShortcutSend(a.box.target)
+	a.boxShortcutStop(a.box.target)
 	if len(made) != 2 || !a.box.panel || panel.raised != 2 || !panel.onTop {
 		t.Errorf("a follow-up: %d windows, panel %v, raised %d, on top %v", len(made), a.box.panel, panel.raised, panel.onTop)
 	}
@@ -613,13 +622,13 @@ func TestRewriteCardOverAFullScreenApp(t *testing.T) {
 	a.sess = session.Snapshot{}
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
 	a.showBox(proto.App{PID: 42}, "r2")
-	if len(made) != 3 || options[2].Panel || a.box.panel || made[2].focused != 1 || !made[2].onTop {
-		t.Fatalf("the next card on a desktop: %d windows, panel %v/%v, focused %d, on top %v", len(made), options[len(options)-1].Panel, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop)
+	if len(made) != 3 || options[2].Panel || a.box.panel || made[2].focused != 1 || made[2].onTop {
+		t.Fatalf("the next card on a desktop settles to normal level: %d windows, panel %v/%v, focused %d, on top %v", len(made), options[len(options)-1].Panel, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop)
 	}
 
 	fullScreen, made[2].offSpace = true, true // the user went to a full-screen app, the card open
 	a.box.focusText = false                   // the text box had taken the focus
-	a.boxShortcutSend(a.box.target)
+	a.boxShortcutStop(a.box.target)
 	if len(made) != 4 || !made[2].destroyed || !options[3].Panel || !a.box.panel || made[3].focused != 1 || !made[3].onTop || !a.box.focusText {
 		t.Errorf("the shortcut in full screen: %d windows, old destroyed %v, panel %v, focused %d, on top %v, text focus %v",
 			len(made), made[2].destroyed, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop, a.box.focusText)

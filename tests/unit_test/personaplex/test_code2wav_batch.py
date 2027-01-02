@@ -22,6 +22,7 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from tests.unit_test.fixtures.accelerator import assert_replay_matches_eager
 
 # The default chunk ramp: the first frame alone, then four frames at a time.
 RAMP = (1, 4)
@@ -837,7 +838,7 @@ def test_graph_replay_matches_eager_decode_through_the_scheduler(
     ]
     for request_id, frames in codes.items():
         streamed = streamed_audio(graphed, request_id)
-        assert torch.equal(streamed, streamed_audio(eager, request_id))
+        assert_replay_matches_eager(streamed, streamed_audio(eager, request_id), device)
         assert torch.equal(result_audio(graphed, request_id), streamed)
         # Compare the same fixed codes to a whole-utterance decode, independent of scheduling.
         reference = codec.decode(frames.T[None].to(device))[0, 0].float().cpu()

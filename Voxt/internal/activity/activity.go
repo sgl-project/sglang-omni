@@ -66,7 +66,7 @@ type Stats struct {
 // Stats counts the log's days as of today.
 func (l Log) Stats(today time.Time) Stats {
 	var s Stats
-	day := midnight(today)
+	day := noon(today)
 	s.TodayChars = l.Get(day).Chars
 	for ago := range 30 {
 		s.MonthChars += l.Get(day.AddDate(0, 0, -ago)).Chars
@@ -122,9 +122,9 @@ func Level(count int) int {
 }
 
 // Weeks are the calendar's columns: weeks of seven days from Sunday, the
-// last one holding end's day, weeks columns in all.
+// last one holding end's day, weeks columns in all. Each day is its noon.
 func Weeks(end time.Time, weeks int) [][7]time.Time {
-	last := midnight(end)
+	last := noon(end)
 	last = last.AddDate(0, 0, -int(last.Weekday())) // that week's Sunday
 	first := last.AddDate(0, 0, -7*(weeks-1))
 	out := make([][7]time.Time, weeks)
@@ -136,7 +136,9 @@ func Weeks(end time.Time, weeks int) [][7]time.Time {
 	return out
 }
 
-func midnight(t time.Time) time.Time {
+// noon stands for t's day: where summer time starts at midnight, a day
+// without one would come out as the day before.
+func noon(t time.Time) time.Time {
 	y, m, d := t.Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+	return time.Date(y, m, d, 12, 0, 0, 0, t.Location())
 }

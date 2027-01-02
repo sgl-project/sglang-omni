@@ -98,6 +98,13 @@ Scroll sideways for more updates.
 
    <ul class="omni-news" role="list" tabindex="0" aria-label="News and latest blogs">
      <li>
+       <a href="https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive">
+         <img class="omni-news-logo" src="_static/image/sgl-omni-logo.svg" alt="" loading="lazy">
+         <strong>SGLive: Operate your computer by voice</strong>
+         <time datetime="2027-01-01">January 1, 2027</time>
+       </a>
+     </li>
+     <li>
        <a href="https://www.sglang.io/blog/voxt-dictation">
          <img class="omni-news-logo" src="https://raw.githubusercontent.com/sgl-project/sglang-omni/main/Voxt/resources/icon.png" alt="" loading="lazy">
          <strong>Voxt 2.2.0: Recognizing speech and editing text as you dictate</strong>

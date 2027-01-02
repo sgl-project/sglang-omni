@@ -33,6 +33,21 @@ func TestHeadMatch(t *testing.T) {
 		{"an English word in an answer that does not space", "我用Python跑一跑。", "我用 Python 跑一跑 CI。", "我用Python跑一跑。", "我用Python跑一跑CI。"},
 		{"an English word in an answer that spaces", "这个PR我看了，跑一跑。", "这个PR我看了，跑一跑CI。", "这个 PR 我看了，跑一跑。", "这个 PR 我看了，跑一跑 CI。"},
 		{"an English word as the final text has it", "就是跑一跑西。", "就是跑一跑CI。", "就是跑一跑西。", "就是跑一跑CI。"},
+		{"a last character the answer lacks", "我明天想去北", "我明天想去北京。", "我明天想去北。", "我明天想去北京。"},
+		{"a last character the answer has", "我明天想去北", "我明天想去北京。", "我明天想去北京。", "我明天想去北京。"},
+		{"a last character before the answer's question mark", "你明天想去北", "你明天想去北京", "你明天想去北京？", "你明天想去北京？"},
+		{"a last particle the answer has", "我们下午去开会", "我们下午去开会了。", "我们下午去开会了。", "我们下午去开会了。"},
+		{"a last word the answer has", "send it to my", "Send it to my Office.", "Send it to my office.", "Send it to my office."},
+		{"one of two last characters in the answer", "帮我打开这个文", "帮我打开这个文件夹。", "帮我打开这个文件。", ""},
+		{"another end in the answer", "我明天想去北", "我明天想去北京。", "我明天想去北方。", ""},
+		{"another last character, and more in the answer", "这是他的名", "这是他的命。", "这是他的名字。", ""},
+		{"a first word the answer has", "think we should ship it", "I think we should ship it.", "I think we should ship it.", "I think we should ship it."},
+		{"a first character the answer has", "天我想去北京", "明天我想去北京。", "明天我想去北京。", "明天我想去北京。"},
+		{"a first word after a quotation mark", "天我想去北京", "明天我想去北京。", "“明天我想去北京。”", "“明天我想去北京。”"},
+		{"another start in the answer", "天我想去北京", "明天我想去北京。", "今天我想去北京。", ""},
+		{"another first character, and more in the answer", "天我想去北京", "前我想去北京。", "明天我想去北京。", ""},
+		{"a first word misheard", "sink we should ship it", "think we should ship it.", "Sink we should ship it.", "think we should ship it."},
+		{"a character said twice", "我想说谢", "我想说谢谢。", "我想说谢。", "我想说谢谢。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := spokenWords(tc.live)

@@ -455,3 +455,117 @@ def test_a_pause_inside_a_sentence_does_not_send_half_a_task() -> None:
 def test_a_command_without_arguments_takes_the_turn_at_a_pause() -> None:
     before, after = calls_while_the_user_pauses(STOP_CALL)
     assert before >= 1
+
+
+def test_a_task_after_a_command_still_waits_for_the_end_of_the_turn() -> None:
+    """The user pauses inside a sentence the turn question calls unfinished, and the thinker has written stop_task and then computer_task: the command goes out at the pause, the task only once silence has ended the turn."""
+
+    async def run():
+        both = f"{STOP_CALL}\n</tool_call>\n<tool_call>\n{TASK_CALL}"
+        harness = Harness(TaskBrain(both), tools=[TASK, STOP])
+        await harness.open()
+        answered: set[str] = set()
+
+        async def answer() -> None:
+            while True:
+                for event in harness.of(FunctionCallFinished):
+                    if event.call_id not in answered:
+                        answered.add(event.call_id)
+                        await harness.session.answer_call(event.call_id, "ok")
+                    else:
+                        pass
+                await asyncio.sleep(0.02)
+
+        answering = asyncio.create_task(answer())
+        await harness.stream(np.concatenate([voice(0.8), quiet(0.6)]))
+        at_the_pause = [event.name for event in harness.of(FunctionCallFinished)]
+        await harness.stream(quiet(2.0))
+        at_the_end = [event.name for event in harness.of(FunctionCallFinished)]
+        answering.cancel()
+        await harness.session.close()
+        return at_the_pause, at_the_end
+
+    at_the_pause, at_the_end = asyncio.run(run())
+    assert at_the_pause == ["stop_task"]
+    assert at_the_end == ["stop_task", "computer_task"]
+
+
+class HeldClauseBrain(Brain):
+    """The speaker's first clause is a conclusion, held for the thought; the thinker calls get_weather meanwhile and goes on only once it has the result."""
+
+    async def think_with_tools(
+        self, conversation, instructions, rounds, max_tokens, thinking=True
+    ):
+        if not rounds:
+            await asyncio.sleep(0.3)
+            yield Piece(
+                text="<tool_call>\n<function=get_weather>\n<parameter=city>\nMelbourne\n</parameter>\n</function>\n</tool_call>"
+            )
+        else:
+            yield Piece(text="It is sunny.</think>It is sunny.")
+
+    async def write(self, conversation, reasoning, said, max_tokens):
+        await asyncio.sleep(0.05)
+        if "sunny" not in said:
+            yield Piece(text="So the answer is that it is sunny.")
+        else:
+            pass
+        yield Piece(is_end=True)
+
+
+def test_a_call_made_while_a_clause_is_held_closes_its_response() -> None:
+    async def run():
+        harness = Harness(HeldClauseBrain(reply="", seconds=0.2), tools=[WEATHER])
+        await harness.open()
+        await harness.stream(np.concatenate([quiet(0.3), voice(1.0), quiet(1.2)]))
+        call = harness.of(FunctionCallFinished)[0]
+        # A client that waits for the response's end before it answers the call: it comes long before the tool's timeout.
+        finished = await asyncio.wait_for(harness.finished(), 3)
+        await harness.session.answer_call(call.call_id, "sunny, 24 degrees")
+        finished = await harness.finished(2)
+        await harness.session.close()
+        return call, finished
+
+    call, finished = asyncio.run(run())
+    assert finished[0].response_id == call.response_id
+    assert finished[0].reason == "function_call"
+    # The answer is a new response.
+    assert finished[1].response_id != call.response_id
+
+
+class SlowQuestionBrain(TaskBrain):
+    """The turn question finds the user finished, but answers only after the command has taken the turn."""
+
+    async def turn_probabilities(self, samples, language, assistant_said, version):
+        await asyncio.sleep(0.5)
+        return [0.9, 0.05, 0.03, 0.02]
+
+
+def test_a_task_after_a_command_goes_out_once_the_turn_question_finds_the_user_finished() -> (
+    None
+):
+    async def run():
+        both = f"{STOP_CALL}\n</tool_call>\n<tool_call>\n{TASK_CALL}"
+        harness = Harness(SlowQuestionBrain(both), tools=[TASK, STOP])
+        await harness.open()
+        answered: set[str] = set()
+
+        async def answer() -> None:
+            while True:
+                for event in harness.of(FunctionCallFinished):
+                    if event.call_id not in answered:
+                        answered.add(event.call_id)
+                        await harness.session.answer_call(event.call_id, "ok")
+                    else:
+                        pass
+                await asyncio.sleep(0.02)
+
+        answering = asyncio.create_task(answer())
+        # 1.2 s of silence: less than the fallback, more than the turn question takes.
+        await harness.stream(np.concatenate([voice(0.8), quiet(1.2)]))
+        names = [event.name for event in harness.of(FunctionCallFinished)]
+        answering.cancel()
+        await harness.session.close()
+        return names
+
+    assert asyncio.run(run()) == ["stop_task", "computer_task"]
