@@ -822,7 +822,7 @@ class ThinkerAdapter(ARSessionAdapter):
         return removed_token_count
 
     def cuts_hybrid_history_in_place(self) -> bool:
-        """The hybrid thinker cuts KV only by default; window.cut_strategy replay releases and re-prefills instead."""
+        """A window cut on the hybrid thinker cuts KV only by default; window.cut_strategy replay releases and re-prefills instead."""
         return self.window.cut_strategy == "kv_only"
 
     def shift_key_positions(
