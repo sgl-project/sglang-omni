@@ -6,19 +6,23 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal, NoReturn
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 
 import sglang_omni.models.dots_tts.engine_builder as engine_builder
 import sglang_omni.models.dots_tts.stages as stages
+from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.models.dots_tts.config import DotsTTSPipelineConfig
 from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.models.dots_tts.request_builders import apply_latent_result
 from sglang_omni.models.dots_tts.stages import (
     create_sglang_latent_engine_executor,
     create_vocoder_executor,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -272,3 +276,102 @@ def test_flow_matching_requires_explicit_num_steps(tmp_path: Path) -> None:
             gpu_id=0,
             server_args=None,
         )
+
+
+@pytest.mark.parametrize(
+    ("optimize", "device_type", "is_cuda", "expected"),
+    [
+        (True, "cuda", True, True),
+        pytest.param(True, "cuda", False, False, id="rocm"),
+        (False, "cuda", True, False),
+        (True, "cpu", False, False),
+        (True, "npu", False, False),
+        (True, None, False, False),
+    ],
+)
+def test_extra_scheduler_kwargs_enables_async_decode_only_for_batched_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+    optimize: bool,
+    device_type: str | None,
+    is_cuda: bool,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        engine_builder,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: is_cuda),
+    )
+    builder = DotsTTSEngineBuilder(optimize=optimize)
+    builder.acoustic_tail = (
+        SimpleNamespace(device=SimpleNamespace(type=device_type))
+        if device_type
+        else None
+    )
+
+    extras = builder.extra_scheduler_kwargs()
+
+    assert extras["enable_async_decode"] is expected
+    if expected:
+        assert extras["async_decode_min_batch_size"] == 1
+    else:
+        assert "async_decode_min_batch_size" not in extras
+
+
+def test_latent_factory_disables_async_decode_without_disabling_optimizations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = DotsTTSPipelineConfig(model_path="stub")
+    stage = config.stage_named("latent_engine")
+    stage.factory.enable_async_decode = False
+    platform = CUDAOmniPlatform()
+    monkeypatch.setattr("sglang_omni.platforms.current_platform", platform)
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    with patch.object(DotsTTSEngineBuilder, "build", autospec=True) as build:
+        create_sglang_latent_engine_executor(
+            **resolve_stage_factory_args(stage, config)
+        )
+    builder = build.call_args.args[0]
+    builder.acoustic_tail = SimpleNamespace(device=torch.device("cuda:0"))
+
+    extras = builder.extra_scheduler_kwargs()
+    _, finish = builder.make_adapters(Mock(spec=torch.nn.Module))
+
+    assert builder.optimize
+    assert extras["enable_async_decode"] is False
+    assert "async_decode_min_batch_size" not in extras
+    assert finish is apply_latent_result
+
+
+def test_explicit_async_decode_requires_a_batched_cuda_tail() -> None:
+    builder = DotsTTSEngineBuilder(enable_async_decode=True, max_running_requests=1)
+
+    with pytest.raises(ValueError, match="requires a batched CUDA tail"):
+        builder.extra_scheduler_kwargs()
+
+
+def test_streaming_session_keeps_async_decode_disabled_and_rejects_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform = CUDAOmniPlatform()
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    session_builder = DotsTTSEngineBuilder(
+        optimize=True,
+        enable_streaming_session=True,
+    )
+    session_builder.acoustic_tail = SimpleNamespace(device=torch.device("cuda:0"))
+    session_builder.session_adapter = SimpleNamespace()
+    forced_builder = DotsTTSEngineBuilder(
+        optimize=True,
+        enable_streaming_session=True,
+        enable_async_decode=True,
+    )
+    forced_builder.acoustic_tail = SimpleNamespace(device=torch.device("cuda:0"))
+
+    extras = session_builder.extra_scheduler_kwargs()
+
+    assert session_builder.enable_async_decode is False
+    assert extras["enable_async_decode"] is False
+    assert extras["session_adapter"] is session_builder.session_adapter
+    assert "async_decode_min_batch_size" not in extras
+    with pytest.raises(ValueError, match="streaming sessions"):
+        _ = forced_builder.enable_async_decode

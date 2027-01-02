@@ -292,25 +292,34 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
 
     class Flow:
         is_batched = True
+        batched_tail = SimpleNamespace(
+            spec=SimpleNamespace(num_slots=2), slot_rng_state=lambda slot: None
+        )
+        eos = SimpleNamespace()
+        retire_batched_eos = Mock()
 
-        decode_batch = Mock(
-            return_value=[
-                DotsFlowStep(
-                    feedback_embedding=torch.zeros(4),
-                    latent_patch=torch.zeros(1, 2, 2),
-                    finished=False,
-                    emit=True,
-                ),
-                DotsFlowStep(
-                    feedback_embedding=torch.ones(4),
-                    latent_patch=torch.ones(1, 2, 2),
-                    finished=False,
-                    emit=True,
-                ),
-            ]
+        decode_batch_with_eos = Mock(
+            return_value=(
+                [
+                    DotsFlowStep(
+                        feedback_embedding=torch.zeros(4),
+                        latent_patch=torch.zeros(1, 2, 2),
+                        finished=False,
+                        emit=True,
+                    ),
+                    DotsFlowStep(
+                        feedback_embedding=torch.ones(4),
+                        latent_patch=torch.ones(1, 2, 2),
+                        finished=False,
+                        emit=True,
+                    ),
+                ],
+                eos,
+            )
         )
 
-        def resolve_batched_eos(self) -> list[bool]:
+        def resolve_batched_eos(self, handle: SimpleNamespace) -> list[bool]:
+            assert handle is self.eos
             return [False, True]
 
     runner = make_runner()
@@ -332,7 +341,9 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
                     guidance_scale=1.0,
                     eos_threshold=0.5,
                 ),
-                req=SimpleNamespace(finished_reason=None),
+                req=SimpleNamespace(
+                    finished_reason=None, is_retracted=False, finished=lambda: False
+                ),
             ),
         )
 
@@ -361,16 +372,20 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
 
     class Flow:
         is_batched = False
+        batched_tail = None
 
-        decode_batch = Mock(
-            return_value=[
-                DotsFlowStep(
-                    feedback_embedding=torch.zeros(4),
-                    latent_patch=torch.zeros(1, 2, 2),
-                    finished=True,
-                    emit=True,
-                )
-            ]
+        decode_batch_with_eos = Mock(
+            return_value=(
+                [
+                    DotsFlowStep(
+                        feedback_embedding=torch.zeros(4),
+                        latent_patch=torch.zeros(1, 2, 2),
+                        finished=True,
+                        emit=True,
+                    )
+                ],
+                None,
+            )
         )
 
         def resolve_batched_eos(self) -> list[bool]:
@@ -393,7 +408,9 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
                 guidance_scale=1.0,
                 eos_threshold=0.5,
             ),
-            req=SimpleNamespace(finished_reason=None),
+            req=SimpleNamespace(
+                finished_reason=None, is_retracted=False, finished=lambda: False
+            ),
         ),
     )
     result = SimpleNamespace(
@@ -409,3 +426,34 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
         runner.post_decode(result, object(), object(), [request])
 
     assert request.data.req.finished_reason == (finished_token, 3)
+
+
+def test_dots_lookahead_eligible_guards_batched_mode_and_kv_headroom() -> None:
+    tail = SimpleNamespace(
+        spec=SimpleNamespace(unit_len=5, dit_cache_tokens=50),
+        fm_sequence_lengths=[40],
+        encoder_block=4,
+        encoder_seq_len=[16],
+        encoder_k=torch.empty(1, 1, 1, 24, 1),
+    )
+    runner = make_runner()
+    runner.model = SimpleNamespace(flow=SimpleNamespace(batched_tail=tail))
+    data = SimpleNamespace(
+        flow_state=SimpleNamespace(slot=0),
+        pending_feedback_queue=deque([torch.zeros(4)]),
+    )
+    runner.request_data = {"a": data}
+    batch = SimpleNamespace(reqs=[SimpleNamespace(rid="a")])
+
+    assert runner.lookahead_eligible(batch) is True
+
+    tail.fm_sequence_lengths[0] = 45
+    assert runner.lookahead_eligible(batch) is False
+
+    tail.fm_sequence_lengths[0] = 40
+    tail.encoder_seq_len[0] = 20
+    assert runner.lookahead_eligible(batch) is False
+
+    tail.encoder_seq_len[0] = 16
+    runner.model.flow.batched_tail = None
+    assert runner.lookahead_eligible(batch) is False

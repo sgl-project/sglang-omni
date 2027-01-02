@@ -109,6 +109,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         self,
         *,
         optimize: bool = True,
+        enable_async_decode: bool | None = None,
         num_steps: int | None = None,
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
@@ -118,6 +119,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
     ) -> None:
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
+        self.async_decode_override: bool | None = enable_async_decode
         self.num_steps = None if num_steps is None else int(num_steps)
         self.max_audio_patches = int(max_audio_patches)
         self.max_running_requests = int(max_running_requests)
@@ -354,18 +356,50 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             )
             return data
 
-        return build_request, apply_latent_result
+        if not self.enable_async_decode:
+            return build_request, apply_latent_result
+        else:
+            assert self.acoustic_tail is not None
+            finish_stream = torch.cuda.Stream(device=self.acoustic_tail.device)
+
+        def finish_request(data: DotsTTSSGLangRequestData) -> StagePayload:
+            # note (0xtoward): EOS has fenced the committed patches. The producer may already be decoding the next batch.
+            with torch.cuda.stream(finish_stream):
+                return apply_latent_result(data)
+
+        return build_request, finish_request
 
     def make_abort_callback(self) -> DotsAbortCallback:
         assert self.model_runner is not None
         return self.model_runner.reset_request
 
     def extra_scheduler_callbacks(self) -> dict[str, ShutdownCallback]:
-        if self.acoustic_tail is None:
-            return {}
+        if self.model_runner is not None:
+            return {"shutdown_callback": self.model_runner.on_shutdown}
+        elif self.acoustic_tail is not None:
+            return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
         else:
-            pass
-        return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
+            return {}
+
+    @property
+    def enable_async_decode(self) -> bool:
+        tail = self.acoustic_tail
+        supported = (
+            tail is not None
+            and not self.enable_streaming_session
+            and current_platform.is_cuda()
+            and tail.device.type == "cuda"
+        )
+        if self.async_decode_override is None:
+            return self.optimize and supported
+        elif self.async_decode_override and self.enable_streaming_session:
+            raise ValueError(
+                "dots.tts async decode is not supported with streaming sessions"
+            )
+        elif self.async_decode_override and not supported:
+            raise ValueError("dots.tts async decode requires a batched CUDA tail")
+        else:
+            return self.async_decode_override
 
     def extra_scheduler_kwargs(self) -> DotsSchedulerExtras:
         if self.session_adapter is not None:
@@ -374,12 +408,17 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
                 "request_build_max_workers": 1,
                 "enable_async_decode": False,
             }
+        elif self.enable_async_decode:
+            return {
+                "stream_output_builder": build_stream_output,
+                "enable_async_decode": True,
+                "async_decode_min_batch_size": 1,
+            }
         else:
-            pass
-        return {
-            "stream_output_builder": build_stream_output,
-            "enable_async_decode": False,
-        }
+            return {
+                "stream_output_builder": build_stream_output,
+                "enable_async_decode": False,
+            }
 
 
 __all__ = ["DotsTTSEngineBuilder", "DotsTTSSessionAdapterFactory"]
