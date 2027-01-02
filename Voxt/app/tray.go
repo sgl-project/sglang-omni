@@ -138,6 +138,16 @@ func trayTip(text string) string {
 // setDockMenu is MyGo's; tests replace it (it waits for the main loop).
 var setDockMenu = mygo.App.Dock.SetMenu
 
+func appendMenuGroup(items, group []*mygo.MenuItem) []*mygo.MenuItem {
+	if len(group) == 0 {
+		return items
+	}
+	if len(items) > 0 {
+		items = append(items, mygo.Separator())
+	}
+	return append(items, group...)
+}
+
 // buildTrayMenu builds the icon's menu in the current language, and
 // shows the recording icon while a session runs.
 func (a *app) buildTrayMenu() {
@@ -148,13 +158,8 @@ func (a *app) buildTrayMenu() {
 			return func(*mygo.MenuItem, *mygo.Window) { a.post(fn) }
 		}
 		items := a.backgroundTaskMenu(act)
-		items = append(items, a.sessionsMenu(act)...)
-		if reopen := a.reopenMenu(act); len(reopen) > 0 {
-			if len(items) > 0 {
-				items = append(items, mygo.Separator())
-			}
-			items = append(items, reopen...)
-		}
+		items = appendMenuGroup(items, a.sessionsMenu(act))
+		items = appendMenuGroup(items, a.reopenMenu(act))
 		var menu *mygo.Menu
 		if len(items) > 0 {
 			menu = mygo.NewMenu(items)
@@ -226,16 +231,16 @@ func (a *app) trayItems() []*mygo.MenuItem {
 		&mygo.MenuItem{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
 		&mygo.MenuItem{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
 	)
-	items = append(items, a.backgroundTaskMenu(act)...)
-	if sessions := a.sessionsMenu(act); len(sessions) > 0 {
+	tasks := a.backgroundTaskMenu(act)
+	items = appendMenuGroup(items, tasks)
+	items = appendMenuGroup(items, a.sessionsMenu(act))
+	items = appendMenuGroup(items, a.reopenMenu(act))
+	showMeeting := !f.IsHidden(settings.HideMeetings) || a.meetingActive()
+	showSGLive := f.SGLive.On && sgliveShipped()
+	if len(tasks) > 0 && (showMeeting || showSGLive) {
 		items = append(items, mygo.Separator())
-		items = append(items, sessions...)
 	}
-	if reopen := a.reopenMenu(act); len(reopen) > 0 {
-		items = append(items, mygo.Separator())
-		items = append(items, reopen...)
-	}
-	if !f.IsHidden(settings.HideMeetings) || a.meetingActive() {
+	if showMeeting {
 		mt := i18n.T("Start meeting")
 		if a.meetingActive() {
 			mt = i18n.T("Stop and save") + "    " + formatMeetingOverlayElapsed(a.meetSnap.Elapsed)
@@ -253,7 +258,7 @@ func (a *app) trayItems() []*mygo.MenuItem {
 			}
 		})})
 	}
-	if f.SGLive.On && sgliveShipped() {
+	if showSGLive {
 		item := &mygo.MenuItem{Label: i18n.T("Open SGLive"), Click: act(func() { a.openSGLive(false) })}
 		if phase := a.sgliveNow().Phase; phase == sgliveStarting || phase == sgliveOpen {
 			item = &mygo.MenuItem{Label: i18n.T("Close SGLive"), Click: act(a.closeSGLive)}

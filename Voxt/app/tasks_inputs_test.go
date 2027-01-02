@@ -26,6 +26,9 @@ func TestTaskDroppedFolder(t *testing.T) {
 	}
 	a.dropTaskPaths([]string{file, dir, photo, file})
 	frames(r.tt)
+	if !r.has("Allow Vocode to read and change files in this folder for this task?") {
+		t.Error("folder consent must refer to Vocode regardless of the configured model")
+	}
 	v := r.view().Draft
 	if v.Ready || v.Inputs.Pending != dir || len(v.Inputs.Files) != 2 || v.Inputs.Files[1].Thumb == nil || a.draftDir() != old {
 		t.Fatalf("drop %+v", v)

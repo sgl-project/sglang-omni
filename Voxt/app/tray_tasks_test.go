@@ -195,3 +195,43 @@ func TestQuickTaskEnterAndClick(t *testing.T) {
 		})
 	}
 }
+
+func TestBackgroundTaskMenuDuringSend(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setSessionsOn(true)
+	item := r.begin("first report")
+	var dock *mygo.Menu
+	old, hadMenu := setDockMenu, a.hasMenu
+	setDockMenu = func(m *mygo.Menu) { dock = m }
+	t.Cleanup(func() { setDockMenu, a.hasMenu = old, hadMenu })
+	a.hasMenu = true
+	a.buildTrayMenu()
+	check := func(items []*mygo.MenuItem, sending bool) {
+		t.Helper()
+		for i, m := range items {
+			if m.Label != "Background tasks" {
+				continue
+			}
+			if (i > 0 && items[i-1].Type != mygo.MenuItemSeparator) || i+1 >= len(items) || items[i+1].Type != mygo.MenuItemSeparator {
+				t.Error("background group missing separator")
+			}
+			if len(m.Submenu) != 3 {
+				t.Fatalf("expected task, separator and All tasks, got %d", len(m.Submenu))
+			}
+			for _, row := range m.Submenu {
+				if row.Type != mygo.MenuItemSeparator && row.Disabled != sending {
+					t.Errorf("sending=%v, %q disabled=%v", sending, row.Label, row.Disabled)
+				}
+			}
+			return
+		}
+		t.Fatal("missing background tasks")
+	}
+	a.setTaskSending(item, true)
+	check(a.trayItems(), true)
+	check(dock.Items(), true)
+	a.setTaskSending(item, false)
+	check(a.trayItems(), false)
+	check(dock.Items(), false)
+}

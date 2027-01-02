@@ -12,7 +12,7 @@ func taskInputsRow(c *ui.Context, v taskInputView, actions tasksActions, sending
 	}
 	if v.Pending != "" {
 		ui.Column(c.Key("folder-confirm")).Gap(5).Shrink(0).Children(func() {
-			cardNote(c, i18n.T("Allow DeepSeek to read and change files in this folder for this task?"))
+			cardNote(c, i18n.T("Allow Vocode to read and change files in this folder for this task?"))
 			ui.Text(c, v.Pending).FontSize(12).SingleLine().Ellipsis("…").Tooltip(v.Pending)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Spacer(c)

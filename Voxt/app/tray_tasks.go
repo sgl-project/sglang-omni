@@ -14,7 +14,7 @@ func (a *app) backgroundTaskMenu(act func(func()) func(*mygo.MenuItem, *mygo.Win
 		return nil
 	}
 	var rows []*mygo.MenuItem
-	disabled := a.sess.State.Live()
+	disabled := a.sess.State.Live() || a.tasks.sending
 	for _, busy := range []bool{true, false} {
 		recent := 0
 		for _, item := range a.tasks.items {
