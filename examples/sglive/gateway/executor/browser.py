@@ -32,6 +32,7 @@ from gateway.executor.page_scripts import (
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     SAME_ICON_JS,
+    SELECT_TEXT_JS,
     STROKES_JS,
 )
 from gateway.executor.prefill import (
@@ -2012,6 +2013,30 @@ class BrowserActions:
             await self.enter_text(action["text"], inserted, number=number, mode=kind)
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
+        elif kind == "select_text":
+            element = await self.innermost()
+            check_dispatch(press)
+            count = (
+                -1
+                if element is None
+                else await self.answered(
+                    element.evaluate(SELECT_TEXT_JS, action["text"])
+                )
+            )
+            if count < 0:
+                raise PlaywrightError(
+                    "nothing was selected: no rich-text editor has the focus, and not exactly one is visible; click into the editor first"
+                )
+            elif count == 0:
+                raise PlaywrightError(
+                    f"nothing was selected: {action['text']!r} is not in the editor; copy it exactly, from one line"
+                )
+            elif count > 1:
+                raise PlaywrightError(
+                    f"nothing was selected: {action['text']!r} is there {count} times; use a longer text that is there once"
+                )
+            else:
+                pass
         elif kind == "select" and DESKTOP:
             # The desktop has no page to read a dropdown's options from; as a failed step the model sees it and rewrites the line.
             raise PlaywrightError(

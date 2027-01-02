@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
-from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES, SELECT_TEXT
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -415,6 +415,12 @@ def parse_action(line: str) -> dict:
         }
     elif kind == "open":
         return {"action": "open_app", "name": rest}
+    elif kind == "select" and SELECT_TEXT and rest.startswith('"'):
+        quoted = re.fullmatch(r'"(.+)"[.。]?', rest)
+        if quoted is None:
+            raise ValueError(f"no quoted text: {line!r}")
+        else:
+            return {"action": "select_text", "text": quoted[1]}
     elif kind == "select":
         x, y, option = split_point(rest)
         if not option:
