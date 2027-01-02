@@ -310,13 +310,18 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
 			return false
 		}
-		if draft.ReturnFinishes && key.Mods == 0 {
-			actions.taskMicrophone()
+		// As in Rewrite: Return ends a recording and sends what was said.
+		if draft.Recognizing || draft.Voice != nil && draft.Voice.Recording && (draft.ReturnFinishes || key.Mods == ui.Cmd) {
+			actions.sendTaskWhenHeard()
 		} else if ready {
 			actions.sendTask()
 		}
 		return true
 	})
+	// Return sends too while the keyboard is on the card but not in the field.
+	if ready && !field.Focused() && (c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Cmd, ui.KeyEnter)) {
+		actions.sendTask()
+	}
 	revealSend := local.focusDraft && draft.Voice == nil && draft.To != ""
 	if local.focusDraft {
 		local.focusDraft = false

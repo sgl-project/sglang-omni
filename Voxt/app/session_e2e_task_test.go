@@ -36,7 +36,7 @@ func TestSessionTask(t *testing.T) {
 	if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
 		t.Fatal("Return not bound during task recording")
 	}
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	tap(a, hotkey.Task, textEditApp) // the shortcut again ends the recording and sends nothing
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
 	if end := a.sess; end.State != session.Done || !end.Task || end.Inserted || end.Card {
 		t.Fatalf("end %+v", end)
@@ -431,6 +431,34 @@ func TestFocusedTaskShortcutsAppendSpeech(t *testing.T) {
 			a.pump("confirmed follow-up", func() bool { return !a.tasks.sending })
 			if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.field != "original" || item.target != panelNotes {
 				t.Fatalf("lost conversation or insertion target: %q %+v", item.field, item.target)
+			}
+		})
+	}
+}
+
+// As in Rewrite, Return during the recording ends it and sends what was said.
+func TestTaskReturnSendsWhileRecording(t *testing.T) {
+	for _, via := range []string{"card", "global"} {
+		t.Run(via, func(t *testing.T) {
+			a, tt, runs := newVoiceTaskCard(t, "")
+			a.prefs.Features.ReturnFinishes = true
+			a.setTaskCapsule(true)
+			click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+			a.pump("opening task card", func() bool { return a.panel.open })
+			click(t, tt, "Record")
+			a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+			a.panelFocused(true)
+			a.speak()
+			frames(tt)
+			if via == "card" {
+				tt.Key(0, ui.KeyEnter)
+				frames(tt)
+			} else {
+				a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+			}
+			a.pump("the words to go", func() bool { return len((*runs)[0].said) == 2 })
+			if said := (*runs)[0].said[1].words; said != "More detail." || a.tasksUI.draft != "" {
+				t.Fatalf("sent %q, draft %q", said, a.tasksUI.draft)
 			}
 		})
 	}
