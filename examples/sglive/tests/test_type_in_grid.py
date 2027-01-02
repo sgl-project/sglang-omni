@@ -79,3 +79,44 @@ def test_typing_stops_when_the_focus_is_lost_midway() -> None:
     lost = GRID + "<script>window.lost=true</script>"
     cells, failed = typed(lost, "a\tb\nc\td", CELLS)
     assert cells[0] == ["a", "", "", "kept"] and "did not move" in failed
+
+
+def test_tab_to_the_expected_column_in_another_grid_stops_typing() -> None:
+    """Tab reached the next grid's second column and the rest of the row was typed there."""
+    grids = """<div role=grid><div role=row><div role=gridcell><input></div></div></div>
+    <div role=grid><div role=row><div role=gridcell>Fall</div>
+    <div role=gridcell contenteditable id=other></div></div></div>"""
+    cells, failed = typed(
+        grids,
+        "Math\tTue",
+        '() => [document.querySelector("input").value, other.textContent]',
+    )
+    assert cells == ["Math", ""] and "did not move" in failed
+
+
+def test_replacing_the_first_cell_keeps_typing_in_the_same_grid() -> None:
+    grid = """<div role=grid><div role=row>
+    <div role=gridcell id=first><input></div>
+    <div role=gridcell contenteditable id=next onfocus="first.replaceWith(first.cloneNode(true))"></div>
+    </div></div>"""
+    assert typed(
+        grid, "Math\tTue", "() => [first.firstChild.value, next.textContent]"
+    ) == (
+        ["Math", "Tue"],
+        "",
+    )
+
+
+@pytest.mark.parametrize("key", ["\t", "\n"])
+def test_typing_that_moves_focus_out_of_the_grid_sends_no_more_keys(key: str) -> None:
+    html = (
+        GRID
+        + """<textarea id=notes></textarea><button>Reference</button>
+    <script>entry.oninput=()=>{if(entry.value==="42")notes.focus()}</script>"""
+    )
+    result, failed = typed(
+        html,
+        "A\t42" + key,
+        "() => [entry.value, notes.value, document.activeElement.id]",
+    )
+    assert result == ["42", "", "notes"] and failed

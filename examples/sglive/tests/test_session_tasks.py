@@ -36,6 +36,7 @@ from gateway.session.memory import EventKind, SessionMemory
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
+from test_type_in_grid import GRID
 
 BOTH = pytest.mark.parametrize("is_wrong", [False, True], ids=["right", "wrong"])
 CENTERED = (
@@ -4748,6 +4749,54 @@ def test_a_click_on_the_windows_desktop_waits_for_the_words(
         assert permission.done() is not waits
         heard.set()
         assert await asyncio.wait_for(permission, 5)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("speech_in_steps", [True, False])
+@pytest.mark.parametrize(
+    ("pause_after", "cell", "value"),
+    [("a", [0, 0], "a"), ("Tab", [0, 1], ""), ("b", [0, 1], "b")],
+)
+def test_grid_typing_stops_while_the_user_composes(
+    monkeypatch: pytest.MonkeyPatch,
+    speech_in_steps: bool,
+    pause_after: str,
+    cell: list[int],
+    value: str,
+) -> None:
+    patch_all(
+        monkeypatch,
+        "session",
+        "settings",
+        config.Settings(speech_in_steps=speech_in_steps),
+    )
+
+    async def reply(prompt: str, step: int) -> str:
+        return 'type_json "a\\tb\\n"' if step == 1 else "done"
+
+    async def run() -> None:
+        async with session(GRID) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(gateway, "start_connecting", Mock())
+            method = "press" if pause_after == "Tab" else "type"
+            send = getattr(page.keyboard, method)
+
+            async def pause(key: str) -> None:
+                await send(key)
+                if key == pause_after:
+                    gateway.set_composing(True)
+                else:
+                    pass
+
+            monkeypatch.setattr(page.keyboard, method, pause)
+            gateway.start_text("Fill the first two cells and move down a row", 0)
+            task = gateway.pending
+            await until(lambda: client.of("action"))
+            assert gateway.composing
+            assert await page.evaluate("[at, entry.value]") == [cell, value]
+            gateway.set_composing(False)
+            await asyncio.wait_for(task, 5)
 
     asyncio.run(run())
 
