@@ -422,16 +422,26 @@ def plan_mel_chunks(
             pass
     padded_width = max(chunk_lengths)
     mel_bins = features[0].shape[-2]
-    chunked_features = torch.zeros(
+    chunked_features = torch.empty(
         (len(chunk_lengths), mel_bins, padded_width), dtype=dtype
     )
     chunk_index = 0
-    for feature, frame_count in zip(features, frame_counts):
-        valid = feature[0, :, :frame_count].to(dtype)
-        for start in range(0, frame_count, chunk_width):
-            width = min(chunk_width, frame_count - start)
-            chunked_features[chunk_index, :, :width] = valid[:, start : start + width]
+    for feature, frame_count in zip(features, frame_counts, strict=True):
+        valid = feature[0, :, :frame_count]
+        full_chunks, tail = divmod(frame_count, chunk_width)
+        if full_chunks:
+            chunks = valid.unfold(1, chunk_width, chunk_width).transpose(0, 1)
+            chunked_features[chunk_index : chunk_index + full_chunks].copy_(chunks)
+            chunk_index += full_chunks
+        else:
+            pass
+        if tail:
+            last_chunk = chunked_features[chunk_index]
+            last_chunk[:, :tail].copy_(valid[:, -tail:])
+            last_chunk[:, tail:].zero_()
             chunk_index += 1
+        else:
+            pass
     token_lengths = [
         get_feat_extract_output_lengths_int(length) for length in chunk_lengths
     ]
