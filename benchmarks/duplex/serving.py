@@ -79,6 +79,9 @@ def score_session(
         None,
     )
 
+    input_ms = (variant_dir / "input.pcm").stat().st_size / INPUT_BYTES_PER_MS
+    input_packets = math.ceil(input_ms / PACKET_MS)
+
     def unit_media_time(event: WireEvent) -> MediaTime:
         if event.sglang.media_time is None:
             raise ValueError(f"{variant_dir}: {event.type} has no media time")
@@ -90,7 +93,13 @@ def score_session(
     # short last unit that the server fills with silence, when it sent the input end.
     def ready_s(media_time: MediaTime) -> float:
         end_ms = media_time.t_start_ms + media_time.duration_ms
-        packet_ready_s = packet_completed_s[math.ceil(end_ms / PACKET_MS) - 1]
+        # Note (wenyao): Tail-silence packets start at the input end, off the PACKET_MS grid.
+        packet = (
+            math.ceil(end_ms / PACKET_MS) - 1
+            if end_ms <= input_ms
+            else input_packets + math.ceil((end_ms - input_ms) / PACKET_MS) - 1
+        )
+        packet_ready_s = packet_completed_s[packet]
         if media_time.duration_ms >= unit_ms:
             return packet_ready_s
         elif input_end_s is None:
@@ -107,7 +116,8 @@ def score_session(
         event = WireEvent.model_validate(record.event)
         if event.type == "sglang.unit.done" and is_native:
             media_time = unit_media_time(event)
-            if media_time.duration_ms > 0:
+            # Note (wenyao): Tail-silence units are padding, not the input under test, so they are neither expected nor timed.
+            if media_time.duration_ms > 0 and media_time.t_start_ms < input_ms:
                 unit_lags_s.append(record.time_s - ready_s(media_time))
             else:
                 pass
@@ -304,6 +314,12 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
         variant_state.get("failure_kind") == "admission_rejected"
         for variant_state in attempted
     )
+    # Note (wenyao): Runs recorded before --end-wait carry no end_wait state.
+    end_wait_closes = [
+        variant_state["end_wait"]
+        for variant_state in attempted
+        if variant_state.get("end_wait") is not None
+    ]
     # note (jeffro): a native reply comes out one unit per input unit, so its
     # real-time factor tracks the input pace.
     real_time_factor = (
@@ -360,6 +376,10 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
         "session_admission_rejection_events": session_admission_rejection_events,
         "admission_denial_events": http_admission_denial_events
         + session_admission_rejection_events,
+        "sessions_closed_at_end_wait": len(end_wait_closes),
+        "replies_open_at_end_wait": sum(
+            len(end_wait["open_response_ids"]) for end_wait in end_wait_closes
+        ),
         "input_pacing_violations": load["input_pacing_violations"],
         "units_expected": units_expected,
         "units_missed": units_missed,
@@ -393,6 +413,7 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
                 ("no failed sessions", sessions_failed > 0),
                 ("no admission denials", sessions_with_http_denials > 0),
                 ("no admission rejections", sessions_with_admission_rejections > 0),
+                ("no sessions closed at end wait", bool(end_wait_closes)),
                 ("no input pacing violations", load["input_pacing_violations"] > 0),
                 pacing_target,
             )

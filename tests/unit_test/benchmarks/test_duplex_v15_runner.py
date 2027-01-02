@@ -7,6 +7,7 @@ import asyncio
 import base64
 import itertools
 import json
+import math
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -367,6 +368,66 @@ def test_run_samples_records_both_variants_over_a_real_websocket(
     assert clean["input_timing"]["max_abs_deviation_s"] <= PACKET_MS / 1000
 
 
+def test_run_samples_streams_and_declares_the_tail_silence(
+    tmp_path: Path,
+) -> None:
+    dataset, output = tmp_path / "data", tmp_path / "run"
+    write_dataset(dataset)
+    peers: list[DuplexPeer] = []
+
+    async def handler(websocket: ServerConnection) -> None:
+        peers.append(DuplexPeer())
+        await peers[-1].handler(websocket)
+
+    result = asyncio.run(
+        serve_samples(
+            handler,
+            dataset,
+            output,
+            sample_ids=["user_backchannel/1"],
+            tail_silence_s=0.25,
+            end_wait_s=3.0,
+        )
+    )
+    manifest = json.loads((output / "manifest.json").read_text())
+    (sample,) = result["samples"]
+    variant_dir = output / sample["variants"]["clean"]["directory"]
+    input_pcm = (variant_dir / "input.pcm").read_bytes()
+
+    assert manifest["config"]["end_of_input"]["tail_silence_s"] == 0.25
+    assert manifest["config"]["end_of_input"]["end_wait_s"] == 3.0
+    assert {v["status"] for v in sample["variants"].values()} == {"pass"}
+    assert bytes(peers[-1].pcm) == input_pcm + bytes(round(0.25 * 16000) * 2)
+    assert sample["variants"]["clean"]["input_timing"]["within_tolerance"] is True
+
+
+def test_an_end_wait_close_passes_the_variant_and_is_scored(tmp_path: Path) -> None:
+    """A session closed at its end wait with its reply still generating was a failed variant and a failed serving session; it now passes, names the unfinished reply and is scored."""
+    dataset, output = tmp_path / "data", tmp_path / "run"
+    write_dataset(dataset)
+
+    async def handler(websocket: ServerConnection) -> None:
+        await DuplexPeer("unfinished").handler(websocket)
+
+    result = asyncio.run(
+        serve_samples(
+            handler, dataset, output, sample_ids=["user_backchannel/1"], end_wait_s=0.3
+        )
+    )
+    (sample,) = result["samples"]
+    level = summarize_level(output, 0.08)
+
+    assert {v["status"] for v in sample["variants"].values()} == {"pass"}
+    assert [v["end_wait"] for v in sample["variants"].values()] == [
+        {"end_wait_s": 0.3, "open_response_ids": ["response_0"]}
+    ] * 2
+    assert level["sessions_failed"] == 0
+    assert level["sessions_closed_at_end_wait"] == 2
+    assert level["replies_open_at_end_wait"] == 2
+    assert level["replies"] == 2
+    assert "no sessions closed at end wait" in level["unmet_targets"]
+
+
 def test_run_samples_attempts_the_clean_variant_after_overlap_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -531,6 +592,23 @@ def test_run_samples_accounts_inputs_the_deadline_cannot_meet(tmp_path: Path) ->
     assert result["summary"]["variants"]["invalid"] == 8
     assert "not below timeout" in result["samples"][0]["variants"]["clean"]["errors"][0]
     assert (output / "manifest.json").is_file()
+    # An end wait the timeout would cut short fails the session instead of closing it.
+    result = asyncio.run(
+        run_samples(
+            dataset,
+            url="ws://127.0.0.1:1/v1/realtime",
+            output=tmp_path / "end-wait",
+            server=SERVER,
+            dataset_revision="fixture",
+            timeout_s=5.0,
+            end_wait_s=5.0,
+            max_per_subset=1,
+        )
+    )
+    assert result["summary"]["variants"]["invalid"] == 8
+    assert (
+        "plus end wait 5.0s" in result["samples"][0]["variants"]["clean"]["errors"][0]
+    )
     with pytest.raises(ValueError, match="unknown"):
         asyncio.run(
             run_samples(
@@ -546,10 +624,18 @@ def test_run_samples_accounts_inputs_the_deadline_cannot_meet(tmp_path: Path) ->
     assert not (tmp_path / "never").exists()
 
 
-def test_run_samples_rejects_timeouts_past_the_session_deadline(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"timeout_s": 230.5}, "at most 230.0"),
+        ({"tail_silence_s": math.nan}, "finite"),
+        ({"end_wait_s": math.inf}, "finite"),
+    ],
+)
+def test_run_samples_rejects_out_of_range_deadlines(
+    tmp_path: Path, options: dict[str, float], message: str
 ) -> None:
-    with pytest.raises(ValueError, match="at most 230.0"):
+    with pytest.raises(ValueError, match=message):
         asyncio.run(
             run_samples(
                 tmp_path,
@@ -557,7 +643,7 @@ def test_run_samples_rejects_timeouts_past_the_session_deadline(
                 output=tmp_path / "never",
                 server=SERVER,
                 dataset_revision="fixture",
-                timeout_s=230.5,
+                **{"timeout_s": 5.0, **options},
             )
         )
     assert not (tmp_path / "never").exists()

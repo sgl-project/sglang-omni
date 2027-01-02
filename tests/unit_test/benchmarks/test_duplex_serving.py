@@ -262,6 +262,21 @@ def test_unit_without_receipt_is_missed(tmp_path: Path) -> None:
     assert session["units_missed"] == 1
 
 
+def test_units_of_tail_silence_after_the_input_are_not_scored(tmp_path: Path) -> None:
+    """Tail packets start at the input end, off the 80 ms grid, so a unit ending in the tail was timed from the packet before the one holding its last audio."""
+    variant_dir = record_session(
+        tmp_path / "session", [START_S + 1.1, START_S + 2.1, START_S + 2.6], input_s=2.5
+    )
+    # 1035 ms of input: tail packet 13 starts at 1035 ms, so unit 1 ends in packet 25.
+    (variant_dir / "input.pcm").write_bytes(b"\x00\x00" * 16560)
+
+    session = score_session(variant_dir, PROFILE, PLAYBACK_RESERVE_S)
+
+    assert session["units_expected"] == 2
+    assert session["unit_lag_s"] == pytest.approx([1.1 - 0.96, 2.1 - 2.0])
+    assert session["units_missed"] == 0
+
+
 @pytest.mark.parametrize(
     ("input_s", "unit_done_s", "unit_lags_s", "units_missed"),
     [
@@ -622,6 +637,27 @@ def test_turn_based_level_is_judged_by_reply_real_time_factor(tmp_path: Path) ->
     assert level["unit_miss_rate"] is None
     assert level["real_time_factor"]["p90"] == pytest.approx(1.2)
     assert level["unmet_targets"] == ["reply real-time factor p90 below 1"]
+
+
+def test_end_wait_expiry_limits_turn_based_capacity(tmp_path: Path) -> None:
+    """A fast reply hid a missing drain when no replies remained open."""
+    run_dir = record_run(
+        tmp_path / "run",
+        1,
+        [("pass", [])],
+        profile="turn-based",
+        reply_audio_s=[102.8, 103.0],
+    )
+    run_path = run_dir / "run.json"
+    run = json.loads(run_path.read_text())
+    run["samples"][0]["variants"]["input"]["end_wait"] = {
+        "end_wait_s": 1.0,
+        "open_response_ids": [],
+    }
+    run_path.write_text(json.dumps(run))
+    report = serving_report([run_dir], PLAYBACK_RESERVE_S)
+    assert report["levels"][0]["unmet_targets"] == ["no sessions closed at end wait"]
+    assert report["max_concurrency_meeting_targets"] is None
 
 
 @pytest.mark.parametrize("dataset", ["v1.0", "v1.5"])
