@@ -10,7 +10,7 @@ import pytest
 from gateway import config
 from gateway.executor import browser, executor, prompts
 from gateway.executor import requests as executor_requests
-from gateway.executor import wait
+from gateway.executor import task_speech, wait
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
@@ -174,6 +174,8 @@ class Run:
 @pytest.fixture(autouse=True)
 def flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(browser, "DRAFT_STEPS", True)
+    # The scripts count the replies. test_executor_added_request.py has the look before done.
+    monkeypatch.setattr(task_speech, "LOOKS_FOR_ADDED", False)
 
 
 @pytest.mark.parametrize("event_driven", [False, True])

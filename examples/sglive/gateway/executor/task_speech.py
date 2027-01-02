@@ -42,6 +42,14 @@ SELECTION = (
     "Write retain none if there are no new corrections. This keeps earlier corrections in force. "
     "Give one action on the next line."
 )
+# Note (Jiaxin Deng): what the user added during a task was understood, and "done" came without it.
+LOOKS_FOR_ADDED = True
+CHECK_ADDED = (
+    "\nYou said that the task is complete. Before that is reported, compare this screenshot with the request and with "
+    "all that the user said about it, one item at a time. If anything is not done yet, take the next action for it. "
+    "Do not repeat an action that already succeeded: what was sent or submitted can be gone from the screenshot. "
+    "Give done only if the screenshot shows every item done."
+)
 QUOTE = re.compile(r'["“”‘「」『』]|(?<!\w)’|’(?!\w)')
 
 
@@ -143,6 +151,9 @@ class TaskSpeech:
     pending_typed_requests: set[int] = field(default_factory=set)
     shown_requests: list[tuple[str, bool]] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+    # The user added something, and no look at the screen has shown yet that it is done.
+    is_unchecked: bool = False
+    is_last_check: bool = False
     # The words that the last reply took as corrections and those that it dismissed, until the user is told.
     verdict: tuple[list[str], list[str]] | None = None
 
@@ -177,11 +188,24 @@ class TaskSpeech:
         return self.revised or (bool(self.pending) and not may_continue)
 
     async def reconsider(
-        self, action: str, understood: asyncio.Event, *, active: bool
+        self,
+        action: str,
+        understood: asyncio.Event,
+        *,
+        active: bool,
+        is_last_step: bool = False,
     ) -> bool:
         # A new look is safe while people talk. Ending the task still needs the final words.
         unsettled = self.needs_update(False) or not understood.is_set()
-        if action == "done" and self.check_progress:
+        if (
+            action == "done"
+            and self.is_unchecked
+            and not unsettled
+            and not is_last_step
+        ):
+            self.is_unchecked = False
+            self.recheck = self.is_last_check = True
+        elif action == "done" and self.check_progress:
             self.recheck = True
         elif action == "done" and unsettled:
             # If the second look also finds the task complete, avoid polling the same screen.
@@ -252,7 +276,8 @@ class TaskSpeech:
             pass
         if self.corrections:
             task += (
-                "\nUser corrections for all remaining steps, oldest first: "
+                "\nThe user has also said this about the task, oldest first. It changes the request or adds to it, "
+                "and it holds for all remaining steps: "
                 + json.dumps(self.corrections, ensure_ascii=False)
             )
         else:
@@ -260,8 +285,15 @@ class TaskSpeech:
         if successful_actions and (self.shown or self.corrections or self.preview):
             task += (
                 f"\nSuccessful inputs so far: {successful_actions}. Skipped actions and waits do not count. "
-                "Check the screen for completed items. Do only what remains under the latest limit, then give done."
+                "Check the screen for completed items. "
             )
+            if self.corrections:
+                task += (
+                    "Do only what remains of the request and of all that the user added, under the latest limit. "
+                    "Give done once nothing of either is left."
+                )
+            else:
+                task += "Do only what remains under the latest limit, then give done."
         else:
             pass
         if self.total is not None:
@@ -298,6 +330,11 @@ class TaskSpeech:
             )
         else:
             pass
+        if self.is_last_check:
+            task += CHECK_ADDED
+        else:
+            pass
+        self.is_last_check = False
         return task
 
     def resume(
@@ -380,5 +417,6 @@ class TaskSpeech:
             words for words in self.shown if words not in selected
         ]
         self.corrections.extend(accepted)
+        self.is_unchecked |= LOOKS_FOR_ADDED and bool(accepted)
         self.shown.clear()
         return False

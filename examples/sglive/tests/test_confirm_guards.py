@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
-from gateway.executor import options
+from gateway.executor import options, task_speech
 from gateway.executor.actions import (
     SENDS,
     is_checkout,
@@ -113,6 +113,8 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    # The scripts count the replies. test_executor_added_request.py has the look before done.
+    monkeypatch.setattr(task_speech, "LOOKS_FOR_ADDED", False)
 
 
 def run_on_page(content: str, check) -> None:
