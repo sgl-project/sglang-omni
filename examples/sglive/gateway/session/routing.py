@@ -196,6 +196,7 @@ class Routing:
     bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
+    reported: asyncio.Task | None
     finding_requests: set[asyncio.Task]
     keeping: asyncio.Task[None] | None
     current_progress: CurrentProgress
@@ -1063,6 +1064,7 @@ class Routing:
                 self.executor.may_act.clear()
                 message = paused_sentence(message, self.speaks_chinese())
             elif self.task is asyncio.current_task():
+                self.reported = self.task
                 message = self.with_offer(message)
             else:
                 pass
@@ -1128,6 +1130,13 @@ class Routing:
             return self.task
         else:
             return None
+
+    def is_ending(self, state: TaskProgress | None) -> bool:
+        """Whether the task that made this progress has given its result. A client that leaves also clears the progress."""
+        locked = self.locked_task()
+        return (locked is not None and locked is self.reported) or (
+            state is not None and self.task_progress is not state
+        )
 
     def with_offer(self, answer: str) -> str:
         """The answer of a task that is over, with a question about the request that waited for it."""
@@ -1251,11 +1260,19 @@ class Routing:
             pass
         return event | {"accepted": accepted}
 
-    async def separate_requests(self, dismissed: list[str]) -> list[str]:
+    async def separate_requests(self, dismissed: list[str]) -> dict[str, str]:
         """Note (Jiaxin Deng): the model of the steps drops a request that has nothing to do with the task like side talk.
-        Each part is read alone, or the talk beside a request would be kept with it."""
+        Each part is read alone, or the talk beside a request would be kept with it. Returns what was heard and what to do.
+        """
         found = await asyncio.gather(*map(self.is_separate, dismissed))
-        return [words for words, is_new in zip(dismissed, found, strict=True) if is_new]
+        heard = [
+            words for words, is_new in zip(dismissed, found, strict=True) if is_new
+        ]
+        if POLISH:
+            requests = await asyncio.gather(*map(self.polish, heard))
+        else:
+            requests = heard
+        return dict(zip(heard, requests, strict=True))
 
     async def is_separate(self, words: str) -> bool:
         try:
@@ -1280,7 +1297,7 @@ class Routing:
 
     async def keep_requests(
         self,
-        reading: asyncio.Task[list[str]],
+        reading: asyncio.Task[dict[str, str]],
         said: float,
         task: asyncio.Task | None,
         state: TaskProgress | None,
@@ -1291,13 +1308,16 @@ class Routing:
             await asyncio.wait([earlier])
         else:
             pass
-        separate = await reading
-        is_ending = state is not None and self.task_progress is not state
-        if separate and is_ending and self.locked_task() is task and task is not None:
-            await asyncio.wait([task])
-        else:
-            pass
-        for words in separate:
+        for words in (await reading).values():
+            # Each time anew, because telling the user of the request before takes a while.
+            if (
+                task is not None
+                and self.locked_task() is task
+                and self.is_ending(state)
+            ):
+                await asyncio.wait([task])
+            else:
+                pass
             if self.is_same_conversation():
                 await self.keep_for_later(
                     WaitingRequest(words, from_text=False, said=said),
@@ -1347,26 +1367,44 @@ class Routing:
         self,
         accepted: list[str],
         skipped: list[str],
-        reading: asyncio.Task[list[str]],
+        reading: asyncio.Task[dict[str, str]],
         earlier: asyncio.Task[None] | None,
     ) -> None:
         """Note (Jiaxin Deng): the model of the steps skipped "算了，不用了" and "取消吧" as side talk every time, and the
-        router says stop to 50 of 55. So the router reads what was skipped, for the input box only.
+        router says stop to 50 of 55. So the router reads what was skipped, for the input box only, and each part alone,
+        or a stop beside a request is no stop to it.
         """
         # Words that are still being cleaned up go first. Newer words cancel all of this together, but not the reading.
-        verdict, *_ = await asyncio.gather(
-            self.verdict_while_waiting(join_sentences(skipped)),
+        verdicts, *_ = await asyncio.gather(
+            asyncio.gather(*map(self.verdict_while_waiting, skipped)),
             *([earlier] if earlier else []),
         )
-        if verdict == "stop":
-            shown = skipped
+        stops = {
+            words
+            for words, verdict in zip(skipped, verdicts, strict=True)
+            if verdict == "stop"
+        }
+        if stops.issuperset(skipped):
+            # A stop is shown without waiting for the reading.
+            separate = {}
         else:
             separate = await asyncio.shield(reading)
-            shown = [words for words in skipped if words in separate]
+        shown = [words for words in skipped if words in stops or words in separate]
         if shown:
-            text = join_sentences([*accepted, *shown])
-            if POLISH:
-                await self.show_cleaned_up(text)
+
+            async def cleaned(words: str) -> str:
+                # The box has a request in the words in which it waits.
+                if words in separate:
+                    return separate[words]
+                elif POLISH:
+                    return await self.polish(words)
+                else:
+                    return words
+
+            parts = [join_sentences(accepted)] * bool(accepted) + shown
+            text = join_sentences(await asyncio.gather(*map(cleaned, parts)))
+            if self.bar is None:
+                pass
             else:
                 self.bar.send({"type": "request", "text": text})
         else:
@@ -2491,7 +2529,7 @@ class Routing:
                     self.show_request(text)
                     await self.keep_for_later(
                         WaitingRequest(text, from_text=task_from_text),
-                        is_over=state is not None and self.task_progress is not state,
+                        is_over=self.is_ending(state),
                     )
                     return
                 elif route["action"] == "ignore":

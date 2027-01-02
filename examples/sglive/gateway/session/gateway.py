@@ -196,6 +196,8 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
         self.task_text: str | None = None
         self.task_request: str | None = None
         self.task_progress: TaskProgress | None = None
+        # The task that has given its result. It still runs for a moment, and no later answer of it can carry a question.
+        self.reported: asyncio.Task | None = None
         self.held_progress: TaskProgress | None = None
         self.bar_progress: TaskProgress | None = None
         self.track_progress = False
@@ -742,6 +744,7 @@ class Gateway(Speech, Routing, Questions, UserPause, BarControl, Front):
     async def on_executor_event(self, event: dict) -> None:
         if event["type"] in ("done", "declined"):
             self.task_progress = None
+            self.reported = self.task
         elif self.task_progress is not None and event["type"] in (
             "action",
             "action_feedback",

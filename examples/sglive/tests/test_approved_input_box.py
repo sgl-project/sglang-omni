@@ -742,7 +742,7 @@ def test_a_slow_reading_leaves_newer_words_in_the_box(
         answered.set()
         await settled(gateway)
         # It waits all the same.
-        assert [request.text for request in gateway.waiting] == [SEPARATE]
+        assert [request.text for request in gateway.waiting] == [f"{SEPARATE}。"]
         expected = {"change": "改成蓝色。", "answer": "蓝色", "stop": "算了。"}
         # Side talk never goes into the box, so the request is still the last thing said to SGLive.
         assert session.box == expected.get(newer, f"{SEPARATE}。")
@@ -943,7 +943,11 @@ def test_only_the_request_is_kept_from_words_dismissed_together(
             }
         )
         await settled(gateway)
-        assert [request.text for request in gateway.waiting] == [SEPARATE, second]
+        # A request waits in the words that the box shows.
+        assert [request.text for request in gateway.waiting] == [
+            SEPARATE,
+            second.replace("嗯，", "") if polishes else second,
+        ]
         shown = [talk, SEPARATE, second] if stops else [SEPARATE, second]
         text = routing.join_sentences(["改成蓝色", *shown])
         assert session.box == (text.replace("嗯，", "") if polishes else text)
@@ -1031,5 +1035,109 @@ def test_the_result_of_the_task_comes_before_the_question_about_a_request(
             if event["type"] == "done" or event.get("offer")
         ]
         assert kinds == ["done", "offer"]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("polishes", [True, False])
+def test_a_stop_said_beside_a_separate_request_is_in_the_box(
+    run: Callable[..., None], monkeypatch: pytest.MonkeyPatch, polishes: bool
+) -> None:
+    """Read together with the request, the stop was no stop to the router, and the box had the request alone."""
+
+    async def scenario(session: Session) -> None:
+        gateway = session.gateway
+
+        async def read(
+            http: object, url: str, model: str, words: str, *_, **__
+        ) -> bool:
+            return words == SEPARATE
+
+        async def judge(words: str) -> str:
+            return "stop" if words == "嗯，算了" else "ignore"
+
+        monkeypatch.setattr(routing, "is_separate_request", read)
+        monkeypatch.setattr(routing, "POLISH", polishes)
+        gateway.verdict_while_waiting = judge
+        session.work(speech_in_steps=True)
+        await gateway.on_executor_event(
+            {
+                "type": "speech_verdict",
+                "accepted": [],
+                "dismissed": ["嗯，算了", "中午吃火锅吧", SEPARATE],
+            }
+        )
+        await settled(gateway)
+        stop = "算了" if polishes else "嗯，算了"
+        assert session.box == routing.join_sentences([stop, SEPARATE])
+        assert [request.text for request in gateway.waiting] == [SEPARATE]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("by_router", [True, False])
+def test_a_request_heard_after_the_result_is_still_asked_about(
+    run: Callable[..., None], monkeypatch: pytest.MonkeyPatch, by_router: bool
+) -> None:
+    """The task has reported its end but still runs, so nothing later asks about a request that only waits."""
+
+    async def scenario(session: Session) -> None:
+        gateway = session.gateway
+        monkeypatch.setattr(
+            routing, "is_separate_request", AsyncMock(return_value=True)
+        )
+        session.work(speech_in_steps=not by_router)
+        await gateway.on_executor_event(
+            {"type": "done", "status": "completed", "answer": "好了"}
+        )
+        assert gateway.task_progress is None and gateway.locked_task() is not None
+        if by_router:
+            await session.say(SEPARATE)
+        else:
+            await gateway.on_executor_event(
+                {"type": "speech_verdict", "accepted": [], "dismissed": [SEPARATE]}
+            )
+            await asyncio.sleep(0.01)
+            assert gateway.offer is None and not gateway.waiting
+            gateway.task.cancel()
+            await settled(gateway)
+        assert gateway.offer is not None and gateway.offer[0].text == SEPARATE
+        assert not gateway.waiting
+
+    run(scenario, "other")
+
+
+def test_a_second_request_is_not_lost_when_the_task_ends_after_the_first(
+    run: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = "再打开备忘录"
+
+    async def scenario(session: Session) -> None:
+        gateway = session.gateway
+        monkeypatch.setattr(
+            routing, "is_separate_request", AsyncMock(return_value=True)
+        )
+        session.work(speech_in_steps=True)
+        sent: list[dict] = []
+
+        async def broadcast(event: dict) -> None:
+            sent.append(event)
+            if event.get("requested"):
+                # The task ends while the user is told of the first request.
+                await gateway.on_executor_event(
+                    {"type": "done", "status": "completed", "answer": "好了"}
+                )
+                gateway.task.cancel()
+            else:
+                pass
+
+        gateway.broadcast = broadcast
+        await gateway.on_executor_event(
+            {"type": "speech_verdict", "accepted": [], "dismissed": [SEPARATE, second]}
+        )
+        await settled(gateway)
+        assert gateway.offer[0].text == SEPARATE
+        assert [request.text for request in gateway.waiting] == [second]
+        assert not any(second in event.get("text", "") for event in sent)
 
     run(scenario)
