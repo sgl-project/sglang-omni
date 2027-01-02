@@ -188,6 +188,11 @@ class Settings(BaseModel):
         "executor",
         "write the next reply while a click settles",
     )
+    action_observation: bool = option(
+        True,
+        "executor",
+        "report unchanged toggles after clicking several controls in one browser step",
+    )
     executor_check: bool = option(
         False,
         "executor",

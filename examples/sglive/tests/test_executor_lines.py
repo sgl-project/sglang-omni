@@ -23,7 +23,7 @@ from gateway.executor.tabs import Tabs
 from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import JSHandle, Page, async_playwright
 
 HTTP_SEND = httpx.AsyncClient.send
 
@@ -6386,3 +6386,127 @@ def test_native_settle_receives_the_action_region(monkeypatch):
     two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
     region = settle.await_args.args[2]
     assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))
+
+
+@pytest.mark.parametrize(
+    "case, unchanged",
+    [
+        ("partial", ["Guides"]),
+        ("both", ["Grid", "Guides"]),
+        ("success", []),
+        ("single", []),
+        ("separate", []),
+        ("repeat", []),
+        ("replaced", []),
+        ("mixed", []),
+        ("plain", []),
+        ("disabled", []),
+        ("interrupted", []),
+        ("unreadable", []),
+        ("native", ["Guides"]),
+        ("one_plain", []),
+        ("same_name", ["Grid"]),
+    ],
+)
+def test_unchanged_controls_in_one_step(
+    monkeypatch: pytest.MonkeyPatch, case: str, unchanged: list[str]
+) -> None:
+    """A change to Grid can hide a missed click on Guides in the same reply."""
+    if case == "disabled":
+        monkeypatch.setattr(
+            checks,
+            "settings",
+            checks.settings.model_copy(update={"action_observation": False}),
+        )
+    else:
+        pass
+    grid = "" if case == "both" else "this.ariaPressed='true'"
+    guides = {
+        "success": "this.ariaChecked='true'",
+        "replaced": "this.replaceWith(this.cloneNode(true))",
+        "mixed": "this.ariaChecked='mixed'",
+    }.get(case, "")
+    state = "" if case == "plain" else 'role="switch" aria-checked="false"'
+    content = f"""<style>button{{position:absolute;top:50px;width:120px;height:80px}}</style>
+        <button style="left:40px" aria-pressed="false" onclick="{grid}">Grid</button>
+        <button style="left:240px" {state} onclick="{guides}">Guides</button>"""
+    if case == "native":
+        content = """<input type="checkbox" style="position:absolute;left:60px;top:50px;width:80px;height:80px">
+        <input type="checkbox" style="position:absolute;left:320px;top:50px;width:100px;height:80px" onclick="event.preventDefault()">"""
+    elif case == "same_name":
+        content = content.replace("Guides", "Grid")
+    elif case == "one_plain":
+        content = content.replace('aria-pressed="false"', "").replace(
+            "this.ariaPressed='true'", "void 0"
+        )
+    else:
+        pass
+    first, second = "click 100 90 Grid\n", "click 300 90 Guides\n"
+    if case == "same_name":
+        second = second.replace("Guides", "Grid")
+    else:
+        pass
+    reads = []
+
+    def on_request(runner: Executor, number: int) -> None:
+        if number != 1:
+            return
+        original = JSHandle.evaluate
+
+        async def evaluate(handle: JSHandle, expression: str, arg=None):
+            if expression != executor.UNCHANGED_CLICKS_JS:
+                return await original(handle, expression, arg)
+            reads.append(number)
+            if case == "unreadable":
+                raise PlaywrightError("document gone")
+            if case == "interrupted":
+                runner.may_act.clear()
+                runner.may_act.set()
+            return await original(handle, expression, arg)
+
+        monkeypatch.setattr(JSHandle, "evaluate", evaluate)
+
+    replies = {
+        "single": [second],
+        "separate": [first, second],
+        "repeat": [second + second],
+    }.get(case, [first + second])
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert len(texts) >= len(replies) + 2
+        notes = [
+            line
+            for text in texts
+            for line in text.splitlines()
+            if "unchanged since click" in line
+        ]
+        assert len(notes) == len(unchanged)
+        for name, line in zip(unchanged, notes, strict=True):
+            assert name in line and "off" in line
+        assert "unchanged since click" not in texts[-1]
+        assert all("unchanged since click" not in line for line in runner.history)
+        if case == "native":
+            assert await page.locator("input").first.is_checked()
+            assert not await page.locator("input").last.is_checked()
+        else:
+            assert await page.locator("button").last.get_attribute("aria-checked") == {
+                "success": "true",
+                "mixed": "mixed",
+                "plain": None,
+            }.get(case, "false")
+        if case == "same_name":
+            assert notes[0].startswith("click 300 90")
+        if case in ("disabled", "single", "separate"):
+            assert not reads
+        elif case in ("interrupted", "unreadable", "partial"):
+            assert reads
+
+    run_script(
+        monkeypatch,
+        [*replies, "wait\n", "done Finished"],
+        check,
+        content,
+        on_request=on_request,
+    )

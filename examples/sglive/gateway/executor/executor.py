@@ -83,6 +83,7 @@ from gateway.executor.options import (
     WINDOWS,
     dump,
 )
+from gateway.executor.page_scripts import UNCHANGED_CLICKS_JS
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import (
     CHECK_DONE,
@@ -827,6 +828,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         else:
             pass
         history = self.history
+        layout = None
+        click_lines: dict[int, int] = {}
+        click_scope = None
         screen_action_history_indices: list[int] = []
         failures_since_change = 0
         # Actions after which the control list changed.
@@ -1450,9 +1454,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 else:
                     pass
+                unchanged: list[str | None] = []
+                if layout is not None and len(click_lines) > 1:
+                    try:
+                        unchanged = await self.answered(
+                            layout.evaluate(UNCHANGED_CLICKS_JS, list(click_lines))
+                        )
+                    except PlaywrightError as error:
+                        logging.debug(f"Cannot compare click states: {error}")
                 await self.release()
                 focused = self.read_focus()
                 layout = None if DESKTOP else await self.laid_out()
+                next_scope = (
+                    (self.page, self.tabs.typing_target, self.may_act.generation)
+                    if self.observe_clicks and layout is not None
+                    else None
+                )
                 planned_url = None if DESKTOP or CLIENT else self.page.url
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
@@ -1900,17 +1917,42 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 else:
                     pass
+                # Note (Ziyue Tao): only this decision sees the comparison. Keep loop detection and later steps on the raw history.
+                model_history = history
+                if (
+                    isinstance(unchanged, list)
+                    and unchanged
+                    and len(unchanged) == len(click_lines)
+                    and click_scope
+                    == (self.page, self.tabs.typing_target, self.may_act.generation)
+                    and self.may_act.is_set()
+                    and not self.stopped.is_set()
+                ):
+                    model_history = history.copy()
+                    for index, value in zip(
+                        click_lines.values(), unchanged, strict=True
+                    ):
+                        if value in ("off", "on") and index < len(history):
+                            model_history[
+                                index
+                            ] += f"   unchanged since click: still {value}"
+                        else:
+                            pass
+                else:
+                    pass
+                click_lines.clear()
+                click_scope = next_scope
                 prefilled = (
                     await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
                     else (
                         await self.first_prefill.claim(
-                            await self.step_request(task, history, shot)
+                            await self.step_request(task, model_history, shot)
                         )
                         if self.first_prefill
                         else (
                             await self.prefill.claim(
-                                await self.step_request(task, history, shot),
+                                await self.step_request(task, model_history, shot),
                                 **({"wait_for_text": False} if MACOS else {}),
                             )
                             if self.prefill and not (review and review.proposal)
@@ -1937,18 +1979,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     response = self.ask_model(
                         client,
                         task,
-                        history,
+                        model_history,
                         outcome,
                         shot,
                         in_parts=not DESKTOP and self.drafted is None,
                     )
                 elif review is not None and review.proposal:
                     response = self.ask_for_action(
-                        client, task, history, outcome, shot, review=review
+                        client, task, model_history, outcome, shot, review=review
                     )
                     review = None
                 else:
-                    response = self.ask_for_action(client, task, history, outcome, shot)
+                    response = self.ask_for_action(
+                        client, task, model_history, outcome, shot
+                    )
                     if review is not None:
 
                         async def resolve(click: dict) -> None:
@@ -3413,6 +3457,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 clicked_at = self.pixel(action)
                             elif not DESKTOP and action["action"] == "enter":
                                 needs_settle = True
+                            if (
+                                click_scope is not None
+                                and action["action"] == "click"
+                                and not action.get("modifiers")
+                            ):
+                                click_lines[self.action_id] = len(history)
+                            else:
+                                pass
                             history.append(line)
                             results.append(f"{line}   ok")
                         except browser.SecondClickSkipped as exc:
