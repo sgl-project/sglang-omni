@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -241,17 +242,20 @@ class FramePrefill:
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
             if not is_replacing and await self.busy():
-                loop = asyncio.get_running_loop()
                 if (
                     retry_until is None
-                    or retry_until - loop.time()
+                    or retry_until - time.monotonic()
                     < ADMISSION_RECHECK_DELAY_S + ADMISSION_RECHECK_TIMEOUT_S
                 ):
                     return
+                else:
+                    pass
                 await asyncio.sleep(ADMISSION_RECHECK_DELAY_S)
-                remaining_s = retry_until - loop.time()
+                remaining_s = retry_until - time.monotonic()
                 if remaining_s <= 0:
                     return
+                else:
+                    pass
                 try:
                     async with asyncio.timeout(
                         min(remaining_s, ADMISSION_RECHECK_TIMEOUT_S)
@@ -261,8 +265,10 @@ class FramePrefill:
                         )
                 except (TimeoutError, httpx.HTTPError):
                     return
-                if load_busy is not False or loop.time() >= retry_until:
+                if load_busy is not False or time.monotonic() >= retry_until:
                     return
+                else:
+                    pass
             else:
                 pass
             # Streamed, so closing the connection aborts a cancelled prefill on the server.

@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import time
 import unittest
 from collections.abc import AsyncIterator, Iterator, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -142,7 +143,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
                         "https://example.org/v1", client, AsyncMock()
                     )
                     frame = body(10)
-                    deadline = asyncio.get_running_loop().time() + (
+                    deadline = time.monotonic() + (
                         0.01 if outcome == "no_budget" else 1
                     )
                     prefill.warm(frame, retry_until=deadline)
@@ -158,6 +159,49 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(prefill.sent, int(outcome == "idle"))
                     prefill.close()
 
+    def test_busy_admission_rechecks_after_computer_sleep(self) -> None:
+        """After sleep, a draft was skipped even when the server became idle in time."""
+        sleep_offset_seconds = 62057
+        methods: list[str] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            methods.append(request.method)
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "loads": [
+                            {
+                                "num_running_reqs": int(len(methods) == 1),
+                                "num_waiting_reqs": 0,
+                                "num_total_tokens": 0,
+                            }
+                        ]
+                    },
+                )
+            else:
+                return reply("x")
+
+        async def warm_and_claim() -> bool:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handle)
+            ) as client:
+                prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+                frame = body(10)
+                prefill.warm(frame, retry_until=time.monotonic() + 1)
+                try:
+                    return await prefill.claim(frame)
+                finally:
+                    prefill.close()
+
+        with asyncio.Runner() as runner:
+            loop = runner.get_loop()
+            clock = loop.time
+            loop.time = lambda: clock() + sleep_offset_seconds
+            claimed = runner.run(warm_and_claim())
+        self.assertEqual(methods, ["GET", "GET", "POST"])
+        self.assertTrue(claimed)
+
     async def test_cancel_during_admission_recheck(self) -> None:
         checking = asyncio.Event()
         methods: list[str] = []
@@ -171,7 +215,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
-            prefill.warm(body(10), retry_until=asyncio.get_running_loop().time() + 1)
+            prefill.warm(body(10), retry_until=time.monotonic() + 1)
             writing = next(iter(prefill.inflight.values()))
             await checking.wait()
             prefill.close()
